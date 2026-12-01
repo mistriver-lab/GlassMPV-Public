@@ -42,7 +42,7 @@ final class OrientationController: ObservableObject {
             for window in scene.windows {
                 window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
             }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations)) { _ in }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations), errorHandler: nil)
         }
     }
 }
