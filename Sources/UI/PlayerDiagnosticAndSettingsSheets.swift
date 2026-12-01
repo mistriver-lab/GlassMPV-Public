@@ -38,6 +38,23 @@ struct EnhancementControlSheet: View {
                     }
                     .padding(.vertical, 4)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("补帧内核引擎", selection: Binding(
+                            get: { coordinator.interpolationEnginePreference },
+                            set: { coordinator.setInterpolationEnginePreference($0) }
+                        )) {
+                            ForEach(InterpolationEnginePreference.allCases) { engine in
+                                Text(engine.shortBadge).tag(engine)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(coordinator.interpolationEnginePreference.detailDescription)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+
                     if optical.activeBackendLabel != "--" {
                         LabeledContent("运行后端", value: "\(optical.activeBackendLabel) (\(String(format: "%.1f", optical.actualOutputFPS)) fps)")
                     }
@@ -146,6 +163,7 @@ struct DiagnosticLogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var copiedFeedback: Bool = false
     @State private var exportedFeedback: Bool = false
+    @State private var snapshotExportedFeedback: Bool = false
     @State private var exportErrorMessage: String?
 
     init(coordinator: PlayerCoordinator) {
@@ -196,7 +214,7 @@ struct DiagnosticLogSheet: View {
                     } label: {
                         HStack {
                             Label(
-                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 6 项硬件自测..." : "一键运行真机 6 项硬件自测",
+                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 7 项硬件自测..." : "一键运行真机 7 项硬件自测",
                                 systemImage: "cpu"
                             )
                             if coordinator.isRunningHardwareSelfTest {
@@ -242,6 +260,24 @@ struct DiagnosticLogSheet: View {
                         )
                     }
 
+                    Button {
+                        exportErrorMessage = nil
+                        do {
+                            let pngURL = try coordinator.exportCurrentFrameDiagnosticQuadPNG()
+                            NativeShareSheetPresenter.present(fileURL: pngURL) { err in
+                                exportErrorMessage = err
+                            }
+                            snapshotExportedFeedback = true
+                        } catch {
+                            exportErrorMessage = error.localizedDescription
+                        }
+                    } label: {
+                        Label(
+                            snapshotExportedFeedback ? "已生成四宫格帧对比图 (.png)" : "抓拍当前帧四宫格诊断图 (.png)",
+                            systemImage: snapshotExportedFeedback ? "checkmark.circle.fill" : "camera.viewfinder"
+                        )
+                    }
+
                     if let exportErrorMessage {
                         Text(exportErrorMessage)
                             .font(.caption)
@@ -250,7 +286,7 @@ struct DiagnosticLogSheet: View {
                 }
 
                 if let hwReport = coordinator.latestHardwareSelfTestReport {
-                    Section("真机 6 项硬件与着色器实测（\(hwReport.passedCount)/\(hwReport.items.count) PASS）") {
+                    Section("真机 \(hwReport.items.count) 项硬件与着色器实测（\(hwReport.passedCount)/\(hwReport.items.count) PASS）") {
                         ForEach(hwReport.items) { item in
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {

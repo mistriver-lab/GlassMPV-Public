@@ -81,6 +81,7 @@ enum PlayerOverlayLayoutPolicy: Sendable {
 final class PlayerCoordinator: ObservableObject {
     @Published var interpolationMode: InterpolationMode = .vtOpticalFlow
     @Published var opticalFlowTargetFPS: OpticalFlowTargetFPS = .x2
+    @Published var interpolationEnginePreference: InterpolationEnginePreference = .aneNeural
     @Published var vtSpatial2x: Bool = false
     @Published var isEDREnabled: Bool = true
     @Published var isAspectFill: Bool = false
@@ -135,6 +136,8 @@ final class PlayerCoordinator: ObservableObject {
     init() {
         isLooping = !preferencesStore.continuousPlayback
         isAspectFill = preferencesStore.defaultAspectFill
+        interpolationEnginePreference = preferencesStore.interpolationEnginePreference
+        opticalFlowController.setInterpolationEnginePreference(interpolationEnginePreference)
         opticalFlowController.setEDREnabled(isEDREnabled)
         opticalFlowController.setAspectFill(isAspectFill)
         opticalFlowController.isLoopingEnabled = isLooping
@@ -1149,7 +1152,7 @@ final class PlayerCoordinator: ObservableObject {
         let telemetrySummary = [
             "Interpolation Verdict: \(verdict.shortLabel) | \(verdict.detailText)",
             "HDR/EDR: \(metrics.hdrTag) (edr=\(isEDREnabled ? "ON" : "OFF"), active=\(metrics.isHDRActive ? "YES" : "NO")) | Fill=\(isAspectFill ? "Fill" : "Fit") | Loop=\(isLooping ? "ON" : "OFF")",
-            "ANE Target: \(opticalFlowController.targetSummaryBadge) (requested=\(opticalFlowController.requestedTargetFPS.shortBadge), effective=\(opticalFlowController.effectiveTargetFPS.shortBadge)) | ANE Backend: \(opticalFlowController.activeBackendLabel) | Clock: \(opticalFlowController.clockSourceLabel) | spatial2x=\(opticalFlowController.enableSpatial2xUpscale ? "ON" : "OFF")",
+            "ANE Target: \(opticalFlowController.targetSummaryBadge) (requested=\(opticalFlowController.requestedTargetFPS.shortBadge), effective=\(opticalFlowController.effectiveTargetFPS.shortBadge)) | Engine Preference: \(interpolationEnginePreference.shortBadge) | ANE Backend: \(opticalFlowController.activeBackendLabel) | Clock: \(opticalFlowController.clockSourceLabel) | spatial2x=\(opticalFlowController.enableSpatial2xUpscale ? "ON" : "OFF")",
             "Quality Enhance: \(videoEnhancementPreset.rawValue) (\(videoEnhancementStrength.rawValue)) -> \(opticalFlowController.activeQualityPipelineLabel) | avgMs=\(String(format: "%.2f", opticalFlowController.averageQualityEnhanceMs))",
             "ANE Counters: interpolated=\(opticalFlowController.interpolatedFrameCount) | skipped=\(opticalFlowController.skippedInterpolationCount) | failed=\(opticalFlowController.failedInterpolationCount) | presented=\(opticalFlowController.presentedFrameCount) | avgMs=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs)) | actualFPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | queueDepth=\(opticalFlowController.currentQueueDepthSnapshot()) | avDelta=\(opticalFlowController.latestAVDeltaMs.map { String(format: "%+.1fms", $0) } ?? "--") | cuts=\(opticalFlowController.sceneCutCount) (flash=\(opticalFlowController.flashBypassCount), collapse=\(opticalFlowController.flowCollapseCount)) | flowAnom=\(opticalFlowController.flowAnomalyCount) (peakOutlier=\(String(format: "%.1f%%", opticalFlowController.peakOutlierRatio * 100)), peakFbBad=\(String(format: "%.1f%%", opticalFlowController.peakFBInconsistentRatio * 100))) | drop(late=\(opticalFlowController.dropLateCount),busy=\(opticalFlowController.dropBusyCount),in=\(opticalFlowController.dropInputOverflowCount)) | bufStalls=\(opticalFlowController.bufferStallCount)"
         ]
@@ -1233,8 +1236,21 @@ final class PlayerCoordinator: ObservableObject {
             self.latestHardwareSelfTestReport = report
             self.isRunningHardwareSelfTest = false
             self.runRealDeviceSelfCheck()
-            self.opticalFlowController.appendLog("[diag] 真机6项硬件自测完成: \(report.passedCount)/\(report.items.count) PASS")
+            self.opticalFlowController.appendLog("[diag] 真机\(report.items.count)项硬件自测完成: \(report.passedCount)/\(report.items.count) PASS")
         }
+    }
+
+    func exportCurrentFrameDiagnosticQuadPNG() throws -> URL {
+        guard let data = opticalFlowController.captureCurrentFrameDiagnosticQuadPNG() else {
+            throw NSError(
+                domain: "GlassMPV.DiagnosticSnapshot",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "当前尚未捕获到已渲染的视频帧，请先播放视频后再抓拍诊断图。"]
+            )
+        }
+        let url = try FlowDiagnosticSnapshotBuilder.writeSnapshotPNG(data: data)
+        recordUISwitch("exportCurrentFrameDiagnosticQuadPNG (\(data.count) bytes)")
+        return url
     }
 
     func selectFrameRateOption(_ target: OpticalFlowTargetFPS?) {
@@ -1293,6 +1309,15 @@ final class PlayerCoordinator: ObservableObject {
             opticalFlowController.updateTargetConfiguration(targetFPS: target, spatial2x: vtSpatial2x)
             opticalFlowController.setSpeed(speed)
         }
+    }
+
+    func setInterpolationEnginePreference(_ preference: InterpolationEnginePreference) {
+        guard preference != interpolationEnginePreference else { return }
+        let old = interpolationEnginePreference
+        interpolationEnginePreference = preference
+        preferencesStore.interpolationEnginePreference = preference
+        opticalFlowController.setInterpolationEnginePreference(preference)
+        recordUISwitch("setInterpolationEngine \(old.rawValue) -> \(preference.rawValue)")
     }
 
     func setVTSpatial2x(_ enabled: Bool) {

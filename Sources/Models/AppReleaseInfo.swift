@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.21"
+    static let releaseTag = "0.1.0-beta.22"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.22",
+            date: "2026-12-01",
+            highlights: [
+                "上线双内核实时热切换 (`InterpolationEnginePreference`)：云端 4K 默认走 Apple ANE 神经网络插帧（零撕裂优先，支持 2×/60/96/120fps + HDR10 EDR 透传），并在播控设置中支持播放中一键切换「ANE 神经」与「4K GPU」",
+                "4K GPU 光流全面消除局部闪光灯与运动边缘撕裂并恢复高速渲染：在 256×144 计算层新增 `sanitizeLocalFlowReliability`（精准屏蔽 1%–6% 局部闪光灯与撕裂矢量）及邻域跳变检查，同时移除 4K 片元 4 邻域采样循环将 4K EDR 渲染耗时从 18.01ms 压回 ~5ms",
+                "补齐像素级排障闭环：运行日志中心新增「抓拍当前帧四宫格诊断图 (.png)」（Prev / Curr / Interpolated / 光流与残差热力图），真机硬件自测升级至 7 项"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.21",
             date: "2026-12-01",

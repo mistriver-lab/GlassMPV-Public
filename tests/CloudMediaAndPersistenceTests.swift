@@ -335,4 +335,29 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         reloaded.removePins(forAccountID: account.id)
         XCTAssertTrue(reloaded.pinnedFolders.isEmpty)
     }
+
+    @MainActor
+    func testInterpolationEnginePreferencePersistenceAndCoordinatorSwitch() throws {
+        let suiteName = "glassmpv.engine.prefs.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = UserPreferencesStore(defaults: defaults)
+        XCTAssertEqual(store.interpolationEnginePreference, .aneNeural)
+        store.interpolationEnginePreference = .gpu4KNative
+
+        let reloaded = UserPreferencesStore(defaults: defaults)
+        XCTAssertEqual(reloaded.interpolationEnginePreference, .gpu4KNative)
+
+        let coordinator = PlayerCoordinator()
+        let savedPref = coordinator.preferencesStore.interpolationEnginePreference
+        defer {
+            coordinator.preferencesStore.interpolationEnginePreference = savedPref
+            coordinator.closeToHome()
+        }
+        coordinator.setInterpolationEnginePreference(.gpu4KNative)
+        XCTAssertEqual(coordinator.interpolationEnginePreference, .gpu4KNative)
+        XCTAssertEqual(coordinator.opticalFlowController.interpolationEnginePreference, .gpu4KNative)
+        XCTAssertTrue(coordinator.uiAuditLogs.last?.contains("setInterpolationEngine") == true)
+    }
 }

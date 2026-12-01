@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import Foundation
 import Metal
@@ -30,8 +31,303 @@ struct RealDeviceDiagnosticReport: Equatable, Sendable {
     }
 
     var formattedText: String {
-        let header = "硬件与着色器 6 项闭环自测: \(passedCount)/\(items.count) PASS"
+        let header = "硬件与着色器 \(items.count) 项闭环自测: \(passedCount)/\(items.count) PASS"
         return ([header] + items.map(\.formattedLine)).joined(separator: "\n")
+    }
+}
+
+struct CapturedInterpolationFrameContext: @unchecked Sendable {
+    let prevBuffer: CVPixelBuffer
+    let currBuffer: CVPixelBuffer
+    let interpolatedBuffer: CVPixelBuffer?
+    let forwardFlow: SendableMetalTexture?
+    let backwardFlow: SendableMetalTexture?
+    let phase: Float
+    let isSceneCut: Bool
+    let backendLabel: String
+    let ptsSeconds: Double
+    let statsSummary: String
+}
+
+enum FlowDiagnosticSnapshotBuilder {
+    private static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    @MainActor
+    static func buildQuadPNG(
+        context: CapturedInterpolationFrameContext,
+        enhancer: MetalVideoEnhancer
+    ) -> Data? {
+        guard let prevCG = renderCGImage(from: context.prevBuffer),
+              let currCG = renderCGImage(from: context.currBuffer) else {
+            return nil
+        }
+
+        let midCG: CGImage
+        if let fwd = context.forwardFlow,
+           let bwd = context.backwardFlow,
+           let bgra = enhancer.renderFlowWarpedOffscreenForTesting(
+               prevBuffer: context.prevBuffer,
+               currBuffer: context.currBuffer,
+               forwardFlowTexture: fwd.texture,
+               backwardFlowTexture: bwd.texture,
+               phase: context.phase,
+               isSceneCut: context.isSceneCut
+           ),
+           let rendered = makeBGRA8CGImage(
+               bytes: bgra,
+               width: CVPixelBufferGetWidth(context.currBuffer),
+               height: CVPixelBufferGetHeight(context.currBuffer)
+           ) {
+            midCG = rendered
+        } else if let interp = context.interpolatedBuffer,
+                  let rendered = renderCGImage(from: interp) {
+            midCG = rendered
+        } else {
+            midCG = currCG
+        }
+
+        let heatCG: CGImage? = {
+            if let fwd = context.forwardFlow, let bwd = context.backwardFlow {
+                return buildFlowHeatmapCGImage(forwardFlow: fwd.texture, backwardFlow: bwd.texture)
+            }
+            return buildResidualHeatmapCGImage(prevCG: prevCG, midCG: midCG, currCG: currCG)
+        }()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 720), format: format)
+        let image = renderer.image { ctx in
+            let cgCtx = ctx.cgContext
+            cgCtx.setFillColor(UIColor.black.cgColor)
+            cgCtx.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+
+            drawTile(cgImage: prevCG, in: CGRect(x: 0, y: 0, width: 640, height: 360), title: "Prev (Frame 0)", ctx: cgCtx)
+            drawTile(cgImage: currCG, in: CGRect(x: 640, y: 0, width: 640, height: 360), title: "Curr (Frame 1)", ctx: cgCtx)
+            drawTile(
+                cgImage: midCG,
+                in: CGRect(x: 0, y: 360, width: 640, height: 360),
+                title: String(format: "Interpolated (t=%.2f, cut=%@)", context.phase, context.isSceneCut ? "Y" : "N"),
+                ctx: cgCtx
+            )
+            if let heatCG {
+                let heatTitle = context.forwardFlow != nil ? "Flow Mag (G/B) + FB Error (R)" : "ANE Motion / Residual Heatmap"
+                drawTile(cgImage: heatCG, in: CGRect(x: 640, y: 360, width: 640, height: 360), title: heatTitle, ctx: cgCtx)
+            }
+
+            cgCtx.setStrokeColor(UIColor(white: 1.0, alpha: 0.35).cgColor)
+            cgCtx.setLineWidth(2.0)
+            cgCtx.move(to: CGPoint(x: 640, y: 0))
+            cgCtx.addLine(to: CGPoint(x: 640, y: 720))
+            cgCtx.move(to: CGPoint(x: 0, y: 360))
+            cgCtx.addLine(to: CGPoint(x: 1280, y: 360))
+            cgCtx.strokePath()
+
+            let footer = "\(context.backendLabel) | pts=\(String(format: "%.2f", context.ptsSeconds))s | \(context.statsSummary)"
+            drawBadge(text: footer, origin: CGPoint(x: 12, y: 690))
+        }
+        return image.pngData()
+    }
+
+    static func writeSnapshotPNG(data: Data) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let stamp = formatter.string(from: Date())
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassMPV-Quad-\(stamp).png")
+        try data.write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
+    private static func renderCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        let ci = CIImage(cvPixelBuffer: pixelBuffer)
+        return sharedCIContext.createCGImage(ci, from: ci.extent)
+    }
+
+    private static func makeBGRA8CGImage(bytes: [UInt8], width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, bytes.count >= width * height * 4 else { return nil }
+        let data = Data(bytes)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        )
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    private static func readFloat16RGBytes(from texture: MTLTexture) -> [UInt16]? {
+        let w = texture.width
+        let h = texture.height
+        guard w > 0, h > 0, texture.pixelFormat == .rg16Float else { return nil }
+        let bpr = w * 4
+        var raw = [UInt16](repeating: 0, count: w * h * 2)
+        if texture.storageMode == .shared {
+            raw.withUnsafeMutableBytes { ptr in
+                if let base = ptr.baseAddress {
+                    texture.getBytes(base, bytesPerRow: bpr, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+                }
+            }
+            return raw
+        }
+        let dev = texture.device
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float, width: w, height: h, mipmapped: false)
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let staging = dev.makeTexture(descriptor: desc),
+              let queue = dev.makeCommandQueue(),
+              let cb = queue.makeCommandBuffer(),
+              let blit = cb.makeBlitCommandEncoder() else {
+            return nil
+        }
+        blit.copy(
+            from: texture,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+            sourceSize: MTLSize(width: w, height: h, depth: 1),
+            to: staging,
+            destinationSlice: 0,
+            destinationLevel: 0,
+            destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+        )
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        raw.withUnsafeMutableBytes { ptr in
+            if let base = ptr.baseAddress {
+                staging.getBytes(base, bytesPerRow: bpr, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            }
+        }
+        return raw
+    }
+
+    private static func buildFlowHeatmapCGImage(forwardFlow: MTLTexture, backwardFlow: MTLTexture) -> CGImage? {
+        let w = forwardFlow.width
+        let h = forwardFlow.height
+        guard w > 0, h > 0,
+              w == backwardFlow.width,
+              h == backwardFlow.height,
+              let fwd = readFloat16RGBytes(from: forwardFlow),
+              let bwd = readFloat16RGBytes(from: backwardFlow) else {
+            return nil
+        }
+        var bgra = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let fIdx = (y * w + x) * 2
+                let fx = FlowVectorCalibrator.decodeFloat16(fwd[fIdx])
+                let fy = FlowVectorCalibrator.decodeFloat16(fwd[fIdx + 1])
+                let safeFX = fx.isFinite ? fx : 0
+                let safeFY = fy.isFinite ? fy : 0
+                let mag = hypot(safeFX, safeFY)
+
+                let tx = max(0, min(w - 1, Int((Float(x) + safeFX * Float(w)).rounded())))
+                let ty = max(0, min(h - 1, Int((Float(y) + safeFY * Float(h)).rounded())))
+                let bIdx = (ty * w + tx) * 2
+                let bx = FlowVectorCalibrator.decodeFloat16(bwd[bIdx])
+                let by = FlowVectorCalibrator.decodeFloat16(bwd[bIdx + 1])
+                let fbErr = (bx.isFinite && by.isFinite) ? hypot(safeFX + bx, safeFY + by) : 1.0
+
+                let magNorm = max(0.0, min(1.0, mag / 0.08))
+                let errNorm = max(0.0, min(1.0, fbErr / 0.035))
+                let outIdx = (y * w + x) * 4
+                bgra[outIdx + 0] = UInt8((magNorm * 220.0).rounded())     // B
+                bgra[outIdx + 1] = UInt8((magNorm * 165.0).rounded())     // G
+                bgra[outIdx + 2] = UInt8((errNorm * 255.0).rounded())     // R
+                bgra[outIdx + 3] = 255
+            }
+        }
+        return makeBGRA8CGImage(bytes: bgra, width: w, height: h)
+    }
+
+    private static func buildResidualHeatmapCGImage(prevCG: CGImage, midCG: CGImage, currCG: CGImage) -> CGImage? {
+        let w = 160
+        let h = 90
+        guard let prevBytes = sampleRGBABytes(from: prevCG, width: w, height: h),
+              let midBytes = sampleRGBABytes(from: midCG, width: w, height: h),
+              let currBytes = sampleRGBABytes(from: currCG, width: w, height: h) else {
+            return nil
+        }
+        var bgra = [UInt8](repeating: 255, count: w * h * 4)
+        for i in 0..<(w * h) {
+            let p = i * 4
+            let dPrev = abs(Int(midBytes[p]) - Int(prevBytes[p]))
+                + abs(Int(midBytes[p + 1]) - Int(prevBytes[p + 1]))
+                + abs(Int(midBytes[p + 2]) - Int(prevBytes[p + 2]))
+            let dCurr = abs(Int(midBytes[p]) - Int(currBytes[p]))
+                + abs(Int(midBytes[p + 1]) - Int(currBytes[p + 1]))
+                + abs(Int(midBytes[p + 2]) - Int(currBytes[p + 2]))
+            let minDiff = min(dPrev, dCurr)
+            let motion = abs(Int(currBytes[p + 1]) - Int(prevBytes[p + 1]))
+            let errNorm = min(255, (minDiff * 255) / 140)
+            let motNorm = min(220, (motion * 220) / 90)
+            bgra[p + 0] = UInt8(motNorm)
+            bgra[p + 1] = UInt8(max(0, motNorm - errNorm / 2))
+            bgra[p + 2] = UInt8(errNorm)
+            bgra[p + 3] = 255
+        }
+        return makeBGRA8CGImage(bytes: bgra, width: w, height: h)
+    }
+
+    private static func sampleRGBABytes(from cgImage: CGImage, width: Int, height: Int) -> [UInt8]? {
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &data,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return data
+    }
+
+    private static func drawTile(cgImage: CGImage, in rect: CGRect, title: String, ctx: CGContext) {
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        let imgW = CGFloat(max(1, cgImage.width))
+        let imgH = CGFloat(max(1, cgImage.height))
+        let scale = min(rect.width / imgW, rect.height / imgH)
+        let drawW = imgW * scale
+        let drawH = imgH * scale
+        let drawRect = CGRect(
+            x: rect.minX + (rect.width - drawW) * 0.5,
+            y: rect.minY + (rect.height - drawH) * 0.5,
+            width: drawW,
+            height: drawH
+        )
+        UIImage(cgImage: cgImage).draw(in: drawRect)
+        ctx.restoreGState()
+        drawBadge(text: title, origin: CGPoint(x: rect.minX + 10, y: rect.minY + 10))
+    }
+
+    private static func drawBadge(text: String, origin: CGPoint) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: UIColor.white
+        ]
+        let ns = text as NSString
+        let size = ns.size(withAttributes: attrs)
+        let bgRect = CGRect(x: origin.x - 4, y: origin.y - 2, width: size.width + 8, height: size.height + 4)
+        UIColor(white: 0.0, alpha: 0.65).setFill()
+        UIBezierPath(roundedRect: bgRect, cornerRadius: 4).fill()
+        ns.draw(at: origin, withAttributes: attrs)
     }
 }
 
@@ -57,6 +353,9 @@ enum RealDeviceDiagnosticSuite: Sendable {
 
         // 6. 本地代理环回与沙盒读写实测
         items.append(await runProxyAndSandboxCheck())
+
+        // 7. 局部闪光灯与边缘零变形护栏 GPU 实测
+        items.append(await runLocalFlashAndEdgeGuardCheck())
 
         return RealDeviceDiagnosticReport(generatedAt: Date(), items: items)
     }
@@ -357,6 +656,109 @@ enum RealDeviceDiagnosticSuite: Sendable {
                 detail: error.localizedDescription
             )
         }
+    }
+
+    private static func runLocalFlashAndEdgeGuardCheck() async -> DiagnosticCheckItem {
+        let start = CACurrentMediaTime()
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return DiagnosticCheckItem(
+                id: "local-flash-guard",
+                name: "7. 局部闪光灯与边缘零变形护栏 GPU 实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "无可用 Metal 设备"
+            )
+        }
+        let width = 320
+        let height = 180
+        guard let prevBuf = makeFullRange8BitBuffer(width: width, height: height),
+              let currBuf = makeFullRange8BitBuffer(width: width, height: height) else {
+            return DiagnosticCheckItem(
+                id: "local-flash-guard",
+                name: "7. 局部闪光灯与边缘零变形护栏 GPU 实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "CVPixelBuffer 创建失败"
+            )
+        }
+
+        func fillLocalizedFlashFrame(_ buf: CVPixelBuffer, spotLuma: Float) {
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+            if let yPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 0)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let inSpot = (x >= 140 && x < 176 && y >= 72 && y < 108) // ~2.25% 面积局部闪光灯
+                        let val: Float = inSpot ? spotLuma : 28.0
+                        yPtr[y * yBPR + x] = UInt8(max(0, min(255, Int(val.rounded()))))
+                    }
+                }
+            }
+            if let uvPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 1)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<uvH {
+                    for x in 0..<uvW {
+                        uvPtr[y * uvBPR + x * 2] = 128
+                        uvPtr[y * uvBPR + x * 2 + 1] = 128
+                    }
+                }
+            }
+        }
+
+        fillLocalizedFlashFrame(prevBuf, spotLuma: 30)
+        fillLocalizedFlashFrame(currBuf, spotLuma: 245)
+
+        let flowEngine = MetalPyramidOpticalFlowEngine()
+        guard let flow = await flowEngine.estimateFlow(prevBuffer: prevBuf, currBuffer: currBuf) else {
+            return DiagnosticCheckItem(
+                id: "local-flash-guard",
+                name: "7. 局部闪光灯与边缘零变形护栏 GPU 实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "光流估计返回 nil"
+            )
+        }
+        let prevBox = RemoteSendablePixelBuffer(buffer: prevBuf)
+        let currBox = RemoteSendablePixelBuffer(buffer: currBuf)
+        let fwdBox = flow.forwardFlow
+        let bwdBox = flow.backwardFlow
+        let warped: [UInt8]? = await MainActor.run {
+            MetalVideoEnhancer().renderFlowWarpedOffscreenForTesting(
+                prevBuffer: prevBox.buffer,
+                currBuffer: currBox.buffer,
+                forwardFlowTexture: fwdBox.texture,
+                backwardFlowTexture: bwdBox.texture,
+                phase: 0.5,
+                isSceneCut: flow.isSceneCut
+            )
+        }
+        guard let warped else {
+            return DiagnosticCheckItem(
+                id: "local-flash-guard",
+                name: "7. 局部闪光灯与边缘零变形护栏 GPU 实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "离屏 Flow-Warp 渲染返回 nil"
+            )
+        }
+        var surroundMax: UInt8 = 0
+        for y in 40..<62 {
+            for x in 120..<196 {
+                surroundMax = max(surroundMax, warped[(y * width + x) * 4 + 1])
+            }
+        }
+        let passed = flow.nonFiniteFlowCount == 0 && surroundMax <= 45
+        let detail = "localFlash=2.3%, nonFinite=\(flow.nonFiniteFlowCount), surroundMax=\(surroundMax)"
+        return DiagnosticCheckItem(
+            id: "local-flash-guard",
+            name: "7. 局部闪光灯与边缘零变形护栏 GPU 实测",
+            passed: passed,
+            elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+            detail: detail
+        )
     }
 
     private static func makeFullRange8BitBuffer(width: Int, height: Int) -> CVPixelBuffer? {

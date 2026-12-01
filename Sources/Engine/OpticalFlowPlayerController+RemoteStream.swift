@@ -276,6 +276,7 @@ extension OpticalFlowPlayerController {
         RemoteStreamOpticalFlowWorker(
             targetFPS: targetFPS,
             sourceFPS: sourceFPS,
+            enginePreference: interpolationEnginePreference,
             onTargetDowngrade: { [weak self] lowerTier, reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.isTokenValid(token) else { return }
@@ -689,8 +690,12 @@ extension OpticalFlowPlayerController {
             }
             clearBufferedFrames()
             remoteCadenceGuard.reset()
-            remoteFlowWorker?.reconfigure(targetFPS: targetFPS, sourceFPS: safeSrc)
-            appendLog("[remote][switch] 云端流在线切换目标档位: \(targetFPS.shortBadge)")
+            remoteFlowWorker?.reconfigure(
+                targetFPS: targetFPS,
+                sourceFPS: safeSrc,
+                enginePreference: interpolationEnginePreference
+            )
+            appendLog("[remote][switch] 云端流在线切换目标档位: \(targetFPS.shortBadge) (内核=\(interpolationEnginePreference.shortBadge))")
             return
         }
 
@@ -722,5 +727,29 @@ extension OpticalFlowPlayerController {
                 enableInterpolation: isInterpolationEnabled
             )
         }
+    }
+
+    @MainActor
+    func setInterpolationEnginePreference(_ preference: InterpolationEnginePreference) {
+        let changed = (interpolationEnginePreference != preference)
+        interpolationEnginePreference = preference
+        guard changed, isRemoteStream, isInterpolationEnabled, remoteFlowWorker != nil else {
+            return
+        }
+        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+        clearBufferedFrames()
+        lastRemoteSamplePTS = -1
+        lastRemoteClockPTS = -1
+        lastRemotePresentedHostTime = 0
+        remoteCadenceGuard.reset()
+        remoteClockGuard.reset()
+        remoteSeekGeneration &+= 1
+        remoteFlowWorker?.reconfigure(
+            targetFPS: effectiveTargetFPS,
+            sourceFPS: safeSrc,
+            enginePreference: preference
+        )
+        activeBackendLabel = preference == .aneNeural ? "远程·ANE准备中" : "远程·GPU准备中"
+        appendLog("[remote][switch] 在线热切换补帧内核引擎 -> \(preference.displayName)")
     }
 }

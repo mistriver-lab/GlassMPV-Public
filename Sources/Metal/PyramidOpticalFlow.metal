@@ -499,3 +499,71 @@ kernel void computeSceneCutStats(
         outStats[7] = sharedMaxMag[0];
     }
 }
+
+kernel void sanitizeLocalFlowReliability(
+    texture2d<float, access::sample> prevLumaL3 [[texture(0)]],
+    texture2d<float, access::sample> currLumaL3 [[texture(1)]],
+    texture2d<float, access::sample> inForwardFlow [[texture(2)]],
+    texture2d<float, access::sample> inBackwardFlow [[texture(3)]],
+    texture2d<float, access::write> outForwardFlow [[texture(4)]],
+    texture2d<float, access::write> outBackwardFlow [[texture(5)]],
+    constant PyramidStatsUniforms& u [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= u.width || gid.y >= u.height) {
+        return;
+    }
+    constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
+    float2 invSize = float2(1.0f / max(1.0f, float(u.width)), 1.0f / max(1.0f, float(u.height)));
+    float2 uv = (float2(gid) + 0.5f) * invSize;
+
+    float y0 = prevLumaL3.sample(linearSampler, uv).r;
+    float y1Raw = currLumaL3.sample(linearSampler, uv).r;
+
+    float2 f = inForwardFlow.sample(linearSampler, uv).rg;
+    if (!isfinite(f.x) || !isfinite(f.y)) {
+        f = float2(0.0f);
+    } else {
+        float2 uvF = uv + f;
+        bool oobF = (uvF.x < 0.0f || uvF.x > 1.0f || uvF.y < 0.0f || uvF.y > 1.0f);
+        float2 cF = clamp(uvF, float2(0.0f), float2(1.0f));
+        float y1Warp = currLumaL3.sample(linearSampler, cF).r;
+        float2 bDest = inBackwardFlow.sample(linearSampler, cF).rg;
+        float fbErrF = (isfinite(bDest.x) && isfinite(bDest.y)) ? length(f + bDest) : 1.0f;
+        float magF = length(f);
+        float warpDiffF = abs(y1Warp - y0);
+        float rawDiff = abs(y1Raw - y0);
+
+        bool localFlashF = (rawDiff > 0.14f && warpDiffF > 0.11f);
+        bool brokenMotionF = (magF > 0.018f && fbErrF > 0.032f && warpDiffF > 0.070f);
+        bool extremeOutlierF = (!oobF && magF > 0.14f && fbErrF > 0.020f);
+        if (localFlashF || brokenMotionF || extremeOutlierF) {
+            f = float2(0.0f);
+        }
+    }
+
+    float2 b = inBackwardFlow.sample(linearSampler, uv).rg;
+    if (!isfinite(b.x) || !isfinite(b.y)) {
+        b = float2(0.0f);
+    } else {
+        float2 uvB = uv + b;
+        bool oobB = (uvB.x < 0.0f || uvB.x > 1.0f || uvB.y < 0.0f || uvB.y > 1.0f);
+        float2 cB = clamp(uvB, float2(0.0f), float2(1.0f));
+        float y0Warp = prevLumaL3.sample(linearSampler, cB).r;
+        float2 fSrc = inForwardFlow.sample(linearSampler, cB).rg;
+        float fbErrB = (isfinite(fSrc.x) && isfinite(fSrc.y)) ? length(b + fSrc) : 1.0f;
+        float magB = length(b);
+        float warpDiffB = abs(y0Warp - y1Raw);
+        float rawDiff = abs(y0 - y1Raw);
+
+        bool localFlashB = (rawDiff > 0.14f && warpDiffB > 0.11f);
+        bool brokenMotionB = (magB > 0.018f && fbErrB > 0.032f && warpDiffB > 0.070f);
+        bool extremeOutlierB = (!oobB && magB > 0.14f && fbErrB > 0.020f);
+        if (localFlashB || brokenMotionB || extremeOutlierB) {
+            b = float2(0.0f);
+        }
+    }
+
+    outForwardFlow.write(float4(f.x, f.y, 0.0f, 1.0f), gid);
+    outBackwardFlow.write(float4(b.x, b.y, 0.0f, 1.0f), gid);
+}

@@ -68,6 +68,9 @@ final class UserPreferencesStore: ObservableObject {
     @Published var showDeveloperHUD: Bool {
         didSet { defaults.set(showDeveloperHUD, forKey: Keys.showDeveloperHUD) }
     }
+    @Published var interpolationEnginePreference: InterpolationEnginePreference {
+        didSet { defaults.set(interpolationEnginePreference.rawValue, forKey: Keys.interpolationEnginePreference) }
+    }
     @Published private(set) var pinnedFolders: [PinnedFolder]
     @Published private(set) var folderIntroDurations: [String: Int]
 
@@ -81,6 +84,7 @@ final class UserPreferencesStore: ObservableObject {
         static let autoShowUpNextCard = "glassmpv.pref.autoShowUpNextCard"
         static let defaultAspectFill = "glassmpv.pref.defaultAspectFill"
         static let showDeveloperHUD = "glassmpv.pref.showDeveloperHUD"
+        static let interpolationEnginePreference = "glassmpv.pref.interpolationEngine.v1"
         static let pinnedFolders = "glassmpv.pref.pinnedFolders.v1"
         static let folderIntroDurations = "glassmpv.pref.folderIntroDurations.v1"
     }
@@ -108,6 +112,12 @@ final class UserPreferencesStore: ObservableObject {
         }
         self.defaultAspectFill = defaults.bool(forKey: Keys.defaultAspectFill)
         self.showDeveloperHUD = defaults.bool(forKey: Keys.showDeveloperHUD)
+        if let rawEngine = defaults.string(forKey: Keys.interpolationEnginePreference),
+           let decodedEngine = InterpolationEnginePreference(rawValue: rawEngine) {
+            self.interpolationEnginePreference = decodedEngine
+        } else {
+            self.interpolationEnginePreference = .aneNeural
+        }
 
         if let data = defaults.data(forKey: Keys.pinnedFolders),
            let decoded = try? JSONDecoder().decode([PinnedFolder].self, from: data) {

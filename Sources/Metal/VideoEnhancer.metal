@@ -645,6 +645,7 @@ kernel void resolveMidpointFlowAndVisibility(
     float2 outV = float2(0.0f);
     float vis0 = 0.0f;
     float vis1 = 0.0f;
+    float midOcc = 0.0f;
 
     if (p0 != 0u && p1 != 0u) {
         float2 v0, v1;
@@ -656,33 +657,40 @@ kernel void resolveMidpointFlowAndVisibility(
             outV = 0.5f * (v0 + v1);
             vis0 = 1.0f;
             vis1 = 1.0f;
+            midOcc = max(occ0, occ1);
         } else if (occ0 + 0.18f < occ1) {
             outV = v0;
             vis0 = 1.0f;
             vis1 = 0.0f;
+            midOcc = occ0;
         } else if (occ1 + 0.18f < occ0) {
             outV = v1;
             vis0 = 0.0f;
             vis1 = 1.0f;
+            midOcc = occ1;
         } else if (length(v0) >= length(v1)) {
             outV = v0;
             vis0 = 1.0f;
             vis1 = (occ1 < 0.45f && length(v0 - v1) <= 0.018f) ? 1.0f : 0.0f;
+            midOcc = occ0;
         } else {
             outV = v1;
             vis0 = (occ0 < 0.45f && length(v0 - v1) <= 0.018f) ? 1.0f : 0.0f;
             vis1 = 1.0f;
+            midOcc = occ1;
         }
     } else if (p0 != 0u) {
         float occ0;
         decodeSplatVelocity0(p0, inForwardFlow, inBackwardFlow, dims, flowScale, outV, occ0);
         vis0 = 1.0f;
         vis1 = 0.0f;
+        midOcc = occ0;
     } else if (p1 != 0u) {
         float occ1;
         decodeSplatVelocity1(p1, inForwardFlow, inBackwardFlow, dims, flowScale, outV, occ1);
         vis0 = 0.0f;
         vis1 = 1.0f;
+        midOcc = occ1;
     } else {
         // 空洞背景填充：5×5 搜索最慢（偏静态背景）的有效泼溅速度并记录真实单向可见性
         float bestBgSpeed = 1e9f;
@@ -748,6 +756,30 @@ kernel void resolveMidpointFlowAndVisibility(
 
     if (!isfinite(outV.x) || !isfinite(outV.y)) {
         outV = float2(0.0f);
+    }
+    if (vis0 > 0.5f && vis1 > 0.5f && length(outV) > 0.025f && midOcc > 0.45f) {
+        float maxNeighborFlowJump = 0.0f;
+        int2 nOff[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+        for (int k = 0; k < 4; ++k) {
+            int nx = clamp(int(gid.x) + nOff[k].x, 0, int(u.flowWidth) - 1);
+            int ny = clamp(int(gid.y) + nOff[k].y, 0, int(u.flowHeight) - 1);
+            uint nIdx = uint(ny) * u.flowWidth + uint(nx);
+            uint np0 = splatZ0[nIdx];
+            uint np1 = splatZ1[nIdx];
+            float2 nV = outV;
+            float dummyOcc = 0.0f;
+            if (np0 != 0u) {
+                decodeSplatVelocity0(np0, inForwardFlow, inBackwardFlow, dims, flowScale, nV, dummyOcc);
+            } else if (np1 != 0u) {
+                decodeSplatVelocity1(np1, inForwardFlow, inBackwardFlow, dims, flowScale, nV, dummyOcc);
+            }
+            maxNeighborFlowJump = max(maxNeighborFlowJump, length(outV - nV));
+        }
+        if (maxNeighborFlowJump > 0.065f) {
+            outV = float2(0.0f);
+            vis0 = (u.phase < 0.5f) ? 1.0f : 0.0f;
+            vis1 = 1.0f - vis0;
+        }
     }
     outV = clamp(outV, float2(-0.18f), float2(0.18f));
     outMidFlowVis.write(half4(half(outV.x), half(outV.y), half(vis0), half(vis1)), gid);
@@ -884,44 +916,17 @@ fragment half4 displayFlowWarpYUVFragment(
         }
     }
 
-    // 光度与空间邻域一致性软阻尼：仅在双帧可见且变形后亮度仍剧烈失配时，平滑抑制局部错配/局部闪光灯撕裂与叠影
-    if (vis0 > 0.5f && vis1 > 0.5f && bestDiff > 0.10f) {
+    // O(1) 光度崩溃硬止损（替代 4K 片元 4 邻域采样循环，恢复 ~5ms 高速渲染并防止局部闪光灯/撕裂双影）
+    if (vis0 > 0.5f && vis1 > 0.5f && bestDiff > 0.16f) {
         half rawPrevC = toUnitLumaH(inPrevY.sample(linearSampler, uv).r, u.isVideoRange);
         half rawCurrC = toUnitLumaH(inCurrY.sample(linearSampler, uv).r, u.isVideoRange);
         float staticDiff = abs(float(rawPrevC) - float(rawCurrC));
-
-        float2 nOffsets[4] = {
-            float2(-flowStep.x, 0.0f),
-            float2( flowStep.x, 0.0f),
-            float2(0.0f, -flowStep.y),
-            float2(0.0f,  flowStep.y)
-        };
-        float maxNeighborFlowJump = 0.0f;
-        for (int nk = 0; nk < 4; ++nk) {
-            float2 nUV = clamp(uv + nOffsets[nk], float2(0.0f), float2(1.0f));
-            float2 nFlow = float4(inMidFlowVis.sample(nearestSampler, nUV)).rg;
-            if (isfinite(nFlow.x) && isfinite(nFlow.y)) {
-                maxNeighborFlowJump = max(maxNeighborFlowJump, length(bestFlow - nFlow));
-            }
-        }
-
-        float spatialCorrupt = smoothstep(0.13f, 0.22f, bestDiff) * smoothstep(0.035f, 0.075f, maxNeighborFlowJump);
-        float severeMismatch = (bestDiff > 0.22f && bestDiff > staticDiff * 0.90f) ? smoothstep(0.22f, 0.32f, bestDiff) : 0.0f;
-        float damp = clamp(max(spatialCorrupt, severeMismatch), 0.0f, 1.0f);
-
-        if (damp > 0.01f) {
-            bestFlow *= (1.0f - damp);
-            bestUV0Raw = uv - t * bestFlow;
-            bestUV1Raw = uv + (1.0f - t) * bestFlow;
-            bestUV0 = clamp(bestUV0Raw, float2(0.0f), float2(1.0f));
-            bestUV1 = clamp(bestUV1Raw, float2(0.0f), float2(1.0f));
-            bestY0 = toUnitLumaH(inPrevY.sample(linearSampler, bestUV0).r, u.isVideoRange);
-            bestY1 = toUnitLumaH(inCurrY.sample(linearSampler, bestUV1).r, u.isVideoRange);
-            bestDiff = abs(float(bestY0) - float(bestY1));
-            if (damp > 0.55f) {
-                vis0 = (t < 0.5f) ? 1.0f : 0.0f;
-                vis1 = 1.0f - vis0;
-            }
+        if (bestDiff > staticDiff * 0.95f) {
+            half refY = (t < 0.5f) ? rawPrevC : rawCurrC;
+            half2 refUV = (t < 0.5f)
+                ? inPrevUV.sample(linearSampler, uv).rg
+                : inCurrUV.sample(linearSampler, uv).rg;
+            return finalizeFlowWarpRGBH(yuvSampleToRGBH(refY, refUV, u.isVideoRange, u.colorMatrix), u);
         }
     }
 

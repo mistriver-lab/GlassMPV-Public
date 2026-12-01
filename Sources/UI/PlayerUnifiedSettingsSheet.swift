@@ -80,6 +80,23 @@ struct PlayerUnifiedSettingsSheet: View {
             FrameRatePresetStrip(coordinator: coordinator, optical: optical, compact: true)
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
                 .listRowBackground(Color.black.opacity(0.35))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("补帧内核引擎", selection: Binding(
+                    get: { coordinator.interpolationEnginePreference },
+                    set: { coordinator.setInterpolationEnginePreference($0) }
+                )) {
+                    ForEach(InterpolationEnginePreference.allCases) { engine in
+                        Text(engine.shortBadge).tag(engine)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(coordinator.interpolationEnginePreference.detailDescription)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
         }
 
         Section("Metal 实时画质增强") {

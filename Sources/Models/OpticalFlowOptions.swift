@@ -15,6 +15,37 @@ enum InterpolationMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// 远程高分片源（如 4K）补帧内核偏好：苹果 ANE 神经光流（零撕裂优先） vs 原生 4K GPU 金字塔光流（锐度优先）
+enum InterpolationEnginePreference: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case aneNeural = "ane_neural"
+    case gpu4KNative = "gpu_4k_native"
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .aneNeural: return "ANE 神经光流（零撕裂优先）"
+        case .gpu4KNative: return "4K 原生 GPU 光流（锐度优先）"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .aneNeural: return "ANE 神经"
+        case .gpu4KNative: return "4K GPU"
+        }
+    }
+
+    var detailDescription: String {
+        switch self {
+        case .aneNeural:
+            return "优先调用 Apple ANE 神经网络插帧（1080p 推理 + MetalFX / EDR 直出），对人物非刚性动作、快摇镜与闪光灯零撕裂鲁棒性最高。"
+        case .gpu4KNative:
+            return "启用零降采样 4K 原画 GPU 光流（256×144 矢量场 + 逐块防撕裂零变形护栏），静态极细纹理最锐，剧烈运动/闪光局部瞬时回退稳帧。"
+        }
+    }
+}
+
 /// ANE 光流真补帧目标帧率档位
 enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendable {
     case x2 = "2×"

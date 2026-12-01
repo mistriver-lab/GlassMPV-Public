@@ -47,6 +47,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @Published @MainActor var videoTransform: CGAffineTransform = .identity
     @Published @MainActor var requestedTargetFPS: OpticalFlowTargetFPS = .x2
     @Published @MainActor var effectiveTargetFPS: OpticalFlowTargetFPS = .x2
+    @Published @MainActor var interpolationEnginePreference: InterpolationEnginePreference = .aneNeural
     @Published @MainActor var latestAVDeltaMs: Double? = nil
     @Published @MainActor var isInterpolationEnabled: Bool = true
     @Published @MainActor var isAspectFill: Bool = false
@@ -104,6 +105,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var lastMemorySampleTimestamp: CFTimeInterval = 0
     var lastRawPresentedBuffer: CVPixelBuffer?
     var lastRawPresentedPTS: Double = 0
+    @MainActor var previousDistinctPresentedBuffer: CVPixelBuffer?
+    @MainActor var lastCapturedFrameContext: CapturedInterpolationFrameContext?
     var currentHTTPHeaders: [String: String] = [:]
     var remoteVideoOutput: AVPlayerItemVideoOutput?
     var remoteFlowWorker: RemoteStreamOpticalFlowWorker?
@@ -1154,6 +1157,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
         lastRawPresentedBuffer = nil
         lastRawPresentedPTS = 0
+        previousDistinctPresentedBuffer = nil
+        lastCapturedFrameContext = nil
         metalEnhancerStorage?.reset()
         isComparingOriginalQuality = false
         qualityCompareMode = .off
@@ -2092,8 +2097,29 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         ptsSeconds: Double,
         on layer: AVSampleBufferDisplayLayer
     ) {
+        if let last = lastRawPresentedBuffer, last !== currBuffer {
+            previousDistinctPresentedBuffer = last
+        }
         lastRawPresentedBuffer = currBuffer
         lastRawPresentedPTS = ptsSeconds
+        lastCapturedFrameContext = CapturedInterpolationFrameContext(
+            prevBuffer: prevBuffer,
+            currBuffer: currBuffer,
+            interpolatedBuffer: nil,
+            forwardFlow: forwardFlow,
+            backwardFlow: backwardFlow,
+            phase: phase,
+            isSceneCut: isSceneCut,
+            backendLabel: activeBackendLabel,
+            ptsSeconds: ptsSeconds,
+            statsSummary: String(
+                format: "cuts=%d anom=%d peakOut=%.1f%% peakFB=%.1f%%",
+                rawSceneCutCount,
+                rawFlowAnomalyCount,
+                rawPeakOutlierRatio * 100.0,
+                rawPeakFBInconsistentRatio * 100.0
+            )
+        )
         updateActiveRenderFormatTelemetry(for: currBuffer, edrActive: displayContainer?.isMetalEDRActive ?? false)
 
         let activeCompareMode: VideoEnhancementCompareMode
@@ -2172,7 +2198,32 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
+    func captureCurrentFrameDiagnosticQuadPNG() -> Data? {
+        guard let context = lastCapturedFrameContext else {
+            return nil
+        }
+        return FlowDiagnosticSnapshotBuilder.buildQuadPNG(context: context, enhancer: metalEnhancer)
+    }
+
+    @MainActor
     func presentFrame(_ buffer: CVPixelBuffer, ptsSeconds: Double, on layer: AVSampleBufferDisplayLayer, isRefresh: Bool = false) {
+        if !isRefresh {
+            if let last = lastRawPresentedBuffer, last !== buffer {
+                previousDistinctPresentedBuffer = last
+            }
+            lastCapturedFrameContext = CapturedInterpolationFrameContext(
+                prevBuffer: previousDistinctPresentedBuffer ?? lastRawPresentedBuffer ?? buffer,
+                currBuffer: buffer,
+                interpolatedBuffer: buffer,
+                forwardFlow: nil,
+                backwardFlow: nil,
+                phase: 0.5,
+                isSceneCut: false,
+                backendLabel: activeBackendLabel,
+                ptsSeconds: ptsSeconds,
+                statsSummary: "\(videoWidth)×\(videoHeight) fps=\(String(format: "%.1f", rawActualOutputFPS))"
+            )
+        }
         lastRawPresentedBuffer = buffer
         lastRawPresentedPTS = ptsSeconds
         updateActiveRenderFormatTelemetry(for: buffer, edrActive: displayContainer?.isMetalEDRActive ?? false)

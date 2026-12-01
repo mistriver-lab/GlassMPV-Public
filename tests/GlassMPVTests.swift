@@ -941,11 +941,11 @@ final class GlassMPVTests: XCTestCase {
 
     func testRealDeviceDiagnosticSuiteAllSixChecksPass() async {
         let report = await RealDeviceDiagnosticSuite.runAllChecks()
-        XCTAssertEqual(report.items.count, 6)
+        XCTAssertEqual(report.items.count, 7)
         if MTLCreateSystemDefaultDevice() != nil {
-            XCTAssertTrue(report.allPassed, "6项真机硬件/着色器自测应全部 PASS:\n\(report.formattedText)")
+            XCTAssertTrue(report.allPassed, "7项真机硬件/着色器自测应全部 PASS:\n\(report.formattedText)")
         }
-        XCTAssertTrue(report.formattedText.contains("6 项闭环自测"))
+        XCTAssertTrue(report.formattedText.contains("7 项闭环自测"))
     }
 
     @MainActor

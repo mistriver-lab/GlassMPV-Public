@@ -464,8 +464,22 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 isDolbyVision: false,
                 is8BitSDRPixelFormat: true
             ),
-            "4K 2× 也应走零降采样原生 GPU 光流，彻底消除 1920×1080 降采样画质损失与 ANE 异常掉帧"
+            "4K 2× 在 GPU 锐度模式下走零降采样原生 GPU 光流"
         )
+        for tier in OpticalFlowTargetFPS.allCases {
+            XCTAssertFalse(
+                RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
+                    sourceWidth: 3840,
+                    sourceHeight: 2160,
+                    targetFPS: tier,
+                    isHDR: false,
+                    isDolbyVision: false,
+                    is8BitSDRPixelFormat: true,
+                    enginePreference: .aneNeural
+                ),
+                "选择 ANE 神经光流（零撕裂优先）时，4K \(tier.shortBadge) 应路由至苹果 ANE 神经插帧"
+            )
+        }
         XCTAssertFalse(
             RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
                 sourceWidth: 1920,
@@ -1978,5 +1992,186 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             }
         }
         XCTAssertLessThan(darkRegionMax, 55, "高速错配离群光流向量不得覆盖静态背景产生花屏亮块")
+    }
+
+    func testMetalPyramidLocalFlashZeroWarpNoTearing() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return
+        }
+        let width = 320
+        let height = 180
+        let ioAttrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+
+        func makeBuffer(flashLuma: Float) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let st = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                ioAttrs as CFDictionary,
+                &pb
+            )
+            XCTAssertEqual(st, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+            if let yPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 0)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let inSpot = (x >= 136 && x < 184 && y >= 66 && y < 114) // 48x48 = 2304 / 57600 = 4.0%
+                        let val: Float = inSpot ? flashLuma : (28.0 + 4.0 * sin(Float(x) * 0.09) * cos(Float(y) * 0.09))
+                        yPtr[y * yBPR + x] = UInt8(max(0, min(255, Int(val.rounded()))))
+                    }
+                }
+            }
+            if let uvPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 1)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<uvH {
+                    for x in 0..<uvW {
+                        uvPtr[y * uvBPR + x * 2] = 128
+                        uvPtr[y * uvBPR + x * 2 + 1] = 128
+                    }
+                }
+            }
+            return buf
+        }
+
+        let prevBuf = try makeBuffer(flashLuma: 30)
+        let currBuf = try makeBuffer(flashLuma: 245)
+        let flowEngine = MetalPyramidOpticalFlowEngine()
+        XCTAssertNil(flowEngine.shaderInitError)
+        let flowRaw = await flowEngine.estimateFlow(prevBuffer: prevBuf, currBuffer: currBuf)
+        let flowResult = try XCTUnwrap(flowRaw)
+        XCTAssertEqual(flowResult.nonFiniteFlowCount, 0)
+
+        let prevBox = RemoteSendablePixelBuffer(buffer: prevBuf)
+        let currBox = RemoteSendablePixelBuffer(buffer: currBuf)
+        let fwdBox = flowResult.forwardFlow
+        let bwdBox = flowResult.backwardFlow
+        let warpedBGRA: [UInt8] = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            XCTAssertNil(enhancer.shaderInitError)
+            return try XCTUnwrap(
+                enhancer.renderFlowWarpedOffscreenForTesting(
+                    prevBuffer: prevBox.buffer,
+                    currBuffer: currBox.buffer,
+                    forwardFlowTexture: fwdBox.texture,
+                    backwardFlowTexture: bwdBox.texture,
+                    phase: 0.5,
+                    isSceneCut: flowResult.isSceneCut
+                )
+            )
+        }
+
+        var surroundMax: UInt8 = 0
+        for y in 30..<54 {
+            for x in 115..<205 {
+                surroundMax = max(surroundMax, warpedBGRA[(y * width + x) * 4 + 1])
+            }
+        }
+        XCTAssertLessThanOrEqual(surroundMax, 45, "4% 局部闪光灯区域不得污染周边暗背景产生撕裂花屏块")
+    }
+
+    func testFlowDiagnosticQuadSnapshotRendersValidPNG() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return
+        }
+        let width = 320
+        let height = 180
+        let ioAttrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+
+        func makeBoxBuffer(centerX: Float) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let st = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                ioAttrs as CFDictionary,
+                &pb
+            )
+            XCTAssertEqual(st, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+            if let yPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 0)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let inBox = abs(Float(x) - centerX) <= 30 && abs(Float(y) - 90) <= 30
+                        yPtr[y * yBPR + x] = inBox ? 210 : 30
+                    }
+                }
+            }
+            if let uvPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 1)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<uvH {
+                    for x in 0..<uvW {
+                        uvPtr[y * uvBPR + x * 2] = 128
+                        uvPtr[y * uvBPR + x * 2 + 1] = 128
+                    }
+                }
+            }
+            return buf
+        }
+
+        let prevBuf = try makeBoxBuffer(centerX: 130)
+        let currBuf = try makeBoxBuffer(centerX: 150)
+        let flowEngine = MetalPyramidOpticalFlowEngine()
+        let flowRaw = await flowEngine.estimateFlow(prevBuffer: prevBuf, currBuffer: currBuf)
+        let flowResult = try XCTUnwrap(flowRaw)
+
+        let flowContext = CapturedInterpolationFrameContext(
+            prevBuffer: prevBuf,
+            currBuffer: currBuf,
+            interpolatedBuffer: nil,
+            forwardFlow: flowResult.forwardFlow,
+            backwardFlow: flowResult.backwardFlow,
+            phase: 0.5,
+            isSceneCut: flowResult.isSceneCut,
+            backendLabel: "原生4K GPU光流",
+            ptsSeconds: 12.34,
+            statsSummary: "cuts=0 anom=0"
+        )
+        let flowPNG: Data = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            return try XCTUnwrap(FlowDiagnosticSnapshotBuilder.buildQuadPNG(context: flowContext, enhancer: enhancer))
+        }
+        XCTAssertGreaterThan(flowPNG.count, 4096)
+        XCTAssertEqual(Array(flowPNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        let flowImg = try XCTUnwrap(UIImage(data: flowPNG))
+        XCTAssertEqual(Int(flowImg.size.width * flowImg.scale), 1280)
+        XCTAssertEqual(Int(flowImg.size.height * flowImg.scale), 720)
+
+        let aneMidBuf = try makeBoxBuffer(centerX: 140)
+        let aneContext = CapturedInterpolationFrameContext(
+            prevBuffer: prevBuf,
+            currBuffer: currBuf,
+            interpolatedBuffer: aneMidBuf,
+            forwardFlow: nil,
+            backwardFlow: nil,
+            phase: 0.5,
+            isSceneCut: false,
+            backendLabel: "ANE神经·LowLatency",
+            ptsSeconds: 12.50,
+            statsSummary: "320x180"
+        )
+        let anePNG: Data = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            return try XCTUnwrap(FlowDiagnosticSnapshotBuilder.buildQuadPNG(context: aneContext, enhancer: enhancer))
+        }
+        XCTAssertEqual(Array(anePNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
     }
 }

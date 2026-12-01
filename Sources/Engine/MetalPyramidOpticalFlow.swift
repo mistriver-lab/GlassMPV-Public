@@ -74,6 +74,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
     private var medianFilterPipeline: MTLComputePipelineState?
     private var bilateralSmoothPipeline: MTLComputePipelineState?
     private var sceneCutStatsPipeline: MTLComputePipelineState?
+    private var sanitizeLocalFlowPipeline: MTLComputePipelineState?
 
     private var allocatedFlowW: Int = 0
     private var allocatedFlowH: Int = 0
@@ -124,6 +125,9 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                     try dev.makeComputePipelineState(function: $0)
                 }
                 self.sceneCutStatsPipeline = try library.makeFunction(name: "computeSceneCutStats").map {
+                    try dev.makeComputePipelineState(function: $0)
+                }
+                self.sanitizeLocalFlowPipeline = try library.makeFunction(name: "sanitizeLocalFlowReliability").map {
                     try dev.makeComputePipelineState(function: $0)
                 }
             } catch {
@@ -177,8 +181,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             return .sceneCut
         }
         if nonFiniteCount > 0
-            || (outlierRatio.isFinite && outlierRatio >= 0.22)
-            || (fbInconsistentRatio.isFinite && fbInconsistentRatio >= 0.38) {
+            || (outlierRatio.isFinite && outlierRatio >= 0.18)
+            || (fbInconsistentRatio.isFinite && fbInconsistentRatio >= 0.24) {
             return .flowCollapse
         }
         return .none
@@ -274,7 +278,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
               let refineFlowPipeline,
               let medianFilterPipeline,
               let bilateralSmoothPipeline,
-              let sceneCutStatsPipeline else {
+              let sceneCutStatsPipeline,
+              let sanitizeLocalFlowPipeline else {
             return nil
         }
 
@@ -285,8 +290,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
               currFeaturePyramid.count == 4,
               fwdScratch.count == 4,
               bwdScratch.count == 4,
-              fwdFiltered.count == 3,
-              bwdFiltered.count == 3,
+              fwdFiltered.count == 4,
+              bwdFiltered.count == 4,
               !flowRing.isEmpty else {
             return nil
         }
@@ -338,7 +343,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             guideLumaL3: prevPyramid[3],
             scratchFlows: fwdScratch,
             filteredFlows: fwdFiltered,
-            finalFlow: outPair.fwd,
+            finalFlow: fwdFiltered[3],
             commandBuffer: commandBuffer,
             coarsePipeline: estimateCoarsePipeline,
             refinePipeline: refineFlowPipeline,
@@ -353,7 +358,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             guideLumaL3: currPyramid[3],
             scratchFlows: bwdScratch,
             filteredFlows: bwdFiltered,
-            finalFlow: outPair.bwd,
+            finalFlow: bwdFiltered[3],
             commandBuffer: commandBuffer,
             coarsePipeline: estimateCoarsePipeline,
             refinePipeline: refineFlowPipeline,
@@ -361,7 +366,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             bilateralPipeline: bilateralSmoothPipeline
         )
 
-        // 4. Scene-cut, flash/strobe & FB-consistency SAD statistics over L0
+        // 4. Scene-cut, flash/strobe & FB-consistency SAD statistics over raw smoothed flows (before local zeroing)
         if let statsEnc = commandBuffer.makeComputeCommandEncoder() {
             let l0W = prevPyramid[0].width
             let l0H = prevPyramid[0].height
@@ -369,8 +374,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             statsEnc.setComputePipelineState(sceneCutStatsPipeline)
             statsEnc.setTexture(prevPyramid[0], index: 0)
             statsEnc.setTexture(currPyramid[0], index: 1)
-            statsEnc.setTexture(outPair.fwd, index: 2)
-            statsEnc.setTexture(outPair.bwd, index: 3)
+            statsEnc.setTexture(fwdFiltered[3], index: 2)
+            statsEnc.setTexture(bwdFiltered[3], index: 3)
             statsEnc.setBuffer(statsBuffer, offset: 0, index: 0)
             statsEnc.setBytes(&statsU, length: MemoryLayout<PyramidStatsUniforms>.size, index: 1)
             let tgCount = min(256, max(1, sceneCutStatsPipeline.maxTotalThreadsPerThreadgroup))
@@ -380,6 +385,21 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                 threadsPerThreadgroup: MTLSize(width: pow2, height: 1, depth: 1)
             )
             statsEnc.endEncoding()
+        }
+
+        // 5. Local reliability guardrail over 256x144 flow field: zero out localized flashes & broken edge vectors
+        if let sanEnc = commandBuffer.makeComputeCommandEncoder() {
+            var sanU = PyramidStatsUniforms(width: UInt32(targetDims.width), height: UInt32(targetDims.height))
+            sanEnc.setComputePipelineState(sanitizeLocalFlowPipeline)
+            sanEnc.setTexture(prevPyramid[3], index: 0)
+            sanEnc.setTexture(currPyramid[3], index: 1)
+            sanEnc.setTexture(fwdFiltered[3], index: 2)
+            sanEnc.setTexture(bwdFiltered[3], index: 3)
+            sanEnc.setTexture(outPair.fwd, index: 4)
+            sanEnc.setTexture(outPair.bwd, index: 5)
+            sanEnc.setBytes(&sanU, length: MemoryLayout<PyramidStatsUniforms>.size, index: 0)
+            dispatch2D(encoder: sanEnc, pipeline: sanitizeLocalFlowPipeline, width: targetDims.width, height: targetDims.height)
+            sanEnc.endEncoding()
         }
 
         if ringCursor % 4 == 0 {
@@ -560,8 +580,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
            currFeaturePyramid.count == 4,
            fwdScratch.count == 4,
            bwdScratch.count == 4,
-           fwdFiltered.count == 3,
-           bwdFiltered.count == 3,
+           fwdFiltered.count == 4,
+           bwdFiltered.count == 4,
            flowRing.count == Self.ringCapacity {
             return true
         }
@@ -595,13 +615,15 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             (flowW, flowH)
         ]
 
-        for (index, (w, h)) in dims.enumerated() {
+        for (_, (w, h)) in dims.enumerated() {
             guard let pL = makeTex(format: .r16Float, w: w, h: h, shared: false),
                   let cL = makeTex(format: .r16Float, w: w, h: h, shared: false),
                   let pF = makeTex(format: .rgba16Float, w: w, h: h, shared: false),
                   let cF = makeTex(format: .rgba16Float, w: w, h: h, shared: false),
                   let fS = makeTex(format: .rg16Float, w: w, h: h, shared: false),
-                  let bS = makeTex(format: .rg16Float, w: w, h: h, shared: false) else {
+                  let bS = makeTex(format: .rg16Float, w: w, h: h, shared: false),
+                  let fF = makeTex(format: .rg16Float, w: w, h: h, shared: false),
+                  let bF = makeTex(format: .rg16Float, w: w, h: h, shared: false) else {
                 allocatedFlowW = 0
                 allocatedFlowH = 0
                 return false
@@ -612,16 +634,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             currFeaturePyramid.append(cF)
             fwdScratch.append(fS)
             bwdScratch.append(bS)
-            if index < 3 {
-                guard let fF = makeTex(format: .rg16Float, w: w, h: h, shared: false),
-                      let bF = makeTex(format: .rg16Float, w: w, h: h, shared: false) else {
-                    allocatedFlowW = 0
-                    allocatedFlowH = 0
-                    return false
-                }
-                fwdFiltered.append(fF)
-                bwdFiltered.append(bF)
-            }
+            fwdFiltered.append(fF)
+            bwdFiltered.append(bF)
         }
 
         for _ in 0..<Self.ringCapacity {

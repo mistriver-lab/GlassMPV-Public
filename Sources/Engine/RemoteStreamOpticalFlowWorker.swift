@@ -313,9 +313,10 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         isHDR: Bool,
         isDolbyVision: Bool,
         is8BitSDRPixelFormat: Bool = true,
-        allowExperimentalFlowWarp: Bool = true
+        allowExperimentalFlowWarp: Bool = true,
+        enginePreference: InterpolationEnginePreference = .gpu4KNative
     ) -> Bool {
-        guard allowExperimentalFlowWarp else {
+        guard allowExperimentalFlowWarp, enginePreference == .gpu4KNative else {
             return false
         }
         guard !isHDR, !isDolbyVision, is8BitSDRPixelFormat else {
@@ -505,6 +506,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
+    private var enginePreference: InterpolationEnginePreference
     private var generation: UInt64 = 0
     private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
     private var isProcessing = false
@@ -534,6 +536,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var metalFlowFailedForSession: Bool = false
     private var consecutiveLowLatencyErrors: Int = 0
     private var lowLatencyFailedForSession: Bool = false
+    private var didLogANEToMetalFallback: Bool = false
 
 #if !targetEnvironment(simulator)
     private var processor: VTFrameProcessor?
@@ -565,6 +568,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     init(
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        enginePreference: InterpolationEnginePreference = .aneNeural,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
         onAnomaly: (@Sendable (_ event: OpticalFlowAnomalyEvent) -> Void)? = nil,
         onInputDrop: (@Sendable (_ droppedCount: Int) -> Void)? = nil,
@@ -574,6 +578,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.targetFPS = targetFPS
         let clamped = max(12.0, sourceFPS)
         self.sourceFPS = clamped
+        self.enginePreference = enginePreference
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
         self.onTargetDowngrade = onTargetDowngrade
         self.onAnomaly = onAnomaly
@@ -582,10 +587,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.onBatch = onBatch
     }
 
-    func reconfigure(targetFPS: OpticalFlowTargetFPS, sourceFPS: Double) {
+    func reconfigure(
+        targetFPS: OpticalFlowTargetFPS,
+        sourceFPS: Double,
+        enginePreference: InterpolationEnginePreference? = nil
+    ) {
         lock.lock()
         self.targetFPS = targetFPS
         self.sourceFPS = max(12.0, sourceFPS)
+        if let enginePreference {
+            self.enginePreference = enginePreference
+        }
         self.generation &+= 1
         self.pendingInputs.removeAll(keepingCapacity: true)
         self.droppedInputCounter = 0
@@ -635,6 +647,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         generation: UInt64,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        enginePreference: InterpolationEnginePreference,
         needsReconfigure: Bool,
         skippedCount: Int
     )? {
@@ -649,7 +662,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         wantsReconfigure = false
         let skipped = droppedInputCounter
         droppedInputCounter = 0
-        return (next.pts, next.box, generation, targetFPS, sourceFPS, reconfig, skipped)
+        return (next.pts, next.box, generation, targetFPS, sourceFPS, enginePreference, reconfig, skipped)
     }
 
     private func readGeneration() -> UInt64 {
@@ -680,6 +693,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 metalFlowEngine?.reset()
                 consecutiveLowLatencyErrors = 0
                 lowLatencyFailedForSession = false
+                didLogANEToMetalFallback = false
 #if !targetEnvironment(simulator)
                 candidateIndex = 0
                 candidates.removeAll(keepingCapacity: true)
@@ -700,6 +714,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 jobGeneration: job.generation,
                 targetFPS: effectiveTier,
                 sourceFPS: job.sourceFPS,
+                enginePreference: job.enginePreference,
                 skippedInputs: job.skippedCount
             )
             if let updatedTier {
@@ -714,6 +729,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         jobGeneration: UInt64,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        enginePreference: InterpolationEnginePreference,
         skippedInputs: Int
     ) async -> OpticalFlowTargetFPS? {
         let srcW = CVPixelBufferGetWidth(currBuffer)
@@ -733,15 +749,31 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             }
 
             let srcFmt = CVPixelBufferGetPixelFormatType(currBuffer)
-            if !metalFlowFailedForSession,
-               RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
-                   sourceWidth: srcW,
-                   sourceHeight: srcH,
-                   targetFPS: targetFPS,
-                   isHDR: false,
-                   isDolbyVision: false,
-                   is8BitSDRPixelFormat: RemoteOpticalFlowBudgetPlanner.is8BitSDRBiPlanarFormat(srcFmt)
-               ) {
+            let is8BitSDR = RemoteOpticalFlowBudgetPlanner.is8BitSDRBiPlanarFormat(srcFmt)
+            let wantsMetalByPreference = RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
+                sourceWidth: srcW,
+                sourceHeight: srcH,
+                targetFPS: targetFPS,
+                isHDR: false,
+                isDolbyVision: false,
+                is8BitSDRPixelFormat: is8BitSDR,
+                enginePreference: enginePreference
+            )
+            let fallbackFromFailedANE = lowLatencyFailedForSession
+                && RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
+                    sourceWidth: srcW,
+                    sourceHeight: srcH,
+                    targetFPS: targetFPS,
+                    isHDR: false,
+                    isDolbyVision: false,
+                    is8BitSDRPixelFormat: is8BitSDR,
+                    enginePreference: .gpu4KNative
+                )
+            if !metalFlowFailedForSession, (wantsMetalByPreference || fallbackFromFailedANE) {
+                if fallbackFromFailedANE && !didLogANEToMetalFallback {
+                    didLogANEToMetalFallback = true
+                    onLog?("[remote][warn] ANE 神经光流会话不可用，已自动回退至 Metal 金字塔 GPU 光流")
+                }
                 let flowEngine: MetalPyramidOpticalFlowEngine
                 if let existing = metalFlowEngine {
                     flowEngine = existing
@@ -936,7 +968,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 ) ? preparedCurr : currBuffer
                                 outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
                             }
-                            let emittedLabel = "远程·\(activeCandidate.displayLabel)"
+                            let emittedLabel = "ANE神经·\(activeCandidate.displayLabel)"
                             previousFrame = (
                                 pts: currPTS,
                                 rawBuffer: currBuffer,
@@ -1031,7 +1063,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 } else if step.interpolatedSlots.isEmpty {
                     previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
                     let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0
-                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, "远程·\(activeCandidate.displayLabel)")
+                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, "ANE神经·\(activeCandidate.displayLabel)")
                     return nil
                 }
             }
@@ -1050,7 +1082,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         srcHeight: Int,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
-        srcPixelFormat: OSType
+        srcPixelFormat: OSType,
+        enginePreference: InterpolationEnginePreference = .gpu4KNative
     ) -> Bool {
         guard !hybridFlowWarpFailedForSession,
               VTOpticalFlowConfiguration.isSupported,
@@ -1060,7 +1093,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                   targetFPS: targetFPS,
                   isHDR: false,
                   isDolbyVision: false,
-                  is8BitSDRPixelFormat: RemoteOpticalFlowBudgetPlanner.is8BitSDRBiPlanarFormat(srcPixelFormat)
+                  is8BitSDRPixelFormat: RemoteOpticalFlowBudgetPlanner.is8BitSDRBiPlanarFormat(srcPixelFormat),
+                  enginePreference: enginePreference
               ) else {
             return false
         }
@@ -1304,7 +1338,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             self.destPool = outPool
             self.activeSignature = "\(planSig):\(exponent):idx\(index)"
             self.warmupPairsRemaining = 8
-            onLog?("[remote][ane] 已激活远程光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
+            onLog?("[remote][ane] 已激活苹果 ANE 神经光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
             return true
         }
         return false

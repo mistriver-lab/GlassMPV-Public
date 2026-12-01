@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.22] - 2026-12-01
+
+### 苹果 ANE 神经光流双引擎热切换、4K GPU 局部零变形护栏与四宫格帧抓拍
+- **双引擎路由与实时热切换 (`InterpolationEnginePreference` + `RemoteStreamOpticalFlowWorker` + `PlayerCoordinator`)**：
+  - 默认启用 **ANE 神经光流（零撕裂优先）**，4K `2×`/高刷云端流路由至 Apple `VTLowLatencyFrameInterpolation` 神经网络插帧（BT.2020/PQ 元数据透传支持真 EDR；若极端片源不支持 ANE 会话则自动回退 Metal GPU 光流）。
+  - 在统一设置面板与播控设置面板开放「**ANE 神经** / **4K GPU**」分段热开关，播放中可原地无缝切换并记入 UI 审计与 `Engine Preference` 诊断摘要。
+- **4K GPU 光流局部防撕裂护栏与渲染提速 (`PyramidOpticalFlow.metal` + `MetalPyramidOpticalFlow` + `VideoEnhancer.metal`)**：
+  - 在 `256×144` 计算层新增 `sanitizeLocalFlowReliability`（精准识别并清零 1%–6% 局部闪光灯与高速错配撕裂矢量）及 `resolveMidpointFlowAndVisibility` 邻域跳变抑制；同时收紧全局熔断线（`outlier >= 18%` / `fbBad >= 24%`）。
+  - 移除 `displayFlowWarpYUVFragment` 昂贵的 4 邻域采样循环，替换为 O(1) 原位光度崩溃直出护栏，将 4K EDR 渲染耗时从 `18.01ms` 压回 `~5ms`。
+- **像素级四宫格诊断抓拍 (`FlowDiagnosticSnapshotBuilder` + `RealDeviceDiagnosticSuite`)**：
+  - 运行日志中心新增「**抓拍当前帧四宫格诊断图 (.png)**」（Prev / Curr / Interpolated / 光流与残差热力图），真机硬件与着色器自测扩展至 **7 项**（新增 2.3% 局部闪光灯零外溢实测）。
+
 ## [v0.1.0-beta.21] - 2026-12-01
 
 ### 运动人物/闪光灯抗花屏重构、诊断遥测自测升级与一期B模块化拆分

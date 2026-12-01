@@ -238,6 +238,7 @@ def test_swift_sources_non_empty_and_balanced():
     options_src = options_path.read_text(encoding="utf-8")
     assert "enum InterpolationMode" in options_src
     assert "enum OpticalFlowTargetFPS" in options_src
+    assert "enum InterpolationEnginePreference" in options_src
     assert "fps72" not in options_src
     assert "smartPresets" in options_src
     assert "activeCapsuleSummary" in options_src
@@ -296,6 +297,7 @@ def test_swift_sources_non_empty_and_balanced():
         "bilateralSmoothFlow",
         "buildFeatureFromLuma",
         "medianFilterFlow3x3",
+        "sanitizeLocalFlowReliability",
         "flashPosAcc",
         "fbBadAcc",
     ):
@@ -393,6 +395,7 @@ def test_swift_sources_non_empty_and_balanced():
         "bilateralSmoothFlow",
         "buildFeatureFromLuma",
         "medianFilterFlow3x3",
+        "sanitizeLocalFlowReliability",
         "nonFiniteFlowCount",
         "evaluateSceneCut",
         "OpticalFlowFallbackReason",
@@ -405,6 +408,8 @@ def test_swift_sources_non_empty_and_balanced():
     diag_suite_src = (ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift").read_text(encoding="utf-8")
     assert "enum RealDeviceDiagnosticSuite" in diag_suite_src
     assert "func runAllChecks()" in diag_suite_src
+    assert "enum FlowDiagnosticSnapshotBuilder" in diag_suite_src
+    assert "struct CapturedInterpolationFrameContext" in diag_suite_src
 
     sub_models_src = (ROOT / "Sources" / "Models" / "SubtitleModels.swift").read_text(encoding="utf-8")
     assert "SubtitleParser" in sub_models_src
@@ -625,6 +630,9 @@ def test_swift_sources_non_empty_and_balanced():
         "testRealDeviceDiagnosticSuiteAllSixChecksPass",
         "testDiagnosticSelfCheckPreservesLastSessionAndFullAnomalyTelemetry",
         "testPlaybackBackendRouterAndCapabilities",
+        "testMetalPyramidLocalFlashZeroWarpNoTearing",
+        "testFlowDiagnosticQuadSnapshotRendersValidPNG",
+        "testInterpolationEnginePreferencePersistenceAndCoordinatorSwitch",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 
