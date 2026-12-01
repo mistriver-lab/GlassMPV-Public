@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.19"
+    static let releaseTag = "0.1.0-beta.20"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.20",
+            date: "2026-12-01",
+            highlights: [
+                "参考 KSPlayer / Swiftfin 架构完成渲染引擎工程化重构：抽离全部内联着色器字符串为独立 `Sources/Metal/VideoEnhancer.metal` 与 `PyramidOpticalFlow.metal`，由 Xcode 预编译打包为 `default.metallib`（关闭 `MTL_FAST_MATH` 根除驱动层 NaN 优化隐患，冷启动免字符串编译）",
+                "升级全链路真 EDR HDR10 / HLG 10-bit P010 渲染与 BT.2020 色彩科学：`CAMetalLayer` 在 HDR 屏幕动态切换 `.rgba16Float` + `extendedLinearITUR_2020` 并支持 `x420`/`xf20` 10-bit 直采样、`edrSoftKneeF` 高光柔和保护及 SDR 下精确 BT.2020→709 色域转换",
+                "确立一期向二期平滑演进底座：抽象 `PlaybackBackendControlling` 播放器内核统一接口，CI 新增 Homebrew 缓存加速并强制门禁校验 `default.metallib` 产出"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.19",
             date: "2026-12-01",

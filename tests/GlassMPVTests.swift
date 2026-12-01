@@ -4154,7 +4154,7 @@ final class GlassMPVTests: XCTestCase {
 
     @MainActor
     func testHDR10EightBitMetalPathAndLoadPreservesFallbackCallbacks() {
-        // 1. 8-bit 420v/420f HDR10 允许走 Metal 直绘/光流变形并触发内置 PQ Tone-Mapping；10-bit 与杜比视界保持直通边界
+        // 1. 8-bit 420v/420f 与 10-bit x420/xf20 HDR10 均允许走 Metal EDR/光流变形；仅杜比视界保持直通边界
         XCTAssertTrue(
             OpticalFlowPlayerController.canUseMetalDirectPath(
                 isDolbyVision: false,
@@ -4169,7 +4169,7 @@ final class GlassMPVTests: XCTestCase {
                 pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             OpticalFlowPlayerController.canUseMetalDirectPath(
                 isDolbyVision: false,
                 isHDRContent: true,
@@ -4501,5 +4501,137 @@ final class GlassMPVTests: XCTestCase {
             }
         }
         XCTAssertLessThanOrEqual(maxBlackChannel, 16, "HDR10 PQ 纯黑区域不得产生 NaN 溢出色块")
+    }
+
+    func testPrecompiledMetallibAndTrueEDRHDR10TenBitPipeline() async throws {
+        // 1. 预编译 default.metallib 与双引擎初始化必须全部就绪
+        let dev = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        XCTAssertTrue(MetalShaderLibrary.isPrecompiledLibraryAvailable(device: dev), "App Bundle 必须包含预编译 default.metallib")
+
+        // 2. 构建 10-bit P010 (x420) BT.2020 + ST 2084 PQ 测试帧（左半纯黑、右半 HDR 高亮）
+        let width = 128
+        let height = 64
+        func makeTenBitPQBuffer() throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let ioAttrs: [String: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            let st = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                ioAttrs as CFDictionary,
+                &pb
+            )
+            XCTAssertEqual(st, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVBufferSetAttachment(buf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+            if let yBase = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
+                for y in 0..<height {
+                    let row = yBase.advanced(by: y * yBPR).assumingMemoryBound(to: UInt16.self)
+                    for x in 0..<width {
+                        let yCode: UInt16 = (x >= width / 2) ? (880 << 6) : (64 << 6)
+                        row[x] = yCode
+                    }
+                }
+            }
+            if let uvBase = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
+                let neutral = UInt16(512 << 6)
+                for y in 0..<uvH {
+                    let row = uvBase.advanced(by: y * uvBPR).assumingMemoryBound(to: UInt16.self)
+                    for x in 0..<uvW {
+                        row[x * 2] = neutral
+                        row[x * 2 + 1] = neutral
+                    }
+                }
+            }
+            return buf
+        }
+
+        let prev10 = try makeTenBitPQBuffer()
+        let curr10 = try makeTenBitPQBuffer()
+
+        let flowEngine = MetalPyramidOpticalFlowEngine()
+        XCTAssertNil(flowEngine.shaderInitError, "MetalPyramidOpticalFlowEngine 必须成功加载预编译着色器")
+        let flowRes = try XCTUnwrap(await flowEngine.estimateFlow(prevBuffer: prev10, currBuffer: curr10))
+        XCTAssertEqual(flowRes.nonFiniteFlowCount, 0)
+
+        let prevBox = RemoteSendablePixelBuffer(buffer: prev10)
+        let currBox = RemoteSendablePixelBuffer(buffer: curr10)
+        let fwdBox = flowRes.forwardFlow
+        let bwdBox = flowRes.backwardFlow
+
+        let edrFloats: [Float] = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            XCTAssertNil(enhancer.shaderInitError, "MetalVideoEnhancer 必须成功加载预编译着色器与 EDR 管线")
+            return try XCTUnwrap(
+                enhancer.renderFlowWarpedEDROffscreenForTesting(
+                    prevBuffer: prevBox.buffer,
+                    currBuffer: currBox.buffer,
+                    forwardFlowTexture: fwdBox.texture,
+                    backwardFlowTexture: bwdBox.texture,
+                    phase: 0.5,
+                    edrHeadroom: 4.0,
+                    isSceneCut: false
+                )
+            )
+        }
+
+        XCTAssertEqual(edrFloats.count, width * height * 4)
+        var nonFinite = 0
+        for v in edrFloats where !v.isFinite {
+            nonFinite += 1
+        }
+        XCTAssertEqual(nonFinite, 0, "FP16 EDR 输出不得含 NaN 或 Inf")
+
+        var darkSum: Float = 0
+        var darkCount = 0
+        var brightSum: Float = 0
+        var brightCount = 0
+        for y in 16..<48 {
+            for x in 12..<44 {
+                let idx = (y * width + x) * 4
+                darkSum += (edrFloats[idx] + edrFloats[idx + 1] + edrFloats[idx + 2]) / 3.0
+                darkCount += 1
+            }
+            for x in 84..<116 {
+                let idx = (y * width + x) * 4
+                brightSum += (edrFloats[idx] + edrFloats[idx + 1] + edrFloats[idx + 2]) / 3.0
+                brightCount += 1
+            }
+        }
+        let darkMean = darkSum / Float(max(1, darkCount))
+        let brightMean = brightSum / Float(max(1, brightCount))
+        XCTAssertLessThanOrEqual(darkMean, 0.02, "10-bit PQ 黑电平 EDR 输出应接近 0 线性亮度")
+        XCTAssertGreaterThan(brightMean, 1.5, "10-bit PQ HDR 高亮区在 EDR 下必须突破 SDR 1.0 峰值")
+        XCTAssertLessThanOrEqual(brightMean, 4.05, "EDR 软膝压缩后不得超过 headroom 上限")
+
+        // 3. 验证 CAMetalLayer 动态 EDR 切换与 PlaybackBackendControlling 协议遵循
+        await MainActor.run {
+            let container = SampleBufferDisplayContainerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+            let enabledHeadroom = container.configureMetalEDR(isHDRContent: true, isEDREnabled: true, overrideHeadroom: 4.0)
+            XCTAssertEqual(enabledHeadroom, 4.0, accuracy: 0.01)
+            XCTAssertEqual(container.metalLayer.pixelFormat, .rgba16Float)
+            XCTAssertTrue(container.metalLayer.wantsExtendedDynamicRangeContent)
+
+            let disabledHeadroom = container.configureMetalEDR(isHDRContent: true, isEDREnabled: false, overrideHeadroom: 4.0)
+            XCTAssertEqual(disabledHeadroom, 1.0, accuracy: 0.01)
+            XCTAssertEqual(container.metalLayer.pixelFormat, .bgra8Unorm)
+            XCTAssertFalse(container.metalLayer.wantsExtendedDynamicRangeContent)
+
+            let backend: any PlaybackBackendControlling = OpticalFlowPlayerController()
+            XCTAssertTrue(backend.isPaused)
+        }
     }
 }

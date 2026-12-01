@@ -17,8 +17,16 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Cache Homebrew packages
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-homebrew-xcodegen-
+
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -94,6 +102,7 @@ jobs:
             rm -rf Payload/GlassMPV.app/Frameworks
           fi
           test -f Payload/GlassMPV.app/Assets.car
+          test -f Payload/GlassMPV.app/default.metallib
           plutil -p Payload/GlassMPV.app/Info.plist | grep -q CADisableMinimumFrameDurationOnPhone
           plutil -p Payload/GlassMPV.app/Info.plist | grep -q UILaunchScreen
           plutil -p Payload/GlassMPV.app/Info.plist | grep -q CFBundleIcons

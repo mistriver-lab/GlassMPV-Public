@@ -33,6 +33,7 @@ def test_project_yml_and_github_workflow_valid():
     assert "resources" not in target_cfg
     assert "info" not in target_cfg
     assert target_cfg["settings"]["base"]["SWIFT_VERSION"] == "6.0"
+    assert target_cfg["settings"]["base"]["MTL_FAST_MATH"] in (False, "NO", "false")
     assert target_cfg["settings"]["base"]["INFOPLIST_FILE"] == "Sources/Info.plist"
     assert target_cfg["settings"]["base"]["GENERATE_INFOPLIST_FILE"] in (False, "NO")
     assert target_cfg["settings"]["base"]["ASSETCATALOG_COMPILER_APPICON_NAME"] == "AppIcon"
@@ -58,6 +59,7 @@ def test_project_yml_and_github_workflow_valid():
     assert "xcodebuild test" in steps_text
     assert "-unsigned.ipa" in steps_text
     assert "Assets.car" in steps_text
+    assert "default.metallib" in steps_text
     assert "CFBundleIcons" in steps_text
     assert "SYMMROOT" not in workflow_raw
 
@@ -224,13 +226,14 @@ def test_swift_sources_non_empty_and_balanced():
     metal_enhancer = ROOT / "Sources" / "Engine" / "MetalVideoEnhancer.swift"
     assert metal_enhancer.is_file(), f"Missing {metal_enhancer}"
     metal_enhancer_src = metal_enhancer.read_text(encoding="utf-8")
+    assert "private static let shaderSource" not in metal_enhancer_src
+    assert "MetalShaderLibrary.loadDefaultLibrary" in metal_enhancer_src
     assert "final class MetalVideoEnhancer" in metal_enhancer_src
     assert "MTLFXSpatialScaler" in metal_enhancer_src
     assert "renderToLayer" in metal_enhancer_src
     assert "renderToLayerStatus" in metal_enhancer_src
     assert "displayEnhanceYUVFragment" in metal_enhancer_src
     assert "allowPassthrough" in metal_enhancer_src
-    assert "sampleLumaNeutralCubicH" in metal_enhancer_src
     assert "shouldAutoMetalFXUpscaleOpticalFlow" in metal_enhancer_src
     assert "opticalFlowDownsampleRestoreParameters" in metal_enhancer_src
     assert "displayFlowWarpYUVFragment" in metal_enhancer_src
@@ -238,7 +241,35 @@ def test_swift_sources_non_empty_and_balanced():
     assert "resolveMidpointFlowAndVisibility" in metal_enhancer_src
     assert "renderFlowWarpedToLayerStatus" in metal_enhancer_src
     assert "flowScaleX" in metal_enhancer_src
-    assert "nearestSampler" in metal_enhancer_src
+    assert "biPlanarMetalFormats" in metal_enhancer_src
+
+    shader_loader = ROOT / "Sources" / "Metal" / "MetalShaderLibrary.swift"
+    assert shader_loader.is_file(), f"Missing {shader_loader}"
+    video_metal = ROOT / "Sources" / "Metal" / "VideoEnhancer.metal"
+    assert video_metal.is_file(), f"Missing {video_metal}"
+    video_metal_src = video_metal.read_text(encoding="utf-8")
+    for fn_sym in (
+        "displayEnhanceYUVFragment",
+        "sampleLumaNeutralCubicH",
+        "displayFlowWarpYUVFragment",
+        "splatFlowToMidpoint",
+        "resolveMidpointFlowAndVisibility",
+        "nearestSampler",
+        "toneMapPQToSDR709H",
+        "edrSoftKneeF",
+        "bt2020ToBT709LinearF",
+    ):
+        assert fn_sym in video_metal_src, f"Missing {fn_sym} in VideoEnhancer.metal"
+
+    pyramid_metal = ROOT / "Sources" / "Metal" / "PyramidOpticalFlow.metal"
+    assert pyramid_metal.is_file(), f"Missing {pyramid_metal}"
+    pyramid_metal_src = pyramid_metal.read_text(encoding="utf-8")
+    for fn_sym in ("computeSceneCutStats", "bilateralSmoothFlow", "buildFeatureFromLuma"):
+        assert fn_sym in pyramid_metal_src, f"Missing {fn_sym} in PyramidOpticalFlow.metal"
+
+    backend_proto = ROOT / "Sources" / "Engine" / "PlaybackBackendProtocol.swift"
+    assert backend_proto.is_file(), f"Missing {backend_proto}"
+    assert "protocol PlaybackBackendControlling" in backend_proto.read_text(encoding="utf-8")
 
     local_proxy = ROOT / "Sources" / "Engine" / "LocalHTTPStreamProxy.swift"
     assert local_proxy.is_file(), f"Missing {local_proxy}"
@@ -307,6 +338,8 @@ def test_swift_sources_non_empty_and_balanced():
     assert "MetalPyramidOpticalFlowEngine" in remote_worker_src
 
     metal_flow_src = (ROOT / "Sources" / "Engine" / "MetalPyramidOpticalFlow.swift").read_text(encoding="utf-8")
+    assert "private static let shaderSource" not in metal_flow_src
+    assert "MetalShaderLibrary.loadDefaultLibrary" in metal_flow_src
     assert "final class MetalPyramidOpticalFlowEngine" in metal_flow_src
     assert "computeSceneCutStats" in metal_flow_src
     assert "bilateralSmoothFlow" in metal_flow_src
@@ -495,6 +528,7 @@ def test_swift_sources_non_empty_and_balanced():
     assert "testHDR10EightBitMetalPathAndLoadPreservesFallbackCallbacks" in swift_test_src
     assert "testProgressiveChunkStreamingTTFBAndPostSeekKeyframeGrace" in swift_test_src
     assert "testHDR10PQZeroBlackNoNaNAndFlowAnomalyTelemetry" in swift_test_src
+    assert "testPrecompiledMetallibAndTrueEDRHDR10TenBitPipeline" in swift_test_src
 
     assert "nonFiniteFlowCount" in metal_flow_src
 
@@ -502,6 +536,8 @@ def test_swift_sources_non_empty_and_balanced():
     assert "isPQTransferBuffer" in enhancer_src
 
     engine_src = (ROOT / "Sources" / "Engine" / "VTOpticalFlowEngine.swift").read_text(encoding="utf-8")
+    assert "PlaybackBackendControlling" in engine_src
+    assert "configureMetalEDR" in engine_src
     assert "onRemoteStreamFailed" in engine_src
     assert "canUseMetalDirectPath" in engine_src
     assert "preservingCallbacks" in engine_src

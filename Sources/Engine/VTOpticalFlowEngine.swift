@@ -19,6 +19,7 @@ final class SampleBufferDisplayContainerView: UIView {
     @MainActor var onProMotionTick: (@MainActor () -> Void)?
     @MainActor private(set) var videoTransform: CGAffineTransform = .identity
     @MainActor private(set) var isMetalOverlayActive: Bool = false
+    @MainActor private(set) var isMetalEDRActive: Bool = false
     @MainActor private var metalMaxLongSide: CGFloat = 2560.0
     @MainActor private var hasPerformedLayoutOnce: Bool = false
     @MainActor private var lastLayoutBounds: CGRect = .zero
@@ -132,6 +133,31 @@ final class SampleBufferDisplayContainerView: UIView {
         CATransaction.setDisableActions(true)
         displayLayer.preferredDynamicRange = enabled ? .high : .standard
         CATransaction.commit()
+    }
+
+    @MainActor
+    @discardableResult
+    func configureMetalEDR(isHDRContent: Bool, isEDREnabled: Bool, overrideHeadroom: Float? = nil) -> Float {
+        let potential = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.potentialEDRHeadroom ?? 1.0)
+        let current = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.currentEDRHeadroom ?? 1.0)
+        let shouldEnableEDR = isHDRContent && isEDREnabled && potential > 1.05
+        if shouldEnableEDR != isMetalEDRActive {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if shouldEnableEDR {
+                metalLayer.pixelFormat = .rgba16Float
+                metalLayer.wantsExtendedDynamicRangeContent = true
+                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
+                    ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+            } else {
+                metalLayer.pixelFormat = .bgra8Unorm
+                metalLayer.wantsExtendedDynamicRangeContent = false
+                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            }
+            CATransaction.commit()
+            isMetalEDRActive = shouldEnableEDR
+        }
+        return shouldEnableEDR ? Float(max(1.0, min(current, 8.0))) : 1.0
     }
 
     @available(*, unavailable)
@@ -1893,7 +1919,7 @@ struct AudioTrackOption: Identifiable, Equatable, Hashable, Sendable {
 }
 
 /// Apple Silicon ANE 硬件光流真补帧播放控制器（基于 VideoToolbox VTFrameProcessor）
-final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
+final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendControlling, @unchecked Sendable {
     @Published @MainActor var isPaused: Bool = true
     @Published @MainActor var currentTime: Double = 0
     @Published @MainActor var duration: Double = 0
@@ -2119,6 +2145,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
     func setEDREnabled(_ enabled: Bool) {
         isEDREnabled = enabled
         displayContainer?.setEDREnabled(enabled)
+        _ = displayContainer?.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: enabled)
         isHDRActive = isHDRContent && enabled
         hdrLabel = PlaybackHUDMetrics.formatHDRTag(
             isHDRContent: isHDRContent,
@@ -2178,7 +2205,9 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         guard !isDolbyVision else { return false }
         let is8BitBiPlanar = (pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-        return !isHDRContent || is8BitBiPlanar
+        let is10BitBiPlanar = (pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+        return !isHDRContent || is8BitBiPlanar || is10BitBiPlanar
     }
 
     static func shouldDecayStaleOutputFPS(
@@ -4806,6 +4835,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                 hasQualityEnhancement: videoEnhancementPreset != .off
             )
             container.updateMetalMaxLongSide(metalCap)
+            let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
             let status = metalEnhancer.renderFlowWarpedToLayerStatus(
                 prevBuffer: prevBuffer,
                 currBuffer: currBuffer,
@@ -4821,7 +4851,8 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                 aspectFill: isAspectFill,
                 compareMode: activeCompareMode,
                 outputFPS: liveOutputFPS,
-                thermalState: ProcessInfo.processInfo.thermalState
+                thermalState: ProcessInfo.processInfo.thermalState,
+                edrHeadroom: edrHeadroom
             )
             switch status {
             case .rendered:
@@ -4877,6 +4908,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                 hasQualityEnhancement: videoEnhancementPreset != .off
             )
             container.updateMetalMaxLongSide(metalCap)
+            let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
             let status = metalEnhancer.renderFlowWarpedToLayerStatus(
                 prevBuffer: prevBuffer,
                 currBuffer: currBuffer,
@@ -4890,7 +4922,8 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                 aspectFill: isAspectFill,
                 compareMode: activeCompareMode,
                 outputFPS: liveOutputFPS,
-                thermalState: ProcessInfo.processInfo.thermalState
+                thermalState: ProcessInfo.processInfo.thermalState,
+                edrHeadroom: edrHeadroom
             )
             switch status {
             case .rendered:
@@ -4963,6 +4996,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                     allowSpatialUpscale: allowMetalCapRaise
                 )
                 container.updateMetalMaxLongSide(metalCap)
+                let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
                 let renderStatus = enhancer.renderToLayerStatus(
                     buffer,
                     on: container.metalLayer,
@@ -4973,7 +5007,8 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                     outputFPS: liveOutputFPS,
                     thermalState: thermalNow,
                     allowPassthrough: wantsHighFPSMetalPassthrough,
-                    autoOpticalFlowUpscale: isDownsampledOpticalFlow
+                    autoOpticalFlowUpscale: isDownsampledOpticalFlow,
+                    edrHeadroom: edrHeadroom
                 )
                 switch renderStatus {
                 case .rendered:

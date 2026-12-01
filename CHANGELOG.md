@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.20] - 2026-12-01
+
+### 预编译 Metal 着色器管线、真 EDR HDR10 10-bit 升级与后端抽象一期 (KSPlayer / Swiftfin Architecture Benchmark)
+- **独立 `.metal` 预编译管线与严格 IEEE 浮点开关 (`Sources/Metal/` + `project.yml`)**：
+  - 将 `MetalVideoEnhancer` 与 `MetalPyramidOpticalFlow` 中的 1,300+ 行内联 MSL 字符串抽离为独立编译单元 `Sources/Metal/VideoEnhancer.metal` 与 `Sources/Metal/PyramidOpticalFlow.metal`，经由 `MetalShaderLibrary.loadDefaultLibrary` 加载 Xcode 预编译的 `default.metallib`，并关闭 `MTL_FAST_MATH` 杜绝激进浮点重写引起的着色器 NaN 隐患。
+- **全链路 BT.2020 / 10-bit (`x420`) / 真 EDR (`.rgba16Float`) 渲染管线**：
+  - `VideoEnhancer.metal` 新增 ITU-R BT.2020 NCL YUV 矩阵、ST 2084 PQ (`pqToLinearNitsF`) / HLG (`hlgToLinearEDRF`) 光电传递、线性 BT.709↔BT.2020 色域转换、`edrSoftKneeF` 高光柔和滚降及 `toneMapPQToSDR709H` 精确 BT.2020→BT.709 映射。
+  - `SampleBufferDisplayContainerView.configureMetalEDR` 在 HDR 屏幕动态开启 `wantsExtendedDynamicRangeContent = true` + `.rgba16Float` + `extendedLinearITUR_2020`；同步放行 10-bit P010 (`420YpCbCr10BiPlanar`) 走 `.r16Unorm`/`.rg16Unorm` 原生 GPU 光流与零拷贝直绘。
+- **双引擎演进协议与 CI 提速 (`PlaybackBackendProtocol.swift` + `build-ios.yml`)**：
+  - 定义 `PlaybackBackendControlling` / `PlaybackBackendKind` 并由 `OpticalFlowPlayerController` 率先遵循，为二期接入 FFmpeg/KSPlayer 内核预留零破坏切换边界；CI 增加 Homebrew 缓存并强制校验 IPA 内含 `default.metallib`。
+
 ## [v0.1.0-beta.19] - 2026-12-01
 
 ### 花屏根治、长片缓冲防抖与诊断可观测性升级 (Anti-Garble, Anti-Stall & Anomaly Telemetry)
