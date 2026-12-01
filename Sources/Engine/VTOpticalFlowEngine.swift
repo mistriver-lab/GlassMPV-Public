@@ -1887,6 +1887,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 #endif
 
+    @MainActor
     @objc func onDisplayTick() {
         let hostTick = CACurrentMediaTime()
         if hostTick - lastDisplayTickHostTime < 0.003 {
