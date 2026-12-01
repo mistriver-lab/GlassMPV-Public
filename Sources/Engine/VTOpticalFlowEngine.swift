@@ -105,8 +105,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var lastMemorySampleTimestamp: CFTimeInterval = 0
     var lastRawPresentedBuffer: CVPixelBuffer?
     var lastRawPresentedPTS: Double = 0
-    @MainActor var previousDistinctPresentedBuffer: CVPixelBuffer?
-    @MainActor var lastCapturedFrameContext: CapturedInterpolationFrameContext?
+    var previousDistinctPresentedBuffer: CVPixelBuffer?
+    var lastCapturedFrameContext: CapturedInterpolationFrameContext?
     var currentHTTPHeaders: [String: String] = [:]
     var remoteVideoOutput: AVPlayerItemVideoOutput?
     var remoteFlowWorker: RemoteStreamOpticalFlowWorker?
