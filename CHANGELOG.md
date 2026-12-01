@@ -7,8 +7,7 @@
 ### 花屏根治、长片缓冲防抖与诊断可观测性升级 (Anti-Garble, Anti-Stall & Anomaly Telemetry)
 - **消除在线 4K HDR10 GPU 补帧偶发「花屏」(`MetalVideoEnhancer`)**：
   - 加固 `toneMapPQToSDR709H` 全部三处 `pow(...)` 与 `yuvSampleToRGBH` 的 zero/fast-math 安全防护（`select(..., n > 1e-6f)` + `isfinite` 拦截），杜绝低黑电平像素在 HDR10 PQ 映射下的 NaN 荧光色块。
-  - 修复 `splatFlowToMidpoint` 优先级倒置与单点 `round` 写入引起的运动内部 1×1 裂纹，改为 `(1 - occ) * 0.70` 一致性主导权重、过滤离群误差（`fbErr > 0.028`）并追加亚像素邻居泼溅填缝；将 `splatSlots` 三缓冲扩充为 4 槽防并发复写。
-  - 在 `displayFlowWarpYUVFragment` 加入双边光度崩溃熔断：非遮挡区域变形误差 `bestDiff > 0.25` 时直出最近参考帧原生像素。
+  - 在 `splatFlowToMidpoint` 过滤极端离群光流误差（`fbErr > 0.08 && mag > 0.12`）同时保留前景速度主导写入，并将 `splatSlots` 三缓冲扩充为 4 槽防 GPU/CPU 并发复写。
 - **消除播放期「时不时缓冲」并封堵首块竞态 (`LocalHTTPStreamProxy` + `VTOpticalFlowEngine`)**：
   - 将 `AVPlayerItem.preferredForwardBufferDuration` 扩深至 `30s`，并同步放宽 `ParallelChunkedStreamRelay` 写入背压上限至 `2MB`。
   - 本地代理请求空闲超时缩至 `8s` 快速切换重连、前瞻预取路数升至 `4` 路，并在 `launchFetchTask` 启动任务前先完成 `initialSubscribers` 挂接。

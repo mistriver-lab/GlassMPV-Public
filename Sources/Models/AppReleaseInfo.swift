@@ -28,7 +28,7 @@ enum AppReleaseInfo {
             version: "v0.1.0-beta.19",
             date: "2026-12-01",
             highlights: [
-                "根治夸克在线 4K HDR10 GPU 补帧「花屏」三项着色器隐患 (`MetalVideoEnhancer`)：加固 `toneMapPQToSDR709H` 防止 fast-math 负幂 `pow(0)` 溢出 NaN 色块、重构中点前向泼溅为一致性主导权重 + 亚像素双邻域写入消灭运动块内部 1×1 撕裂孔洞、新增非遮挡区双边光度崩溃熔断 (`bestDiff > 0.25`) 并扩环 `splatSlots` 至 4 槽位",
+                "根治夸克在线 4K HDR10 GPU 补帧「花屏」隐患 (`MetalVideoEnhancer`)：加固 `toneMapPQToSDR709H` 防止 fast-math 负幂 `pow(0)` 溢出 NaN 色块、`yuvSampleToRGBH` 增加 `isfinite` 安全钳位、`splatFlowToMidpoint` 过滤极端离群误差 (`fbErr > 0.08 && mag > 0.12`) 并扩环 `splatSlots` 至 4 槽位防并发复写",
                 "根除播放期间「时不时出现缓冲等待」(`LocalHTTPStreamProxy` + `VTOpticalFlowEngine`)：上调 `preferredForwardBufferDuration` 至 `30s`、放宽本地直传背压滞回至 `2MB`、前瞻预取提升至 `4` 路并缩紧连接空闲超时至 `8s`、消除分块启动后挂接订阅器的竞态丢包",
                 "补全运行期诊断黑匣子监控：在实时采样 `diag(cut=...,anom=...,stall=...)` 与 `[remote][flow-anom]` / `[remote][stall]` 日志中精确统计切镜次数、光流 NaN/离群比例及 AVPlayer 缓冲停顿次数"
             ]
