@@ -572,7 +572,7 @@ enum QuarkDriveClient: Sendable {
     }
 
     static func parseParentFolderIDFromPathJSON(_ data: Data, targetFid: String) -> String? {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
         if let code = root["code"] as? Int, code != 0 {
