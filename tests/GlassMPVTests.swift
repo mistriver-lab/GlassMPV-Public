@@ -4564,7 +4564,8 @@ final class GlassMPVTests: XCTestCase {
 
         let flowEngine = MetalPyramidOpticalFlowEngine()
         XCTAssertNil(flowEngine.shaderInitError, "MetalPyramidOpticalFlowEngine 必须成功加载预编译着色器")
-        let flowRes = try XCTUnwrap(await flowEngine.estimateFlow(prevBuffer: prev10, currBuffer: curr10))
+        let flowRaw = await flowEngine.estimateFlow(prevBuffer: prev10, currBuffer: curr10)
+        let flowRes = try XCTUnwrap(flowRaw)
         XCTAssertEqual(flowRes.nonFiniteFlowCount, 0)
 
         let prevBox = RemoteSendablePixelBuffer(buffer: prev10)
