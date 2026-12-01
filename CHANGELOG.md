@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.23] - 2026-12-01
+
+### HDR10 FP16 MetalFX 硬件超分、ANE 屏幕点对点提档与原画直链 50ms 魔数探测
+- **FP16 真 HDR MetalFX 空间超分与无光晕线性 CAS (`VideoEnhancer.metal` + `MetalVideoEnhancer.swift`)**：
+  - 解除 EDR 下 `!isDrawableEDR` 对 `MTLFXSpatialScaler` 的封锁：新增 `yuvToLinearEDRClean`（`.rgba16Float` BT.2020 线性输出）与 `bicubicUpscaleHDR`，真机采用 `.rgba16Float` + `colorProcessingMode = .hdr`，并由 `displayEnhanceBGRAFragment (compareMode=4)` 执行线性域轻量 CAS 与 `edrSoftKneeF` 滚降。
+  - 新增 `recommendedAutoMetalFXDimensions`，将 `720p/810p` ANE 输出精确超分重建至贴合手机物理分辨率（120fps `.nominal` 封顶 `2240×1260`，`.fair` 封顶 `1920×1080`）。
+- **ANE 按档自适应屏幕点对点提档 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - `2×`（实测 1080p 仅耗 29.5ms）新增首档 `2240×1260` 探测（`2240×1260 → 1920×1080 → 1440×810`），`60fps` 独立拆出 `1600×900 → 1440×810 → 1280×720`，`96fps` `1440×810 → 1280×720`，`120fps` 稳跑 `1280×720` 并由 GPU 硬件超分拉齐清晰度。
+- **原画直链 50ms 魔数秒探与 4K 优先回退 (`LocalHTTPStreamProxy.swift` + `ProxyUpstreamRelays.swift` + `PlayerCoordinator.swift`)**：
+  - 本地代理新增 `StreamContainerMagicProbe`（同时覆盖直传 `UpstreamStreamRelay` 与分块 `ParallelChunkedStreamRelay`），offset=0 首包识别 MKV/HTML/JSON/AVI/FLV 即立即终止拉流并秒切转码流；人工切试原画时自动清除陈旧临时黑名单，确保优先回退 `夸克 4K`。
+
 ## [v0.1.0-beta.22] - 2026-12-01
 
 ### 苹果 ANE 神经光流双引擎热切换、4K GPU 局部零变形护栏与四宫格帧抓拍

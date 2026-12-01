@@ -108,6 +108,7 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
     private let hlsManifestRewriter: (@Sendable (String, URL) -> String)?
     private let onResponse: @Sendable (HTTPURLResponse) -> Void
     private let onLog: @Sendable (Bool, String) -> Void
+    private let onUnsupportedContainer: (@Sendable (String) -> Void)?
     private let lock = NSLock()
     private let startTimestamp = CFAbsoluteTimeGetCurrent()
     private var dataTask: URLSessionDataTask?
@@ -116,6 +117,10 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
     private var subResourceRetryAttempt = 0
     private var shouldPatchMP4Stream = false
     private var mp4Patcher = MP4HEV1StreamPatcher()
+    private var startsAtZeroOffset = false
+    private var responseContentType: String?
+    private var magicProbeBuffer = Data()
+    private var didFinishMagicProbe = false
     private var isBufferingManifest = false
     private var manifestData = Data()
     private var manifestBaseURL: URL?
@@ -139,7 +144,8 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
         chunkCache: ProxyRouteChunkCache? = nil,
         hlsManifestRewriter: (@Sendable (String, URL) -> String)? = nil,
         onResponse: @escaping @Sendable (HTTPURLResponse) -> Void,
-        onLog: @escaping @Sendable (Bool, String) -> Void
+        onLog: @escaping @Sendable (Bool, String) -> Void,
+        onUnsupportedContainer: (@Sendable (String) -> Void)? = nil
     ) {
         self.connection = connection
         self.upstreamURL = upstreamURL
@@ -154,6 +160,7 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
         self.hlsManifestRewriter = hlsManifestRewriter
         self.onResponse = onResponse
         self.onLog = onLog
+        self.onUnsupportedContainer = onUnsupportedContainer
     }
 
     func cancelRelay() {
@@ -326,6 +333,10 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
             && totalOrExpected <= Int64(Self.maxManifestBytes)
 
         lock.lock()
+        startsAtZeroOffset = startsAtZero
+        responseContentType = contentType
+        magicProbeBuffer.removeAll(keepingCapacity: true)
+        didFinishMagicProbe = false
         shouldPatchMP4Stream = enableMP4HEV1Patch && (200...299).contains(http.statusCode) && isMP4OrBinary
         if shouldPatchMP4Stream {
             mp4Patcher = MP4HEV1StreamPatcher(startsAtFileOffsetZero: startsAtZero)
@@ -401,6 +412,26 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
             manifestHeaderPacket = nil
             payloadToStream = manifestData
             manifestData.removeAll(keepingCapacity: false)
+        }
+
+        if startsAtZeroOffset && !isSubResource && requestMethod != "HEAD" && !didFinishMagicProbe && onUnsupportedContainer != nil {
+            let needed = max(0, 64 - magicProbeBuffer.count)
+            if needed > 0 {
+                magicProbeBuffer.append(payloadToStream.prefix(needed))
+            }
+            if magicProbeBuffer.count >= 8 {
+                didFinishMagicProbe = true
+                let detected = StreamContainerMagicProbe.detect(prefix: magicProbeBuffer, contentType: responseContentType)
+                if !StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(detected) {
+                    let label = StreamContainerMagicProbe.displayName(for: detected)
+                    let cb = onUnsupportedContainer
+                    lock.unlock()
+                    onLog(true, "[proxy][probe] 检测到非原生封装/数据链接 (\(label))，已极速中止并通知切流")
+                    cancelAll()
+                    cb?(label)
+                    return
+                }
+            }
         }
 
         let outgoing: Data
@@ -1258,6 +1289,7 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
     private let upstreamHost: String
     private let enableMP4HEV1Patch: Bool
     private let onLog: @Sendable (Bool, String) -> Void
+    private let onUnsupportedContainer: (@Sendable (String) -> Void)?
     private let sendQueue = DispatchQueue(label: "com.glassmpv.localproxy.relay.send", qos: .userInitiated)
     private let lock = NSLock()
     private var isCancelled = false
@@ -1266,6 +1298,8 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
 
     // 仅允许在 serial `sendQueue` 访问以下传输状态
     private var mp4Patcher: MP4HEV1StreamPatcher
+    private var magicProbeBuffer = Data()
+    private var didFinishMagicProbe = false
     private var bytesDeliveredInRelay: Int64 = 0
     private var didPrefetchChunkIndex: Int = -1
     private var currentChunkBytesReceived: Int = 0
@@ -1281,7 +1315,8 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
         hadRangeHeader: Bool,
         upstreamHost: String,
         enableMP4HEV1Patch: Bool,
-        onLog: @escaping @Sendable (Bool, String) -> Void
+        onLog: @escaping @Sendable (Bool, String) -> Void,
+        onUnsupportedContainer: (@Sendable (String) -> Void)? = nil
     ) {
         self.connection = connection
         self.chunkCache = chunkCache
@@ -1292,6 +1327,7 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
         self.upstreamHost = upstreamHost
         self.enableMP4HEV1Patch = enableMP4HEV1Patch
         self.onLog = onLog
+        self.onUnsupportedContainer = onUnsupportedContainer
         self.mp4Patcher = MP4HEV1StreamPatcher(startsAtFileOffsetZero: rangeStart == 0)
     }
 
@@ -1418,6 +1454,26 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
             deliveryQueue: sendQueue,
             onData: { [weak self] slice in
                 guard let self, !self.readCancelled(), !slice.isEmpty else { return }
+                if self.rangeStart == 0 && !self.didFinishMagicProbe && self.onUnsupportedContainer != nil {
+                    let needed = max(0, 64 - self.magicProbeBuffer.count)
+                    if needed > 0 {
+                        self.magicProbeBuffer.append(slice.prefix(needed))
+                    }
+                    if self.magicProbeBuffer.count >= 8 {
+                        self.didFinishMagicProbe = true
+                        let detected = StreamContainerMagicProbe.detect(
+                            prefix: self.magicProbeBuffer,
+                            contentType: self.chunkCache.knownContentType
+                        )
+                        if !StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(detected) {
+                            let label = StreamContainerMagicProbe.displayName(for: detected)
+                            self.onLog(true, "[proxy][probe] 并发分块检测到非原生封装/数据链接 (\(label))，已极速中止并通知切流")
+                            self.cancelRelay()
+                            self.onUnsupportedContainer?(label)
+                            return
+                        }
+                    }
+                }
                 self.currentChunkBytesReceived += slice.count
                 self.bytesDeliveredInRelay += Int64(slice.count)
                 if self.didPrefetchChunkIndex != chunkIdx && self.bytesDeliveredInRelay >= 65_536 {

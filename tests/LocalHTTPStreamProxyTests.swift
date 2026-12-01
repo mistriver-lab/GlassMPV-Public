@@ -797,4 +797,105 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         let genuineBackSeek = clockGuard.evaluateTick(mediaClock: 3200.0, pulledSamplePTS: 3200.0, isActivelyPlaying: true)
         XCTAssertEqual(genuineBackSeek, .resetPipelineAndContinue(activeClockPTS: 3200.0, shouldSubmitSample: true))
     }
+
+    func testStreamContainerMagicProbeDetectsMKVHTMLAndMP4() async throws {
+        // 1. 纯魔数探测逻辑全格式覆盖
+        var mp4Prefix = Data([0x00, 0x00, 0x00, 0x20])
+        mp4Prefix.append(Data("ftypisom".utf8))
+        let mp4Detected = StreamContainerMagicProbe.detect(prefix: mp4Prefix)
+        XCTAssertEqual(mp4Detected, .mp4OrMov)
+        XCTAssertTrue(StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(mp4Detected))
+
+        let mkvPrefix = Data([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81])
+        let mkvDetected = StreamContainerMagicProbe.detect(prefix: mkvPrefix)
+        XCTAssertEqual(mkvDetected, .mkvOrWebM)
+        XCTAssertFalse(StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(mkvDetected))
+
+        let htmlPrefix = Data("<!DOCTYPE html><html>error</html>".utf8)
+        XCTAssertEqual(StreamContainerMagicProbe.detect(prefix: htmlPrefix), .htmlOrJSON)
+        XCTAssertFalse(StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(.htmlOrJSON))
+
+        let jsonPrefix = Data("{\"code\":403,\"message\":\"expired\"}".utf8)
+        XCTAssertEqual(StreamContainerMagicProbe.detect(prefix: jsonPrefix), .htmlOrJSON)
+
+        let hlsPrefix = Data("#EXTM3U\n#EXT-X-VERSION:3".utf8)
+        XCTAssertEqual(StreamContainerMagicProbe.detect(prefix: hlsPrefix), .hlsManifest)
+        XCTAssertTrue(StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(.hlsManifest))
+
+        // 2. 真实本地 HTTP 回环代理实测：遇到 MKV 流必须在极短时间内触发 onUnsupportedContainer 回调并中止拉流
+        let queue = DispatchQueue(label: "test.mkv.probe.upstream")
+        final class MKVServerState: @unchecked Sendable {
+            let lock = NSLock()
+            let sem = DispatchSemaphore(value: 0)
+            var port: UInt16 = 0
+            var unsupportedReason: String?
+            let hitSem = DispatchSemaphore(value: 0)
+        }
+        let state = MKVServerState()
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: params)
+        listener.stateUpdateHandler = { st in
+            if case .ready = st, let p = listener.port?.rawValue {
+                state.lock.lock()
+                state.port = p
+                state.lock.unlock()
+                state.sem.signal()
+            }
+        }
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: queue)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { _, _, _, _ in
+                var body = Data([0x1A, 0x45, 0xDF, 0xA3, 0xA3, 0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81])
+                body.append(Data(repeating: 0x55, count: 4096))
+                let head = Data((
+                    "HTTP/1.1 206 Partial Content\r\n"
+                    + "Content-Type: application/octet-stream\r\n"
+                    + "Content-Length: \(body.count)\r\n"
+                    + "Content-Range: bytes 0-\(body.count - 1)/1000000\r\n"
+                    + "Accept-Ranges: bytes\r\n"
+                    + "Connection: close\r\n\r\n"
+                ).utf8)
+                var packet = head
+                packet.append(body)
+                conn.send(content: packet, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+        listener.start(queue: queue)
+        defer {
+            listener.cancel()
+            LocalHTTPStreamProxy.shared.resetRoutes()
+        }
+        _ = state.sem.wait(timeout: .now() + 2.0)
+        state.lock.lock()
+        let serverPort = state.port
+        state.lock.unlock()
+        XCTAssertGreaterThan(serverPort, 0)
+
+        let proxyURL = LocalHTTPStreamProxy.shared.registerStream(
+            url: URL(string: "http://127.0.0.1:\(serverPort)/fake.mp4")!,
+            headers: ["Referer": "https://pan.quark.cn/"],
+            isHLS: false,
+            onUnsupportedContainer: { reason in
+                state.lock.lock()
+                state.unsupportedReason = reason
+                state.lock.unlock()
+                state.hitSem.signal()
+            }
+        )
+
+        var req = URLRequest(url: proxyURL)
+        req.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
+        _ = try? await URLSession.shared.data(for: req)
+
+        let hitResult = state.hitSem.wait(timeout: .now() + 2.0)
+        XCTAssertEqual(hitResult, .success, "MKV 魔数流必须在 2 秒内秒级触发 onUnsupportedContainer")
+        state.lock.lock()
+        let detectedReason = state.unsupportedReason
+        state.lock.unlock()
+        XCTAssertTrue(detectedReason?.contains("MKV") == true)
+    }
 }

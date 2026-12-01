@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.22"
+    static let releaseTag = "0.1.0-beta.23"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.23",
+            date: "2026-12-01",
+            highlights: [
+                "HDR10 EDR 下全面解锁 FP16 真 HDR MetalFX 硬件超分 (`yuvToLinearEDRClean` + `MTLFXSpatialScaler(.rgba16Float, .hdr)` + 无光晕线性 CAS)：在保持 120fps ANE 零撕裂同时将 720p/810p 神经帧高光无损超分至贴合手机物理分辨率（最高 2240×1260）",
+                "ANE 屏幕点对点自适应按档提档：`2×` 优先尝试 `2240×1260`（紧贴手机 1290p 物理显示上限，超预算无感退 1080p），`60fps` 独立升级为 `1600×900 → 1440×810 → 1280×720`",
+                "原画直链 50ms 魔数探测与 4K 优先回退 (`StreamContainerMagicProbe`)：本地代理拿到首包即识别 MKV/HTML/AVI/FLV 非原生容器并秒切回最高转码流（优先 `夸克 4K`），告别 18 秒盲等超时"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.22",
             date: "2026-12-01",

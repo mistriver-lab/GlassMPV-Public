@@ -451,6 +451,35 @@ fragment half4 displayEnhanceBGRAFragment(
     if (u.compareMode == 3u) {
         return half4(finalizeEnhanceRGBH(sampleRGBNeutralCubicH(inColor, uv), u).rgb, centerRGBA.a);
     }
+    if (u.compareMode == 4u) {
+        // 线性 BT.2020 HDR 直出与轻量无光晕线性 CAS（专用于 FP16 HDR MetalFX 输出，禁止二次 EOTF）
+        float3 c = select(float3(0.0f), max(float3(centerRGBA.rgb), 0.0f), isfinite(float3(centerRGBA.rgb)));
+        if (u.casStrength > 0.001f) {
+            float invW = 1.0f / max(1.0f, float(inColor.get_width()));
+            float invH = 1.0f / max(1.0f, float(inColor.get_height()));
+            float2 dx = float2(invW, 0.0f);
+            float2 dy = float2(0.0f, invH);
+            float3 nRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv - dy).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv - dy).rgb)));
+            float3 sRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv + dy).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv + dy).rgb)));
+            float3 wRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv - dx).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv - dx).rgb)));
+            float3 eRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv + dx).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv + dx).rgb)));
+            float3 weights = float3(0.2627f, 0.6780f, 0.0593f);
+            float lumC = dot(c, weights);
+            float lumN = dot(nRGB, weights);
+            float lumS = dot(sRGB, weights);
+            float lumW = dot(wRGB, weights);
+            float lumE = dot(eRGB, weights);
+            float minL = min(lumC, min(min(lumN, lumS), min(lumW, lumE)));
+            float maxL = max(lumC, max(max(lumN, lumS), max(lumW, lumE)));
+            if ((maxL - minL) > 0.004f && lumC > 1e-4f) {
+                float avgN = 0.25f * (lumN + lumS + lumW + lumE);
+                float targetL = clamp(lumC + (lumC - avgN) * (u.casStrength * 0.55f), minL, maxL);
+                float ratio = clamp(targetL / lumC, 0.80f, 1.28f);
+                c *= ratio;
+            }
+        }
+        return half4(half3(edrSoftKneeF(c, u.edrHeadroom)), half(1.0h));
+    }
     float splitRatio = clamp(u.splitX, 0.1f, 0.9f);
     float invWidth = 1.0f / max(1.0f, float(inColor.get_width()));
     float invHeight = 1.0f / max(1.0f, float(inColor.get_height()));
@@ -1129,6 +1158,24 @@ kernel void yuvToBGRAClean(
     outColor.write(finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, 0u, 1.0f), gid);
 }
 
+kernel void yuvToLinearEDRClean(
+    texture2d<half, access::read> inY [[texture(0)]],
+    texture2d<half, access::sample> inUV [[texture(1)]],
+    texture2d<half, access::write> outColor [[texture(2)]],
+    constant EnhanceUniforms& u [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= outColor.get_width() || gid.y >= outColor.get_height()) {
+        return;
+    }
+    constexpr sampler chromaSampler(address::clamp_to_edge, filter::linear);
+    half yUnit = toUnitLumaH(inY.read(gid).r, u.isVideoRange);
+    float2 normCoord = (float2(gid) + 0.5f) / float2(float(outColor.get_width()), float(outColor.get_height()));
+    half2 uvRaw = inUV.sample(chromaSampler, normCoord).rg;
+    half3 rgb = yuvSampleToRGBH(yUnit, uvRaw, u.isVideoRange, u.colorMatrix);
+    outColor.write(finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, 1u, u.edrHeadroom), gid);
+}
+
 static inline float catmullRomWeight(float x) {
     float ax = abs(x);
     if (ax <= 1.0f) {
@@ -1173,5 +1220,44 @@ kernel void bicubicUpscaleBGRA(
         }
     }
     float3 outRGB = clamp(accum / max(weightSum, 0.0001f), 0.0f, 1.0f);
+    outColor.write(float4(outRGB, 1.0f), gid);
+}
+
+kernel void bicubicUpscaleHDR(
+    texture2d<float, access::read> inColor [[texture(0)]],
+    texture2d<float, access::write> outColor [[texture(1)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint outW = outColor.get_width();
+    uint outH = outColor.get_height();
+    if (gid.x >= outW || gid.y >= outH) {
+        return;
+    }
+    int inW = int(inColor.get_width());
+    int inH = int(inColor.get_height());
+    float srcX = (float(gid.x) + 0.5f) * (float(inW) / float(outW)) - 0.5f;
+    float srcY = (float(gid.y) + 0.5f) * (float(inH) / float(outH)) - 0.5f;
+    int ix = int(floor(srcX));
+    int iy = int(floor(srcY));
+    float fx = srcX - float(ix);
+    float fy = srcY - float(iy);
+
+    float3 accum = float3(0.0f);
+    float weightSum = 0.0f;
+    for (int dy = -1; dy <= 2; dy++) {
+        float wy = catmullRomWeight(float(dy) - fy);
+        int sy = clamp(iy + dy, 0, inH - 1);
+        for (int dx = -1; dx <= 2; dx++) {
+            float wx = catmullRomWeight(float(dx) - fx);
+            float w = wx * wy;
+            int sx = clamp(ix + dx, 0, inW - 1);
+            float3 tap = inColor.read(uint2(sx, sy)).rgb;
+            tap = select(float3(0.0f), max(tap, 0.0f), isfinite(tap));
+            accum += tap * w;
+            weightSum += w;
+        }
+    }
+    float3 outRGB = max(accum / max(weightSum, 0.0001f), 0.0f);
+    outRGB = select(float3(0.0f), min(outRGB, float3(16.0f)), isfinite(outRGB));
     outColor.write(float4(outRGB, 1.0f), gid);
 }

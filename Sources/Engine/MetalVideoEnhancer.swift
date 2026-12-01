@@ -149,7 +149,9 @@ final class MetalVideoEnhancer {
     private var copyChromaPipeline: MTLComputePipelineState?
     private var enhanceBGRAPipeline: MTLComputePipelineState?
     private var yuvToBGRAPipeline: MTLComputePipelineState?
+    private var yuvToLinearEDRPipeline: MTLComputePipelineState?
     private var bicubicBGRAPipeline: MTLComputePipelineState?
+    private var bicubicHDRPipeline: MTLComputePipelineState?
     private var clearSplatBuffersPipeline: MTLComputePipelineState?
     private var splatFlowToMidpointPipeline: MTLComputePipelineState?
     private var resolveMidpointFlowPipeline: MTLComputePipelineState?
@@ -196,8 +198,14 @@ final class MetalVideoEnhancer {
                 if let fn = library.makeFunction(name: "yuvToBGRAClean") {
                     self.yuvToBGRAPipeline = try dev.makeComputePipelineState(function: fn)
                 }
+                if let fn = library.makeFunction(name: "yuvToLinearEDRClean") {
+                    self.yuvToLinearEDRPipeline = try dev.makeComputePipelineState(function: fn)
+                }
                 if let fn = library.makeFunction(name: "bicubicUpscaleBGRA") {
                     self.bicubicBGRAPipeline = try dev.makeComputePipelineState(function: fn)
+                }
+                if let fn = library.makeFunction(name: "bicubicUpscaleHDR") {
+                    self.bicubicHDRPipeline = try dev.makeComputePipelineState(function: fn)
                 }
                 if let fn = library.makeFunction(name: "clearSplatBuffers") {
                     self.clearSplatBuffersPipeline = try dev.makeComputePipelineState(function: fn)
@@ -247,7 +255,9 @@ final class MetalVideoEnhancer {
                 self.copyChromaPipeline = nil
                 self.enhanceBGRAPipeline = nil
                 self.yuvToBGRAPipeline = nil
+                self.yuvToLinearEDRPipeline = nil
                 self.bicubicBGRAPipeline = nil
+                self.bicubicHDRPipeline = nil
                 self.clearSplatBuffersPipeline = nil
                 self.splatFlowToMidpointPipeline = nil
                 self.resolveMidpointFlowPipeline = nil
@@ -322,6 +332,60 @@ final class MetalVideoEnhancer {
             && isDownsampledOpticalFlow
             && thermalState != .serious
             && thermalState != .critical
+    }
+
+    /// 根据输入分辨率、屏幕 Drawable 物理像素、输出帧率与热状态，规划贴合手机物理屏的 MetalFX 超分目标尺寸
+    nonisolated static func recommendedAutoMetalFXDimensions(
+        inputWidth: Int,
+        inputHeight: Int,
+        drawableWidth: Int,
+        drawableHeight: Int,
+        outputFPS: Double,
+        thermalState: ProcessInfo.ThermalState
+    ) -> (width: Int, height: Int)? {
+        guard inputWidth >= 64, inputHeight >= 64,
+              thermalState != .serious, thermalState != .critical else {
+            return nil
+        }
+        let fpsCapLong: Int
+        let fpsCapShort: Int
+        if outputFPS > 105.0 {
+            if thermalState == .fair {
+                fpsCapLong = 1920
+                fpsCapShort = 1080
+            } else {
+                fpsCapLong = 2240
+                fpsCapShort = 1260
+            }
+        } else {
+            fpsCapLong = 2304
+            fpsCapShort = 1296
+        }
+
+        let drawLong = max(drawableWidth, drawableHeight)
+        let drawShort = min(drawableWidth, drawableHeight)
+        let maxLongSide: Int
+        let maxShortSide: Int
+        if drawLong >= 1280 && drawShort >= 720 {
+            maxLongSide = min(fpsCapLong, max(1920, drawLong))
+            maxShortSide = min(fpsCapShort, max(1080, drawShort))
+        } else {
+            maxLongSide = fpsCapLong
+            maxShortSide = fpsCapShort
+        }
+
+        let isLandscape = inputWidth >= inputHeight
+        let capW = isLandscape ? maxLongSide : maxShortSide
+        let capH = isLandscape ? maxShortSide : maxLongSide
+        let scale = min(2.05, min(Double(capW) / Double(inputWidth), Double(capH) / Double(inputHeight)))
+        guard scale >= 1.12 else { return nil }
+
+        let rawW = Int(floor(Double(inputWidth) * scale))
+        let rawH = Int(floor(Double(inputHeight) * scale))
+        let outW = max(64, rawW - (rawW % 2))
+        let outH = max(64, rawH - (rawH % 2))
+        guard outW >= inputWidth + 64 || outH >= inputHeight + 64 else { return nil }
+        return (outW, outH)
     }
 
     /// 针对光流降采样帧的轻量无光晕纹理恢复参数（零黑边、仅轻微补偿下采样细节）
@@ -1188,24 +1252,31 @@ final class MetalVideoEnhancer {
                 }
             }
         } else if wantsAutoMetalFX,
-                  !isDrawableEDR,
-                  (is8BitBiPlanar || isBGRA),
-                  let yuvToBGRAPipeline {
+                  isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA),
+                  let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline {
+            _ = prePassPipeline
 #if canImport(MetalFX) && !targetEnvironment(simulator)
-            let autoMaxLong = (outputFPS > 105.0) ? 1920 : 2560
-            let autoMaxShort = (outputFPS > 105.0) ? 1080 : 1440
-            if let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
+            if let outDims = Self.recommendedAutoMetalFXDimensions(
                 inputWidth: srcW,
                 inputHeight: srcH,
-                maxLongSide: autoMaxLong,
-                maxShortSide: autoMaxShort
+                drawableWidth: drawable.texture.width,
+                drawableHeight: drawable.texture.height,
+                outputFPS: outputFPS,
+                thermalState: thermalState
             ) {
-                ensureScalerResources(device: device, inW: srcW, inH: srcH, outW: outDims.width, outH: outDims.height)
+                ensureScalerResources(
+                    device: device,
+                    inW: srcW,
+                    inH: srcH,
+                    outW: outDims.width,
+                    outH: outDims.height,
+                    isHDR: isDrawableEDR
+                )
                 if let spatialScaler,
                    isUsingHardwareMetalFX,
                    let upscaledTex = scalerOutputTexture {
                     let upscaleInputTex: MTLTexture?
-                    if is8BitBiPlanar, let yuvFormats {
+                    if let yuvFormats {
                         if let preBGRATex = scalerInputTexture,
                            let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                            let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
@@ -1215,14 +1286,16 @@ final class MetalVideoEnhancer {
                                 isVideoRange: isVideoRange,
                                 colorMatrix: colorMatrix,
                                 compareUniform: 0,
-                                transferMode: transferMode
+                                transferMode: transferMode,
+                                outputEDR: isDrawableEDR ? 1 : 0,
+                                edrHeadroom: clampedHeadroom
                             )
-                            preEncoder.setComputePipelineState(yuvToBGRAPipeline)
+                            preEncoder.setComputePipelineState(prePassPipeline)
                             preEncoder.setTexture(yTex, index: 0)
                             preEncoder.setTexture(uvTex, index: 1)
                             preEncoder.setTexture(preBGRATex, index: 2)
                             preEncoder.setBytes(&preUniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-                            dispatch2D(encoder: preEncoder, pipeline: yuvToBGRAPipeline, width: srcW, height: srcH)
+                            dispatch2D(encoder: preEncoder, pipeline: prePassPipeline, width: srcW, height: srcH)
                             preEncoder.endEncoding()
                             upscaleInputTex = preBGRATex
                         } else {
@@ -1242,9 +1315,14 @@ final class MetalVideoEnhancer {
                             params: restoreParams,
                             isVideoRange: 0,
                             colorMatrix: colorMatrix,
-                            compareUniform: 0
+                            compareUniform: isDrawableEDR ? 4 : 0,
+                            transferMode: 0,
+                            outputEDR: isDrawableEDR ? 1 : 0,
+                            edrHeadroom: clampedHeadroom
                         )
-                        nextLabel = "原画高刷·MetalFX \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
+                        nextLabel = isDrawableEDR
+                            ? "原画高刷·MetalFX HDR \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
+                            : "原画高刷·MetalFX \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
                     }
                 }
             }
@@ -1735,13 +1813,14 @@ final class MetalVideoEnhancer {
         return dstBuffer
     }
 
-    private func ensureScalerResources(device: MTLDevice, inW: Int, inH: Int, outW: Int, outH: Int) {
-        let sig = "\(inW)x\(inH)->\(outW)x\(outH)"
+    private func ensureScalerResources(device: MTLDevice, inW: Int, inH: Int, outW: Int, outH: Int, isHDR: Bool = false) {
+        let sig = "\(inW)x\(inH)->\(outW)x\(outH):\(isHDR ? "hdr16f" : "sdr8")"
         guard sig != scalerSignature || scalerOutputTexture == nil else { return }
         scalerSignature = sig
 
+        let texFmt: MTLPixelFormat = isHDR ? .rgba16Float : .bgra8Unorm
         let inDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+            pixelFormat: texFmt,
             width: inW,
             height: inH,
             mipmapped: false
@@ -1751,7 +1830,7 @@ final class MetalVideoEnhancer {
         scalerInputTexture = device.makeTexture(descriptor: inDesc)
 
         let outDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
+            pixelFormat: texFmt,
             width: outW,
             height: outH,
             mipmapped: false
@@ -1763,13 +1842,13 @@ final class MetalVideoEnhancer {
 #if canImport(MetalFX) && !targetEnvironment(simulator)
         if MTLFXSpatialScalerDescriptor.supportsDevice(device) {
             let fxDesc = MTLFXSpatialScalerDescriptor()
-            fxDesc.colorTextureFormat = .bgra8Unorm
-            fxDesc.outputTextureFormat = .bgra8Unorm
+            fxDesc.colorTextureFormat = texFmt
+            fxDesc.outputTextureFormat = texFmt
             fxDesc.inputWidth = inW
             fxDesc.inputHeight = inH
             fxDesc.outputWidth = outW
             fxDesc.outputHeight = outH
-            fxDesc.colorProcessingMode = .perceptual
+            fxDesc.colorProcessingMode = isHDR ? .hdr : .perceptual
             if let scaler = fxDesc.makeSpatialScaler(device: device) {
                 spatialScaler = scaler
                 isUsingHardwareMetalFX = true
@@ -1892,5 +1971,116 @@ final class MetalVideoEnhancer {
 
     nonisolated static func isPQTransferBuffer(_ pixelBuffer: CVPixelBuffer) -> Bool {
         transferModeCode(on: pixelBuffer) == 1
+    }
+
+    /// 离屏渲染 FP16 线性 HDR 空间超分与无光晕线性 CAS 管线（专用于 10-bit PQ HDR MetalFX 闭环自测）
+    func renderHDRUpscaleOffscreenForTesting(
+        sourceBuffer: CVPixelBuffer,
+        outWidth: Int,
+        outHeight: Int,
+        edrHeadroom: Float = 4.0
+    ) -> [Float]? {
+        guard let device,
+              let commandQueue,
+              let textureCache,
+              let yuvToLinearEDRPipeline,
+              let bicubicHDRPipeline,
+              let displayBGRARenderPipelineEDR,
+              let yuvFormats = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(sourceBuffer)) else {
+            return nil
+        }
+        let srcW = CVPixelBufferGetWidth(sourceBuffer)
+        let srcH = CVPixelBufferGetHeight(sourceBuffer)
+        guard srcW >= 16, srcH >= 16, outWidth >= srcW, outHeight >= srcH else { return nil }
+
+        ensureScalerResources(device: device, inW: srcW, inH: srcH, outW: outWidth, outH: outHeight, isHDR: true)
+        guard let inHDR = scalerInputTexture,
+              let upHDR = scalerOutputTexture else {
+            return nil
+        }
+        let outDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: outWidth,
+            height: outHeight,
+            mipmapped: false
+        )
+        outDesc.usage = [.renderTarget, .shaderRead]
+        outDesc.storageMode = .shared
+
+        guard let outTex = device.makeTexture(descriptor: outDesc),
+              let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
+              let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return nil
+        }
+
+        let colorMatrix = Self.colorMatrixCode(on: sourceBuffer)
+        let transferMode = Self.transferModeCode(on: sourceBuffer)
+        let clampedHeadroom = max(1.0, min(edrHeadroom, 8.0))
+        let restoreParams = Self.opticalFlowDownsampleRestoreParameters()
+
+        if let preEnc = commandBuffer.makeComputeCommandEncoder() {
+            var preU = makeUniforms(
+                params: restoreParams,
+                isVideoRange: yuvFormats.isVideoRange,
+                colorMatrix: colorMatrix,
+                compareUniform: 0,
+                transferMode: transferMode,
+                outputEDR: 1,
+                edrHeadroom: clampedHeadroom
+            )
+            preEnc.setComputePipelineState(yuvToLinearEDRPipeline)
+            preEnc.setTexture(yTex, index: 0)
+            preEnc.setTexture(uvTex, index: 1)
+            preEnc.setTexture(inHDR, index: 2)
+            preEnc.setBytes(&preU, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            dispatch2D(encoder: preEnc, pipeline: yuvToLinearEDRPipeline, width: srcW, height: srcH)
+            preEnc.endEncoding()
+        }
+
+        if let upEnc = commandBuffer.makeComputeCommandEncoder() {
+            upEnc.setComputePipelineState(bicubicHDRPipeline)
+            upEnc.setTexture(inHDR, index: 0)
+            upEnc.setTexture(upHDR, index: 1)
+            dispatch2D(encoder: upEnc, pipeline: bicubicHDRPipeline, width: outWidth, height: outHeight)
+            upEnc.endEncoding()
+        }
+
+        var fragU = makeUniforms(
+            params: restoreParams,
+            isVideoRange: 0,
+            colorMatrix: colorMatrix,
+            compareUniform: 4,
+            transferMode: 0,
+            outputEDR: 1,
+            edrHeadroom: clampedHeadroom
+        )
+        var vertU = MetalDisplayVertexUniforms(scaleX: 1.0, scaleY: 1.0)
+        let rpd = MTLRenderPassDescriptor()
+        rpd.colorAttachments[0].texture = outTex
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        rpd.colorAttachments[0].storeAction = .store
+        guard let rEnc = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else {
+            return nil
+        }
+        rEnc.setRenderPipelineState(displayBGRARenderPipelineEDR)
+        rEnc.setVertexBytes(&vertU, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+        rEnc.setFragmentTexture(upHDR, index: 0)
+        rEnc.setFragmentBytes(&fragU, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+        rEnc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        rEnc.endEncoding()
+
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        let halfCount = outWidth * outHeight * 4
+        var rawHalfs = [UInt16](repeating: 0, count: halfCount)
+        rawHalfs.withUnsafeMutableBytes { ptr in
+            if let base = ptr.baseAddress {
+                outTex.getBytes(base, bytesPerRow: outWidth * 8, from: MTLRegionMake2D(0, 0, outWidth, outHeight), mipmapLevel: 0)
+            }
+        }
+        return rawHalfs.map { FlowVectorCalibrator.decodeFloat16($0) }
     }
 }

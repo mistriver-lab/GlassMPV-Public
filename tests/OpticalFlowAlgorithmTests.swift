@@ -2175,4 +2175,133 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         }
         XCTAssertEqual(Array(anePNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
     }
+
+    func testFP16HDRMetalFXAndLinearCASPreservesEDRHeadroom() async throws {
+        // 1. 验证贴合手机物理分辨率的自适应超分目标尺寸规划
+        let fx120Nominal = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 120.0,
+                thermalState: .nominal
+            )
+        )
+        XCTAssertEqual(fx120Nominal.width, 2240)
+        XCTAssertEqual(fx120Nominal.height, 1260)
+
+        let fx120Fair = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 120.0,
+                thermalState: .fair
+            )
+        )
+        XCTAssertEqual(fx120Fair.width, 1920)
+        XCTAssertEqual(fx120Fair.height, 1080)
+
+        XCTAssertNil(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 120.0,
+                thermalState: .serious
+            )
+        )
+
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return
+        }
+
+        // 2. 构造 10-bit PQ BT.2020 帧 (96x54 -> 192x108)，实测 yuvToLinearEDRClean + bicubicUpscaleHDR + 线性 HDR CAS
+        let inW = 96
+        let inH = 54
+        let outW = 192
+        let outH = 108
+        var pb: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        XCTAssertEqual(
+            CVPixelBufferCreate(kCFAllocatorDefault, inW, inH, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, attrs as CFDictionary, &pb),
+            kCVReturnSuccess
+        )
+        let srcBuf = try XCTUnwrap(pb)
+        CVBufferSetAttachment(srcBuf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(srcBuf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(srcBuf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+        CVPixelBufferLockBaseAddress(srcBuf, [])
+        if let yBase = CVPixelBufferGetBaseAddressOfPlane(srcBuf, 0) {
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(srcBuf, 0)
+            for y in 0..<inH {
+                let row = yBase.advanced(by: y * yBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<inW {
+                    let stripe = ((x + y) % 2 == 0) ? 890 : 850
+                    row[x] = (x >= inW / 2) ? UInt16(stripe << 6) : UInt16(64 << 6)
+                }
+            }
+        }
+        if let uvBase = CVPixelBufferGetBaseAddressOfPlane(srcBuf, 1) {
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(srcBuf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(srcBuf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(srcBuf, 1)
+            let neutral = UInt16(512 << 6)
+            for y in 0..<uvH {
+                let row = uvBase.advanced(by: y * uvBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<uvW {
+                    row[x * 2] = neutral
+                    row[x * 2 + 1] = neutral
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(srcBuf, [])
+
+        let srcBox = RemoteSendablePixelBuffer(buffer: srcBuf)
+        let floats: [Float] = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            XCTAssertNil(enhancer.shaderInitError)
+            return try XCTUnwrap(
+                enhancer.renderHDRUpscaleOffscreenForTesting(
+                    sourceBuffer: srcBox.buffer,
+                    outWidth: outW,
+                    outHeight: outH,
+                    edrHeadroom: 4.0
+                )
+            )
+        }
+        XCTAssertEqual(floats.count, outW * outH * 4)
+        for v in floats {
+            XCTAssertTrue(v.isFinite, "FP16 HDR 超分管线输出不得包含 NaN/Inf")
+        }
+
+        var darkSum: Float = 0
+        var darkCount = 0
+        var brightSum: Float = 0
+        var brightCount = 0
+        for y in 12..<(outH - 12) {
+            for x in 12..<(outW / 2 - 12) {
+                let idx = (y * outW + x) * 4
+                darkSum += (floats[idx] + floats[idx + 1] + floats[idx + 2]) / 3.0
+                darkCount += 1
+            }
+            for x in (outW / 2 + 12)..<(outW - 12) {
+                let idx = (y * outW + x) * 4
+                brightSum += (floats[idx] + floats[idx + 1] + floats[idx + 2]) / 3.0
+                brightCount += 1
+            }
+        }
+        let darkMean = darkSum / Float(max(1, darkCount))
+        let brightMean = brightSum / Float(max(1, brightCount))
+        XCTAssertLessThanOrEqual(darkMean, 0.03)
+        XCTAssertGreaterThan(brightMean, 1.5, "FP16 HDR 超分 + 线性 CAS 必须完整保留 >1.5x EDR 峰值亮度")
+        XCTAssertLessThanOrEqual(brightMean, 4.05)
+    }
 }

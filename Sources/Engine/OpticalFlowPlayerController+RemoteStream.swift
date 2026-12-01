@@ -18,6 +18,7 @@ extension OpticalFlowPlayerController {
     ) {
         let playbackURL: URL
         let options: [String: Any]?
+        didTriggerUnsupportedContainerFallback = false
         if !httpHeaders.isEmpty {
             let detectedHLS = isHLS
                 || url.pathExtension.lowercased() == "m3u8"
@@ -31,6 +32,17 @@ extension OpticalFlowPlayerController {
                     Task { @MainActor [weak self] in
                         guard let self, self.isTokenValid(token) else { return }
                         self.appendLog(message)
+                    }
+                },
+                onUnsupportedContainer: { [weak self] containerLabel in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.isTokenValid(token),
+                              !self.didTriggerUnsupportedContainerFallback else {
+                            return
+                        }
+                        self.didTriggerUnsupportedContainerFallback = true
+                        self.onRemoteVideoTrackUnplayable?("原画直链实测为 \(containerLabel)，iOS 原生解码不支持")
                     }
                 }
             )

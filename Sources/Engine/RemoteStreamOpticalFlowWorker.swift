@@ -359,12 +359,41 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
 
     static func resolutionCaps(forMaxInterpolatedFrames maxInterp: Int) -> [(Int, Int)] {
         if maxInterp <= 1 {
-            return [(1920, 1080), (1440, 810)]
+            return [(2240, 1260), (1920, 1080), (1440, 810)]
+        }
+        if maxInterp == 2 {
+            return [(1600, 900), (1440, 810), (1280, 720)]
         }
         if maxInterp <= 3 {
             return [(1440, 810), (1280, 720)]
         }
         return [(1280, 720)]
+    }
+
+    static func resolutionCaps(
+        forTargetFPS targetFPS: OpticalFlowTargetFPS,
+        maxInterpolatedFrames maxInterp: Int,
+        screenMaxLongSide: Int = 2304,
+        screenMaxShortSide: Int = 1296
+    ) -> [(Int, Int)] {
+        switch targetFPS {
+        case .x2:
+            let topLong = min(2240, max(1920, screenMaxLongSide))
+            let topShort = min(1260, max(1080, screenMaxShortSide))
+            var caps: [(Int, Int)] = []
+            if topLong > 1920 && topShort > 1080 {
+                caps.append((topLong, topShort))
+            }
+            caps.append((1920, 1080))
+            caps.append((1440, 810))
+            return caps
+        case .fps60:
+            return [(1600, 900), (1440, 810), (1280, 720)]
+        case .fps96:
+            return [(1440, 810), (1280, 720)]
+        case .fps120:
+            return maxInterp <= 3 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
+        }
     }
 
     static func shouldForceNormalizeSourceBuffer(hasNormPool: Bool) -> Bool {
@@ -427,12 +456,35 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     static func buildRemoteCandidatePlan(
         sourceWidth: Int,
         sourceHeight: Int,
-        maxInterpolatedFrames: Int
+        targetFPS: OpticalFlowTargetFPS,
+        maxInterpolatedFrames: Int,
+        screenMaxLongSide: Int = 2304,
+        screenMaxShortSide: Int = 1296
+    ) -> [OpticalFlowCandidate] {
+        let caps = resolutionCaps(
+            forTargetFPS: targetFPS,
+            maxInterpolatedFrames: max(1, maxInterpolatedFrames),
+            screenMaxLongSide: screenMaxLongSide,
+            screenMaxShortSide: screenMaxShortSide
+        )
+        return buildRemoteCandidatePlan(
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight,
+            maxInterpolatedFrames: maxInterpolatedFrames,
+            customCaps: caps
+        )
+    }
+
+    static func buildRemoteCandidatePlan(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxInterpolatedFrames: Int,
+        customCaps: [(Int, Int)]? = nil
     ) -> [OpticalFlowCandidate] {
         let safeW = max(2, sourceWidth)
         let safeH = max(2, sourceHeight)
         let safeMaxInterp = max(1, maxInterpolatedFrames)
-        let caps = resolutionCaps(forMaxInterpolatedFrames: safeMaxInterp)
+        let caps = customCaps ?? resolutionCaps(forMaxInterpolatedFrames: safeMaxInterp)
 
         var plan: [OpticalFlowCandidate] = []
         for (longCap, shortCap) in caps {
@@ -1243,11 +1295,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         }
         let maxInterp = max(1, targetFPS.maxInterpolatedFramesPerPair(sourceFPS: sourceFPS))
         let exponent = OpticalFlowResolutionPlanner.lowLatencyExponent(forInterpolatedFrames: maxInterp)
-        let planSig = "\(srcWidth)x\(srcHeight):\(maxInterp)"
+        let planSig = "\(srcWidth)x\(srcHeight):\(targetFPS.rawValue):\(maxInterp)"
         if planSig != candidatePlanSignature {
             candidates = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
                 sourceWidth: srcWidth,
                 sourceHeight: srcHeight,
+                targetFPS: targetFPS,
                 maxInterpolatedFrames: maxInterp
             )
             candidatePlanSignature = planSig

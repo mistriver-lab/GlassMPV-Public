@@ -604,6 +604,11 @@ final class PlayerCoordinator: ObservableObject {
     func switchStreamVariant(_ variant: StreamVariantOption) {
         guard let currentReq = activeMediaRequest,
               (variant.url != currentURL || opticalFlowController.errorMessage != nil) else { return }
+        // 用户或自动切流进入新清晰度前，不保留陈旧的临时黑名单，确保原画不可播时始终优先回退最高清晰度 (如夸克 4K)
+        if variant.id == "quark-original" {
+            autoFallbackAttemptedURLs.removeAll()
+            autoFallbackAttemptedVariantIDs.removeAll()
+        }
         let resumeTime = activeCurrentTime > 0 ? activeCurrentTime : pendingSeekSeconds
         if let accountID = currentReq.accountID,
            let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),

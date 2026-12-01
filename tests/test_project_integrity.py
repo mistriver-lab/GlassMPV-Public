@@ -266,6 +266,9 @@ def test_swift_sources_non_empty_and_balanced():
     assert "splatFlowToMidpoint" in metal_enhancer_src
     assert "resolveMidpointFlowAndVisibility" in metal_enhancer_src
     assert "renderFlowWarpedToLayerStatus" in metal_enhancer_src
+    assert "recommendedAutoMetalFXDimensions" in metal_enhancer_src
+    assert "yuvToLinearEDRClean" in metal_enhancer_src
+    assert "bicubicUpscaleHDR" in metal_enhancer_src
     assert "flowScaleX" in metal_enhancer_src
     assert "biPlanarMetalFormats" in metal_enhancer_src
     assert "isPQTransferBuffer" in metal_enhancer_src
@@ -334,6 +337,7 @@ def test_swift_sources_non_empty_and_balanced():
         "hlsManifestRewriter",
         "buildHLSSegmentRetryURL",
         "proxyDiagnosticSummary",
+        "StreamContainerMagicProbe",
     ):
         assert sym in proxy_all_src, f"Missing {sym} in LocalHTTPStreamProxy modules"
 
@@ -633,6 +637,8 @@ def test_swift_sources_non_empty_and_balanced():
         "testMetalPyramidLocalFlashZeroWarpNoTearing",
         "testFlowDiagnosticQuadSnapshotRendersValidPNG",
         "testInterpolationEnginePreferencePersistenceAndCoordinatorSwitch",
+        "testFP16HDRMetalFXAndLinearCASPreservesEDRHeadroom",
+        "testStreamContainerMagicProbeDetectsMKVHTMLAndMP4",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 

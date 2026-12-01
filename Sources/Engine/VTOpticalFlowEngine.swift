@@ -126,6 +126,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var onLocalAssetReady: (@MainActor (_ asset: AVAsset, _ url: URL) -> Void)?
     var onPlaybackFinished: (@MainActor () -> Void)?
     var didLogFirstRemoteFrame: Bool = false
+    var didTriggerUnsupportedContainerFallback: Bool = false
     final class RemoteWatchdogHolder: @unchecked Sendable {
         var task: Task<Void, Never>?
     }

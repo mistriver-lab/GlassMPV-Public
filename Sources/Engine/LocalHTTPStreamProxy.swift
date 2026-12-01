@@ -1,6 +1,117 @@
 import Foundation
 import Network
 
+enum DetectedStreamContainer: String, Equatable, Sendable {
+    case mp4OrMov
+    case hlsManifest
+    case mpegTS
+    case mkvOrWebM
+    case htmlOrJSON
+    case aviOrRiff
+    case flv
+    case unknown
+}
+
+/// 文件头魔数探测器：50ms 内识别 MKV / HTML报错页 / 数据流等 AVFoundation 无法原生解码的链接
+enum StreamContainerMagicProbe: Sendable {
+    static func detect(prefix: Data, contentType: String? = nil) -> DetectedStreamContainer {
+        let ct = contentType?.lowercased() ?? ""
+        if prefix.count >= 4 {
+            let b0 = prefix[prefix.startIndex]
+            let b1 = prefix[prefix.index(prefix.startIndex, offsetBy: 1)]
+            let b2 = prefix[prefix.index(prefix.startIndex, offsetBy: 2)]
+            let b3 = prefix[prefix.index(prefix.startIndex, offsetBy: 3)]
+
+            if b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3 {
+                return .mkvOrWebM
+            }
+            if b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 { // RIFF (AVI/WAV)
+                return .aviOrRiff
+            }
+            if b0 == 0x46 && b1 == 0x4C && b2 == 0x56 { // FLV
+                return .flv
+            }
+        }
+        if prefix.count >= 8 {
+            let boxTypeBytes = prefix[prefix.index(prefix.startIndex, offsetBy: 4)..<prefix.index(prefix.startIndex, offsetBy: 8)]
+            if let boxType = String(data: boxTypeBytes, encoding: .ascii),
+               ["ftyp", "moov", "mdat", "wide", "free", "styp"].contains(boxType) {
+                return .mp4OrMov
+            }
+        }
+
+        // 跳过 UTF-8 BOM 与前导空白以识别文本型清单或网页报错响应
+        var trimmedIdx = prefix.startIndex
+        if prefix.count >= 3,
+           prefix[trimmedIdx] == 0xEF,
+           prefix[prefix.index(after: trimmedIdx)] == 0xBB,
+           prefix[prefix.index(trimmedIdx, offsetBy: 2)] == 0xBF {
+            trimmedIdx = prefix.index(trimmedIdx, offsetBy: 3)
+        }
+        while trimmedIdx < prefix.endIndex {
+            let ch = prefix[trimmedIdx]
+            if ch == 0x20 || ch == 0x09 || ch == 0x0D || ch == 0x0A {
+                trimmedIdx = prefix.index(after: trimmedIdx)
+            } else {
+                break
+            }
+        }
+        if trimmedIdx < prefix.endIndex {
+            let tail = prefix[trimmedIdx...]
+            if tail.starts(with: "#EXTM3U".utf8) {
+                return .hlsManifest
+            }
+            let firstChar = prefix[trimmedIdx]
+            if firstChar == 0x3C || firstChar == 0x7B { // '<' or '{'
+                if let sample = String(data: tail.prefix(32), encoding: .utf8)?.lowercased(),
+                   sample.hasPrefix("<html")
+                    || sample.hasPrefix("<!doctype")
+                    || sample.hasPrefix("<?xml")
+                    || sample.hasPrefix("<error")
+                    || sample.hasPrefix("{") {
+                    return .htmlOrJSON
+                }
+            }
+        }
+        if ct.contains("text/html") || ct.contains("application/json") {
+            return .htmlOrJSON
+        }
+        if let first = prefix.first, first == 0x47 {
+            if prefix.count >= 189 {
+                let sync2 = prefix[prefix.index(prefix.startIndex, offsetBy: 188)]
+                if sync2 == 0x47 {
+                    return .mpegTS
+                }
+            } else if ct.contains("mp2t") {
+                return .mpegTS
+            }
+        }
+        return .unknown
+    }
+
+    static func isNativelyPlayableByAVPlayer(_ container: DetectedStreamContainer) -> Bool {
+        switch container {
+        case .mkvOrWebM, .htmlOrJSON, .aviOrRiff, .flv:
+            return false
+        case .mp4OrMov, .hlsManifest, .mpegTS, .unknown:
+            return true
+        }
+    }
+
+    static func displayName(for container: DetectedStreamContainer) -> String {
+        switch container {
+        case .mp4OrMov: return "MP4/MOV 视频"
+        case .hlsManifest: return "HLS 清单"
+        case .mpegTS: return "MPEG-TS 流"
+        case .mkvOrWebM: return "MKV/WebM 容器"
+        case .htmlOrJSON: return "HTML/JSON 数据页"
+        case .aviOrRiff: return "AVI/RIFF 容器"
+        case .flv: return "FLV 容器"
+        case .unknown: return "未知封装"
+        }
+    }
+}
+
 /// 纯原生基于 Network.framework (NWListener) 的本地 HTTP Range / HLS 反向代理。
 /// 解决 iOS `AVURLAsset` 在 302 重定向与 `.m3u8` 分片请求期间丢失 `Cookie / Referer / User-Agent` 导致的 403 问题，
 /// 并自动捕获响应头 `Set-Cookie`（如夸克 `__puus` 滚动续期）回写上层存储。
@@ -15,6 +126,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         var isSubResource: Bool = false
         let onCookieUpdate: (@Sendable (String) -> Void)?
         let onLog: (@Sendable (String) -> Void)?
+        let onUnsupportedContainer: (@Sendable (String) -> Void)?
     }
 
     static var maxCachedChunksPolicy: Int {
@@ -178,7 +290,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         headers: [String: String],
         isHLS: Bool = false,
         onCookieUpdate: (@Sendable (String) -> Void)? = nil,
-        onLog: (@Sendable (String) -> Void)? = nil
+        onLog: (@Sendable (String) -> Void)? = nil,
+        onUnsupportedContainer: (@Sendable (String) -> Void)? = nil
     ) -> URL {
         do {
             let port = try ensureStarted()
@@ -209,7 +322,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
                 headers: headers,
                 isHLS: resolvedIsHLS,
                 onCookieUpdate: onCookieUpdate,
-                onLog: onLog
+                onLog: onLog,
+                onUnsupportedContainer: onUnsupportedContainer
             )
             routes[token] = route
             if !resolvedIsHLS {
@@ -269,7 +383,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             fallbackQuery: fallbackQuery,
             isSubResource: true,
             onCookieUpdate: route.onCookieUpdate,
-            onLog: route.onLog
+            onLog: route.onLog,
+            onUnsupportedContainer: nil
         )
         lock.unlock()
         return URL(string: "http://127.0.0.1:\(port)/sub/\(token)/seg.\(ext)") ?? url
@@ -445,7 +560,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
                 enableMP4HEV1Patch: true,
                 onLog: { [weak self] important, msg in
                     self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg)
-                }
+                },
+                onUnsupportedContainer: byteRange.start == 0 ? matchedRoute.onUnsupportedContainer : nil
             )
             trackRelay(parallelRelay)
             parallelRelay.start()
@@ -487,7 +603,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             },
             onLog: { [weak self] important, msg in
                 self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg)
-            }
+            },
+            onUnsupportedContainer: matchedRoute.isSubResource ? nil : matchedRoute.onUnsupportedContainer
         )
         trackRelay(streamRelay)
         streamRelay.start(with: upstreamReq)
