@@ -825,11 +825,38 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         // 2. 真实本地 HTTP 回环代理实测：遇到 MKV 流必须在极短时间内触发 onUnsupportedContainer 回调并中止拉流
         let queue = DispatchQueue(label: "test.mkv.probe.upstream")
         final class MKVServerState: @unchecked Sendable {
-            let lock = NSLock()
-            let sem = DispatchSemaphore(value: 0)
-            var port: UInt16 = 0
-            var unsupportedReason: String?
-            let hitSem = DispatchSemaphore(value: 0)
+            private let lock = NSLock()
+            private let sem = DispatchSemaphore(value: 0)
+            private var port: UInt16 = 0
+            private var unsupportedReason: String?
+
+            func setReadyPort(_ p: UInt16) {
+                lock.lock()
+                port = p
+                lock.unlock()
+                sem.signal()
+            }
+
+            func waitForPort() -> UInt16 {
+                _ = sem.wait(timeout: .now() + 2.0)
+                lock.lock()
+                let out = port
+                lock.unlock()
+                return out
+            }
+
+            func recordUnsupported(_ reason: String) {
+                lock.lock()
+                unsupportedReason = reason
+                lock.unlock()
+            }
+
+            func readUnsupportedReason() -> String? {
+                lock.lock()
+                let out = unsupportedReason
+                lock.unlock()
+                return out
+            }
         }
         let state = MKVServerState()
         let params = NWParameters.tcp
@@ -838,10 +865,7 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         let listener = try NWListener(using: params)
         listener.stateUpdateHandler = { st in
             if case .ready = st, let p = listener.port?.rawValue {
-                state.lock.lock()
-                state.port = p
-                state.lock.unlock()
-                state.sem.signal()
+                state.setReadyPort(p)
             }
         }
         listener.newConnectionHandler = { conn in
@@ -869,10 +893,7 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
             listener.cancel()
             LocalHTTPStreamProxy.shared.resetRoutes()
         }
-        _ = state.sem.wait(timeout: .now() + 2.0)
-        state.lock.lock()
-        let serverPort = state.port
-        state.lock.unlock()
+        let serverPort = state.waitForPort()
         XCTAssertGreaterThan(serverPort, 0)
 
         let proxyURL = LocalHTTPStreamProxy.shared.registerStream(
@@ -880,10 +901,7 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
             headers: ["Referer": "https://pan.quark.cn/"],
             isHLS: false,
             onUnsupportedContainer: { reason in
-                state.lock.lock()
-                state.unsupportedReason = reason
-                state.lock.unlock()
-                state.hitSem.signal()
+                state.recordUnsupported(reason)
             }
         )
 
@@ -891,11 +909,13 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         req.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
         _ = try? await URLSession.shared.data(for: req)
 
-        let hitResult = state.hitSem.wait(timeout: .now() + 2.0)
-        XCTAssertEqual(hitResult, .success, "MKV 魔数流必须在 2 秒内秒级触发 onUnsupportedContainer")
-        state.lock.lock()
-        let detectedReason = state.unsupportedReason
-        state.lock.unlock()
+        let deadline = Date().addingTimeInterval(2.0)
+        var detectedReason = state.readUnsupportedReason()
+        while detectedReason == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            detectedReason = state.readUnsupportedReason()
+        }
+        XCTAssertNotNil(detectedReason, "MKV 魔数流必须在 2 秒内秒级触发 onUnsupportedContainer")
         XCTAssertTrue(detectedReason?.contains("MKV") == true)
     }
 }
