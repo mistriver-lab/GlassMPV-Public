@@ -487,6 +487,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private let onBatch: FrameBatchCallback
     private let onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)?
     private let onLog: (@Sendable (_ message: String) -> Void)?
+    private let onAnomaly: (@Sendable (_ isSceneCut: Bool, _ outlierRatio: Float, _ nonFiniteCount: Int) -> Void)?
 
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
@@ -551,6 +552,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
+        onAnomaly: (@Sendable (_ isSceneCut: Bool, _ outlierRatio: Float, _ nonFiniteCount: Int) -> Void)? = nil,
         onLog: (@Sendable (_ message: String) -> Void)? = nil,
         onBatch: @escaping FrameBatchCallback
     ) {
@@ -559,6 +561,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.sourceFPS = clamped
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
         self.onTargetDowngrade = onTargetDowngrade
+        self.onAnomaly = onAnomaly
         self.onLog = onLog
         self.onBatch = onBatch
     }
@@ -747,6 +750,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     let avgMs = totalInterpolationMs / Double(max(1, batchCount))
                     if batchCount == 1 {
                         onLog?("[remote][gpu] 已激活零降采样 Metal 金字塔光流 (矢量网格=\(flowResult.flowWidth)×\(flowResult.flowHeight), 原画直采=\(srcW)×\(srcH), 耗时=\(String(format: "%.1f", flowResult.elapsedMs))ms)")
+                    }
+                    if flowResult.isSceneCut || flowResult.nonFiniteFlowCount > 0 || flowResult.outlierFlowRatio > 0.25 {
+                        onAnomaly?(flowResult.isSceneCut, flowResult.outlierFlowRatio, flowResult.nonFiniteFlowCount)
                     }
 
                     var outFrames: [RemoteOpticalFlowOutputFrame] = []

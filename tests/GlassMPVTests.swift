@@ -4361,4 +4361,139 @@ final class GlassMPVTests: XCTestCase {
         let genuineBackSeek = clockGuard.evaluateTick(mediaClock: 3200.0, pulledSamplePTS: 3200.0, isActivelyPlaying: true)
         XCTAssertEqual(genuineBackSeek, .resetPipelineAndContinue(activeClockPTS: 3200.0, shouldSubmitSample: true))
     }
+
+    func testHDR10PQZeroBlackNoNaNAndFlowAnomalyTelemetry() async throws {
+        // 1. 验证 RuntimeTelemetrySample diag 尾标按需附加且全零时保持兼容格式
+        let cleanSample = RuntimeTelemetrySample(
+            playbackState: "播放中",
+            mediaTime: 10.0,
+            width: 3840,
+            height: 2160,
+            sourceFPS: 24.0,
+            outputFPS: 120.0,
+            droppedFrames: 0,
+            aneInterpolated: 100,
+            aneSkipped: 0,
+            aneFailed: 0,
+            anePresented: 120,
+            aneAvgMs: 5.0,
+            verdictLabel: "ANE光流生效",
+            thermalLevel: .nominal
+        )
+        XCTAssertFalse(cleanSample.formatLogLine().contains("diag("))
+
+        let anomalySample = RuntimeTelemetrySample(
+            playbackState: "播放中",
+            mediaTime: 25.0,
+            width: 3840,
+            height: 2160,
+            sourceFPS: 24.0,
+            outputFPS: 90.0,
+            droppedFrames: 2,
+            aneInterpolated: 200,
+            aneSkipped: 0,
+            aneFailed: 0,
+            anePresented: 240,
+            aneAvgMs: 5.2,
+            sceneCuts: 2,
+            flowAnomalies: 1,
+            bufferStalls: 3,
+            verdictLabel: "ANE光流生效",
+            thermalLevel: .nominal
+        )
+        XCTAssertTrue(anomalySample.formatLogLine().contains("diag(cut=2,anom=1,stall=3)"))
+
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return
+        }
+
+        // 2. 验证 420v PQ HDR10 纯黑背景（Y=16 -> 0.0 -> pow(0) Fast-Math）+ 运动前景零 NaN 花屏
+        let width = 480
+        let height = 270
+        let ioAttrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        func makePQBuffer(centerX: Float) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let st = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ioAttrs as CFDictionary,
+                &pb
+            )
+            XCTAssertEqual(st, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVBufferSetAttachment(buf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+            if let yPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 0)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let inBox = abs(Float(x) - centerX) <= 50.0 && abs(Float(y) - 135.0) <= 45.0
+                        yPtr[y * yBPR + x] = inBox ? 165 : 16
+                    }
+                }
+            }
+            if let uvPtr = CVPixelBufferGetBaseAddressOfPlane(buf, 1)?.assumingMemoryBound(to: UInt8.self) {
+                for y in 0..<uvH {
+                    for x in 0..<uvW {
+                        uvPtr[y * uvBPR + x * 2] = 128
+                        uvPtr[y * uvBPR + x * 2 + 1] = 128
+                    }
+                }
+            }
+            return buf
+        }
+
+        let prevPQ = try makePQBuffer(centerX: 190)
+        let currPQ = try makePQBuffer(centerX: 222)
+        XCTAssertTrue(MetalVideoEnhancer.isPQTransferBuffer(prevPQ))
+
+        let flowEngine = MetalPyramidOpticalFlowEngine()
+        XCTAssertNil(flowEngine.shaderInitError)
+        let flowRaw = await flowEngine.estimateFlow(prevBuffer: prevPQ, currBuffer: currPQ)
+        let flowResult = try XCTUnwrap(flowRaw)
+        XCTAssertEqual(flowResult.nonFiniteFlowCount, 0, "Metal 光流输出不得包含 NaN/Inf")
+        XCTAssertTrue(flowResult.outlierFlowRatio.isFinite)
+
+        let prevBox = RemoteSendablePixelBuffer(buffer: prevPQ)
+        let currBox = RemoteSendablePixelBuffer(buffer: currPQ)
+        let fwdBox = flowResult.forwardFlow
+        let bwdBox = flowResult.backwardFlow
+
+        let warpedBGRA: [UInt8] = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            XCTAssertNil(enhancer.shaderInitError)
+            return try XCTUnwrap(
+                enhancer.renderFlowWarpedOffscreenForTesting(
+                    prevBuffer: prevBox.buffer,
+                    currBuffer: currBox.buffer,
+                    forwardFlowTexture: fwdBox.texture,
+                    backwardFlowTexture: bwdBox.texture,
+                    phase: 0.4,
+                    isSceneCut: false
+                )
+            )
+        }
+
+        // 纯黑背景区 (Y=16 -> PQ 0.0) 在 SDR 709 映射下必须保持干净纯黑，绝不能因 pow(0) 溢出变荧光/花屏
+        var maxBlackChannel: UInt8 = 0
+        for y in 15..<55 {
+            for x in 15..<75 {
+                let idx = (y * width + x) * 4
+                maxBlackChannel = max(maxBlackChannel, warpedBGRA[idx], warpedBGRA[idx + 1], warpedBGRA[idx + 2])
+            }
+        }
+        XCTAssertLessThanOrEqual(maxBlackChannel, 16, "HDR10 PQ 纯黑区域不得产生 NaN 溢出色块")
+    }
 }

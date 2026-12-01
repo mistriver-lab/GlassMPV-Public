@@ -994,7 +994,7 @@ private final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, 
     private override init() {
         super.init()
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 1800
         config.httpMaximumConnectionsPerHost = 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -1779,7 +1779,7 @@ private final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked 
 private final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 1 * 1024 * 1024
     static let maxCachedChunks: Int = 10
-    static let prefetchAheadCount: Int = 2
+    static let prefetchAheadCount: Int = 4
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void
@@ -1999,9 +1999,7 @@ private final class ProxyRouteChunkCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        if let startedTask = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLen, attempt: 0) {
-            startedTask.attachSubscriber(sub)
-        }
+        _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLen, attempt: 0, initialSubscribers: [sub])
         return sub.id
     }
 
@@ -2070,7 +2068,12 @@ private final class ProxyRouteChunkCache: @unchecked Sendable {
     }
 
     @discardableResult
-    private func launchFetchTask(chunkIndex: Int, totalLength: Int64, attempt: Int) -> UpstreamChunkFetchTask? {
+    private func launchFetchTask(
+        chunkIndex: Int,
+        totalLength: Int64,
+        attempt: Int,
+        initialSubscribers: [ChunkStreamSubscriber] = []
+    ) -> UpstreamChunkFetchTask? {
         let chunkStart = Int64(chunkIndex) * Int64(Self.chunkSize)
         let chunkEnd = min(totalLength - 1, chunkStart + Int64(Self.chunkSize) - 1)
         let expectedBytes = Int(chunkEnd - chunkStart + 1)
@@ -2098,7 +2101,7 @@ private final class ProxyRouteChunkCache: @unchecked Sendable {
         let currentHeaders = headers
         lock.unlock()
 
-        var req = URLRequest(url: upstreamURL, timeoutInterval: 10)
+        var req = URLRequest(url: upstreamURL, timeoutInterval: 8)
         req.httpMethod = "GET"
         for (k, v) in currentHeaders {
             req.setValue(v, forHTTPHeaderField: k)
@@ -2113,6 +2116,9 @@ private final class ProxyRouteChunkCache: @unchecked Sendable {
             onCookieResponse: onCookieResponse
         ) { [weak self] result in
             self?.handleFetchFinished(chunkIndex: chunkIndex, totalLength: totalLength, attempt: attempt, result: result)
+        }
+        for sub in initialSubscribers where !sub.isFinished {
+            fetchTask.attachSubscriber(sub)
         }
         lock.lock()
         guard !isInvalidated else {
@@ -2202,11 +2208,7 @@ private final class ProxyRouteChunkCache: @unchecked Sendable {
             inFlightSubscribers[chunkIndex] = survivingSubs.isEmpty ? nil : survivingSubs
             lock.unlock()
             onLog(true, "[proxy][retry] 并发分块 #\(chunkIndex) 自动重试: \(error.localizedDescription)")
-            if let retryTask = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: 1) {
-                for sub in survivingSubs where !sub.isFinished {
-                    retryTask.attachSubscriber(sub)
-                }
-            }
+            _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: 1, initialSubscribers: survivingSubs)
         }
     }
 }
@@ -2427,7 +2429,7 @@ private final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecke
                         return
                     }
                     let nextCursor = cursor + Int64(received)
-                    if self.inFlightSendBytes > 1 * 1024 * 1024 {
+                    if self.inFlightSendBytes > 2 * 1024 * 1024 {
                         self.pendingResumeCursor = nextCursor
                     } else {
                         self.sendNextChunk(at: nextCursor)

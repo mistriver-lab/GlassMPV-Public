@@ -257,18 +257,22 @@ final class MetalVideoEnhancer {
             rgb.g = yUnit - half(0.187324h) * cb - half(0.468124h) * cr;
             rgb.b = yUnit + half(1.8556h) * cb;
         }
-        return clamp(rgb, half(0.0h), half(1.0h));
+        half3 clampedRGB = clamp(rgb, half(0.0h), half(1.0h));
+        return select(half3(0.0h), clampedRGB, isfinite(clampedRGB));
     }
 
     inline half3 toneMapPQToSDR709H(half3 rgbPQ) {
         float3 n = clamp(float3(rgbPQ), 0.0f, 1.0f);
-        float3 np = pow(n, 1.0f / 78.84375f);
+        float3 np = select(float3(0.0f), pow(max(n, float3(1e-6f)), 1.0f / 78.84375f), n > float3(1e-6f));
         float3 num = max(np - 0.8359375f, 0.0f);
         float3 den = max(18.8515625f - 18.6875f * np, 1e-4f);
-        float3 lin = pow(num / den, 1.0f / 0.1593017578125f);
+        float3 ratio = num / den;
+        float3 lin = select(float3(0.0f), pow(max(ratio, float3(1e-6f)), 1.0f / 0.1593017578125f), ratio > float3(1e-6f));
         float3 linScaled = lin * 50.0f;
-        float3 tm = linScaled / (1.0f + 0.8f * linScaled);
-        return half3(pow(clamp(tm * 1.25f, 0.0f, 1.0f), 1.0f / 2.2f));
+        float3 tm = clamp((linScaled / (1.0f + 0.8f * linScaled)) * 1.25f, 0.0f, 1.0f);
+        float3 sdr = select(float3(0.0f), pow(max(tm, float3(1e-6f)), 1.0f / 2.2f), tm > float3(1e-6f));
+        sdr = select(float3(0.0f), clamp(sdr, 0.0f, 1.0f), isfinite(sdr));
+        return half3(sdr);
     }
 
     inline half4 finalizeEnhanceRGBH(half3 rgb, constant EnhanceUniforms& u) {
@@ -569,7 +573,7 @@ final class MetalVideoEnhancer {
         float2 flowScale = float2(u.flowScaleX, u.flowScaleY);
         float t = clamp(u.phase, 0.0f, 1.0f);
 
-        // 1. Frame 0 -> Frame t 前向泼溅
+        // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重 + 亚像素防裂缝双邻域写入）
         float2 f = inForwardFlow.sample(linearSampler, uv).rg * flowScale;
         if (!isfinite(f.x) || !isfinite(f.y)) { f = float2(0.0f); }
         float mag0 = length(f);
@@ -579,16 +583,34 @@ final class MetalVideoEnhancer {
             float2 bDest = inBackwardFlow.sample(linearSampler, clamp(pNext, float2(0.0f), float2(1.0f))).rg * flowScale;
             if (!isfinite(bDest.x) || !isfinite(bDest.y)) { bDest = -f; }
             float fbErr0 = length(f + bDest);
-            float occ0 = oob0 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr0);
+            if (fbErr0 <= 0.028f || mag0 <= 0.035f) {
+                float occ0 = oob0 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr0);
 
-            float speed0 = clamp(mag0 * 5.0f, 0.0f, 0.55f);
-            float visBoost0 = (1.0f - occ0) * 0.45f;
-            uint prio0 = uint(clamp(speed0 + visBoost0, 0.0f, 1.0f) * 65534.0f) + 1u;
+                float visWeight0 = (1.0f - occ0) * 0.70f;
+                float speedWeight0 = (1.0f - occ0 * 0.85f) * clamp(mag0 * 3.0f, 0.0f, 0.28f);
+                uint prio0 = uint(clamp(visWeight0 + speedWeight0, 0.0f, 1.0f) * 65534.0f) + 1u;
 
-            int2 dst0 = int2(round(float2(gid) + t * f * dims));
-            if (dst0.x >= 0 && dst0.x < int(u.flowWidth) && dst0.y >= 0 && dst0.y < int(u.flowHeight)) {
-                uint dstIdx0 = uint(dst0.y) * u.flowWidth + uint(dst0.x);
-                atomic_fetch_max_explicit(&splatZ0[dstIdx0], (prio0 << 16u) | flatSrc, memory_order_relaxed);
+                float2 exactPos0 = float2(gid) + t * f * dims;
+                int2 dst0 = int2(round(exactPos0));
+                if (dst0.x >= 0 && dst0.x < int(u.flowWidth) && dst0.y >= 0 && dst0.y < int(u.flowHeight)) {
+                    uint dstIdx0 = uint(dst0.y) * u.flowWidth + uint(dst0.x);
+                    atomic_fetch_max_explicit(&splatZ0[dstIdx0], (prio0 << 16u) | flatSrc, memory_order_relaxed);
+                }
+                if (mag0 > 0.004f && occ0 < 0.5f) {
+                    uint subPrio0 = max(1u, (prio0 > 2048u) ? (prio0 - 2048u) : 1u);
+                    int stepX0 = (exactPos0.x >= float(dst0.x)) ? 1 : -1;
+                    int stepY0 = (exactPos0.y >= float(dst0.y)) ? 1 : -1;
+                    int2 alt0X = dst0 + int2(stepX0, 0);
+                    if (alt0X.x >= 0 && alt0X.x < int(u.flowWidth) && alt0X.y >= 0 && alt0X.y < int(u.flowHeight)) {
+                        uint altIdx0 = uint(alt0X.y) * u.flowWidth + uint(alt0X.x);
+                        atomic_fetch_max_explicit(&splatZ0[altIdx0], (subPrio0 << 16u) | flatSrc, memory_order_relaxed);
+                    }
+                    int2 alt0D = dst0 + int2(stepX0, stepY0);
+                    if (alt0D.x >= 0 && alt0D.x < int(u.flowWidth) && alt0D.y >= 0 && alt0D.y < int(u.flowHeight)) {
+                        uint diagIdx0 = uint(alt0D.y) * u.flowWidth + uint(alt0D.x);
+                        atomic_fetch_max_explicit(&splatZ0[diagIdx0], (subPrio0 << 16u) | flatSrc, memory_order_relaxed);
+                    }
+                }
             }
         }
 
@@ -602,16 +624,34 @@ final class MetalVideoEnhancer {
             float2 fSrc = inForwardFlow.sample(linearSampler, clamp(qPrev, float2(0.0f), float2(1.0f))).rg * flowScale;
             if (!isfinite(fSrc.x) || !isfinite(fSrc.y)) { fSrc = -b; }
             float fbErr1 = length(b + fSrc);
-            float occ1 = oob1 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr1);
+            if (fbErr1 <= 0.028f || mag1 <= 0.035f) {
+                float occ1 = oob1 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr1);
 
-            float speed1 = clamp(mag1 * 5.0f, 0.0f, 0.55f);
-            float visBoost1 = (1.0f - occ1) * 0.45f;
-            uint prio1 = uint(clamp(speed1 + visBoost1, 0.0f, 1.0f) * 65534.0f) + 1u;
+                float visWeight1 = (1.0f - occ1) * 0.70f;
+                float speedWeight1 = (1.0f - occ1 * 0.85f) * clamp(mag1 * 3.0f, 0.0f, 0.28f);
+                uint prio1 = uint(clamp(visWeight1 + speedWeight1, 0.0f, 1.0f) * 65534.0f) + 1u;
 
-            int2 dst1 = int2(round(float2(gid) + (1.0f - t) * b * dims));
-            if (dst1.x >= 0 && dst1.x < int(u.flowWidth) && dst1.y >= 0 && dst1.y < int(u.flowHeight)) {
-                uint dstIdx1 = uint(dst1.y) * u.flowWidth + uint(dst1.x);
-                atomic_fetch_max_explicit(&splatZ1[dstIdx1], (prio1 << 16u) | flatSrc, memory_order_relaxed);
+                float2 exactPos1 = float2(gid) + (1.0f - t) * b * dims;
+                int2 dst1 = int2(round(exactPos1));
+                if (dst1.x >= 0 && dst1.x < int(u.flowWidth) && dst1.y >= 0 && dst1.y < int(u.flowHeight)) {
+                    uint dstIdx1 = uint(dst1.y) * u.flowWidth + uint(dst1.x);
+                    atomic_fetch_max_explicit(&splatZ1[dstIdx1], (prio1 << 16u) | flatSrc, memory_order_relaxed);
+                }
+                if (mag1 > 0.004f && occ1 < 0.5f) {
+                    uint subPrio1 = max(1u, (prio1 > 2048u) ? (prio1 - 2048u) : 1u);
+                    int stepX1 = (exactPos1.x >= float(dst1.x)) ? 1 : -1;
+                    int stepY1 = (exactPos1.y >= float(dst1.y)) ? 1 : -1;
+                    int2 alt1X = dst1 + int2(stepX1, 0);
+                    if (alt1X.x >= 0 && alt1X.x < int(u.flowWidth) && alt1X.y >= 0 && alt1X.y < int(u.flowHeight)) {
+                        uint altIdx1 = uint(alt1X.y) * u.flowWidth + uint(alt1X.x);
+                        atomic_fetch_max_explicit(&splatZ1[altIdx1], (subPrio1 << 16u) | flatSrc, memory_order_relaxed);
+                    }
+                    int2 alt1D = dst1 + int2(stepX1, stepY1);
+                    if (alt1D.x >= 0 && alt1D.x < int(u.flowWidth) && alt1D.y >= 0 && alt1D.y < int(u.flowHeight)) {
+                        uint diagIdx1 = uint(alt1D.y) * u.flowWidth + uint(alt1D.x);
+                        atomic_fetch_max_explicit(&splatZ1[diagIdx1], (subPrio1 << 16u) | flatSrc, memory_order_relaxed);
+                    }
+                }
             }
         }
     }
@@ -933,6 +973,17 @@ final class MetalVideoEnhancer {
 
         bool oob0 = (bestUV0Raw.x < 0.0f || bestUV0Raw.x > 1.0f || bestUV0Raw.y < 0.0f || bestUV0Raw.y > 1.0f);
         bool oob1 = (bestUV1Raw.x < 0.0f || bestUV1Raw.x > 1.0f || bestUV1Raw.y < 0.0f || bestUV1Raw.y > 1.0f);
+
+        // 双边光度崩溃熔断：非遮挡区域若变形后两帧亮度差 > 0.25，退回纯净最近参考帧防止花屏色块
+        if (vis0 > 0.5f && vis1 > 0.5f && bestDiff > 0.25f) {
+            half refY = (t < 0.5f)
+                ? toUnitLumaH(inPrevY.sample(linearSampler, uv).r, u.isVideoRange)
+                : toUnitLumaH(inCurrY.sample(linearSampler, uv).r, u.isVideoRange);
+            half2 refUV = (t < 0.5f)
+                ? inPrevUV.sample(linearSampler, uv).rg
+                : inCurrUV.sample(linearSampler, uv).rg;
+            return finalizeFlowWarpRGBH(yuvSampleToRGBH(refY, refUV, u.isVideoRange, u.isBT601), u);
+        }
 
         // 物理方向性可见性混合：前遮挡区全相位锁定 Frame 0，后露出区全相位锁定 Frame 1，彻底根除高刷 t<0.5 反转重影
         float w1 = t;
@@ -1419,18 +1470,18 @@ final class MetalVideoEnhancer {
     private func ensureFlowSplatSlot(device: MTLDevice, width: Int, height: Int) -> FlowSplatSlot? {
         let splatW = max(16, min(256, width))
         let splatH = max(16, min(144, height))
-        if splatSlots.count == 3,
+        if splatSlots.count == 4,
            let first = splatSlots.first,
            first.width == splatW,
            first.height == splatH {
-            let slot = splatSlots[splatSlotCursor % 3]
+            let slot = splatSlots[splatSlotCursor % 4]
             splatSlotCursor &+= 1
             return slot
         }
         splatSlots.removeAll()
         let count = splatW * splatH
         let byteCount = count * MemoryLayout<UInt32>.size
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .rgba16Float,
                 width: splatW,

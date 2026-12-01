@@ -2,7 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
-## [v0.1.0-beta.18] - 2026-11-29
+## [v0.1.0-beta.19] - 2026-12-01
+
+### 花屏根治、长片缓冲防抖与诊断可观测性升级 (Anti-Garble, Anti-Stall & Anomaly Telemetry)
+- **消除在线 4K HDR10 GPU 补帧偶发「花屏」(`MetalVideoEnhancer`)**：
+  - 加固 `toneMapPQToSDR709H` 全部三处 `pow(...)` 与 `yuvSampleToRGBH` 的 zero/fast-math 安全防护（`select(..., n > 1e-6f)` + `isfinite` 拦截），杜绝低黑电平像素在 HDR10 PQ 映射下的 NaN 荧光色块。
+  - 修复 `splatFlowToMidpoint` 优先级倒置与单点 `round` 写入引起的运动内部 1×1 裂纹，改为 `(1 - occ) * 0.70` 一致性主导权重、过滤离群误差（`fbErr > 0.028`）并追加亚像素邻居泼溅填缝；将 `splatSlots` 三缓冲扩充为 4 槽防并发复写。
+  - 在 `displayFlowWarpYUVFragment` 加入双边光度崩溃熔断：非遮挡区域变形误差 `bestDiff > 0.25` 时直出最近参考帧原生像素。
+- **消除播放期「时不时缓冲」并封堵首块竞态 (`LocalHTTPStreamProxy` + `VTOpticalFlowEngine`)**：
+  - 将 `AVPlayerItem.preferredForwardBufferDuration` 扩深至 `30s`，并同步放宽 `ParallelChunkedStreamRelay` 写入背压上限至 `2MB`。
+  - 本地代理请求空闲超时缩至 `8s` 快速切换重连、前瞻预取路数升至 `4` 路，并在 `launchFetchTask` 启动任务前先完成 `initialSubscribers` 挂接。
+- **新增「花屏异常 / 缓冲卡顿」黑匣子实测监控 (`MetalPyramidOpticalFlow` + `VTOpticalFlowEngine` + `PlaybackTelemetry`)**：
+  - 在 GPU 统计核复用遍历零开销统计 `outlierFlowRatio` 与 `nonFiniteFlowCount`，并监听 `AVPlayer.timeControlStatus` 进入 `.waitingToPlayAtSpecifiedRate` 记录 `[remote][flow-anom]` / `[remote][stall]` 与采样尾标 `diag(cut=,anom=,stall=)`。
+
+## [v0.1.0-beta.18] - 2026-12-01
 
 ### 原画光流统一、真流式代理与零掉帧重构 (Zero-Downsample 2× & Streaming Proxy)
 - **根治「4K 2× 降画质 + 异常掉帧 149 帧」(`RemoteStreamOpticalFlowWorker` + `VTOpticalFlowEngine`)**：

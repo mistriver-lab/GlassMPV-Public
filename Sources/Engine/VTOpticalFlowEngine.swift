@@ -1939,6 +1939,9 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
     @Published @MainActor var publishedQueueDepth: Int = 0
     @Published @MainActor var publishedMemoryMB: Double = 0
     @Published @MainActor var isRemoteOutputStalled: Bool = false
+    @Published @MainActor var sceneCutCount: Int = 0
+    @Published @MainActor var flowAnomalyCount: Int = 0
+    @Published @MainActor var bufferStallCount: Int = 0
     @Published @MainActor var displayTitle: String = ""
     @Published @MainActor var activeStreamLabel: String = ""
     @Published @MainActor var isRemoteStream: Bool = false
@@ -1955,6 +1958,9 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
     @MainActor private var rawActualOutputFPS: Double = 0
     @MainActor private var rawLatestAVDeltaMs: Double? = nil
     @MainActor private var rawQualityEnhanceMs: Double = 0
+    @MainActor private var rawSceneCutCount: Int = 0
+    @MainActor private var rawFlowAnomalyCount: Int = 0
+    @MainActor private var rawBufferStallCount: Int = 0
     @MainActor private var lastTelemetryPublishTimestamp: CFTimeInterval = 0
     @MainActor private var lastMemorySampleTimestamp: CFTimeInterval = 0
     private var lastRawPresentedBuffer: CVPixelBuffer?
@@ -1970,6 +1976,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
     @MainActor private var remoteClockGuard = RemoteClockContinuityGuard()
     @MainActor private var remoteSeekGeneration: UInt64 = 0
     private var remoteStatusObserver: NSKeyValueObservation?
+    private var remoteTimeControlObserver: NSKeyValueObservation?
     var onRemoteCookieRefresh: (@Sendable (String) -> Void)?
     var onRemoteVideoTrackUnplayable: (@MainActor (String) -> Void)?
     var onRemoteStreamFailed: (@MainActor (String) -> Bool)?
@@ -2245,6 +2252,15 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         if abs(averageQualityEnhanceMs - rawQualityEnhanceMs) >= 0.05 {
             averageQualityEnhanceMs = rawQualityEnhanceMs
         }
+        if sceneCutCount != rawSceneCutCount {
+            sceneCutCount = rawSceneCutCount
+        }
+        if flowAnomalyCount != rawFlowAnomalyCount {
+            flowAnomalyCount = rawFlowAnomalyCount
+        }
+        if bufferStallCount != rawBufferStallCount {
+            bufferStallCount = rawBufferStallCount
+        }
     }
 
     @MainActor
@@ -2257,6 +2273,9 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         rawActualOutputFPS = 0
         rawLatestAVDeltaMs = nil
         rawQualityEnhanceMs = 0
+        rawSceneCutCount = 0
+        rawFlowAnomalyCount = 0
+        rawBufferStallCount = 0
         lastTelemetryPublishTimestamp = 0
         publishedQueueDepth = 0
         isRemoteOutputStalled = false
@@ -2311,7 +2330,7 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         }
         let asset = AVURLAsset(url: playbackURL, options: options)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 15.0
+        item.preferredForwardBufferDuration = 30.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let pixelAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
@@ -2326,6 +2345,38 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         player.automaticallyWaitsToMinimizeStalling = true
         player.rate = 0
         self.audioPlayer = player
+
+        self.remoteTimeControlObserver?.invalidate()
+        self.remoteTimeControlObserver = player.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] observedPlayer, change in
+            let newStatus = change.newValue ?? observedPlayer.timeControlStatus
+            let oldStatus = change.oldValue
+            let reason = observedPlayer.reasonForWaitingToPlay?.rawValue ?? "none"
+            let nowSec = observedPlayer.currentTime().seconds
+            let loadedRanges = observedPlayer.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token) else { return }
+                guard newStatus == .waitingToPlayAtSpecifiedRate,
+                      oldStatus != .waitingToPlayAtSpecifiedRate,
+                      !self.isPaused,
+                      self.isPipelineReadyToPlay else {
+                    return
+                }
+                self.rawBufferStallCount += 1
+                var aheadSec = 0.0
+                if nowSec.isFinite {
+                    for range in loadedRanges {
+                        let start = range.start.seconds
+                        let end = start + range.duration.seconds
+                        if start.isFinite && end.isFinite && nowSec >= start - 0.5 && nowSec <= end {
+                            aheadSec = max(aheadSec, end - nowSec)
+                        }
+                    }
+                }
+                if self.rawBufferStallCount <= 8 {
+                    self.appendLog("[remote][stall] 缓冲等待(#\(self.rawBufferStallCount)): reason=\(reason), bufferedAhead=\(String(format: "%.1f", aheadSec))s")
+                }
+            }
+        }
 
         if let prevEnd = endObserverHolder.observer {
             NotificationCenter.default.removeObserver(prevEnd)
@@ -2530,6 +2581,20 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
                     )
                     self.syncDisplayLinkState()
                     self.appendLog("[remote][perf] \(reason)")
+                }
+            },
+            onAnomaly: { [weak self] isSceneCut, outlierRatio, nonFiniteCount in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isTokenValid(token) else { return }
+                    if isSceneCut {
+                        self.rawSceneCutCount += 1
+                    }
+                    if nonFiniteCount > 0 || outlierRatio > 0.25 {
+                        self.rawFlowAnomalyCount += 1
+                        if self.rawFlowAnomalyCount <= 5 {
+                            self.appendLog("[remote][flow-anom] 光流异常(#\(self.rawFlowAnomalyCount)): nonFinite=\(nonFiniteCount), outlier=\(String(format: "%.1f%%", outlierRatio * 100.0)), cut=\(isSceneCut)")
+                        }
+                    }
                 }
             },
             onLog: { [weak self] message in
@@ -3227,6 +3292,9 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         skippedInterpolationCount = 0
         averageInterpolationMs = 0
         latestAVDeltaMs = nil
+        sceneCutCount = 0
+        flowAnomalyCount = 0
+        bufferStallCount = 0
         lastInterpolationError = nil
         isLoadingPipeline = false
         pipelineStatusText = ""
@@ -3240,6 +3308,8 @@ final class OpticalFlowPlayerController: ObservableObject, @unchecked Sendable {
         remoteWatchdogHolder.task = nil
         remoteStatusObserver?.invalidate()
         remoteStatusObserver = nil
+        remoteTimeControlObserver?.invalidate()
+        remoteTimeControlObserver = nil
         remoteVideoOutput = nil
         if let worker = remoteFlowWorker {
             remoteFlowWorker = nil

@@ -403,6 +403,9 @@ struct RuntimeTelemetrySample: Identifiable, Equatable, Sendable {
     let aneQueueDepth: Int
     let avDeltaMs: Double?
     let memoryFootprintMB: Double
+    let sceneCuts: Int
+    let flowAnomalies: Int
+    let bufferStalls: Int
     let verdictLabel: String
     let thermalLevel: ThermalLevel
 
@@ -426,6 +429,9 @@ struct RuntimeTelemetrySample: Identifiable, Equatable, Sendable {
         aneQueueDepth: Int = 0,
         avDeltaMs: Double? = nil,
         memoryFootprintMB: Double = 0,
+        sceneCuts: Int = 0,
+        flowAnomalies: Int = 0,
+        bufferStalls: Int = 0,
         verdictLabel: String,
         thermalLevel: ThermalLevel
     ) {
@@ -448,6 +454,9 @@ struct RuntimeTelemetrySample: Identifiable, Equatable, Sendable {
         self.aneQueueDepth = aneQueueDepth
         self.avDeltaMs = avDeltaMs
         self.memoryFootprintMB = memoryFootprintMB
+        self.sceneCuts = sceneCuts
+        self.flowAnomalies = flowAnomalies
+        self.bufferStalls = bufferStalls
         self.verdictLabel = verdictLabel
         self.thermalLevel = thermalLevel
     }
@@ -472,8 +481,11 @@ struct RuntimeTelemetrySample: Identifiable, Equatable, Sendable {
         let backendSeg = aneBackend.isEmpty ? "" : " backend=\(aneBackend)"
         let queueSeg = " q=\(aneQueueDepth)"
         let avDeltaSeg = avDeltaMs.map { String(format: " avDelta=%+.1fms", $0) } ?? ""
+        let diagSeg = (sceneCuts > 0 || flowAnomalies > 0 || bufferStalls > 0)
+            ? " diag(cut=\(sceneCuts),anom=\(flowAnomalies),stall=\(bufferStalls))"
+            : ""
         let tag = (aneBackend == "原帧率直通") ? "[PASS]" : "[ANE]"
 
-        return "[\(resolvedTime)] \(tag) \(playbackState) t=\(timeText) \(resText) fps=\(srcText)->\(outText)\(targetSeg)\(backendSeg)\(queueSeg)\(avDeltaSeg) drop=\(droppedFrames) ane(interp=\(aneInterpolated),skip=\(aneSkipped),fail=\(aneFailed),pres=\(anePresented),avg=\(avgText)) verdict=\(verdictLabel) therm=\(thermalLevel.rawValue)\(memSeg)"
+        return "[\(resolvedTime)] \(tag) \(playbackState) t=\(timeText) \(resText) fps=\(srcText)->\(outText)\(targetSeg)\(backendSeg)\(queueSeg)\(avDeltaSeg) drop=\(droppedFrames) ane(interp=\(aneInterpolated),skip=\(aneSkipped),fail=\(aneFailed),pres=\(anePresented),avg=\(avgText)) verdict=\(verdictLabel) therm=\(thermalLevel.rawValue)\(memSeg)\(diagSeg)"
     }
 }

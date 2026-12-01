@@ -15,6 +15,8 @@ struct MetalOpticalFlowResult: Sendable {
     let isSceneCut: Bool
     let rawSAD: Float
     let warpedSAD: Float
+    let outlierFlowRatio: Float
+    let nonFiniteFlowCount: Int
     let elapsedMs: Double
 }
 
@@ -365,6 +367,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
         threadgroup float sharedRaw[256];
         threadgroup float sharedWarped[256];
         threadgroup float sharedCount[256];
+        threadgroup float sharedOutlier[256];
+        threadgroup float sharedNonFinite[256];
 
         constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
         uint totalThreads = tgSize.x * tgSize.y;
@@ -374,6 +378,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
 
         float rawAcc = 0.0f;
         float warpedAcc = 0.0f;
+        float outlierAcc = 0.0f;
+        float nonFiniteAcc = 0.0f;
         float cnt = 0.0f;
 
         for (uint idx = tid; idx < totalPixels; idx += totalThreads) {
@@ -382,9 +388,13 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             float2 uv = float2((float(x) + 0.5f) / float(w), (float(y) + 0.5f) / float(h));
             float y0 = prevLumaL0.sample(linearSampler, uv).r;
             float y1Raw = currLumaL0.sample(linearSampler, uv).r;
-            float2 f = forwardFlow.sample(linearSampler, uv).rg;
-            if (!isfinite(f.x) || !isfinite(f.y)) {
+            float2 rawF = forwardFlow.sample(linearSampler, uv).rg;
+            float2 f = rawF;
+            if (!isfinite(rawF.x) || !isfinite(rawF.y)) {
+                nonFiniteAcc += 1.0f;
                 f = float2(0.0f);
+            } else if (length(rawF) > 0.12f) {
+                outlierAcc += 1.0f;
             }
             float y1Warp = currLumaL0.sample(linearSampler, clamp(uv + f, float2(0.0f), float2(1.0f))).r;
             rawAcc += abs(y0 - y1Raw);
@@ -395,6 +405,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
         sharedRaw[tid] = rawAcc;
         sharedWarped[tid] = warpedAcc;
         sharedCount[tid] = cnt;
+        sharedOutlier[tid] = outlierAcc;
+        sharedNonFinite[tid] = nonFiniteAcc;
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         for (uint stride = totalThreads >> 1; stride > 0; stride >>= 1) {
@@ -402,6 +414,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                 sharedRaw[tid] += sharedRaw[tid + stride];
                 sharedWarped[tid] += sharedWarped[tid + stride];
                 sharedCount[tid] += sharedCount[tid + stride];
+                sharedOutlier[tid] += sharedOutlier[tid + stride];
+                sharedNonFinite[tid] += sharedNonFinite[tid + stride];
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
@@ -410,8 +424,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             float denom = max(1.0f, sharedCount[0]);
             outStats[0] = sharedRaw[0] / denom;
             outStats[1] = sharedWarped[0] / denom;
-            outStats[2] = denom;
-            outStats[3] = 0.0f;
+            outStats[2] = sharedOutlier[0] / denom;
+            outStats[3] = sharedNonFinite[0];
         }
     }
     """
@@ -500,6 +514,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                 let statsPtr = statsBuffer.contents().assumingMemoryBound(to: Float.self)
                 let rawSAD = statsPtr[0]
                 let warpedSAD = statsPtr[1]
+                let outlierRatio = statsPtr[2].isFinite ? max(0, min(1, statsPtr[2])) : 0
+                let nonFiniteCount = statsPtr[3].isFinite ? max(0, Int(statsPtr[3].rounded())) : 0
                 let isCut = Self.evaluateSceneCut(rawSAD: rawSAD, warpedSAD: warpedSAD)
                 continuation.resume(
                     returning: MetalOpticalFlowResult(
@@ -510,6 +526,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                         isSceneCut: isCut,
                         rawSAD: rawSAD,
                         warpedSAD: warpedSAD,
+                        outlierFlowRatio: outlierRatio,
+                        nonFiniteFlowCount: nonFiniteCount,
                         elapsedMs: elapsedMs
                     )
                 )
