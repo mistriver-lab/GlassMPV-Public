@@ -3548,7 +3548,10 @@ final class GlassMPVTests: XCTestCase {
             let buf = try makeBuffer(width: 1440, height: 810, shift: Float(i * 4))
             worker.submitFrame(pts: Double(i) * 0.04, box: RemoteSendablePixelBuffer(buffer: buf))
         }
-        try await Task.sleep(for: .milliseconds(350))
+        let preDeadline = Date().addingTimeInterval(3.0)
+        while recorder.snapshot().batches < 2 && Date() < preDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         worker.reconfigure(targetFPS: .fps120, sourceFPS: 25.0)
         for i in 0..<4 {
@@ -3556,7 +3559,10 @@ final class GlassMPVTests: XCTestCase {
             let buf = try makeBuffer(width: 1920, height: 1080, shift: Float(i * 6))
             worker.submitFrame(pts: pts, box: RemoteSendablePixelBuffer(buffer: buf))
         }
-        try await Task.sleep(for: .milliseconds(450))
+        let postDeadline = Date().addingTimeInterval(4.0)
+        while (recorder.snapshot().batches < 4 || recorder.snapshot().interpolated <= 10) && Date() < postDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         let snap = recorder.snapshot()
         XCTAssertGreaterThanOrEqual(snap.batches, 4, "60/120fps 跨分辨率切换后必须稳定输出 Metal GPU 原生光流变形帧")

@@ -573,7 +573,7 @@ final class MetalVideoEnhancer {
         float2 flowScale = float2(u.flowScaleX, u.flowScaleY);
         float t = clamp(u.phase, 0.0f, 1.0f);
 
-        // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重 + 亚像素防裂缝双邻域写入）
+        // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重 + 离群误差过滤，零外溢）
         float2 f = inForwardFlow.sample(linearSampler, uv).rg * flowScale;
         if (!isfinite(f.x) || !isfinite(f.y)) { f = float2(0.0f); }
         float mag0 = length(f);
@@ -590,26 +590,10 @@ final class MetalVideoEnhancer {
                 float speedWeight0 = (1.0f - occ0 * 0.85f) * clamp(mag0 * 3.0f, 0.0f, 0.28f);
                 uint prio0 = uint(clamp(visWeight0 + speedWeight0, 0.0f, 1.0f) * 65534.0f) + 1u;
 
-                float2 exactPos0 = float2(gid) + t * f * dims;
-                int2 dst0 = int2(round(exactPos0));
+                int2 dst0 = int2(round(float2(gid) + t * f * dims));
                 if (dst0.x >= 0 && dst0.x < int(u.flowWidth) && dst0.y >= 0 && dst0.y < int(u.flowHeight)) {
                     uint dstIdx0 = uint(dst0.y) * u.flowWidth + uint(dst0.x);
                     atomic_fetch_max_explicit(&splatZ0[dstIdx0], (prio0 << 16u) | flatSrc, memory_order_relaxed);
-                }
-                if (mag0 > 0.004f && occ0 < 0.5f) {
-                    uint subPrio0 = max(1u, (prio0 > 2048u) ? (prio0 - 2048u) : 1u);
-                    int stepX0 = (exactPos0.x >= float(dst0.x)) ? 1 : -1;
-                    int stepY0 = (exactPos0.y >= float(dst0.y)) ? 1 : -1;
-                    int2 alt0X = dst0 + int2(stepX0, 0);
-                    if (alt0X.x >= 0 && alt0X.x < int(u.flowWidth) && alt0X.y >= 0 && alt0X.y < int(u.flowHeight)) {
-                        uint altIdx0 = uint(alt0X.y) * u.flowWidth + uint(alt0X.x);
-                        atomic_fetch_max_explicit(&splatZ0[altIdx0], (subPrio0 << 16u) | flatSrc, memory_order_relaxed);
-                    }
-                    int2 alt0D = dst0 + int2(stepX0, stepY0);
-                    if (alt0D.x >= 0 && alt0D.x < int(u.flowWidth) && alt0D.y >= 0 && alt0D.y < int(u.flowHeight)) {
-                        uint diagIdx0 = uint(alt0D.y) * u.flowWidth + uint(alt0D.x);
-                        atomic_fetch_max_explicit(&splatZ0[diagIdx0], (subPrio0 << 16u) | flatSrc, memory_order_relaxed);
-                    }
                 }
             }
         }
@@ -631,26 +615,10 @@ final class MetalVideoEnhancer {
                 float speedWeight1 = (1.0f - occ1 * 0.85f) * clamp(mag1 * 3.0f, 0.0f, 0.28f);
                 uint prio1 = uint(clamp(visWeight1 + speedWeight1, 0.0f, 1.0f) * 65534.0f) + 1u;
 
-                float2 exactPos1 = float2(gid) + (1.0f - t) * b * dims;
-                int2 dst1 = int2(round(exactPos1));
+                int2 dst1 = int2(round(float2(gid) + (1.0f - t) * b * dims));
                 if (dst1.x >= 0 && dst1.x < int(u.flowWidth) && dst1.y >= 0 && dst1.y < int(u.flowHeight)) {
                     uint dstIdx1 = uint(dst1.y) * u.flowWidth + uint(dst1.x);
                     atomic_fetch_max_explicit(&splatZ1[dstIdx1], (prio1 << 16u) | flatSrc, memory_order_relaxed);
-                }
-                if (mag1 > 0.004f && occ1 < 0.5f) {
-                    uint subPrio1 = max(1u, (prio1 > 2048u) ? (prio1 - 2048u) : 1u);
-                    int stepX1 = (exactPos1.x >= float(dst1.x)) ? 1 : -1;
-                    int stepY1 = (exactPos1.y >= float(dst1.y)) ? 1 : -1;
-                    int2 alt1X = dst1 + int2(stepX1, 0);
-                    if (alt1X.x >= 0 && alt1X.x < int(u.flowWidth) && alt1X.y >= 0 && alt1X.y < int(u.flowHeight)) {
-                        uint altIdx1 = uint(alt1X.y) * u.flowWidth + uint(alt1X.x);
-                        atomic_fetch_max_explicit(&splatZ1[altIdx1], (subPrio1 << 16u) | flatSrc, memory_order_relaxed);
-                    }
-                    int2 alt1D = dst1 + int2(stepX1, stepY1);
-                    if (alt1D.x >= 0 && alt1D.x < int(u.flowWidth) && alt1D.y >= 0 && alt1D.y < int(u.flowHeight)) {
-                        uint diagIdx1 = uint(alt1D.y) * u.flowWidth + uint(alt1D.x);
-                        atomic_fetch_max_explicit(&splatZ1[diagIdx1], (subPrio1 << 16u) | flatSrc, memory_order_relaxed);
-                    }
                 }
             }
         }
@@ -764,65 +732,132 @@ final class MetalVideoEnhancer {
             vis0 = 0.0f;
             vis1 = 1.0f;
         } else {
-            // 空洞背景填充：5×5 搜索最慢（偏静态背景）的有效泼溅速度并记录真实单向可见性
-            float bestBgSpeed = 1e9f;
-            bool foundAny = false;
-            bool hasV0 = false;
-            bool hasV1 = false;
-            float2 bgV0 = float2(0.0f);
-            float2 bgV1 = float2(0.0f);
-
-            for (int dy = -2; dy <= 2; ++dy) {
-                int ny = clamp(int(gid.y) + dy, 0, int(u.flowHeight) - 1);
-                for (int dx = -2; dx <= 2; ++dx) {
-                    int nx = clamp(int(gid.x) + dx, 0, int(u.flowWidth) - 1);
-                    uint nIdx = uint(ny) * u.flowWidth + uint(nx);
-                    uint np0 = splatZ0[nIdx];
-                    uint np1 = splatZ1[nIdx];
-                    if (np0 != 0u) {
-                        float2 cv0;
-                        float cocc0;
-                        decodeSplatVelocity0(np0, inForwardFlow, inBackwardFlow, dims, flowScale, cv0, cocc0);
-                        float sp = length(cv0) + float(abs(dx) + abs(dy)) * 0.0005f;
-                        if (sp < bestBgSpeed) {
-                            bestBgSpeed = sp;
-                            outV = cv0;
-                            foundAny = true;
-                        }
-                        if (!hasV0 || length(cv0) < length(bgV0)) {
-                            bgV0 = cv0;
-                            hasV0 = true;
-                        }
+            // 1. 优先填补运动前景内部 1×1 拉伸孔洞（仅当左右或上下对称两侧同时属于一致的前景矢量时填入，绝不外溢边界）
+            bool filledInteriorCrack = false;
+            if (gid.x > 0u && gid.x + 1u < u.flowWidth) {
+                uint idxL = idx - 1u;
+                uint idxR = idx + 1u;
+                bool l0 = (splatZ0[idxL] != 0u);
+                bool r0 = (splatZ0[idxR] != 0u);
+                bool l1 = (splatZ1[idxL] != 0u);
+                bool r1 = (splatZ1[idxR] != 0u);
+                if (l0 && r0) {
+                    float2 vL, vR;
+                    float oL, oR;
+                    decodeSplatVelocity0(splatZ0[idxL], inForwardFlow, inBackwardFlow, dims, flowScale, vL, oL);
+                    decodeSplatVelocity0(splatZ0[idxR], inForwardFlow, inBackwardFlow, dims, flowScale, vR, oR);
+                    if (length(vL - vR) <= 0.012f && length(vL) > 0.004f && oL < 0.5f && oR < 0.5f) {
+                        outV = 0.5f * (vL + vR);
+                        vis0 = 1.0f;
+                        vis1 = (l1 && r1) ? 1.0f : 0.0f;
+                        filledInteriorCrack = true;
                     }
-                    if (np1 != 0u) {
-                        float2 cv1;
-                        float cocc1;
-                        decodeSplatVelocity1(np1, inForwardFlow, inBackwardFlow, dims, flowScale, cv1, cocc1);
-                        float sp = length(cv1) + float(abs(dx) + abs(dy)) * 0.0005f;
-                        if (sp < bestBgSpeed) {
-                            bestBgSpeed = sp;
-                            outV = cv1;
-                            foundAny = true;
-                        }
-                        if (!hasV1 || length(cv1) < length(bgV1)) {
-                            bgV1 = cv1;
-                            hasV1 = true;
-                        }
+                } else if (l1 && r1) {
+                    float2 vL, vR;
+                    float oL, oR;
+                    decodeSplatVelocity1(splatZ1[idxL], inForwardFlow, inBackwardFlow, dims, flowScale, vL, oL);
+                    decodeSplatVelocity1(splatZ1[idxR], inForwardFlow, inBackwardFlow, dims, flowScale, vR, oR);
+                    if (length(vL - vR) <= 0.012f && length(vL) > 0.004f && oL < 0.5f && oR < 0.5f) {
+                        outV = 0.5f * (vL + vR);
+                        vis0 = 0.0f;
+                        vis1 = 1.0f;
+                        filledInteriorCrack = true;
+                    }
+                }
+            }
+            if (!filledInteriorCrack && gid.y > 0u && gid.y + 1u < u.flowHeight) {
+                uint idxU = idx - u.flowWidth;
+                uint idxD = idx + u.flowWidth;
+                bool u0 = (splatZ0[idxU] != 0u);
+                bool d0 = (splatZ0[idxD] != 0u);
+                bool u1 = (splatZ1[idxU] != 0u);
+                bool d1 = (splatZ1[idxD] != 0u);
+                if (u0 && d0) {
+                    float2 vU, vD;
+                    float oU, oD;
+                    decodeSplatVelocity0(splatZ0[idxU], inForwardFlow, inBackwardFlow, dims, flowScale, vU, oU);
+                    decodeSplatVelocity0(splatZ0[idxD], inForwardFlow, inBackwardFlow, dims, flowScale, vD, oD);
+                    if (length(vU - vD) <= 0.012f && length(vU) > 0.004f && oU < 0.5f && oD < 0.5f) {
+                        outV = 0.5f * (vU + vD);
+                        vis0 = 1.0f;
+                        vis1 = (u1 && d1) ? 1.0f : 0.0f;
+                        filledInteriorCrack = true;
+                    }
+                } else if (u1 && d1) {
+                    float2 vU, vD;
+                    float oU, oD;
+                    decodeSplatVelocity1(splatZ1[idxU], inForwardFlow, inBackwardFlow, dims, flowScale, vU, oU);
+                    decodeSplatVelocity1(splatZ1[idxD], inForwardFlow, inBackwardFlow, dims, flowScale, vD, oD);
+                    if (length(vU - vD) <= 0.012f && length(vU) > 0.004f && oU < 0.5f && oD < 0.5f) {
+                        outV = 0.5f * (vU + vD);
+                        vis0 = 0.0f;
+                        vis1 = 1.0f;
+                        filledInteriorCrack = true;
                     }
                 }
             }
 
-            if (foundAny) {
-                vis0 = (hasV0 && length(bgV0 - outV) <= 0.008f) ? 1.0f : 0.0f;
-                vis1 = (hasV1 && length(bgV1 - outV) <= 0.008f) ? 1.0f : 0.0f;
-                if (vis0 < 0.5f && vis1 < 0.5f) {
+            if (!filledInteriorCrack) {
+                // 2. 空洞背景填充：5×5 搜索最慢（偏静态背景）的有效泼溅速度并记录真实单向可见性
+                float bestBgSpeed = 1e9f;
+                bool foundAny = false;
+                bool hasV0 = false;
+                bool hasV1 = false;
+                float2 bgV0 = float2(0.0f);
+                float2 bgV1 = float2(0.0f);
+
+                for (int dy = -2; dy <= 2; ++dy) {
+                    int ny = clamp(int(gid.y) + dy, 0, int(u.flowHeight) - 1);
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        int nx = clamp(int(gid.x) + dx, 0, int(u.flowWidth) - 1);
+                        uint nIdx = uint(ny) * u.flowWidth + uint(nx);
+                        uint np0 = splatZ0[nIdx];
+                        uint np1 = splatZ1[nIdx];
+                        if (np0 != 0u) {
+                            float2 cv0;
+                            float cocc0;
+                            decodeSplatVelocity0(np0, inForwardFlow, inBackwardFlow, dims, flowScale, cv0, cocc0);
+                            float sp = length(cv0) + float(abs(dx) + abs(dy)) * 0.0005f;
+                            if (sp < bestBgSpeed) {
+                                bestBgSpeed = sp;
+                                outV = cv0;
+                                foundAny = true;
+                            }
+                            if (!hasV0 || length(cv0) < length(bgV0)) {
+                                bgV0 = cv0;
+                                hasV0 = true;
+                            }
+                        }
+                        if (np1 != 0u) {
+                            float2 cv1;
+                            float cocc1;
+                            decodeSplatVelocity1(np1, inForwardFlow, inBackwardFlow, dims, flowScale, cv1, cocc1);
+                            float sp = length(cv1) + float(abs(dx) + abs(dy)) * 0.0005f;
+                            if (sp < bestBgSpeed) {
+                                bestBgSpeed = sp;
+                                outV = cv1;
+                                foundAny = true;
+                            }
+                            if (!hasV1 || length(cv1) < length(bgV1)) {
+                                bgV1 = cv1;
+                                hasV1 = true;
+                            }
+                        }
+                    }
+                }
+
+                if (foundAny) {
+                    vis0 = (hasV0 && length(bgV0 - outV) <= 0.008f) ? 1.0f : 0.0f;
+                    vis1 = (hasV1 && length(bgV1 - outV) <= 0.008f) ? 1.0f : 0.0f;
+                    if (vis0 < 0.5f && vis1 < 0.5f) {
+                        vis0 = (u.phase < 0.5f) ? 1.0f : 0.0f;
+                        vis1 = 1.0f - vis0;
+                    }
+                } else {
+                    outV = float2(0.0f);
                     vis0 = (u.phase < 0.5f) ? 1.0f : 0.0f;
                     vis1 = 1.0f - vis0;
                 }
-            } else {
-                outV = float2(0.0f);
-                vis0 = (u.phase < 0.5f) ? 1.0f : 0.0f;
-                vis1 = 1.0f - vis0;
             }
         }
 
