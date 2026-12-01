@@ -1345,7 +1345,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         let transferSession: VTPixelTransferSession?
     }
 
-    private final class OpticalFlowPipelineState: @unchecked Sendable {
+    final class OpticalFlowPipelineState: @unchecked Sendable {
         var configuration: ActiveOpticalFlowConfiguration
         var processor: VTFrameProcessor
         var candidates: [OpticalFlowCandidate]
