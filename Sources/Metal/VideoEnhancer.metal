@@ -519,7 +519,7 @@ kernel void splatFlowToMidpoint(
     float2 flowScale = float2(u.flowScaleX, u.flowScaleY);
     float t = clamp(u.phase, 0.0f, 1.0f);
 
-    // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重 + 拦截高速错配离群向量，保留低速背景遮挡可见性）
+    // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重：高速错配离群向量降为最低非零优先级 prio=1，绝不覆盖干净像素同时保留露出区可见性）
     float2 f = inForwardFlow.sample(linearSampler, uv).rg * flowScale;
     if (!isfinite(f.x) || !isfinite(f.y)) { f = float2(0.0f); }
     float mag0 = length(f);
@@ -529,18 +529,21 @@ kernel void splatFlowToMidpoint(
         float2 bDest = inBackwardFlow.sample(linearSampler, clamp(pNext, float2(0.0f), float2(1.0f))).rg * flowScale;
         if (!isfinite(bDest.x) || !isfinite(bDest.y)) { bDest = -f; }
         float fbErr0 = length(f + bDest);
-        if (!(fbErr0 > 0.035f && mag0 > 0.025f)) {
-            float occ0 = oob0 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr0);
+        float occ0 = oob0 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr0);
 
+        uint prio0;
+        if (fbErr0 > 0.035f && mag0 > 0.025f) {
+            prio0 = 1u;
+        } else {
             float visBoost0 = (1.0f - occ0) * 0.50f;
             float speed0 = (1.0f - occ0 * 0.60f) * clamp(mag0 * 5.0f, 0.0f, 0.50f);
-            uint prio0 = uint(clamp(speed0 + visBoost0, 0.0f, 1.0f) * 65534.0f) + 1u;
+            prio0 = uint(clamp(speed0 + visBoost0, 0.0f, 1.0f) * 65533.0f) + 2u;
+        }
 
-            int2 dst0 = int2(round(float2(gid) + t * f * dims));
-            if (dst0.x >= 0 && dst0.x < int(u.flowWidth) && dst0.y >= 0 && dst0.y < int(u.flowHeight)) {
-                uint dstIdx0 = uint(dst0.y) * u.flowWidth + uint(dst0.x);
-                atomic_fetch_max_explicit(&splatZ0[dstIdx0], (prio0 << 16u) | flatSrc, memory_order_relaxed);
-            }
+        int2 dst0 = int2(round(float2(gid) + t * f * dims));
+        if (dst0.x >= 0 && dst0.x < int(u.flowWidth) && dst0.y >= 0 && dst0.y < int(u.flowHeight)) {
+            uint dstIdx0 = uint(dst0.y) * u.flowWidth + uint(dst0.x);
+            atomic_fetch_max_explicit(&splatZ0[dstIdx0], (prio0 << 16u) | flatSrc, memory_order_relaxed);
         }
     }
 
@@ -554,18 +557,21 @@ kernel void splatFlowToMidpoint(
         float2 fSrc = inForwardFlow.sample(linearSampler, clamp(qPrev, float2(0.0f), float2(1.0f))).rg * flowScale;
         if (!isfinite(fSrc.x) || !isfinite(fSrc.y)) { fSrc = -b; }
         float fbErr1 = length(b + fSrc);
-        if (!(fbErr1 > 0.035f && mag1 > 0.025f)) {
-            float occ1 = oob1 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr1);
+        float occ1 = oob1 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr1);
 
+        uint prio1;
+        if (fbErr1 > 0.035f && mag1 > 0.025f) {
+            prio1 = 1u;
+        } else {
             float visBoost1 = (1.0f - occ1) * 0.50f;
             float speed1 = (1.0f - occ1 * 0.60f) * clamp(mag1 * 5.0f, 0.0f, 0.50f);
-            uint prio1 = uint(clamp(speed1 + visBoost1, 0.0f, 1.0f) * 65534.0f) + 1u;
+            prio1 = uint(clamp(speed1 + visBoost1, 0.0f, 1.0f) * 65533.0f) + 2u;
+        }
 
-            int2 dst1 = int2(round(float2(gid) + (1.0f - t) * b * dims));
-            if (dst1.x >= 0 && dst1.x < int(u.flowWidth) && dst1.y >= 0 && dst1.y < int(u.flowHeight)) {
-                uint dstIdx1 = uint(dst1.y) * u.flowWidth + uint(dst1.x);
-                atomic_fetch_max_explicit(&splatZ1[dstIdx1], (prio1 << 16u) | flatSrc, memory_order_relaxed);
-            }
+        int2 dst1 = int2(round(float2(gid) + (1.0f - t) * b * dims));
+        if (dst1.x >= 0 && dst1.x < int(u.flowWidth) && dst1.y >= 0 && dst1.y < int(u.flowHeight)) {
+            uint dstIdx1 = uint(dst1.y) * u.flowWidth + uint(dst1.x);
+            atomic_fetch_max_explicit(&splatZ1[dstIdx1], (prio1 << 16u) | flatSrc, memory_order_relaxed);
         }
     }
 }
