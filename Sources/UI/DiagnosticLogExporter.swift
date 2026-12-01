@@ -16,6 +16,8 @@ enum DiagnosticLogExporter: Sendable {
         runtimeTimeline: [String] = [],
         uiAuditLogs: [String] = [],
         selfCheck: String,
+        hardwareSelfTest: String = "",
+        proxyTelemetry: String = "",
         opticalLogs: [String]
     ) -> String {
         var sections: [String] = [
@@ -55,7 +57,19 @@ enum DiagnosticLogExporter: Sendable {
         sections.append(contentsOf: [
             "",
             "--- Self Check ---",
-            selfCheck.isEmpty ? "(none)" : selfCheck,
+            selfCheck.isEmpty ? "(none)" : selfCheck
+        ])
+        if !hardwareSelfTest.isEmpty {
+            sections.append("")
+            sections.append("--- Hardware Self-Test Suite ---")
+            sections.append(hardwareSelfTest)
+        }
+        if !proxyTelemetry.isEmpty {
+            sections.append("")
+            sections.append("--- Proxy & Pipeline Diagnostics ---")
+            sections.append(proxyTelemetry)
+        }
+        sections.append(contentsOf: [
             "",
             "--- Optical Flow Logs (\(opticalLogs.count)) ---"
         ])

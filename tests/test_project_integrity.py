@@ -8,11 +8,14 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _resolve_swift_test_file() -> Path:
-    for candidate in (ROOT / "Tests" / "GlassMPVTests.swift", ROOT / "tests" / "GlassMPVTests.swift"):
-        if candidate.is_file():
-            return candidate
-    raise AssertionError("Missing Swift test file: Tests/GlassMPVTests.swift")
+def _resolve_swift_test_files() -> list[Path]:
+    files = sorted((ROOT / "tests").glob("*.swift"))
+    assert any(p.name == "GlassMPVTests.swift" for p in files), "Missing tests/GlassMPVTests.swift"
+    return files
+
+
+def _combined_swift_text(directory: Path) -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(directory.rglob("*.swift")))
 
 
 def test_no_mpv_or_shader_leftovers():
@@ -191,14 +194,36 @@ def _assert_swift_delimiters_balanced(path: Path) -> None:
 
 def test_swift_sources_non_empty_and_balanced():
     swift_files = sorted((ROOT / "Sources").rglob("*.swift"))
-    assert len(swift_files) >= 6
+    assert len(swift_files) >= 20
 
     test_generator = ROOT / "Sources" / "Engine" / "TestVideoGenerator.swift"
     assert test_generator.is_file(), f"Missing {test_generator}"
-    swift_test_file = _resolve_swift_test_file()
+    swift_test_files = _resolve_swift_test_files()
 
-    for path in swift_files + [swift_test_file]:
+    for path in swift_files + swift_test_files:
         _assert_swift_delimiters_balanced(path)
+
+    for required_split_file in (
+        ROOT / "Sources" / "Engine" / "MP4HEV1StreamPatcher.swift",
+        ROOT / "Sources" / "Engine" / "ProxyUpstreamRelays.swift",
+        ROOT / "Sources" / "Engine" / "SampleBufferDisplayContainerView.swift",
+        ROOT / "Sources" / "Engine" / "OpticalFlowSchedulingAndPacing.swift",
+        ROOT / "Sources" / "Engine" / "HEVCFormatNormalizer.swift",
+        ROOT / "Sources" / "Engine" / "OpticalFlowPlanningAndBudget.swift",
+        ROOT / "Sources" / "Engine" / "OpticalFlowPlayerController+RemoteStream.swift",
+        ROOT / "Sources" / "Engine" / "OpticalFlowPlayerController+LocalDecode.swift",
+        ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift",
+        ROOT / "Sources" / "UI" / "PlayerCoordinator.swift",
+        ROOT / "Sources" / "UI" / "PlayerControlStrips.swift",
+        ROOT / "Sources" / "UI" / "PlayerDiagnosticAndSettingsSheets.swift",
+        ROOT / "Sources" / "UI" / "PlayerLibraryAndSubtitleSheets.swift",
+        ROOT / "tests" / "GlassMPVTests.swift",
+        ROOT / "tests" / "OpticalFlowAlgorithmTests.swift",
+        ROOT / "tests" / "LocalHTTPStreamProxyTests.swift",
+        ROOT / "tests" / "OpticalFlowSchedulingTests.swift",
+        ROOT / "tests" / "CloudMediaAndPersistenceTests.swift",
+    ):
+        assert required_split_file.is_file(), f"Missing modularized file {required_split_file}"
 
     importer = ROOT / "Sources" / "Engine" / "LocalMediaImporter.swift"
     assert importer.is_file(), f"Missing {importer}"
@@ -242,6 +267,7 @@ def test_swift_sources_non_empty_and_balanced():
     assert "renderFlowWarpedToLayerStatus" in metal_enhancer_src
     assert "flowScaleX" in metal_enhancer_src
     assert "biPlanarMetalFormats" in metal_enhancer_src
+    assert "isPQTransferBuffer" in metal_enhancer_src
 
     shader_loader = ROOT / "Sources" / "Metal" / "MetalShaderLibrary.swift"
     assert shader_loader.is_file(), f"Missing {shader_loader}"
@@ -258,40 +284,56 @@ def test_swift_sources_non_empty_and_balanced():
         "toneMapPQToSDR709H",
         "edrSoftKneeF",
         "bt2020ToBT709LinearF",
+        "maxNeighborFlowJump",
     ):
         assert fn_sym in video_metal_src, f"Missing {fn_sym} in VideoEnhancer.metal"
 
     pyramid_metal = ROOT / "Sources" / "Metal" / "PyramidOpticalFlow.metal"
     assert pyramid_metal.is_file(), f"Missing {pyramid_metal}"
     pyramid_metal_src = pyramid_metal.read_text(encoding="utf-8")
-    for fn_sym in ("computeSceneCutStats", "bilateralSmoothFlow", "buildFeatureFromLuma"):
+    for fn_sym in (
+        "computeSceneCutStats",
+        "bilateralSmoothFlow",
+        "buildFeatureFromLuma",
+        "medianFilterFlow3x3",
+        "flashPosAcc",
+        "fbBadAcc",
+    ):
         assert fn_sym in pyramid_metal_src, f"Missing {fn_sym} in PyramidOpticalFlow.metal"
 
     backend_proto = ROOT / "Sources" / "Engine" / "PlaybackBackendProtocol.swift"
     assert backend_proto.is_file(), f"Missing {backend_proto}"
-    assert "protocol PlaybackBackendControlling" in backend_proto.read_text(encoding="utf-8")
+    backend_proto_src = backend_proto.read_text(encoding="utf-8")
+    assert "protocol PlaybackBackendControlling" in backend_proto_src
+    assert "enum PlaybackBackendRouter" in backend_proto_src
+    assert "struct PlaybackBackendCapabilities" in backend_proto_src
 
-    local_proxy = ROOT / "Sources" / "Engine" / "LocalHTTPStreamProxy.swift"
-    assert local_proxy.is_file(), f"Missing {local_proxy}"
-    local_proxy_src = local_proxy.read_text(encoding="utf-8")
-    assert "NWListener" in local_proxy_src
-    assert "mergeSetCookieHeaders" in local_proxy_src
-    assert "rewriteHLSManifest" in local_proxy_src
-    assert "patchHEV1ToHVC1" in local_proxy_src
-    assert "MP4HEV1StreamPatcher" in local_proxy_src
-    assert "ProxyUpstreamSessionPool" in local_proxy_src
-    assert "httpErrorStatus" in local_proxy_src
-    assert "startsAtFileOffsetZero" in local_proxy_src
-    assert "highWaterBytes" in local_proxy_src
-    assert "ProxyRouteChunkCache" in local_proxy_src
-    assert "ParallelChunkedStreamRelay" in local_proxy_src
-    assert "streamChunk" in local_proxy_src
-    assert "pruneOutOfWindowTasks" in local_proxy_src
-    assert "initialSubscribers" in local_proxy_src
-    assert "parseContentRangeTotalLength" in local_proxy_src
-    assert "cancelActiveChunkCaches" in local_proxy_src
-    assert "hlsManifestRewriter" in local_proxy_src
-    assert "buildHLSSegmentRetryURL" in local_proxy_src
+    proxy_all_src = "\n".join(
+        (ROOT / "Sources" / "Engine" / name).read_text(encoding="utf-8")
+        for name in ("LocalHTTPStreamProxy.swift", "MP4HEV1StreamPatcher.swift", "ProxyUpstreamRelays.swift")
+    )
+    for sym in (
+        "NWListener",
+        "mergeSetCookieHeaders",
+        "rewriteHLSManifest",
+        "patchHEV1ToHVC1",
+        "MP4HEV1StreamPatcher",
+        "ProxyUpstreamSessionPool",
+        "httpErrorStatus",
+        "startsAtFileOffsetZero",
+        "highWaterBytes",
+        "ProxyRouteChunkCache",
+        "ParallelChunkedStreamRelay",
+        "streamChunk",
+        "pruneOutOfWindowTasks",
+        "initialSubscribers",
+        "parseContentRangeTotalLength",
+        "cancelActiveChunkCaches",
+        "hlsManifestRewriter",
+        "buildHLSSegmentRetryURL",
+        "proxyDiagnosticSummary",
+    ):
+        assert sym in proxy_all_src, f"Missing {sym} in LocalHTTPStreamProxy modules"
 
     for required_cloud_file in (
         ROOT / "Sources" / "Models" / "MediaSourceModels.swift",
@@ -319,31 +361,50 @@ def test_swift_sources_non_empty_and_balanced():
     assert "struct CloudDirectoryBrowserView" in cloud_view_src
 
     remote_worker_src = (ROOT / "Sources" / "Engine" / "RemoteStreamOpticalFlowWorker.swift").read_text(encoding="utf-8")
-    assert "RemoteOpticalFlowBudgetPlanner" in remote_worker_src
-    assert "OpticalFlowBudgetGuard" in remote_worker_src
-    assert "preparedBuffer" in remote_worker_src
-    assert "shouldEmitPreparedOriginalFrame" in remote_worker_src
-    assert "warmupPairsRemaining" in remote_worker_src
-    assert "isCatchUpOverload" in remote_worker_src
-    assert "shouldUseHybridFlowWarp" in remote_worker_src
-    assert "flowResolutionCaps" in remote_worker_src
-    assert "recommendedMetalFlowPacerLagSeconds" in remote_worker_src
-    assert "consecutiveLowLatencyErrors" in remote_worker_src
-    assert "lowLatencyFailedForSession" in remote_worker_src
-    assert "FlowVectorCalibrator" in remote_worker_src
-    assert "selectOptimalFlowSourceFormat" in remote_worker_src
-    assert "decodeFloat16" in remote_worker_src
-    assert "shouldForceNormalizeSourceBuffer" in remote_worker_src
-    assert "recommendedFlowQueueCap" in remote_worker_src
-    assert "MetalPyramidOpticalFlowEngine" in remote_worker_src
+    for sym in (
+        "RemoteOpticalFlowBudgetPlanner",
+        "OpticalFlowBudgetGuard",
+        "preparedBuffer",
+        "shouldEmitPreparedOriginalFrame",
+        "warmupPairsRemaining",
+        "isCatchUpOverload",
+        "shouldUseHybridFlowWarp",
+        "flowResolutionCaps",
+        "recommendedMetalFlowPacerLagSeconds",
+        "consecutiveLowLatencyErrors",
+        "lowLatencyFailedForSession",
+        "FlowVectorCalibrator",
+        "selectOptimalFlowSourceFormat",
+        "decodeFloat16",
+        "shouldForceNormalizeSourceBuffer",
+        "recommendedFlowQueueCap",
+        "MetalPyramidOpticalFlowEngine",
+        "OpticalFlowAnomalyEvent",
+    ):
+        assert sym in remote_worker_src, f"Missing {sym} in RemoteStreamOpticalFlowWorker.swift"
+    assert "256×144→" not in remote_worker_src
 
     metal_flow_src = (ROOT / "Sources" / "Engine" / "MetalPyramidOpticalFlow.swift").read_text(encoding="utf-8")
     assert "private static let shaderSource" not in metal_flow_src
     assert "MetalShaderLibrary.loadDefaultLibrary" in metal_flow_src
     assert "final class MetalPyramidOpticalFlowEngine" in metal_flow_src
-    assert "computeSceneCutStats" in metal_flow_src
-    assert "bilateralSmoothFlow" in metal_flow_src
-    assert "buildFeatureFromLuma" in metal_flow_src
+    for sym in (
+        "computeSceneCutStats",
+        "bilateralSmoothFlow",
+        "buildFeatureFromLuma",
+        "medianFilterFlow3x3",
+        "nonFiniteFlowCount",
+        "evaluateSceneCut",
+        "OpticalFlowFallbackReason",
+        "evaluateFallbackReason",
+        "signedFlashRatio",
+        "fbInconsistentRatio",
+    ):
+        assert sym in metal_flow_src, f"Missing {sym} in MetalPyramidOpticalFlow.swift"
+
+    diag_suite_src = (ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift").read_text(encoding="utf-8")
+    assert "enum RealDeviceDiagnosticSuite" in diag_suite_src
+    assert "func runAllChecks()" in diag_suite_src
 
     sub_models_src = (ROOT / "Sources" / "Models" / "SubtitleModels.swift").read_text(encoding="utf-8")
     assert "SubtitleParser" in sub_models_src
@@ -361,201 +422,211 @@ def test_swift_sources_non_empty_and_balanced():
     assert "getTokenForQrcodeLogin" in media_clients_src
     assert "getServiceTicketByQrcodeToken" in media_clients_src
 
+    engine_all_src = _combined_swift_text(ROOT / "Sources" / "Engine")
     vt_engine = (ROOT / "Sources" / "Engine" / "VTOpticalFlowEngine.swift").read_text(encoding="utf-8")
-    assert "MPVUI" not in vt_engine
-    assert "MPV 超分核" not in vt_engine
-    assert "MPVPlayerController" not in vt_engine
-    assert "kCMSampleAttachmentKey_DisplayImmediately" in vt_engine
-    assert "interpolatedFrameCount" in vt_engine
-    assert "failedInterpolationCount" in vt_engine
-    assert "diagnosticLogs" in vt_engine
-    assert "SuperResolutionPolicy" in vt_engine
-    assert "#if targetEnvironment(simulator)" in vt_engine
-    assert "OpticalFlowSyntheticClock" in vt_engine
-    assert "requiresFlushToResumeDecoding" in vt_engine
-    assert "preferredTransform" in vt_engine
-    assert "pendingFirstFrame" in vt_engine
-    assert "averageInterpolationMs" in vt_engine
-    assert "layer.addSublayer(displayLayer)" in vt_engine
-    assert "override class var layerClass" not in vt_engine
-    assert "nonisolated static func isQuarterTurnTransform" in vt_engine
-    assert "nonisolated static func normalizedRotationTransform" in vt_engine
-    assert "private func markReaderEOF()" in vt_engine
-    assert "formatDetailedError" in vt_engine
-    assert "buildReaderSettingsTiers" in vt_engine
-    assert "openAssetReaderWithFallback" in vt_engine
-    assert "AVMutableComposition" in vt_engine
-    assert "normalizeSourceBufferIfNeeded" in vt_engine
-    assert "OpticalFlowPTSReorderBuffer" in vt_engine
-    assert "HEVCFormatNormalizer" in vt_engine
-    assert "VTDecompressionSessionHolder" in vt_engine
-    assert "openCompressedPassthroughReader" in vt_engine
-    assert "createDecompressionSessionWithFallback" in vt_engine
-    assert "decoderSpecification:" in vt_engine
-    assert "videoDecoderSpecification:" not in vt_engine
-    assert "OpticalFlowBackendKind" in vt_engine
-    assert "OpticalFlowCandidate" in vt_engine
-    assert "struct OpticalFlowCandidate: Hashable" in vt_engine
-    assert "OpticalFlowResolutionPlanner" in vt_engine
-    assert "ActiveOpticalFlowConfiguration" in vt_engine
-    assert "VTFrameRateConversionConfiguration" in vt_engine
-    assert "VTFrameRateConversionParameters" in vt_engine
-    assert "activeBackendLabel" in vt_engine
-    assert "activateCandidate" in vt_engine
-    assert "queryDimensionBounds" in vt_engine
-    assert "interpolationExhausted" in vt_engine
-    assert "OpticalFlowPhaseScheduler" in vt_engine
-    assert "OpticalFlowBudgetGuard" in vt_engine
-    assert "recommendedQueueLimits" in vt_engine
-    assert "targetSummaryBadge" in vt_engine
-    assert "downgradeResolutionIfPossible" in vt_engine
-    assert "downgradeTargetFPSIfPossible" in vt_engine
-    assert "updateQueueLimits" in vt_engine
-    assert "readMaxQueuedFrames" in vt_engine
-    assert "readPrebufferFrameTarget" in vt_engine
-    assert "lowLatencyExponent" in vt_engine
-    assert "selectOptimalPixelFormat" in vt_engine
-    assert "nativeDecodePixelFormats" in vt_engine
-    assert "awaitingClockCatchUpAfterSwitch" in vt_engine
-    assert "thermalMaxTargetTier" in vt_engine
-    assert "isPassthroughForced" in vt_engine
-    assert "isInterpolationEnabled" in vt_engine
-    assert "runPassthroughTask" in vt_engine
-    assert "let preferFRC = false" in vt_engine
-    assert "HH:mm:ss.SSS" in vt_engine
-    assert "preferredDynamicRange" in vt_engine
-    assert "isDolbyVision" in vt_engine
-    assert "updateTargetConfiguration" in vt_engine
-    assert "applyUserSwitchInPlace" in vt_engine
-    assert "UIUpdateLink" in vt_engine
-    assert "pulseProMotionCommit" in vt_engine
-    assert "OpticalFlowFramePacer" in vt_engine
-    assert "OpticalFlowDecodedFramePipe" in vt_engine
-    assert "recommendedDecodeDimensions" in vt_engine
-    assert "effectivePowerThermalCap" in vt_engine
-    assert "recommendedMetalMaxLongSide" in vt_engine
-    assert ".latencyCritical" in vt_engine
+    assert "MPVUI" not in engine_all_src
+    assert "MPV 超分核" not in engine_all_src
+    assert "MPVPlayerController" not in engine_all_src
+    assert "override class var layerClass" not in engine_all_src
+    assert "videoDecoderSpecification:" not in engine_all_src
+    for sym in (
+        "kCMSampleAttachmentKey_DisplayImmediately",
+        "interpolatedFrameCount",
+        "failedInterpolationCount",
+        "diagnosticLogs",
+        "SuperResolutionPolicy",
+        "#if targetEnvironment(simulator)",
+        "OpticalFlowSyntheticClock",
+        "requiresFlushToResumeDecoding",
+        "preferredTransform",
+        "pendingFirstFrame",
+        "averageInterpolationMs",
+        "layer.addSublayer(displayLayer)",
+        "nonisolated static func isQuarterTurnTransform",
+        "nonisolated static func normalizedRotationTransform",
+        "func markReaderEOF()",
+        "formatDetailedError",
+        "buildReaderSettingsTiers",
+        "openAssetReaderWithFallback",
+        "AVMutableComposition",
+        "normalizeSourceBufferIfNeeded",
+        "OpticalFlowPTSReorderBuffer",
+        "HEVCFormatNormalizer",
+        "VTDecompressionSessionHolder",
+        "openCompressedPassthroughReader",
+        "createDecompressionSessionWithFallback",
+        "decoderSpecification:",
+        "OpticalFlowBackendKind",
+        "OpticalFlowCandidate",
+        "struct OpticalFlowCandidate: Hashable",
+        "OpticalFlowResolutionPlanner",
+        "ActiveOpticalFlowConfiguration",
+        "VTFrameRateConversionConfiguration",
+        "VTFrameRateConversionParameters",
+        "activeBackendLabel",
+        "activateCandidate",
+        "queryDimensionBounds",
+        "interpolationExhausted",
+        "OpticalFlowPhaseScheduler",
+        "OpticalFlowBudgetGuard",
+        "recommendedQueueLimits",
+        "targetSummaryBadge",
+        "downgradeResolutionIfPossible",
+        "downgradeTargetFPSIfPossible",
+        "updateQueueLimits",
+        "readMaxQueuedFrames",
+        "readPrebufferFrameTarget",
+        "lowLatencyExponent",
+        "selectOptimalPixelFormat",
+        "nativeDecodePixelFormats",
+        "awaitingClockCatchUpAfterSwitch",
+        "thermalMaxTargetTier",
+        "isPassthroughForced",
+        "isInterpolationEnabled",
+        "runPassthroughTask",
+        "let preferFRC = false",
+        "HH:mm:ss.SSS",
+        "preferredDynamicRange",
+        "isDolbyVision",
+        "updateTargetConfiguration",
+        "applyUserSwitchInPlace",
+        "UIUpdateLink",
+        "pulseProMotionCommit",
+        "OpticalFlowFramePacer",
+        "OpticalFlowDecodedFramePipe",
+        "recommendedDecodeDimensions",
+        "effectivePowerThermalCap",
+        "recommendedMetalMaxLongSide",
+        ".latencyCritical",
+        "PlaybackBackendControlling",
+        "configureMetalEDR",
+        "onRemoteStreamFailed",
+        "canUseMetalDirectPath",
+        "preservingCallbacks",
+        "postSeekKeyframeGraceUntilPTS",
+        "bufferStallCount",
+        "flashBypassCount",
+        "flowCollapseCount",
+        "recommendedFlowWarpMetalMaxLongSide",
+        "setRemoteInterpolationEnabled",
+        "preferredForwardBufferDuration",
+        "presentFlowWarpedFrame",
+        "presentMetalFlowWarpedFrame",
+        "RemoteDisplayCadenceGuard",
+        "RemoteClockContinuityGuard",
+        "shouldDecayStaleOutputFPS",
+    ):
+        assert sym in engine_all_src, f"Missing {sym} in Engine modules"
+
     task_start = vt_engine.index("private func runOpticalFlowTask(")
     task_end = vt_engine.index("#endif", task_start)
     optical_flow_task_body = vt_engine[task_start:task_end]
     assert ".lock()" not in optical_flow_task_body
     assert ".unlock()" not in optical_flow_task_body
 
-    player_view = (ROOT / "Sources" / "UI" / "LiquidGlassPlayerView.swift").read_text(encoding="utf-8")
-    assert "MPVUI" not in player_view
-    assert "MPVPlayerController" not in player_view
-    assert "MPVVideoSurface" not in player_view
-    assert "MPV 超分核" not in player_view
-    assert "playBuiltInSampleVideo" not in player_view
-    assert "内置 3 秒" not in player_view
-    assert "import PhotosUI" in player_view
-    assert "PhotosPicker" in player_view
-    assert ".fileImporter(" not in player_view
-    assert "presentLocalVideoPicker()" in player_view
-    assert "runRealDeviceSelfCheck()" in player_view
-    assert "compactStatsHUD" in player_view
-    assert "showStatsHUD" in player_view
-    assert "closeToHome()" in player_view
-    assert "OrientationController" in player_view
-    assert "DiagnosticLogExporter" in player_view
-    assert "NativeShareSheetPresenter" in player_view
-    assert "runtimeTimeline" in player_view
-    assert "currentInterpolationVerdict" in player_view
-    assert "startRuntimeTelemetrySampling()" in player_view
-    assert "captureRuntimeTelemetrySample()" in player_view
-    assert "activeBackendLabel" in player_view
-    assert "opticalFlowTargetFPS" in player_view
-    assert "setOpticalFlowTargetFPS" in player_view
-    assert "selectFrameRateOption" in player_view
-    assert "setEDREnabled" in player_view
-    assert "setAspectFill" in player_view
-    assert "setLooping" in player_view
-    assert "retryWithoutInterpolation" in player_view
-    assert "lastSessionSummary" in player_view
-    assert "uiAuditLogs" in player_view
-    assert "recordUISwitch" in player_view
-    assert "DeviceDiagnosticsSampler" in player_view
-    assert "SubtitleControlSheet" in player_view
-    assert "WatchHistorySheet" in player_view
-    assert "EpisodePlaylistSheet" in player_view
-    assert "PlayerGestureOverlay" in player_view
-    assert "subtitleManager" in player_view
-    assert "watchHistoryStore" in player_view
+    ui_all_src = _combined_swift_text(ROOT / "Sources" / "UI")
+    assert "MPVUI" not in ui_all_src
+    assert "MPVPlayerController" not in ui_all_src
+    assert "MPVVideoSurface" not in ui_all_src
+    assert "MPV 超分核" not in ui_all_src
+    assert "playBuiltInSampleVideo" not in ui_all_src
+    assert "内置 3 秒" not in ui_all_src
+    assert ".fileImporter(" not in ui_all_src
+    for sym in (
+        "import PhotosUI",
+        "PhotosPicker",
+        "presentLocalVideoPicker()",
+        "runRealDeviceSelfCheck()",
+        "runHardwareSelfTestSuite()",
+        "compactStatsHUD",
+        "showStatsHUD",
+        "closeToHome()",
+        "OrientationController",
+        "DiagnosticLogExporter",
+        "NativeShareSheetPresenter",
+        "runtimeTimeline",
+        "currentInterpolationVerdict",
+        "startRuntimeTelemetrySampling()",
+        "captureRuntimeTelemetrySample()",
+        "activeBackendLabel",
+        "opticalFlowTargetFPS",
+        "setOpticalFlowTargetFPS",
+        "selectFrameRateOption",
+        "setEDREnabled",
+        "setAspectFill",
+        "setLooping",
+        "retryWithoutInterpolation",
+        "lastSessionSummary",
+        "uiAuditLogs",
+        "recordUISwitch",
+        "DeviceDiagnosticsSampler",
+        "SubtitleControlSheet",
+        "WatchHistorySheet",
+        "EpisodePlaylistSheet",
+        "PlayerGestureOverlay",
+        "subtitleManager",
+        "watchHistoryStore",
+        "reResolveCurrentCloudStream",
+        "PlayerOverlayLayoutPolicy",
+    ):
+        assert sym in ui_all_src, f"Missing {sym} in UI modules"
 
-    swift_test_src = swift_test_file.read_text(encoding="utf-8")
-    assert "testOpticalFlowResolutionPlannerAndCandidateFallback" in swift_test_src
-    assert "testOpticalFlowPhaseSchedulerAndMultiTierTargets" in swift_test_src
-    assert "testOpticalFlowExponentPixelFormatAndThermalPolicy" in swift_test_src
-    assert "testCoordinatorIdempotencyAndPassthroughMode" in swift_test_src
-    assert "testDiagnosticLogUpgradeSessionSummaryAndMemorySampler" in swift_test_src
-    assert "testIdentifiableSelectionTagsDolbyVisionAndDisplaySwitches" in swift_test_src
-    assert "testVideoEnhancementPlannerAndMetalEnhancer" in swift_test_src
-    assert "testQuarkDriveClientParsersAndStreamSelection" in swift_test_src
-    assert "testEmbyClientParsersAndStreamBuilders" in swift_test_src
-    assert "testWebDAVPropfindXMLParser" in swift_test_src
-    assert "testMediaSourceStoreAndCloudPlaybackRequest" in swift_test_src
-    assert "testLocalHTTPStreamProxyParsersCookieMergeAndHLSRewrite" in swift_test_src
-    assert "testLocalHTTPStreamProxyLiveLoopbackRoundTrip" in swift_test_src
-    assert "testMetalDirectRendererAspectMathAndZeroWaitMetrics" in swift_test_src
-    assert "testQuarkQRLoginParsingAndURLBuilder" in swift_test_src
-    assert "testMetalDrawableSizingAndTelemetryThrottling" in swift_test_src
-    assert "testLocalHTTPStreamProxyHEV1ToHVC1RewriteAndChunkBoundary" in swift_test_src
-    assert "testRemoteOpticalFlowBudgetPlannerAndAdaptiveLag" in swift_test_src
-    assert "testSubtitleParserSRTWebVTTASSAndActiveLookup" in swift_test_src
-    assert "testWatchHistoryStorePersistenceProgressAndContinueWatching" in swift_test_src
-    assert "testMetalDirectPassthroughModeForHighFPSOriginalQuality" in swift_test_src
-    assert "testPlayerGestureMathZonesScrubAndLevels" in swift_test_src
-    assert "testLocalHTTPStreamProxyErrorStatusAndMediaHeaders" in swift_test_src
-    assert "testUserPreferencesStorePinnedFoldersAndSkipIntro" in swift_test_src
-    assert "testPlayerGestureMathPinchZoom" in swift_test_src
-    assert "testMP4HEV1StreamPatcherBoxAwareMdatSkipAndTailMoov" in swift_test_src
-    assert "testAutoMetalFXUpscaleOpticalFlowDecision" in swift_test_src
-    assert "testLocalHTTPStreamProxyParallelChunkedRangeAndCacheReuse" in swift_test_src
-    assert "testHybrid4KFlowWarpPlannerAndMetalRender" in swift_test_src
-    assert "testLocalHTTPStreamProxyHLSAndMislabeledFMP4VariantSwitch" in swift_test_src
-    assert "testEndToEndSimulatorRemoteVariantSwitchPlayback" in swift_test_src
-    assert "testPlayerOverlayNonOverlapAndTimelineRetention" in swift_test_src
-    assert "testMetalPyramidOpticalFlowRealMotionAccuracyAndSharpness" in swift_test_src
-    assert "testRemoteDisplayCadenceGuardAndHighFPSQueueCapNoDrops" in swift_test_src
-    assert "testRemoteSourceNormalizationAndVariantSwitchMetalFlow" in swift_test_src
-    assert "testNonInterpolatedDisplayRatePreventsLTPOFrameDrop" in swift_test_src
-    assert "testMetalPyramidAntiGhostingAndSharpMovingEdge" in swift_test_src
-    assert "testRemoteBackwardSeekResetsClockAndPreserves120FPS" in swift_test_src
-    assert "testMetalPyramidFastPanNoFalseSceneCutAndWarpSharpness" in swift_test_src
-    assert "testOptimizedVideoInfoHUDFormattingAndStallDecay" in swift_test_src
-    assert "testMetalPyramidMidpointSplattingZeroGhostAcross120FPSPhases" in swift_test_src
-    assert "testMemoryGuardsDrawableCapAndHLSSegment400RetryURL" in swift_test_src
-    assert "testHDR10EightBitMetalPathAndLoadPreservesFallbackCallbacks" in swift_test_src
-    assert "testProgressiveChunkStreamingTTFBAndPostSeekKeyframeGrace" in swift_test_src
-    assert "testHDR10PQZeroBlackNoNaNAndFlowAnomalyTelemetry" in swift_test_src
-    assert "testPrecompiledMetallibAndTrueEDRHDR10TenBitPipeline" in swift_test_src
-
-    assert "nonFiniteFlowCount" in metal_flow_src
-
-    enhancer_src = (ROOT / "Sources" / "Engine" / "MetalVideoEnhancer.swift").read_text(encoding="utf-8")
-    assert "isPQTransferBuffer" in enhancer_src
-
-    engine_src = (ROOT / "Sources" / "Engine" / "VTOpticalFlowEngine.swift").read_text(encoding="utf-8")
-    assert "PlaybackBackendControlling" in engine_src
-    assert "configureMetalEDR" in engine_src
-    assert "onRemoteStreamFailed" in engine_src
-    assert "canUseMetalDirectPath" in engine_src
-    assert "preservingCallbacks" in engine_src
-    assert "postSeekKeyframeGraceUntilPTS" in engine_src
-    assert "bufferStallCount" in engine_src
-    assert "recommendedFlowWarpMetalMaxLongSide" in engine_src
-    assert "setRemoteInterpolationEnabled" in engine_src
-    assert "preferredForwardBufferDuration" in engine_src
-    assert "presentFlowWarpedFrame" in engine_src
-    assert "presentMetalFlowWarpedFrame" in engine_src
-    assert "RemoteDisplayCadenceGuard" in engine_src
-    assert "RemoteClockContinuityGuard" in engine_src
-    assert "shouldDecayStaleOutputFPS" in engine_src
-    assert "evaluateSceneCut" in metal_flow_src
-    assert "256×144→" not in remote_worker_src
-    player_view_src = (ROOT / "Sources" / "UI" / "LiquidGlassPlayerView.swift").read_text(encoding="utf-8")
-    assert "reResolveCurrentCloudStream" in player_view_src
-    assert "PlayerOverlayLayoutPolicy" in player_view_src
+    swift_tests_all_src = _combined_swift_text(ROOT / "tests")
+    for test_sym in (
+        "testOpticalFlowResolutionPlannerAndCandidateFallback",
+        "testOpticalFlowPhaseSchedulerAndMultiTierTargets",
+        "testOpticalFlowExponentPixelFormatAndThermalPolicy",
+        "testCoordinatorIdempotencyAndPassthroughMode",
+        "testDiagnosticLogUpgradeSessionSummaryAndMemorySampler",
+        "testIdentifiableSelectionTagsDolbyVisionAndDisplaySwitches",
+        "testVideoEnhancementPlannerAndMetalEnhancer",
+        "testQuarkDriveClientParsersAndStreamSelection",
+        "testEmbyClientParsersAndStreamBuilders",
+        "testWebDAVPropfindXMLParser",
+        "testMediaSourceStoreAndCloudPlaybackRequest",
+        "testLocalHTTPStreamProxyParsersCookieMergeAndHLSRewrite",
+        "testLocalHTTPStreamProxyLiveLoopbackRoundTrip",
+        "testMetalDirectRendererAspectMathAndZeroWaitMetrics",
+        "testQuarkQRLoginParsingAndURLBuilder",
+        "testMetalDrawableSizingAndTelemetryThrottling",
+        "testLocalHTTPStreamProxyHEV1ToHVC1RewriteAndChunkBoundary",
+        "testRemoteOpticalFlowBudgetPlannerAndAdaptiveLag",
+        "testSubtitleParserSRTWebVTTASSAndActiveLookup",
+        "testWatchHistoryStorePersistenceProgressAndContinueWatching",
+        "testMetalDirectPassthroughModeForHighFPSOriginalQuality",
+        "testPlayerGestureMathZonesScrubAndLevels",
+        "testLocalHTTPStreamProxyErrorStatusAndMediaHeaders",
+        "testUserPreferencesStorePinnedFoldersAndSkipIntro",
+        "testPlayerGestureMathPinchZoom",
+        "testMP4HEV1StreamPatcherBoxAwareMdatSkipAndTailMoov",
+        "testAutoMetalFXUpscaleOpticalFlowDecision",
+        "testLocalHTTPStreamProxyParallelChunkedRangeAndCacheReuse",
+        "testHybrid4KFlowWarpPlannerAndMetalRender",
+        "testLocalHTTPStreamProxyHLSAndMislabeledFMP4VariantSwitch",
+        "testEndToEndSimulatorRemoteVariantSwitchPlayback",
+        "testPlayerOverlayNonOverlapAndTimelineRetention",
+        "testMetalPyramidOpticalFlowRealMotionAccuracyAndSharpness",
+        "testRemoteDisplayCadenceGuardAndHighFPSQueueCapNoDrops",
+        "testRemoteSourceNormalizationAndVariantSwitchMetalFlow",
+        "testNonInterpolatedDisplayRatePreventsLTPOFrameDrop",
+        "testMetalPyramidAntiGhostingAndSharpMovingEdge",
+        "testRemoteBackwardSeekResetsClockAndPreserves120FPS",
+        "testMetalPyramidFastPanNoFalseSceneCutAndWarpSharpness",
+        "testOptimizedVideoInfoHUDFormattingAndStallDecay",
+        "testMetalPyramidMidpointSplattingZeroGhostAcross120FPSPhases",
+        "testMemoryGuardsDrawableCapAndHLSSegment400RetryURL",
+        "testHDR10EightBitMetalPathAndLoadPreservesFallbackCallbacks",
+        "testProgressiveChunkStreamingTTFBAndPostSeekKeyframeGrace",
+        "testHDR10PQZeroBlackNoNaNAndFlowAnomalyTelemetry",
+        "testPrecompiledMetallibAndTrueEDRHDR10TenBitPipeline",
+        "testMetalPyramidFlashStrobeBypassAndNoGarble",
+        "testMetalPyramidMovingPersonPQDarkNoiseCleanWarp",
+        "testMetalPyramidSplatRejectsBrokenHighSpeedVectors",
+        "testRealDeviceDiagnosticSuiteAllSixChecksPass",
+        "testDiagnosticSelfCheckPreservesLastSessionAndFullAnomalyTelemetry",
+        "testPlaybackBackendRouterAndCapabilities",
+    ):
+        assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 
     orientation_ctrl = ROOT / "Sources" / "UI" / "OrientationController.swift"
     assert orientation_ctrl.is_file(), f"Missing {orientation_ctrl}"
@@ -570,6 +641,7 @@ def test_swift_sources_non_empty_and_balanced():
     assert "NativeShareSheetPresenter" in log_exporter_src
     assert "runtimeTimeline" in log_exporter_src
     assert "Runtime Telemetry Timeline" in log_exporter_src
+    assert "Hardware Self-Test Suite" in log_exporter_src
     assert "MPV Logs" not in log_exporter_src
 
     doc_picker = ROOT / "Sources" / "UI" / "NativeDocumentPickerPresenter.swift"

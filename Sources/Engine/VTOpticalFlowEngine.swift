@@ -8,1909 +8,6 @@ import SwiftUI
 import UIKit
 import VideoToolbox
 
-final class SampleBufferDisplayContainerView: UIView {
-    let displayLayer = AVSampleBufferDisplayLayer()
-    let metalLayer = CAMetalLayer()
-    let proMotionPulseLayer = CALayer()
-    @MainActor private var proMotionToggle: Bool = false
-    @MainActor private var updateLink: UIUpdateLink?
-    @MainActor private var desiredProMotionActive: Bool = false
-    @MainActor private var desiredProMotionRange: CAFrameRateRange = .default
-    @MainActor var onProMotionTick: (@MainActor () -> Void)?
-    @MainActor private(set) var videoTransform: CGAffineTransform = .identity
-    @MainActor private(set) var isMetalOverlayActive: Bool = false
-    @MainActor private(set) var isMetalEDRActive: Bool = false
-    @MainActor private var metalMaxLongSide: CGFloat = 2560.0
-    @MainActor private var hasPerformedLayoutOnce: Bool = false
-    @MainActor private var lastLayoutBounds: CGRect = .zero
-    @MainActor private var lastLayoutTransform: CGAffineTransform = .identity
-    @MainActor private var lastLayoutScale: CGFloat = 0
-    @MainActor private var lastLayoutMetalCap: CGFloat = 0
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .black
-        clipsToBounds = true
-        displayLayer.videoGravity = .resizeAspect
-        displayLayer.preferredDynamicRange = .high
-        displayLayer.preventsDisplaySleepDuringVideoPlayback = true
-        layer.addSublayer(displayLayer)
-
-        metalLayer.device = MTLCreateSystemDefaultDevice()
-        metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = true
-        metalLayer.maximumDrawableCount = 3
-        metalLayer.presentsWithTransaction = false
-        metalLayer.isOpaque = true
-        metalLayer.isHidden = true
-        metalLayer.zPosition = 5
-        layer.addSublayer(metalLayer)
-
-        // 2×2 活跃视口内微扰层：每 VSync 仅提交一次微幅位姿+透明度变化，避免被 OLED 圆角裁切或同帧双向翻转抵消
-        proMotionPulseLayer.frame = CGRect(x: 64, y: 12, width: 2, height: 2)
-        proMotionPulseLayer.backgroundColor = UIColor.white.cgColor
-        proMotionPulseLayer.opacity = 0
-        proMotionPulseLayer.zPosition = 10
-        layer.addSublayer(proMotionPulseLayer)
-
-        layoutDisplayLayer()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window?.windowScene != nil {
-            updateProMotionLink(isActive: desiredProMotionActive, range: desiredProMotionRange)
-        } else {
-            updateLink?.isEnabled = false
-            updateLink = nil
-        }
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        layoutDisplayLayer()
-    }
-
-    @MainActor
-    private func handleUpdateLinkTick() {
-        onProMotionTick?()
-    }
-
-    @MainActor
-    func updateProMotionLink(isActive: Bool, range: CAFrameRateRange) {
-        desiredProMotionActive = isActive
-        desiredProMotionRange = range
-        if !isActive {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            proMotionPulseLayer.opacity = 0
-            CATransaction.commit()
-        }
-        guard window?.windowScene != nil else {
-            updateLink?.isEnabled = false
-            return
-        }
-        if updateLink == nil {
-            guard isActive else { return }
-            let link = UIUpdateLink(view: self)
-            link.addAction { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    self?.handleUpdateLinkTick()
-                }
-            }
-            link.wantsImmediatePresentation = true
-            link.requiresContinuousUpdates = true
-            self.updateLink = link
-        }
-        updateLink?.preferredFrameRateRange = range
-        updateLink?.isEnabled = isActive
-    }
-
-    @MainActor
-    func pulseProMotionCommit() {
-        proMotionToggle.toggle()
-        let safeX = max(64.0, bounds.midX)
-        let safeY = max(12.0, safeAreaInsets.top + 4.0)
-        let jitterX = proMotionToggle ? 0.5 : 0.0
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        proMotionPulseLayer.frame = CGRect(x: safeX + jitterX, y: safeY, width: 2, height: 2)
-        proMotionPulseLayer.opacity = proMotionToggle ? 0.012 : 0.005
-        CATransaction.commit()
-    }
-
-    @MainActor
-    func setAspectFill(_ aspectFill: Bool) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
-        CATransaction.commit()
-    }
-
-    @MainActor
-    func setEDREnabled(_ enabled: Bool) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer.preferredDynamicRange = enabled ? .high : .standard
-        CATransaction.commit()
-    }
-
-    @MainActor
-    @discardableResult
-    func configureMetalEDR(isHDRContent: Bool, isEDREnabled: Bool, overrideHeadroom: Float? = nil) -> Float {
-        let potential = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.potentialEDRHeadroom ?? 1.0)
-        let current = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.currentEDRHeadroom ?? 1.0)
-        let shouldEnableEDR = isHDRContent && isEDREnabled && potential > 1.05
-        if shouldEnableEDR != isMetalEDRActive {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            if shouldEnableEDR {
-                metalLayer.pixelFormat = .rgba16Float
-                metalLayer.wantsExtendedDynamicRangeContent = true
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
-                    ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
-            } else {
-                metalLayer.pixelFormat = .bgra8Unorm
-                metalLayer.wantsExtendedDynamicRangeContent = false
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-            }
-            CATransaction.commit()
-            isMetalEDRActive = shouldEnableEDR
-        }
-        return shouldEnableEDR ? Float(max(1.0, min(current, 8.0))) : 1.0
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    nonisolated static func isQuarterTurnTransform(_ transform: CGAffineTransform) -> Bool {
-        abs(transform.b) > abs(transform.a)
-    }
-
-    nonisolated static func normalizedRotationTransform(from transform: CGAffineTransform) -> CGAffineTransform {
-        let isDegenerate = abs(transform.a) < 1e-6
-            && abs(transform.b) < 1e-6
-            && abs(transform.c) < 1e-6
-            && abs(transform.d) < 1e-6
-        if isDegenerate {
-            return .identity
-        }
-        return CGAffineTransform(
-            a: transform.a,
-            b: transform.b,
-            c: transform.c,
-            d: transform.d,
-            tx: 0,
-            ty: 0
-        )
-    }
-
-    nonisolated static func recommendedMetalMaxLongSide(outputFPS: Double, allowSpatialUpscale: Bool) -> CGFloat {
-        (outputFPS > 65.0 && !allowSpatialUpscale) ? 1600.0 : 2560.0
-    }
-
-    /// 原画 GPU 光流变形绘制分辨率封顶：1440×810 等非 4K 转码流在不开启超分时按原分辨（至少 1280px）绘制，避免膨胀为 2560×1440 三重缓冲占用显存
-    nonisolated static func recommendedFlowWarpMetalMaxLongSide(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        outputFPS: Double,
-        hasQualityEnhancement: Bool
-    ) -> CGFloat {
-        _ = outputFPS
-        if hasQualityEnhancement {
-            return 2560.0
-        }
-        let longSide = max(sourceWidth, sourceHeight)
-        guard longSide > 0 else {
-            return 1920.0
-        }
-        if longSide >= 2560 {
-            return 2560.0
-        }
-        return CGFloat(max(1280, min(longSide, 2560)))
-    }
-
-    func applyVideoTransform(_ transform: CGAffineTransform) {
-        guard videoTransform != transform else { return }
-        videoTransform = transform
-        layoutDisplayLayer()
-    }
-
-    @MainActor
-    func updateMetalMaxLongSide(_ maxLongSide: CGFloat) {
-        let clamped = max(640.0, maxLongSide)
-        guard abs(metalMaxLongSide - clamped) > 0.5 else { return }
-        metalMaxLongSide = clamped
-        layoutDisplayLayer()
-    }
-
-    @MainActor
-    func setMetalOverlayActive(_ active: Bool) {
-        guard isMetalOverlayActive != active else { return }
-        isMetalOverlayActive = active
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        metalLayer.isHidden = !active
-        displayLayer.isHidden = active
-        CATransaction.commit()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layoutDisplayLayer()
-    }
-
-    private func layoutDisplayLayer() {
-        let rawScale = max(1.0, traitCollection.displayScale)
-        if hasPerformedLayoutOnce
-            && bounds == lastLayoutBounds
-            && videoTransform == lastLayoutTransform
-            && abs(rawScale - lastLayoutScale) < 0.01
-            && abs(metalMaxLongSide - lastLayoutMetalCap) < 0.5 {
-            return
-        }
-        hasPerformedLayoutOnce = true
-        lastLayoutBounds = bounds
-        lastLayoutTransform = videoTransform
-        lastLayoutScale = rawScale
-        lastLayoutMetalCap = metalMaxLongSide
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-
-        let isQuarterTurn = Self.isQuarterTurnTransform(videoTransform)
-        let layerSize = isQuarterTurn
-            ? CGSize(width: bounds.height, height: bounds.width)
-            : bounds.size
-        let normTransform = Self.normalizedRotationTransform(from: videoTransform)
-
-        displayLayer.setAffineTransform(.identity)
-        displayLayer.bounds = CGRect(origin: .zero, size: layerSize)
-        displayLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        displayLayer.setAffineTransform(normTransform)
-
-        metalLayer.setAffineTransform(.identity)
-        metalLayer.bounds = CGRect(origin: .zero, size: layerSize)
-        metalLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        metalLayer.setAffineTransform(normTransform)
-        let longPt = max(layerSize.width, layerSize.height)
-        let capPx = metalMaxLongSide
-        let effectiveScale = (longPt * rawScale > capPx && longPt > 0) ? (capPx / longPt) : rawScale
-        metalLayer.contentsScale = max(1.0, effectiveScale)
-        metalLayer.drawableSize = CGSize(
-            width: max(2.0, (layerSize.width * metalLayer.contentsScale).rounded()),
-            height: max(2.0, (layerSize.height * metalLayer.contentsScale).rounded())
-        )
-
-        let safeX = max(64.0, bounds.midX)
-        let safeY = max(12.0, safeAreaInsets.top + 4.0)
-        let jitterX = proMotionToggle ? 0.5 : 0.0
-        proMotionPulseLayer.frame = CGRect(x: safeX + jitterX, y: safeY, width: 2, height: 2)
-        proMotionPulseLayer.zPosition = 10
-    }
-}
-
-/// 无音轨片源专用的单调合成时钟（支持播放/暂停/倍速/Seek 精确推进）
-struct OpticalFlowSyntheticClock: Sendable {
-    private(set) var baseMediaTime: Double = 0
-    private(set) var anchorHostTime: CFTimeInterval = 0
-    private(set) var rate: Double = 0
-    private(set) var isRunning: Bool = false
-
-    mutating func reset(to seconds: Double = 0, now: CFTimeInterval = CACurrentMediaTime()) {
-        baseMediaTime = max(0, seconds)
-        anchorHostTime = now
-        rate = 0
-        isRunning = false
-    }
-
-    mutating func start(rate: Double, now: CFTimeInterval = CACurrentMediaTime()) {
-        let current = currentTime(now: now)
-        baseMediaTime = current
-        anchorHostTime = now
-        self.rate = max(0, rate)
-        isRunning = self.rate > 0
-    }
-
-    mutating func pause(now: CFTimeInterval = CACurrentMediaTime()) {
-        baseMediaTime = currentTime(now: now)
-        anchorHostTime = now
-        isRunning = false
-    }
-
-    mutating func setRate(_ newRate: Double, now: CFTimeInterval = CACurrentMediaTime()) {
-        let current = currentTime(now: now)
-        baseMediaTime = current
-        anchorHostTime = now
-        rate = max(0, newRate)
-        if rate <= 0 {
-            isRunning = false
-        }
-    }
-
-    mutating func seek(to seconds: Double, now: CFTimeInterval = CACurrentMediaTime()) {
-        baseMediaTime = max(0, seconds)
-        anchorHostTime = now
-    }
-
-    func currentTime(now: CFTimeInterval = CACurrentMediaTime()) -> Double {
-        guard isRunning, rate > 0 else { return baseMediaTime }
-        let elapsed = max(0, now - anchorHostTime)
-        return baseMediaTime + elapsed * rate
-    }
-}
-
-/// 用于将解码顺序的 B 帧输出重排为严格单调递增的显示顺序 (PTS)
-struct OpticalFlowPTSReorderBuffer<Frame> {
-    let maxDepth: Int
-    private var entries: [(pts: Double, frame: Frame)] = []
-
-    init(maxDepth: Int = 6) {
-        self.maxDepth = max(1, maxDepth)
-    }
-
-    var count: Int { entries.count }
-
-    mutating func insert(pts: Double, frame: Frame) {
-        let insertionIndex = entries.firstIndex(where: { $0.pts > pts }) ?? entries.endIndex
-        entries.insert((pts: pts, frame: frame), at: insertionIndex)
-    }
-
-    mutating func popNextIfReady() -> (pts: Double, frame: Frame)? {
-        guard entries.count > maxDepth else { return nil }
-        return entries.removeFirst()
-    }
-
-    mutating func drainAll() -> [(pts: Double, frame: Frame)] {
-        let all = entries
-        entries.removeAll(keepingCapacity: false)
-        return all
-    }
-}
-
-/// 跨平台送显帧步进调度器：开启光流时每 VSync 至多弹出 1 帧并保留 55ms 容错窗口，防止轻微抖动整批丢帧坍缩至 24fps
-enum OpticalFlowFramePacer {
-    static func dequeueNextFrame<Frame>(
-        from queue: inout [(pts: Double, buffer: Frame)],
-        now: Double,
-        isInterpolationEnabled: Bool,
-        maxLateGraceSeconds: Double = 0.055,
-        earlySnapSeconds: Double = 0.006
-    ) -> (frame: Frame?, presentedPTS: Double?, droppedCount: Int) {
-        guard !queue.isEmpty else {
-            return (nil, nil, 0)
-        }
-        if !isInterpolationEnabled {
-            var dropped = 0
-            var frameToPresent: Frame?
-            var presentedPTS: Double?
-            while let head = queue.first, head.pts <= now + earlySnapSeconds {
-                if frameToPresent != nil {
-                    dropped += 1
-                }
-                frameToPresent = head.buffer
-                presentedPTS = head.pts
-                queue.removeFirst()
-            }
-            return (frameToPresent, presentedPTS, dropped)
-        }
-
-        var dropped = 0
-        let staleCutoff = now - maxLateGraceSeconds
-        while queue.count > 1, queue[0].pts < staleCutoff {
-            queue.removeFirst()
-            dropped += 1
-        }
-
-        if let head = queue.first, head.pts <= now + earlySnapSeconds {
-            queue.removeFirst()
-            return (head.buffer, head.pts, dropped)
-        }
-        return (nil, nil, dropped)
-    }
-}
-
-/// 跨平台云端流送显单调时钟守卫：杜绝并发直通与队列插帧相互穿插回跳（防止「切换分辨率闪烁式卡顿」）
-struct RemoteDisplayCadenceGuard: Sendable {
-    private(set) var lastPresentedMediaPTS: Double = -1
-    private(set) var hasPresentedQueueFrame: Bool = false
-
-    mutating func reset() {
-        lastPresentedMediaPTS = -1
-        hasPresentedQueueFrame = false
-    }
-
-    mutating func shouldAcceptQueueFrame(mediaPTS: Double) -> Bool {
-        guard mediaPTS.isFinite, mediaPTS > lastPresentedMediaPTS + 0.0005 else {
-            return false
-        }
-        lastPresentedMediaPTS = mediaPTS
-        hasPresentedQueueFrame = true
-        return true
-    }
-
-    mutating func shouldAcceptDirectFallback(
-        samplePTS: Double,
-        hostTime: Double,
-        queueIsEmpty: Bool,
-        interpolatedCount: Int,
-        lastPresentedHostTime: Double
-    ) -> Bool {
-        guard samplePTS.isFinite,
-              queueIsEmpty,
-              samplePTS > lastPresentedMediaPTS + 0.0005 else {
-            return false
-        }
-        let allowInitialWarmup = (interpolatedCount == 0 && !hasPresentedQueueFrame)
-        let allowStallRescue = (lastPresentedHostTime > 0 && (hostTime - lastPresentedHostTime) > 0.35)
-        guard allowInitialWarmup || allowStallRescue else {
-            return false
-        }
-        lastPresentedMediaPTS = samplePTS
-        return true
-    }
-}
-
-/// 远端流时钟与 Seek 连续性守卫：隔离异步 AVPlayer.seek 完成前的陈旧 pre-seek 时钟，并在任何向后/跨段跳变时立即重置光流管线
-struct RemoteClockContinuityGuard: Sendable {
-    enum TickDecision: Equatable, Sendable {
-        case ignorePendingSeek
-        case normal(activeClockPTS: Double, shouldSubmitSample: Bool)
-        case resetPipelineAndContinue(activeClockPTS: Double, shouldSubmitSample: Bool)
-    }
-
-    private(set) var isSeekPending: Bool = false
-    private(set) var seekTargetPTS: Double = -1
-    private(set) var lastSamplePTS: Double = -1
-    private(set) var lastClockPTS: Double = -1
-    private(set) var postSeekKeyframeGraceUntilPTS: Double = -1
-
-    mutating func reset() {
-        isSeekPending = false
-        seekTargetPTS = -1
-        lastSamplePTS = -1
-        lastClockPTS = -1
-        postSeekKeyframeGraceUntilPTS = -1
-    }
-
-    mutating func beginSeek(targetPTS: Double) {
-        isSeekPending = true
-        seekTargetPTS = targetPTS.isFinite ? max(0, targetPTS) : 0
-        lastSamplePTS = -1
-        lastClockPTS = -1
-        postSeekKeyframeGraceUntilPTS = -1
-    }
-
-    mutating func completeSeek() {
-        isSeekPending = false
-        lastSamplePTS = -1
-        lastClockPTS = -1
-        postSeekKeyframeGraceUntilPTS = -1
-    }
-
-    mutating func evaluateTick(
-        mediaClock: Double,
-        pulledSamplePTS: Double?,
-        isActivelyPlaying: Bool
-    ) -> TickDecision {
-        let validClock = mediaClock.isFinite ? mediaClock : nil
-        let validSample = (pulledSamplePTS?.isFinite == true) ? pulledSamplePTS : nil
-
-        if isSeekPending {
-            let clockNearTarget = validClock.map { abs($0 - seekTargetPTS) <= 2.5 } ?? false
-            let sampleNearTarget = validSample.map { abs($0 - seekTargetPTS) <= 2.5 } ?? false
-            if clockNearTarget || sampleNearTarget {
-                isSeekPending = false
-                if let c = validClock {
-                    lastClockPTS = c
-                }
-                if let s = validSample {
-                    lastSamplePTS = s
-                }
-                let resolvedClock = max(0, validClock ?? seekTargetPTS)
-                postSeekKeyframeGraceUntilPTS = resolvedClock + 1.5
-                return .resetPipelineAndContinue(
-                    activeClockPTS: resolvedClock,
-                    shouldSubmitSample: validSample != nil
-                )
-            }
-            return .ignorePendingSeek
-        }
-
-        let backwardClockJump = (lastClockPTS >= 0 && validClock.map { $0 < lastClockPTS - 0.50 } == true)
-        let forwardClockJump = (lastClockPTS >= 0 && validClock.map { $0 > lastClockPTS + 4.0 } == true)
-        let inPostSeekGrace = (postSeekKeyframeGraceUntilPTS >= 0) && !backwardClockJump && !forwardClockJump
-        let sampleBackTolerance = inPostSeekGrace ? 2.0 : 0.50
-        let backwardSampleJump = (lastSamplePTS >= 0 && validSample.map { $0 < lastSamplePTS - sampleBackTolerance } == true)
-        let forwardSampleJump = (lastSamplePTS >= 0 && validSample.map { $0 > lastSamplePTS + 4.0 } == true)
-
-        if backwardClockJump || forwardClockJump || backwardSampleJump || forwardSampleJump {
-            lastClockPTS = validClock ?? -1
-            lastSamplePTS = validSample ?? -1
-            let resolvedClock = max(0, validClock ?? validSample ?? 0)
-            postSeekKeyframeGraceUntilPTS = resolvedClock + 1.5
-            return .resetPipelineAndContinue(
-                activeClockPTS: resolvedClock,
-                shouldSubmitSample: validSample != nil
-            )
-        }
-
-        let activeClockPTS: Double
-        if !isActivelyPlaying && validSample == nil && lastClockPTS >= 0 {
-            activeClockPTS = lastClockPTS
-        } else if let validClock {
-            lastClockPTS = max(lastClockPTS, validClock)
-            activeClockPTS = lastClockPTS
-        } else {
-            activeClockPTS = max(0, lastClockPTS)
-        }
-
-        if postSeekKeyframeGraceUntilPTS >= 0, activeClockPTS > postSeekKeyframeGraceUntilPTS {
-            postSeekKeyframeGraceUntilPTS = -1
-        }
-
-        let shouldSubmit: Bool
-        if let validSample {
-            if validSample > lastSamplePTS + 0.002 {
-                lastSamplePTS = validSample
-                shouldSubmit = true
-            } else if inPostSeekGrace, validSample < lastSamplePTS - 0.002 {
-                lastSamplePTS = validSample
-                shouldSubmit = true
-            } else {
-                shouldSubmit = false
-            }
-        } else {
-            shouldSubmit = false
-        }
-        return .normal(activeClockPTS: max(0, activeClockPTS), shouldSubmitSample: shouldSubmit)
-    }
-}
-
-struct OpticalFlowSendableFrame: @unchecked Sendable {
-    let pts: CMTime
-    let buffer: CVPixelBuffer
-}
-
-/// 有界异步解码管道：将硬件解码 (VDEC) 与 ANE 光流推理彻底并行流水线化
-final class OpticalFlowDecodedFramePipe: @unchecked Sendable {
-    enum ReceiveResult: @unchecked Sendable {
-        case frame(OpticalFlowSendableFrame)
-        case finished(Error?)
-    }
-
-    let capacity: Int
-    private let lock = NSLock()
-    private var queue: [OpticalFlowSendableFrame] = []
-    private var isClosed: Bool = false
-    private var terminalError: Error?
-    private var waitingProducer: CheckedContinuation<Bool, Never>?
-    private var waitingConsumer: CheckedContinuation<ReceiveResult, Never>?
-
-    init(capacity: Int = 8) {
-        self.capacity = max(1, capacity)
-    }
-
-    func send(_ frame: OpticalFlowSendableFrame) async -> Bool {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                enum Action {
-                    case resumeNow(Bool)
-                    case resumeConsumer(CheckedContinuation<ReceiveResult, Never>, OpticalFlowSendableFrame)
-                    case wait
-                }
-                let action: Action
-                lock.lock()
-                if isClosed || Task.isCancelled {
-                    action = .resumeNow(false)
-                } else if let consumer = waitingConsumer {
-                    waitingConsumer = nil
-                    action = .resumeConsumer(consumer, frame)
-                } else {
-                    queue.append(frame)
-                    if queue.count <= capacity {
-                        action = .resumeNow(true)
-                    } else {
-                        waitingProducer = continuation
-                        action = .wait
-                    }
-                }
-                lock.unlock()
-
-                switch action {
-                case .resumeNow(let ok):
-                    continuation.resume(returning: ok)
-                case .resumeConsumer(let consumer, let item):
-                    consumer.resume(returning: .frame(item))
-                    continuation.resume(returning: true)
-                case .wait:
-                    break
-                }
-            }
-        } onCancel: {
-            discardAllAndClose()
-        }
-    }
-
-    func receive() async -> ReceiveResult {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                enum Action {
-                    case resumeFrame(OpticalFlowSendableFrame, CheckedContinuation<Bool, Never>?, Bool)
-                    case resumeFinished(Error?)
-                    case wait
-                }
-                let action: Action
-                lock.lock()
-                if Task.isCancelled {
-                    action = .resumeFinished(nil)
-                } else if !queue.isEmpty {
-                    let next = queue.removeFirst()
-                    var producerToResume: CheckedContinuation<Bool, Never>?
-                    var producerResult = false
-                    if let producer = waitingProducer {
-                        if !isClosed && queue.count <= capacity {
-                            waitingProducer = nil
-                            producerToResume = producer
-                            producerResult = true
-                        } else if isClosed && queue.isEmpty {
-                            waitingProducer = nil
-                            producerToResume = producer
-                            producerResult = false
-                        }
-                    }
-                    action = .resumeFrame(next, producerToResume, producerResult)
-                } else if isClosed {
-                    action = .resumeFinished(terminalError)
-                } else {
-                    waitingConsumer = continuation
-                    action = .wait
-                }
-                lock.unlock()
-
-                switch action {
-                case .resumeFrame(let item, let producer, let ok):
-                    producer?.resume(returning: ok)
-                    continuation.resume(returning: .frame(item))
-                case .resumeFinished(let err):
-                    continuation.resume(returning: .finished(err))
-                case .wait:
-                    break
-                }
-            }
-        } onCancel: {
-            discardAllAndClose()
-        }
-    }
-
-    func finishProducer(error: Error? = nil) {
-        lock.lock()
-        isClosed = true
-        if terminalError == nil {
-            terminalError = error
-        }
-        let producer = waitingProducer
-        waitingProducer = nil
-        var consumer: CheckedContinuation<ReceiveResult, Never>?
-        var errForConsumer: Error?
-        if queue.isEmpty {
-            consumer = waitingConsumer
-            waitingConsumer = nil
-            errForConsumer = terminalError
-        }
-        lock.unlock()
-
-        producer?.resume(returning: false)
-        consumer?.resume(returning: .finished(errForConsumer))
-    }
-
-    func discardAllAndClose() {
-        lock.lock()
-        isClosed = true
-        queue.removeAll(keepingCapacity: false)
-        let producer = waitingProducer
-        waitingProducer = nil
-        let consumer = waitingConsumer
-        waitingConsumer = nil
-        let err = terminalError
-        lock.unlock()
-
-        producer?.resume(returning: false)
-        consumer?.resume(returning: .finished(err))
-    }
-}
-
-/// 将 hev1 / avc3 等非苹果默认描述重写为 VideoToolbox 可直接硬解的 hvc1 / avc1 FormatDescription
-enum HEVCFormatNormalizer {
-    private static let safeColorExtensionKeys: [String] = [
-        kCMFormatDescriptionExtension_ColorPrimaries as String,
-        kCMFormatDescriptionExtension_TransferFunction as String,
-        kCMFormatDescriptionExtension_YCbCrMatrix as String,
-        kCMFormatDescriptionExtension_FullRangeVideo as String,
-        kCMFormatDescriptionExtension_PixelAspectRatio as String,
-        kCMFormatDescriptionExtension_CleanAperture as String,
-        kCMFormatDescriptionExtension_BitsPerComponent as String,
-        kCMFormatDescriptionExtension_MasteringDisplayColorVolume as String,
-        kCMFormatDescriptionExtension_ContentLightLevelInfo as String,
-        kCMFormatDescriptionExtension_AmbientViewingEnvironment as String,
-        kCMFormatDescriptionExtension_ChromaLocationTopField as String,
-        kCMFormatDescriptionExtension_ChromaLocationBottomField as String
-    ]
-
-    static func isDolbyVision(subType: FourCharCode, atoms: [String: Any]?) -> Bool {
-        let dvCodecs: Set<FourCharCode> = [
-            fourCCCode("dvh1"),
-            fourCCCode("dvhe"),
-            fourCCCode("dva1"),
-            fourCCCode("dvav"),
-            fourCCCode("dav1")
-        ]
-        if dvCodecs.contains(subType) {
-            return true
-        }
-        guard let atoms else { return false }
-        return atoms["dvcC"] != nil || atoms["dvvC"] != nil || atoms["dvwC"] != nil
-    }
-
-    static func fourCCCode(_ string: String) -> FourCharCode {
-        let bytes = Array(string.utf8.prefix(4))
-        var result: FourCharCode = 0
-        for index in 0..<4 {
-            let b: UInt8 = index < bytes.count ? bytes[index] : 0x20
-            result = (result << 8) | FourCharCode(b)
-        }
-        return result
-    }
-
-    static func fourCCString(_ code: FourCharCode) -> String {
-        let bytes: [UInt8] = [
-            UInt8((code >> 24) & 0xFF),
-            UInt8((code >> 16) & 0xFF),
-            UInt8((code >> 8) & 0xFF),
-            UInt8(code & 0xFF)
-        ]
-        let chars = bytes.map { byte -> Character in
-            (32...126).contains(byte) ? Character(UnicodeScalar(byte)) : "?"
-        }
-        return String(chars).trimmingCharacters(in: .whitespaces)
-    }
-
-    static func describeFormat(_ desc: CMFormatDescription) -> String {
-        let subType = CMFormatDescriptionGetMediaSubType(desc)
-        let dims = CMVideoFormatDescriptionGetDimensions(desc)
-        let exts = CMFormatDescriptionGetExtensions(desc) as? [String: Any]
-        let atoms = exts?[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
-        let atomKeys = atoms.map { Array($0.keys).sorted().joined(separator: ",") } ?? "none"
-        let hvccLen = (atoms?["hvcC"] as? Data)?.count ?? 0
-        let transfer = exts?[kCMFormatDescriptionExtension_TransferFunction as String] as? String ?? "none"
-        let isDV = isDolbyVision(subType: subType, atoms: atoms)
-        return "fourCC=\(fourCCString(subType)), dims=\(dims.width)x\(dims.height), dv=\(isDV), transfer=\(transfer), atoms=[\(atomKeys)], hvcC=\(hvccLen)B"
-    }
-
-    static func parseHEVCParameterSets(fromHVCC data: Data) -> (nalLengthSize: Int32, parameterSets: [Data])? {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 23 else { return nil }
-        let nalLengthSize = Int32((bytes[21] & 0x03) + 1)
-        guard nalLengthSize == 1 || nalLengthSize == 2 || nalLengthSize == 4 else { return nil }
-        let numArrays = Int(bytes[22])
-        var offset = 23
-        var parameterSets: [Data] = []
-
-        for _ in 0..<numArrays {
-            guard offset + 3 <= bytes.count else { return nil }
-            let arrayNalType = bytes[offset] & 0x3F
-            offset += 1
-            let numNalus = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
-            offset += 2
-            for _ in 0..<numNalus {
-                guard offset + 2 <= bytes.count else { return nil }
-                let naluLength = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
-                offset += 2
-                guard naluLength > 0, naluLength <= bytes.count - offset else { return nil }
-                let nalu = Array(bytes[offset..<(offset + naluLength)])
-                offset += naluLength
-                let naluType = (nalu[0] >> 1) & 0x3F
-                if (32...34).contains(naluType) || (32...34).contains(arrayNalType) {
-                    parameterSets.append(Data(nalu))
-                }
-            }
-        }
-
-        guard !parameterSets.isEmpty else { return nil }
-        return (nalLengthSize: nalLengthSize, parameterSets: parameterSets)
-    }
-
-    static func extractHEVCParameterSets(fromLengthPrefixed data: Data, nalLengthSize: Int = 4) -> [Data] {
-        guard nalLengthSize == 1 || nalLengthSize == 2 || nalLengthSize == 4 else { return [] }
-        let bytes = [UInt8](data)
-        var offset = 0
-        var seen = Set<Data>()
-        var result: [Data] = []
-
-        while offset + nalLengthSize <= bytes.count {
-            var length = 0
-            for index in 0..<nalLengthSize {
-                length = (length << 8) | Int(bytes[offset + index])
-            }
-            offset += nalLengthSize
-            guard length > 0, length <= bytes.count - offset else { break }
-            let naluSlice = bytes[offset..<(offset + length)]
-            let nalType = (naluSlice[naluSlice.startIndex] >> 1) & 0x3F
-            if nalType == 32 || nalType == 33 || nalType == 34 {
-                let naluData = Data(naluSlice)
-                if seen.insert(naluData).inserted {
-                    result.append(naluData)
-                }
-            }
-            offset += length
-        }
-        return result
-    }
-
-    static func copyLeadingData(from sample: CMSampleBuffer, maxBytes: Int = 512 * 1024) -> Data? {
-        guard let blockBuffer = CMSampleBufferGetDataBuffer(sample) else { return nil }
-        let totalLength = CMBlockBufferGetDataLength(blockBuffer)
-        let copyLength = min(totalLength, maxBytes)
-        guard copyLength > 0 else { return nil }
-
-        var data = Data(count: copyLength)
-        let status = data.withUnsafeMutableBytes { rawBuffer -> OSStatus in
-            guard let baseAddress = rawBuffer.baseAddress else {
-                return OSStatus(-12701)
-            }
-            return CMBlockBufferCopyDataBytes(
-                blockBuffer,
-                atOffset: 0,
-                dataLength: copyLength,
-                destination: baseAddress
-            )
-        }
-        return status == kCMBlockBufferNoErr ? data : nil
-    }
-
-    static func makeNormalizedFormatDescriptionCandidates(
-        from rawDesc: CMVideoFormatDescription,
-        fallbackSampleData: Data? = nil
-    ) -> [(strategy: String, description: CMVideoFormatDescription)] {
-        var candidates: [(strategy: String, description: CMVideoFormatDescription)] = []
-        let subType = CMFormatDescriptionGetMediaSubType(rawDesc)
-        let dims = CMVideoFormatDescriptionGetDimensions(rawDesc)
-        let rawExtensions = CMFormatDescriptionGetExtensions(rawDesc) as? [String: Any]
-        let atoms = rawExtensions?[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
-
-        var safeColorExtensions: [String: Any] = [:]
-        if let rawExtensions {
-            for key in safeColorExtensionKeys {
-                if let value = rawExtensions[key] {
-                    safeColorExtensions[key] = value
-                }
-            }
-        }
-
-        let isDV = isDolbyVision(subType: subType, atoms: atoms)
-        let isHEVCBase = (subType == fourCCCode("hev1")
-            || subType == fourCCCode("hvc1")
-            || subType == fourCCCode("dvh1")
-            || subType == fourCCCode("dvhe")
-            || atoms?["hvcC"] != nil)
-
-        var dvCandidates: [(strategy: String, description: CMVideoFormatDescription)] = []
-        if isDV && isHEVCBase, let atoms {
-            var dvAtoms: [String: Any] = [:]
-            for key in ["hvcC", "dvcC", "dvvC", "dvwC", "hvcE", "lhvC"] {
-                if let val = atoms[key] {
-                    dvAtoms[key] = val
-                }
-            }
-            if !dvAtoms.isEmpty {
-                var dvExt = safeColorExtensions
-                dvExt[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] = dvAtoms
-                var dvh1Desc: CMVideoFormatDescription?
-                let dvStatus = CMVideoFormatDescriptionCreate(
-                    allocator: kCFAllocatorDefault,
-                    codecType: fourCCCode("dvh1"),
-                    width: dims.width,
-                    height: dims.height,
-                    extensions: dvExt as CFDictionary,
-                    formatDescriptionOut: &dvh1Desc
-                )
-                if dvStatus == noErr, let dvh1Desc {
-                    if subType == fourCCCode("dvh1") {
-                        dvCandidates.append((strategy: "dvh1-clean", description: dvh1Desc))
-                    } else {
-                        dvCandidates.append((strategy: "dvhe-to-dvh1", description: dvh1Desc))
-                    }
-                }
-            }
-        }
-
-        var hevcFallbackCandidates: [(strategy: String, description: CMVideoFormatDescription)] = []
-        var parsedHVCC: (nalLengthSize: Int32, parameterSets: [Data])?
-        if let hvcCData = atoms?["hvcC"] as? Data, !hvcCData.isEmpty {
-            parsedHVCC = parseHEVCParameterSets(fromHVCC: hvcCData)
-
-            var cleanExt = safeColorExtensions
-            cleanExt[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] = ["hvcC": hvcCData]
-            var hvc1Desc: CMVideoFormatDescription?
-            let status = CMVideoFormatDescriptionCreate(
-                allocator: kCFAllocatorDefault,
-                codecType: kCMVideoCodecType_HEVC,
-                width: dims.width,
-                height: dims.height,
-                extensions: cleanExt as CFDictionary,
-                formatDescriptionOut: &hvc1Desc
-            )
-            if status == noErr, let hvc1Desc {
-                hevcFallbackCandidates.append((strategy: "hvcC-to-hvc1", description: hvc1Desc))
-            }
-
-            if let parsed = parsedHVCC,
-               let paramDesc = createHEVCDescription(
-                   parameterSets: parsed.parameterSets,
-                   nalLengthSize: parsed.nalLengthSize,
-                   extensions: safeColorExtensions
-               ) {
-                hevcFallbackCandidates.append((strategy: "hvcc-param-sets", description: paramDesc))
-            }
-        }
-
-        if isHEVCBase, let sampleData = fallbackSampleData, !sampleData.isEmpty {
-            let nalLen = Int(parsedHVCC?.nalLengthSize ?? 4)
-            let inbandSets = extractHEVCParameterSets(fromLengthPrefixed: sampleData, nalLengthSize: nalLen)
-            if inbandSets.count >= 2,
-               let inbandDesc = createHEVCDescription(
-                   parameterSets: inbandSets,
-                   nalLengthSize: Int32(nalLen),
-                   extensions: safeColorExtensions
-               ) {
-                hevcFallbackCandidates.append((strategy: "inband-param-sets", description: inbandDesc))
-            }
-        }
-
-        if isDV && isHEVCBase {
-            if subType == fourCCCode("dvh1") {
-                candidates.append((strategy: "passthrough", description: rawDesc))
-                candidates.append(contentsOf: dvCandidates)
-            } else {
-                candidates.append(contentsOf: dvCandidates)
-                candidates.append((strategy: "passthrough", description: rawDesc))
-            }
-            candidates.append(contentsOf: hevcFallbackCandidates)
-            return candidates
-        }
-
-        candidates.append(contentsOf: hevcFallbackCandidates)
-
-        if subType == fourCCCode("av01") || subType == fourCCCode("dav1") {
-            candidates.append((strategy: "passthrough", description: rawDesc))
-            return candidates
-        }
-
-        if subType == fourCCCode("avc3"),
-           let avcCData = atoms?["avcC"] as? Data,
-           !avcCData.isEmpty {
-            var cleanExt = safeColorExtensions
-            cleanExt[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] = ["avcC": avcCData]
-            var avc1Desc: CMVideoFormatDescription?
-            let status = CMVideoFormatDescriptionCreate(
-                allocator: kCFAllocatorDefault,
-                codecType: kCMVideoCodecType_H264,
-                width: dims.width,
-                height: dims.height,
-                extensions: cleanExt as CFDictionary,
-                formatDescriptionOut: &avc1Desc
-            )
-            if status == noErr, let avc1Desc {
-                candidates.append((strategy: "avcC-to-avc1", description: avc1Desc))
-            }
-        }
-
-        candidates.append((strategy: "passthrough", description: rawDesc))
-        return candidates
-    }
-
-    static func rewriteSampleBuffer(
-        _ sample: CMSampleBuffer,
-        with formatDescription: CMFormatDescription
-    ) -> CMSampleBuffer? {
-        guard let dataBuffer = CMSampleBufferGetDataBuffer(sample) else { return nil }
-        let sampleCount = CMSampleBufferGetNumSamples(sample)
-        guard sampleCount >= 1 else { return nil }
-
-        var timingCount: CMItemCount = 0
-        let timingQueryStatus = CMSampleBufferGetSampleTimingInfoArray(
-            sample,
-            entryCount: 0,
-            arrayToFill: nil,
-            entriesNeededOut: &timingCount
-        )
-        var timingArray: [CMSampleTimingInfo]
-        if timingQueryStatus == noErr && timingCount > 0 {
-            timingArray = [CMSampleTimingInfo](
-                repeating: CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid),
-                count: Int(timingCount)
-            )
-            let fillStatus = timingArray.withUnsafeMutableBufferPointer { buf in
-                CMSampleBufferGetSampleTimingInfoArray(
-                    sample,
-                    entryCount: timingCount,
-                    arrayToFill: buf.baseAddress,
-                    entriesNeededOut: &timingCount
-                )
-            }
-            if fillStatus != noErr {
-                timingArray = [
-                    CMSampleTimingInfo(
-                        duration: CMSampleBufferGetDuration(sample),
-                        presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
-                        decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(sample)
-                    )
-                ]
-            }
-        } else {
-            timingArray = [
-                CMSampleTimingInfo(
-                    duration: CMSampleBufferGetDuration(sample),
-                    presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
-                    decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(sample)
-                )
-            ]
-        }
-
-        var sizeCount: CMItemCount = 0
-        let sizeQueryStatus = CMSampleBufferGetSampleSizeArray(
-            sample,
-            entryCount: 0,
-            arrayToFill: nil,
-            entriesNeededOut: &sizeCount
-        )
-        var sizeArray: [Int] = []
-        if sizeQueryStatus == noErr && sizeCount > 0 {
-            var filledSizes = [Int](repeating: 0, count: Int(sizeCount))
-            let fillSizeStatus = filledSizes.withUnsafeMutableBufferPointer { buf in
-                CMSampleBufferGetSampleSizeArray(
-                    sample,
-                    entryCount: sizeCount,
-                    arrayToFill: buf.baseAddress,
-                    entriesNeededOut: &sizeCount
-                )
-            }
-            if fillSizeStatus == noErr {
-                sizeArray = filledSizes
-            }
-        } else if sampleCount == 1 {
-            let singleSize = CMSampleBufferGetSampleSize(sample, at: 0)
-            if singleSize > 0 {
-                sizeArray = [singleSize]
-            } else {
-                let blockLen = CMBlockBufferGetDataLength(dataBuffer)
-                if blockLen > 0 {
-                    sizeArray = [blockLen]
-                }
-            }
-        }
-
-        return timingArray.withUnsafeBufferPointer { timingPtr in
-            if sizeArray.isEmpty {
-                var outSample: CMSampleBuffer?
-                let status = CMSampleBufferCreateReady(
-                    allocator: kCFAllocatorDefault,
-                    dataBuffer: dataBuffer,
-                    formatDescription: formatDescription,
-                    sampleCount: sampleCount,
-                    sampleTimingEntryCount: timingArray.count,
-                    sampleTimingArray: timingPtr.baseAddress,
-                    sampleSizeEntryCount: 0,
-                    sampleSizeArray: nil,
-                    sampleBufferOut: &outSample
-                )
-                return status == noErr ? outSample : nil
-            } else {
-                return sizeArray.withUnsafeBufferPointer { sizePtr in
-                    var outSample: CMSampleBuffer?
-                    let status = CMSampleBufferCreateReady(
-                        allocator: kCFAllocatorDefault,
-                        dataBuffer: dataBuffer,
-                        formatDescription: formatDescription,
-                        sampleCount: sampleCount,
-                        sampleTimingEntryCount: timingArray.count,
-                        sampleTimingArray: timingPtr.baseAddress,
-                        sampleSizeEntryCount: sizeArray.count,
-                        sampleSizeArray: sizePtr.baseAddress,
-                        sampleBufferOut: &outSample
-                    )
-                    return status == noErr ? outSample : nil
-                }
-            }
-        }
-    }
-
-    private static func createHEVCDescription(
-        parameterSets: [Data],
-        nalLengthSize: Int32,
-        extensions: [String: Any]
-    ) -> CMVideoFormatDescription? {
-        let nonEmptySets = parameterSets.filter { !$0.isEmpty }
-        let totalBytes = nonEmptySets.reduce(0) { $0 + $1.count }
-        guard !nonEmptySets.isEmpty, totalBytes > 0 else { return nil }
-
-        let flatBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: totalBytes)
-        defer { flatBuffer.deallocate() }
-
-        var pointers: [UnsafePointer<UInt8>] = []
-        var sizes: [Int] = []
-        pointers.reserveCapacity(nonEmptySets.count)
-        sizes.reserveCapacity(nonEmptySets.count)
-
-        var offset = 0
-        for ps in nonEmptySets {
-            ps.withUnsafeBytes { rawBuffer in
-                guard let src = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-                flatBuffer.advanced(by: offset).initialize(from: src, count: ps.count)
-            }
-            pointers.append(UnsafePointer(flatBuffer.advanced(by: offset)))
-            sizes.append(ps.count)
-            offset += ps.count
-        }
-
-        func invokeCreate(withExtensions extDict: CFDictionary?) -> CMVideoFormatDescription? {
-            var outDesc: CMVideoFormatDescription?
-            let status = pointers.withUnsafeBufferPointer { ptrBuf in
-                sizes.withUnsafeBufferPointer { sizeBuf in
-                    CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                        allocator: kCFAllocatorDefault,
-                        parameterSetCount: pointers.count,
-                        parameterSetPointers: ptrBuf.baseAddress!,
-                        parameterSetSizes: sizeBuf.baseAddress!,
-                        nalUnitHeaderLength: nalLengthSize,
-                        extensions: extDict,
-                        formatDescriptionOut: &outDesc
-                    )
-                }
-            }
-            return status == noErr ? outDesc : nil
-        }
-
-        if !extensions.isEmpty, let withExt = invokeCreate(withExtensions: extensions as CFDictionary) {
-            return withExt
-        }
-        return invokeCreate(withExtensions: nil)
-    }
-}
-
-/// VideoToolbox 光流后端类型
-enum OpticalFlowBackendKind: String, Hashable, Sendable {
-    case lowLatency = "LowLatency"
-    case frameRateConversion = "FRC"
-}
-
-/// 单个分辨率 + 后端 + 插帧数上限组合候选
-struct OpticalFlowCandidate: Hashable, Sendable {
-    let backend: OpticalFlowBackendKind
-    let width: Int
-    let height: Int
-    let spatial2x: Bool
-    let maxInterpolatedFrames: Int
-
-    init(
-        backend: OpticalFlowBackendKind,
-        width: Int,
-        height: Int,
-        spatial2x: Bool,
-        maxInterpolatedFrames: Int = 1
-    ) {
-        self.backend = backend
-        self.width = width
-        self.height = height
-        self.spatial2x = spatial2x
-        self.maxInterpolatedFrames = max(1, maxInterpolatedFrames)
-    }
-
-    var displayLabel: String {
-        let base = spatial2x
-            ? "\(backend.rawValue) \(width)×\(height)+2×"
-            : "\(backend.rawValue) \(width)×\(height)"
-        if maxInterpolatedFrames > 1 {
-            return "\(base) [×\(maxInterpolatedFrames + 1)]"
-        }
-        return base
-    }
-}
-
-/// 跨平台分辨率自适应与双后端候选规划器（自动将 4K 降档至 1080p/720p/540p 等比偶对齐档位）
-enum OpticalFlowResolutionPlanner: Sendable {
-    struct DimensionBounds: Equatable, Sendable {
-        let minWidth: Int
-        let minHeight: Int
-        let maxWidth: Int
-        let maxHeight: Int
-    }
-
-    static func alignEven(_ value: Int, minimum: Int = 64) -> Int {
-        let clamped = max(minimum, value)
-        return clamped - (clamped % 2)
-    }
-
-    static func fitProportionally(
-        width: Int,
-        height: Int,
-        maxLongSide: Int,
-        maxShortSide: Int
-    ) -> (width: Int, height: Int) {
-        let safeW = max(2, width)
-        let safeH = max(2, height)
-        let capW = safeW >= safeH ? maxLongSide : maxShortSide
-        let capH = safeW >= safeH ? maxShortSide : maxLongSide
-        let scale = min(1.0, min(Double(capW) / Double(safeW), Double(capH) / Double(safeH)))
-        let scaledW = alignEven(Int(floor(Double(safeW) * scale)))
-        let scaledH = alignEven(Int(floor(Double(safeH) * scale)))
-        return (scaledW, scaledH)
-    }
-
-    static func clampToBounds(
-        width: Int,
-        height: Int,
-        bounds: DimensionBounds?
-    ) -> (width: Int, height: Int)? {
-        var w = alignEven(width)
-        var h = alignEven(height)
-        guard let bounds else {
-            return (w, h)
-        }
-        if bounds.maxWidth > 0 && bounds.maxHeight > 0 {
-            if w > bounds.maxWidth || h > bounds.maxHeight {
-                let scale = min(Double(bounds.maxWidth) / Double(w), Double(bounds.maxHeight) / Double(h))
-                w = alignEven(Int(floor(Double(w) * scale)))
-                h = alignEven(Int(floor(Double(h) * scale)))
-            }
-        }
-        if bounds.minWidth > 0 && w < bounds.minWidth {
-            return nil
-        }
-        if bounds.minHeight > 0 && h < bounds.minHeight {
-            return nil
-        }
-        return (w, h)
-    }
-
-    static func lowLatencyExponent(forInterpolatedFrames count: Int) -> Int {
-        if count <= 1 {
-            return 1
-        }
-        if count <= 3 {
-            return 2
-        }
-        return 3
-    }
-
-    static func isHeavyPixelFormat(_ format: OSType) -> Bool {
-        format == kCVPixelFormatType_64RGBAHalf || format == kCVPixelFormatType_128RGBAFloat
-    }
-
-    static func selectOptimalPixelFormat(from supported: [OSType], prefer10Bit: Bool) -> OSType {
-        let fallbackDefault = prefer10Bit
-            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        guard !supported.isEmpty else { return fallbackDefault }
-
-        let yuv10: [OSType] = [
-            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-        ]
-        let yuv8: [OSType] = [
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        ]
-        let lossless10: [OSType] = [
-            HEVCFormatNormalizer.fourCCCode("&xv0"),
-            HEVCFormatNormalizer.fourCCCode("&xf0")
-        ]
-        let lossless8: [OSType] = [
-            HEVCFormatNormalizer.fourCCCode("&8v0"),
-            HEVCFormatNormalizer.fourCCCode("&8f0")
-        ]
-        let rgb32: [OSType] = [
-            kCVPixelFormatType_32BGRA,
-            kCVPixelFormatType_32RGBA,
-            kCVPixelFormatType_32ARGB,
-            HEVCFormatNormalizer.fourCCCode("&BGA")
-        ]
-
-        var preferredOrder: [OSType] = []
-        if prefer10Bit {
-            preferredOrder.append(contentsOf: yuv10)
-            preferredOrder.append(contentsOf: yuv8)
-            preferredOrder.append(contentsOf: lossless10)
-            preferredOrder.append(contentsOf: lossless8)
-        } else {
-            preferredOrder.append(contentsOf: yuv8)
-            preferredOrder.append(contentsOf: yuv10)
-            preferredOrder.append(contentsOf: lossless8)
-            preferredOrder.append(contentsOf: lossless10)
-        }
-        preferredOrder.append(contentsOf: rgb32)
-
-        for candidate in preferredOrder where supported.contains(candidate) {
-            return candidate
-        }
-        if let nonHeavy = supported.first(where: { !isHeavyPixelFormat($0) }) {
-            return nonHeavy
-        }
-        if supported.contains(kCVPixelFormatType_64RGBAHalf) {
-            return kCVPixelFormatType_64RGBAHalf
-        }
-        return supported.first ?? fallbackDefault
-    }
-
-    static func nativeDecodePixelFormats(prefer10Bit: Bool, preferredPixelFormat: OSType) -> [OSType] {
-        let baseOrder: [OSType] = prefer10Bit ? [
-            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-            kCVPixelFormatType_32BGRA
-        ] : [
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-            kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
-            kCVPixelFormatType_32BGRA
-        ]
-
-        var result: [OSType] = []
-        if !isHeavyPixelFormat(preferredPixelFormat), baseOrder.contains(preferredPixelFormat) {
-            result.append(preferredPixelFormat)
-        }
-        for fmt in baseOrder where !result.contains(fmt) {
-            result.append(fmt)
-        }
-        return result
-    }
-
-    static func recommendedQueueLimits(targetFPS: Double, isHeavyPixelFormat: Bool = false) -> (maxQueued: Int, prebuffer: Int) {
-        let clampedFPS = max(24.0, min(120.0, targetFPS.isFinite ? targetFPS : 48.0))
-        var maxQueued = max(24, min(72, Int((clampedFPS * 0.5).rounded())))
-        var prebuffer = max(6, min(18, Int((clampedFPS * 0.15).rounded())))
-        if isHeavyPixelFormat {
-            maxQueued = min(30, max(16, maxQueued))
-            prebuffer = min(10, max(4, prebuffer))
-        }
-        return (maxQueued: maxQueued, prebuffer: prebuffer)
-    }
-
-    static func recommendedDisplayFrameRateRange(
-        targetFPS: Double,
-        isInterpolationEnabled: Bool = true,
-        maxScreenFPS: Int = 120,
-        isLowPowerMode: Bool = false
-    ) -> (minimum: Float, maximum: Float, preferred: Float) {
-        let safeFPS = (targetFPS.isFinite && targetFPS > 1.0) ? targetFPS : 48.0
-        if isInterpolationEnabled {
-            if maxScreenFPS >= 120 {
-                if safeFPS >= 47.0 && safeFPS <= 48.5 {
-                    return (48, 48, 48)
-                }
-                if isLowPowerMode || safeFPS <= 60.5 {
-                    return (60, 60, 60)
-                }
-                return (120, 120, 120)
-            }
-            return (60, 60, 60)
-        }
-        if safeFPS <= 60.0 {
-            return (60, 60, 60)
-        }
-        if maxScreenFPS >= 120 && !isLowPowerMode {
-            return (60, 120, 120)
-        }
-        return (60, 60, 60)
-    }
-
-    static func recommendedDecodeDimensions(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        forOpticalFlow: Bool
-    ) -> (width: Int, height: Int)? {
-        guard forOpticalFlow, sourceWidth >= 2, sourceHeight >= 2 else { return nil }
-        if max(sourceWidth, sourceHeight) <= 1920 && min(sourceWidth, sourceHeight) <= 1080 {
-            return nil
-        }
-        return fitProportionally(
-            width: sourceWidth,
-            height: sourceHeight,
-            maxLongSide: 1920,
-            maxShortSide: 1080
-        )
-    }
-
-    static func thermalMaxTargetTier(for state: ProcessInfo.ThermalState) -> OpticalFlowTargetFPS? {
-        switch state {
-        case .nominal, .fair:
-            return nil
-        case .serious, .critical:
-            return .x2
-        @unknown default:
-            return nil
-        }
-    }
-
-    static func targetTierRank(_ tier: OpticalFlowTargetFPS) -> Int {
-        switch tier {
-        case .x2: return 0
-        case .fps60: return 1
-        case .fps96: return 2
-        case .fps120: return 3
-        }
-    }
-
-    static func exceedsThermalCap(
-        active: OpticalFlowTargetFPS,
-        thermalState: ProcessInfo.ThermalState
-    ) -> OpticalFlowTargetFPS? {
-        guard let cap = thermalMaxTargetTier(for: thermalState) else { return nil }
-        return targetTierRank(active) > targetTierRank(cap) ? cap : nil
-    }
-
-    static func effectivePowerThermalCap(
-        active: OpticalFlowTargetFPS,
-        thermalState: ProcessInfo.ThermalState,
-        isLowPowerMode: Bool
-    ) -> (tier: OpticalFlowTargetFPS, reason: String)? {
-        if thermalState == .critical, targetTierRank(active) > targetTierRank(.x2) {
-            return (.x2, "严重过热")
-        }
-        if thermalState == .serious, targetTierRank(active) > targetTierRank(.x2) {
-            return (.x2, "过热保护")
-        }
-        if isLowPowerMode, targetTierRank(active) > targetTierRank(.fps60) {
-            return (.fps60, "低电量60Hz上限")
-        }
-        return nil
-    }
-
-    static func buildCandidatePlan(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        requestedSpatial2x: Bool,
-        lowLatencySupported: Bool,
-        frcSupported: Bool,
-        lowLatencyBounds: DimensionBounds? = nil,
-        frcBounds: DimensionBounds? = nil,
-        preferFRC: Bool = false,
-        maxInterpolatedFrames: Int = 1
-    ) -> [OpticalFlowCandidate] {
-        guard lowLatencySupported || frcSupported else { return [] }
-        let safeW = max(2, sourceWidth)
-        let safeH = max(2, sourceHeight)
-        let safeMaxInterp = max(1, maxInterpolatedFrames)
-
-        let caps: [(Int, Int)]
-        if safeMaxInterp >= 2 {
-            // 2 相及以上（60/72/96/120fps）：统一从 720p 起跑并支持降至 540p/480p，避免 1080p 超预算
-            caps = [
-                (1280, 720),
-                (960, 540),
-                (854, 480)
-            ]
-        } else {
-            caps = [
-                (1920, 1080),
-                (1280, 720),
-                (960, 540)
-            ]
-        }
-        var tiers: [(width: Int, height: Int)] = []
-        for (longCap, shortCap) in caps {
-            let fitted = fitProportionally(
-                width: safeW,
-                height: safeH,
-                maxLongSide: longCap,
-                maxShortSide: shortCap
-            )
-            if !tiers.contains(where: { $0.width == fitted.width && $0.height == fitted.height }) {
-                tiers.append(fitted)
-            }
-        }
-
-        var plan: [OpticalFlowCandidate] = []
-        func appendCandidate(_ candidate: OpticalFlowCandidate) {
-            if !plan.contains(candidate) {
-                plan.append(candidate)
-            }
-        }
-
-        let allowSpatial2x = requestedSpatial2x
-            && !preferFRC
-            && safeMaxInterp == 1
-            && lowLatencySupported
-            && !SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH)
-
-        if allowSpatial2x,
-           let topTier = tiers.first,
-           let bounded = clampToBounds(width: topTier.width, height: topTier.height, bounds: lowLatencyBounds) {
-            appendCandidate(
-                OpticalFlowCandidate(
-                    backend: .lowLatency,
-                    width: bounded.width,
-                    height: bounded.height,
-                    spatial2x: true,
-                    maxInterpolatedFrames: 1
-                )
-            )
-        }
-
-        if preferFRC {
-            for tier in tiers {
-                if frcSupported,
-                   let bounded = clampToBounds(width: tier.width, height: tier.height, bounds: frcBounds) {
-                    appendCandidate(
-                        OpticalFlowCandidate(
-                            backend: .frameRateConversion,
-                            width: bounded.width,
-                            height: bounded.height,
-                            spatial2x: false,
-                            maxInterpolatedFrames: safeMaxInterp
-                        )
-                    )
-                }
-            }
-            for tier in tiers {
-                if lowLatencySupported,
-                   let bounded = clampToBounds(width: tier.width, height: tier.height, bounds: lowLatencyBounds) {
-                    appendCandidate(
-                        OpticalFlowCandidate(
-                            backend: .lowLatency,
-                            width: bounded.width,
-                            height: bounded.height,
-                            spatial2x: false,
-                            maxInterpolatedFrames: safeMaxInterp
-                        )
-                    )
-                }
-            }
-        } else {
-            for tier in tiers {
-                if lowLatencySupported,
-                   let bounded = clampToBounds(width: tier.width, height: tier.height, bounds: lowLatencyBounds) {
-                    appendCandidate(
-                        OpticalFlowCandidate(
-                            backend: .lowLatency,
-                            width: bounded.width,
-                            height: bounded.height,
-                            spatial2x: false,
-                            maxInterpolatedFrames: safeMaxInterp
-                        )
-                    )
-                }
-            }
-            for tier in tiers {
-                if frcSupported,
-                   let bounded = clampToBounds(width: tier.width, height: tier.height, bounds: frcBounds) {
-                    appendCandidate(
-                        OpticalFlowCandidate(
-                            backend: .frameRateConversion,
-                            width: bounded.width,
-                            height: bounded.height,
-                            spatial2x: false,
-                            maxInterpolatedFrames: safeMaxInterp
-                        )
-                    )
-                }
-            }
-        }
-
-        return plan
-    }
-}
-
-/// 单个插帧槽位的归一化相位与对应显示时间戳
-struct OpticalFlowPhaseSlot: Equatable, Sendable {
-    let phase: Float
-    let pts: Double
-}
-
-/// 相位调度器针对一对源帧输出的插帧槽位与当前源帧是否送显指令
-struct OpticalFlowPhaseStep: Equatable, Sendable {
-    let interpolatedSlots: [OpticalFlowPhaseSlot]
-    let shouldEmitOriginalFrame: Bool
-}
-
-/// 跨平台光流多档位相位调度器（支持整倍等分与非整倍时间栅格重采样，如 24→60/72/96/120）
-struct OpticalFlowPhaseScheduler: Sendable {
-    let targetTier: OpticalFlowTargetFPS
-    let sourceFPS: Double
-    let effectiveTargetFPS: Double
-    private let exactIntegerMultiplier: Int?
-    private var nextGridPTS: Double?
-
-    init(targetTier: OpticalFlowTargetFPS, sourceFPS: Double) {
-        let safeSrc = (sourceFPS.isFinite && sourceFPS > 1.0) ? sourceFPS : 24.0
-        self.targetTier = targetTier
-        self.sourceFPS = safeSrc
-        let resolvedTarget = targetTier.effectiveTargetFPS(sourceFPS: safeSrc)
-        self.effectiveTargetFPS = resolvedTarget
-
-        if targetTier == .x2 {
-            self.exactIntegerMultiplier = 2
-        } else {
-            let ratio = resolvedTarget / safeSrc
-            if ratio <= 1.05 {
-                self.exactIntegerMultiplier = 1
-            } else {
-                let rounded = Int(ratio.rounded())
-                if rounded >= 2 && abs(ratio - Double(rounded)) <= 0.03 {
-                    self.exactIntegerMultiplier = min(9, rounded)
-                } else {
-                    self.exactIntegerMultiplier = nil
-                }
-            }
-        }
-    }
-
-    mutating func reset() {
-        nextGridPTS = nil
-    }
-
-    mutating func planStep(
-        previousPTS: Double,
-        currentPTS: Double,
-        maxAllowedSlots: Int = 8
-    ) -> OpticalFlowPhaseStep {
-        let dt = currentPTS - previousPTS
-        guard dt.isFinite, dt > 0 else {
-            return OpticalFlowPhaseStep(interpolatedSlots: [], shouldEmitOriginalFrame: true)
-        }
-        let maxSlots = max(1, maxAllowedSlots)
-
-        if let mult = exactIntegerMultiplier {
-            if mult <= 1 {
-                return OpticalFlowPhaseStep(interpolatedSlots: [], shouldEmitOriginalFrame: true)
-            }
-            let count = min(maxSlots, mult - 1)
-            var slots: [OpticalFlowPhaseSlot] = []
-            slots.reserveCapacity(count)
-            for k in 1...count {
-                let phase = Float(k) / Float(count + 1)
-                let pts = previousPTS + Double(phase) * dt
-                slots.append(OpticalFlowPhaseSlot(phase: phase, pts: pts))
-            }
-            return OpticalFlowPhaseStep(interpolatedSlots: slots, shouldEmitOriginalFrame: true)
-        }
-
-        let targetStep = 1.0 / max(effectiveTargetFPS, 1.0)
-        let snapEpsilon = min(targetStep * 0.08, dt * 0.04)
-
-        if let existing = nextGridPTS {
-            if existing < previousPTS - targetStep * 0.5 || existing > currentPTS + dt {
-                nextGridPTS = previousPTS + targetStep
-            }
-        } else {
-            nextGridPTS = previousPTS + targetStep
-        }
-
-        var slots: [OpticalFlowPhaseSlot] = []
-        var shouldEmitOriginal = false
-
-        while let t = nextGridPTS, t <= currentPTS + snapEpsilon {
-            nextGridPTS = t + targetStep
-            if abs(t - previousPTS) <= snapEpsilon {
-                continue
-            }
-            if abs(t - currentPTS) <= snapEpsilon {
-                shouldEmitOriginal = true
-                continue
-            }
-            var rawPhase = Float((t - previousPTS) / dt)
-            rawPhase = min(max(rawPhase, 0.01), 0.99)
-            if let lastPhase = slots.last?.phase, rawPhase <= lastPhase {
-                rawPhase = min(0.995, lastPhase + 0.001)
-            }
-            if rawPhase < 0.995, slots.count < maxSlots {
-                slots.append(OpticalFlowPhaseSlot(phase: rawPhase, pts: t))
-            }
-        }
-
-        return OpticalFlowPhaseStep(
-            interpolatedSlots: slots,
-            shouldEmitOriginalFrame: shouldEmitOriginal
-        )
-    }
-}
-
-/// 跨平台光流算力预算守卫：持续超预算或追帧跳过时执行「先降分辨率，再降目标帧率档位」
-struct OpticalFlowBudgetGuard: Sendable {
-    enum Action: Equatable, Sendable {
-        case keep
-        case downgradeResolution
-        case downgradeTargetFPS
-    }
-
-    let windowSize: Int
-    let overloadRatioThreshold: Double
-    let consecutiveOverloadWindowsRequired: Int
-    let maxConsecutiveCatchUpSkips: Int
-    let cooldownPairs: Int
-
-    private var windowRatios: [Double] = []
-    private var consecutiveOverloadWindows: Int = 0
-    private var consecutiveSkips: Int = 0
-    private var cooldownRemaining: Int = 0
-
-    init(
-        windowSize: Int = 12,
-        overloadRatioThreshold: Double = 0.88,
-        consecutiveOverloadWindowsRequired: Int = 2,
-        maxConsecutiveCatchUpSkips: Int = 4,
-        cooldownPairs: Int = 24
-    ) {
-        self.windowSize = max(1, windowSize)
-        self.overloadRatioThreshold = overloadRatioThreshold
-        self.consecutiveOverloadWindowsRequired = max(1, consecutiveOverloadWindowsRequired)
-        self.maxConsecutiveCatchUpSkips = max(1, maxConsecutiveCatchUpSkips)
-        self.cooldownPairs = max(0, cooldownPairs)
-    }
-
-    mutating func reset() {
-        windowRatios.removeAll(keepingCapacity: true)
-        consecutiveOverloadWindows = 0
-        consecutiveSkips = 0
-        cooldownRemaining = 0
-    }
-
-    mutating func recordPair(
-        processMs: Double,
-        sourceIntervalMs: Double,
-        skippedForCatchUp: Bool,
-        canDowngradeResolution: Bool,
-        canDowngradeTargetFPS: Bool
-    ) -> Action {
-        if cooldownRemaining > 0 {
-            cooldownRemaining -= 1
-            return .keep
-        }
-
-        if skippedForCatchUp {
-            consecutiveSkips += 1
-            if consecutiveSkips >= maxConsecutiveCatchUpSkips {
-                return triggerDowngrade(
-                    canDowngradeResolution: canDowngradeResolution,
-                    canDowngradeTargetFPS: canDowngradeTargetFPS
-                )
-            }
-            return .keep
-        }
-
-        consecutiveSkips = 0
-        let safeInterval = max(sourceIntervalMs, 4.0)
-        let ratio = max(0, processMs) / safeInterval
-        windowRatios.append(ratio)
-
-        if windowRatios.count >= windowSize {
-            let avgRatio = windowRatios.reduce(0, +) / Double(windowRatios.count)
-            windowRatios.removeAll(keepingCapacity: true)
-            if avgRatio > overloadRatioThreshold {
-                consecutiveOverloadWindows += 1
-                if consecutiveOverloadWindows >= consecutiveOverloadWindowsRequired {
-                    return triggerDowngrade(
-                        canDowngradeResolution: canDowngradeResolution,
-                        canDowngradeTargetFPS: canDowngradeTargetFPS
-                    )
-                }
-            } else {
-                consecutiveOverloadWindows = 0
-            }
-        }
-
-        return .keep
-    }
-
-    private mutating func triggerDowngrade(
-        canDowngradeResolution: Bool,
-        canDowngradeTargetFPS: Bool
-    ) -> Action {
-        windowRatios.removeAll(keepingCapacity: true)
-        consecutiveOverloadWindows = 0
-        consecutiveSkips = 0
-        cooldownRemaining = cooldownPairs
-
-        if canDowngradeResolution {
-            return .downgradeResolution
-        }
-        if canDowngradeTargetFPS {
-            return .downgradeTargetFPS
-        }
-        return .keep
-    }
-}
-
-private final class VTDecodedFrameCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var frames: [(pts: CMTime, buffer: CVPixelBuffer)] = []
-    private var lastStatus: OSStatus = noErr
-
-    func record(status: OSStatus, infoFlags: VTDecodeInfoFlags, imageBuffer: CVImageBuffer?, pts: CMTime) {
-        lock.lock()
-        if status != noErr {
-            lastStatus = status
-        } else if !infoFlags.contains(.frameDropped), let buffer = imageBuffer {
-            frames.append((pts: pts, buffer: buffer))
-        }
-        lock.unlock()
-    }
-
-    func drain() -> (frames: [(pts: CMTime, buffer: CVPixelBuffer)], lastStatus: OSStatus) {
-        lock.lock()
-        let outFrames = frames
-        let status = lastStatus
-        frames.removeAll(keepingCapacity: true)
-        lastStatus = noErr
-        lock.unlock()
-        return (outFrames, status)
-    }
-}
-
-private final class VTDecompressionSessionHolder: @unchecked Sendable {
-    private(set) var session: VTDecompressionSession?
-    let formatDescription: CMVideoFormatDescription
-    let strategy: String
-    let isHardwareScaled: Bool
-    let collector = VTDecodedFrameCollector()
-
-    init(
-        session: VTDecompressionSession,
-        formatDescription: CMVideoFormatDescription,
-        strategy: String,
-        isHardwareScaled: Bool = false
-    ) {
-        self.session = session
-        self.formatDescription = formatDescription
-        self.strategy = strategy
-        self.isHardwareScaled = isHardwareScaled
-    }
-
-    func decode(sampleBuffer: CMSampleBuffer) -> (decodeStatus: OSStatus, drained: (frames: [(pts: CMTime, buffer: CVPixelBuffer)], lastStatus: OSStatus)) {
-        guard let session else {
-            return (kVTInvalidSessionErr, ([], kVTInvalidSessionErr))
-        }
-        guard let rewritten = HEVCFormatNormalizer.rewriteSampleBuffer(sampleBuffer, with: formatDescription) else {
-            let errStatus: OSStatus = -12902
-            return (errStatus, ([], errStatus))
-        }
-        let localCollector = collector
-        let decodeStatus = VTDecompressionSessionDecodeFrame(
-            session,
-            sampleBuffer: rewritten,
-            flags: [],
-            infoFlagsOut: nil
-        ) { status, infoFlags, imageBuffer, pts, _ in
-            localCollector.record(status: status, infoFlags: infoFlags, imageBuffer: imageBuffer, pts: pts)
-        }
-        let drained = collector.drain()
-        return (decodeStatus, drained)
-    }
-
-    func waitForAsyncFrames() -> (frames: [(pts: CMTime, buffer: CVPixelBuffer)], lastStatus: OSStatus) {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-        }
-        return collector.drain()
-    }
-
-    func invalidate() {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-            self.session = nil
-        }
-    }
-
-    deinit {
-        invalidate()
-    }
-}
 
 struct AudioTrackOption: Identifiable, Equatable, Hashable, Sendable {
     let id: Int
@@ -1966,55 +63,71 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @Published @MainActor var publishedMemoryMB: Double = 0
     @Published @MainActor var isRemoteOutputStalled: Bool = false
     @Published @MainActor var sceneCutCount: Int = 0
+    @Published @MainActor var flashBypassCount: Int = 0
+    @Published @MainActor var flowCollapseCount: Int = 0
     @Published @MainActor var flowAnomalyCount: Int = 0
     @Published @MainActor var bufferStallCount: Int = 0
+    @Published @MainActor var peakOutlierRatio: Float = 0
+    @Published @MainActor var peakFBInconsistentRatio: Float = 0
+    @Published @MainActor var dropLateCount: Int64 = 0
+    @Published @MainActor var dropBusyCount: Int64 = 0
+    @Published @MainActor var dropInputOverflowCount: Int64 = 0
+    @Published @MainActor var activePixelFormatLabel: String = "--"
+    @Published @MainActor var activeColorPipelineLabel: String = "BT.709 SDR"
     @Published @MainActor var displayTitle: String = ""
     @Published @MainActor var activeStreamLabel: String = ""
     @Published @MainActor var isRemoteStream: Bool = false
     @Published @MainActor var availableAudioTracks: [AudioTrackOption] = []
     @Published @MainActor var selectedAudioTrackIndex: Int? = nil
-    private var activeAudibleGroup: AVMediaSelectionGroup?
-    @MainActor private var rawHDRTransferName: String? = nil
-    @MainActor private var metalEnhancerStorage: MetalVideoEnhancer? = nil
-    @MainActor private var rawDroppedFrames: Int64 = 0
-    @MainActor private var rawInterpolatedFrameCount: Int = 0
-    @MainActor private var rawPresentedFrameCount: Int = 0
-    @MainActor private var rawSkippedInterpolationCount: Int = 0
-    @MainActor private var rawAverageInterpolationMs: Double = 0
-    @MainActor private var rawActualOutputFPS: Double = 0
-    @MainActor private var rawLatestAVDeltaMs: Double? = nil
-    @MainActor private var rawQualityEnhanceMs: Double = 0
-    @MainActor private var rawSceneCutCount: Int = 0
-    @MainActor private var rawFlowAnomalyCount: Int = 0
-    @MainActor private var rawBufferStallCount: Int = 0
-    @MainActor private var lastTelemetryPublishTimestamp: CFTimeInterval = 0
-    @MainActor private var lastMemorySampleTimestamp: CFTimeInterval = 0
-    private var lastRawPresentedBuffer: CVPixelBuffer?
-    private var lastRawPresentedPTS: Double = 0
-    private var currentHTTPHeaders: [String: String] = [:]
-    private var remoteVideoOutput: AVPlayerItemVideoOutput?
-    private var remoteFlowWorker: RemoteStreamOpticalFlowWorker?
-    private var lastRemoteSamplePTS: Double = -1
-    @MainActor private var lastRemoteClockPTS: Double = -1
-    @MainActor private var remotePacerLagSeconds: Double = 0.110
-    @MainActor private var lastRemotePresentedHostTime: CFTimeInterval = 0
-    @MainActor private var remoteCadenceGuard = RemoteDisplayCadenceGuard()
-    @MainActor private var remoteClockGuard = RemoteClockContinuityGuard()
-    @MainActor private var remoteSeekGeneration: UInt64 = 0
-    private var remoteStatusObserver: NSKeyValueObservation?
-    private var remoteTimeControlObserver: NSKeyValueObservation?
+    var activeAudibleGroup: AVMediaSelectionGroup?
+    @MainActor var rawHDRTransferName: String? = nil
+    @MainActor var metalEnhancerStorage: MetalVideoEnhancer? = nil
+    @MainActor var rawDroppedFrames: Int64 = 0
+    @MainActor var rawInterpolatedFrameCount: Int = 0
+    @MainActor var rawPresentedFrameCount: Int = 0
+    @MainActor var rawSkippedInterpolationCount: Int = 0
+    @MainActor var rawAverageInterpolationMs: Double = 0
+    @MainActor var rawActualOutputFPS: Double = 0
+    @MainActor var rawLatestAVDeltaMs: Double? = nil
+    @MainActor var rawQualityEnhanceMs: Double = 0
+    @MainActor var rawSceneCutCount: Int = 0
+    @MainActor var rawFlashBypassCount: Int = 0
+    @MainActor var rawFlowCollapseCount: Int = 0
+    @MainActor var rawFlowAnomalyCount: Int = 0
+    @MainActor var rawBufferStallCount: Int = 0
+    @MainActor var rawPeakOutlierRatio: Float = 0
+    @MainActor var rawPeakFBInconsistentRatio: Float = 0
+    @MainActor var rawDropLateCount: Int64 = 0
+    @MainActor var rawDropBusyCount: Int64 = 0
+    @MainActor var rawDropInputOverflowCount: Int64 = 0
+    @MainActor var lastTelemetryPublishTimestamp: CFTimeInterval = 0
+    @MainActor var lastMemorySampleTimestamp: CFTimeInterval = 0
+    var lastRawPresentedBuffer: CVPixelBuffer?
+    var lastRawPresentedPTS: Double = 0
+    var currentHTTPHeaders: [String: String] = [:]
+    var remoteVideoOutput: AVPlayerItemVideoOutput?
+    var remoteFlowWorker: RemoteStreamOpticalFlowWorker?
+    var lastRemoteSamplePTS: Double = -1
+    @MainActor var lastRemoteClockPTS: Double = -1
+    @MainActor var remotePacerLagSeconds: Double = 0.110
+    @MainActor var lastRemotePresentedHostTime: CFTimeInterval = 0
+    @MainActor var remoteCadenceGuard = RemoteDisplayCadenceGuard()
+    @MainActor var remoteClockGuard = RemoteClockContinuityGuard()
+    @MainActor var remoteSeekGeneration: UInt64 = 0
+    var remoteStatusObserver: NSKeyValueObservation?
+    var remoteTimeControlObserver: NSKeyValueObservation?
     var onRemoteCookieRefresh: (@Sendable (String) -> Void)?
     var onRemoteVideoTrackUnplayable: (@MainActor (String) -> Void)?
     var onRemoteStreamFailed: (@MainActor (String) -> Bool)?
     var onRemoteAssetReady: (@MainActor (_ asset: AVAsset, _ playerItem: AVPlayerItem) -> Void)?
     var onLocalAssetReady: (@MainActor (_ asset: AVAsset, _ url: URL) -> Void)?
     var onPlaybackFinished: (@MainActor () -> Void)?
-    private var didLogFirstRemoteFrame: Bool = false
-    private final class RemoteWatchdogHolder: @unchecked Sendable {
+    var didLogFirstRemoteFrame: Bool = false
+    final class RemoteWatchdogHolder: @unchecked Sendable {
         var task: Task<Void, Never>?
     }
-    private let remoteWatchdogHolder = RemoteWatchdogHolder()
-    private final class EndObserverHolder: @unchecked Sendable {
+    let remoteWatchdogHolder = RemoteWatchdogHolder()
+    final class EndObserverHolder: @unchecked Sendable {
         var observer: NSObjectProtocol?
         deinit {
             if let observer {
@@ -2022,17 +135,54 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             }
         }
     }
-    private let endObserverHolder = EndObserverHolder()
-    private var activeActivityIncludesLatencyCritical: Bool = false
+    let endObserverHolder = EndObserverHolder()
+    var activeActivityIncludesLatencyCritical: Bool = false
 
     @MainActor
-    private var metalEnhancer: MetalVideoEnhancer {
+    var metalEnhancer: MetalVideoEnhancer {
         if let existing = metalEnhancerStorage {
             return existing
         }
         let created = MetalVideoEnhancer()
         metalEnhancerStorage = created
         return created
+    }
+
+    @MainActor
+    var backendKind: PlaybackBackendKind {
+        .nativeAVFoundation
+    }
+
+    @MainActor
+    var capabilities: PlaybackBackendCapabilities {
+        .nativeAVFoundation
+    }
+
+    @MainActor
+    var sourceWidth: Int { videoWidth }
+
+    @MainActor
+    var sourceHeight: Int { videoHeight }
+
+    @MainActor
+    var droppedFrameCount: Int64 { droppedFrames }
+
+    @MainActor
+    func setPaused(_ paused: Bool) {
+        if paused {
+            if !isPaused { pause() }
+        } else {
+            if isPaused { togglePlayPause() }
+        }
+    }
+
+    @MainActor
+    var shaderHealthSummary: String {
+        let dev = MTLCreateSystemDefaultDevice()
+        let metallibOK = dev.map { MetalShaderLibrary.isPrecompiledLibraryAvailable(device: $0) } ?? false
+        let enhancerErr = metalEnhancerStorage?.shaderInitError ?? "none"
+        let edrState = (displayContainer?.isMetalEDRActive ?? false) ? "EDR(rgba16Float)" : "SDR(bgra8Unorm)"
+        return "metallib=\(metallibOK ? "OK" : "MISSING") | enhancerErr=\(enhancerErr) | layer=\(edrState) | pixFmt=\(activePixelFormatLabel) | color=\(activeColorPipelineLabel)"
     }
 
     @MainActor
@@ -2045,7 +195,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var isLoopingEnabled: Bool = true
 
     @MainActor
-    private static let logTimeFormatter: DateFormatter = {
+    static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter
@@ -2071,7 +221,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 #endif
     }
 
-    private struct TrackColorFallbackMetadata {
+    struct TrackColorFallbackMetadata {
         var isHDR: Bool = false
         var isDolbyVision: Bool = false
         var colorPrimaries: CFString?
@@ -2082,45 +232,45 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         var ambientViewingEnvironment: CFData?
     }
 
-    private let bufferLock = NSLock()
-    private let tokenLock = NSLock()
-    private let audioClockLock = NSLock()
-    private let passthroughCacheLock = NSLock()
-    private var passthroughRequiredURLKeys: Set<String> = []
-    private var colorFallbackMetadata = TrackColorFallbackMetadata()
-    private var pendingUserSwitch: (target: OpticalFlowTargetFPS, spatial2x: Bool)?
-    private var didInspectFirstDecodedColor: Bool = false
-    private var frameQueue: [(pts: Double, buffer: CVPixelBuffer)] = []
-    private var remoteFrameQueue: [(pts: Double, buffer: RemoteOpticalFlowPayload)] = []
-    private var pendingFirstFrame: (pts: Double, buffer: CVPixelBuffer)?
-    private var didAttachDisplayLayer: Bool = false
-    private var isReaderEOF: Bool = false
-    private var lastEnqueuedPTS: Double = 0
-    private var maxQueuedFrames = 24
-    private var prebufferFrameTarget = 6
+    let bufferLock = NSLock()
+    let tokenLock = NSLock()
+    let audioClockLock = NSLock()
+    let passthroughCacheLock = NSLock()
+    var passthroughRequiredURLKeys: Set<String> = []
+    var colorFallbackMetadata = TrackColorFallbackMetadata()
+    var pendingUserSwitch: (target: OpticalFlowTargetFPS, spatial2x: Bool)?
+    var didInspectFirstDecodedColor: Bool = false
+    var frameQueue: [(pts: Double, buffer: CVPixelBuffer)] = []
+    var remoteFrameQueue: [(pts: Double, buffer: RemoteOpticalFlowPayload)] = []
+    var pendingFirstFrame: (pts: Double, buffer: CVPixelBuffer)?
+    var didAttachDisplayLayer: Bool = false
+    var isReaderEOF: Bool = false
+    var lastEnqueuedPTS: Double = 0
+    var maxQueuedFrames = 24
+    var prebufferFrameTarget = 6
 
-    private weak var displayContainer: SampleBufferDisplayContainerView?
-    private weak var displayLayer: AVSampleBufferDisplayLayer?
-    private var displayTimebase: CMTimebase?
-    private var audioPlayer: AVPlayer?
-    private var timeObserver: Any?
-    private var displayLink: CADisplayLink?
-    @MainActor private var syntheticClock = OpticalFlowSyntheticClock()
-    @MainActor private var usesSyntheticClock: Bool = false
-    @MainActor private var lastCurrentTimePublishTimestamp: CFTimeInterval = 0
+    weak var displayContainer: SampleBufferDisplayContainerView?
+    weak var displayLayer: AVSampleBufferDisplayLayer?
+    var displayTimebase: CMTimebase?
+    var audioPlayer: AVPlayer?
+    var timeObserver: Any?
+    var displayLink: CADisplayLink?
+    @MainActor var syntheticClock = OpticalFlowSyntheticClock()
+    @MainActor var usesSyntheticClock: Bool = false
+    @MainActor var lastCurrentTimePublishTimestamp: CFTimeInterval = 0
 
-    private var currentURL: URL?
-    private var sessionToken = UUID()
-    private var playbackSpeed: Float = 1.0
-    private var latestAudioTimeSeconds: Double = 0
-    @MainActor private var isPipelineReadyToPlay: Bool = false
-    private var presentedTimestamps: [CFTimeInterval] = []
-    private var lastFPSPublishTimestamp: CFTimeInterval = 0
-    @MainActor private var lastDisplayTickHostTime: CFTimeInterval = 0
-    private final class PlaybackActivityTokenHolder: @unchecked Sendable {
+    var currentURL: URL?
+    var sessionToken = UUID()
+    var playbackSpeed: Float = 1.0
+    var latestAudioTimeSeconds: Double = 0
+    @MainActor var isPipelineReadyToPlay: Bool = false
+    var presentedTimestamps: [CFTimeInterval] = []
+    var lastFPSPublishTimestamp: CFTimeInterval = 0
+    @MainActor var lastDisplayTickHostTime: CFTimeInterval = 0
+    final class PlaybackActivityTokenHolder: @unchecked Sendable {
         var token: (any NSObjectProtocol)?
     }
-    private let playbackActivityHolder = PlaybackActivityTokenHolder()
+    let playbackActivityHolder = PlaybackActivityTokenHolder()
 
     @MainActor
     func attach(to container: SampleBufferDisplayContainerView) {
@@ -2284,16 +434,37 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         if sceneCutCount != rawSceneCutCount {
             sceneCutCount = rawSceneCutCount
         }
+        if flashBypassCount != rawFlashBypassCount {
+            flashBypassCount = rawFlashBypassCount
+        }
+        if flowCollapseCount != rawFlowCollapseCount {
+            flowCollapseCount = rawFlowCollapseCount
+        }
         if flowAnomalyCount != rawFlowAnomalyCount {
             flowAnomalyCount = rawFlowAnomalyCount
         }
         if bufferStallCount != rawBufferStallCount {
             bufferStallCount = rawBufferStallCount
         }
+        if peakOutlierRatio != rawPeakOutlierRatio {
+            peakOutlierRatio = rawPeakOutlierRatio
+        }
+        if peakFBInconsistentRatio != rawPeakFBInconsistentRatio {
+            peakFBInconsistentRatio = rawPeakFBInconsistentRatio
+        }
+        if dropLateCount != rawDropLateCount {
+            dropLateCount = rawDropLateCount
+        }
+        if dropBusyCount != rawDropBusyCount {
+            dropBusyCount = rawDropBusyCount
+        }
+        if dropInputOverflowCount != rawDropInputOverflowCount {
+            dropInputOverflowCount = rawDropInputOverflowCount
+        }
     }
 
     @MainActor
-    private func resetRawTelemetryCounters() {
+    func resetRawTelemetryCounters() {
         rawDroppedFrames = 0
         rawInterpolatedFrameCount = 0
         rawPresentedFrameCount = 0
@@ -2303,8 +474,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         rawLatestAVDeltaMs = nil
         rawQualityEnhanceMs = 0
         rawSceneCutCount = 0
+        rawFlashBypassCount = 0
+        rawFlowCollapseCount = 0
         rawFlowAnomalyCount = 0
         rawBufferStallCount = 0
+        rawPeakOutlierRatio = 0
+        rawPeakFBInconsistentRatio = 0
+        rawDropLateCount = 0
+        rawDropBusyCount = 0
+        rawDropInputOverflowCount = 0
         lastTelemetryPublishTimestamp = 0
         publishedQueueDepth = 0
         isRemoteOutputStalled = false
@@ -2323,392 +501,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func startRemoteStreamSession(
-        url: URL,
-        httpHeaders: [String: String],
-        isHLS: Bool,
-        targetFPS: OpticalFlowTargetFPS,
-        startAt: Double,
-        autoPlay: Bool,
-        enableInterpolation: Bool,
-        token: UUID
-    ) {
-        let playbackURL: URL
-        let options: [String: Any]?
-        if !httpHeaders.isEmpty {
-            let detectedHLS = isHLS
-                || url.pathExtension.lowercased() == "m3u8"
-                || url.absoluteString.lowercased().contains(".m3u8")
-            playbackURL = LocalHTTPStreamProxy.shared.registerStream(
-                url: url,
-                headers: httpHeaders,
-                isHLS: detectedHLS,
-                onCookieUpdate: onRemoteCookieRefresh,
-                onLog: { [weak self] message in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isTokenValid(token) else { return }
-                        self.appendLog(message)
-                    }
-                }
-            )
-            options = nil
-            appendLog("[remote] 已启用 127.0.0.1 本地 HTTP 反向代理透传请求头 (isHLS=\(detectedHLS), host=\(url.host ?? "unknown"), ext=\(playbackURL.pathExtension))")
-        } else {
-            playbackURL = url
-            options = nil
-        }
-        let asset = AVURLAsset(url: playbackURL, options: options)
-        let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 30.0
-        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-        let pixelAttrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelAttrs)
-        item.add(videoOutput)
-        self.remoteVideoOutput = videoOutput
-
-        let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = true
-        player.rate = 0
-        self.audioPlayer = player
-
-        self.remoteTimeControlObserver?.invalidate()
-        self.remoteTimeControlObserver = player.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] observedPlayer, change in
-            let newStatus = change.newValue ?? observedPlayer.timeControlStatus
-            let oldStatus = change.oldValue
-            let reason = observedPlayer.reasonForWaitingToPlay?.rawValue ?? "none"
-            let nowSec = observedPlayer.currentTime().seconds
-            let loadedRanges = observedPlayer.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
-                guard newStatus == .waitingToPlayAtSpecifiedRate,
-                      oldStatus != .waitingToPlayAtSpecifiedRate,
-                      !self.isPaused,
-                      self.isPipelineReadyToPlay else {
-                    return
-                }
-                self.rawBufferStallCount += 1
-                var aheadSec = 0.0
-                if nowSec.isFinite {
-                    for range in loadedRanges {
-                        let start = range.start.seconds
-                        let end = start + range.duration.seconds
-                        if start.isFinite && end.isFinite && nowSec >= start - 0.5 && nowSec <= end {
-                            aheadSec = max(aheadSec, end - nowSec)
-                        }
-                    }
-                }
-                if self.rawBufferStallCount <= 8 {
-                    self.appendLog("[remote][stall] 缓冲等待(#\(self.rawBufferStallCount)): reason=\(reason), bufferedAhead=\(String(format: "%.1f", aheadSec))s")
-                }
-            }
-        }
-
-        if let prevEnd = endObserverHolder.observer {
-            NotificationCenter.default.removeObserver(prevEnd)
-            endObserverHolder.observer = nil
-        }
-        endObserverHolder.observer = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
-                if self.isLoopingEnabled {
-                    self.seek(to: 0)
-                } else {
-                    self.pause()
-                    self.onPlaybackFinished?()
-                }
-            }
-        }
-
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        self.timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            let seconds = time.seconds.isFinite ? time.seconds : 0
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
-                self.currentTime = seconds
-                if let dur = self.audioPlayer?.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
-                    self.duration = dur
-                }
-            }
-        }
-
-        if enableInterpolation {
-            let queueLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
-                targetFPS: targetFPS.effectiveTargetFPS(sourceFPS: 24.0)
-            )
-            updateQueueLimits(maxQueued: queueLimits.maxQueued, prebuffer: queueLimits.prebuffer)
-            remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                sourceFPS: 24.0,
-                averageInterpolationMs: 0,
-                targetFPS: targetFPS
-            )
-            self.remoteFlowWorker = makeRemoteFlowWorker(targetFPS: targetFPS, sourceFPS: 24.0, token: token)
-        } else {
-            self.remoteFlowWorker = nil
-        }
-
-        self.remoteStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
-            let status = observedItem.status
-            let errText = observedItem.error.map { Self.formatDetailedError($0) }
-            let presSize = observedItem.presentationSize
-            let itemDuration = observedItem.duration.seconds
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
-                switch status {
-                case .readyToPlay:
-                    if itemDuration.isFinite && itemDuration > 0 {
-                        self.duration = itemDuration
-                    }
-                    if presSize.width > 0 && presSize.height > 0 && self.videoWidth == 0 {
-                        self.videoWidth = Int(presSize.width.rounded())
-                        self.videoHeight = Int(presSize.height.rounded())
-                    }
-                    if let videoTrack = (try? await observedItem.asset.loadTracks(withMediaType: .video))?.first {
-                        let nominal = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
-                        let natSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
-                        let fmts = (try? await videoTrack.load(.formatDescriptions)) ?? []
-                        guard self.isTokenValid(token) else { return }
-                        if self.videoWidth == 0 && natSize.width > 0 && natSize.height > 0 {
-                            self.videoWidth = Int(abs(natSize.width).rounded())
-                            self.videoHeight = Int(abs(natSize.height).rounded())
-                        }
-                        if nominal > 1 {
-                            self.sourceFPS = Double(nominal)
-                            self.interpolatedFPS = self.isInterpolationEnabled
-                                ? self.effectiveTargetFPS.effectiveTargetFPS(sourceFPS: Double(nominal))
-                                : Double(nominal)
-                        } else if self.sourceFPS <= 0 {
-                            self.sourceFPS = 24.0
-                            self.interpolatedFPS = self.isInterpolationEnabled
-                                ? self.effectiveTargetFPS.effectiveTargetFPS(sourceFPS: 24.0)
-                                : 24.0
-                        }
-                        if let firstDesc = fmts.first {
-                            let resolvedSize = (presSize.width > 0 && presSize.height > 0) ? presSize : natSize
-                            let metrics = Self.extractTrackMetrics(from: firstDesc, naturalSize: resolvedSize)
-                            self.setColorFallbackMetadata(from: firstDesc, trackMetrics: metrics)
-                            self.videoCodec = metrics.codec
-                            self.bitDepthLabel = metrics.bitDepth
-                            self.isHDRContent = metrics.isHDR
-                            self.isDolbyVisionContent = metrics.isDolbyVision
-                            self.rawHDRTransferName = metrics.transferName
-                            self.isHDRActive = metrics.isHDR && self.isEDREnabled
-                            self.hdrLabel = PlaybackHUDMetrics.formatHDRTag(
-                                isHDRContent: metrics.isHDR,
-                                transferName: metrics.transferName,
-                                isHDRActive: self.isHDRActive,
-                                isDolbyVision: metrics.isDolbyVision
-                            )
-                            self.appendLog("[remote] 轨道格式: \(HEVCFormatNormalizer.describeFormat(firstDesc)), pres=\(Int(presSize.width))×\(Int(presSize.height)), nat=\(Int(natSize.width))×\(Int(natSize.height))")
-                        }
-                    } else if self.sourceFPS <= 0 {
-                        self.sourceFPS = 24.0
-                        self.interpolatedFPS = self.isInterpolationEnabled
-                            ? self.effectiveTargetFPS.effectiveTargetFPS(sourceFPS: 24.0)
-                            : 24.0
-                    }
-
-                    if startAt > 0.25 {
-                        let targetCM = CMTime(seconds: startAt, preferredTimescale: 600)
-                        let remoteSeekTolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
-                        _ = await player.seek(to: targetCM, toleranceBefore: remoteSeekTolerance, toleranceAfter: remoteSeekTolerance)
-                    }
-                    if let worker = self.remoteFlowWorker {
-                        let srcRate = self.sourceFPS > 1 ? self.sourceFPS : 24.0
-                        let tier = self.effectiveTargetFPS
-                        let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
-                            targetFPS: tier.effectiveTargetFPS(sourceFPS: srcRate)
-                        )
-                        self.updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
-                        self.remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                            sourceFPS: srcRate,
-                            averageInterpolationMs: 0,
-                            targetFPS: tier
-                        )
-                        worker.reconfigure(targetFPS: tier, sourceFPS: srcRate)
-                    }
-                    self.onRemoteAssetReady?(observedItem.asset, observedItem)
-                    if let audibleGroup = try? await observedItem.asset.loadMediaSelectionGroup(for: .audible),
-                       self.isTokenValid(token) {
-                        self.activeAudibleGroup = audibleGroup
-                        self.availableAudioTracks = audibleGroup.options.enumerated().map { idx, opt in
-                            let title = opt.displayName.isEmpty ? "音轨 \(idx + 1)" : opt.displayName
-                            let lang = opt.locale?.identifier ?? opt.extendedLanguageTag ?? "und"
-                            return AudioTrackOption(id: idx, displayName: title, languageCode: lang)
-                        }
-                        let selected = observedItem.currentMediaSelection.selectedMediaOption(in: audibleGroup)
-                        self.selectedAudioTrackIndex = selected.flatMap { audibleGroup.options.firstIndex(of: $0) }
-                            ?? (audibleGroup.options.isEmpty ? nil : 0)
-                    }
-                    self.isLoadingPipeline = false
-                    self.pipelineStatusText = ""
-                    self.isPipelineReadyToPlay = true
-                    self.syncDisplayLinkState()
-                    if autoPlay {
-                        self.startActiveClockIfNeeded()
-                    }
-                    self.appendLog("[remote] 云端视频流已就绪 (\(self.videoWidth)×\(self.videoHeight), srcFPS=\(String(format: "%.2f", self.sourceFPS)))")
-                    self.scheduleRemoteVideoWatchdog(token: token)
-
-                case .failed:
-                    let detail = errText ?? "未知网络或解码错误"
-                    self.appendLog("[remote][error] 流媒体加载失败: \(detail)")
-                    if self.onRemoteStreamFailed?(detail) == true {
-                        return
-                    }
-                    LocalHTTPStreamProxy.shared.cancelActiveChunkCaches()
-                    if let out = self.remoteVideoOutput {
-                        self.audioPlayer?.currentItem?.remove(out)
-                    }
-                    self.audioPlayer?.pause()
-                    self.audioPlayer?.replaceCurrentItem(with: nil)
-                    self.isLoadingPipeline = false
-                    self.pipelineStatusText = ""
-                    self.isPaused = true
-                    self.syncDisplayLinkState()
-                    self.errorMessage = "云端流媒体打开失败（\(detail)）。如使用夸克原画直链，可尝试切回「夸克 4K / 1080P」或刷新直链重试。"
-
-                case .unknown:
-                    break
-                @unknown default:
-                    break
-                }
-            }
-        }
-    }
-
-    @MainActor
-    private func makeRemoteFlowWorker(
-        targetFPS: OpticalFlowTargetFPS,
-        sourceFPS: Double,
-        token: UUID
-    ) -> RemoteStreamOpticalFlowWorker {
-        RemoteStreamOpticalFlowWorker(
-            targetFPS: targetFPS,
-            sourceFPS: sourceFPS,
-            onTargetDowngrade: { [weak self] lowerTier, reason in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isTokenValid(token) else { return }
-                    let safeSrc = self.sourceFPS > 1.0 ? self.sourceFPS : 24.0
-                    self.effectiveTargetFPS = lowerTier
-                    self.interpolatedFPS = lowerTier.effectiveTargetFPS(sourceFPS: safeSrc)
-                    let nextLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
-                        targetFPS: self.interpolatedFPS
-                    )
-                    self.updateQueueLimits(maxQueued: nextLimits.maxQueued, prebuffer: nextLimits.prebuffer)
-                    self.remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                        sourceFPS: safeSrc,
-                        averageInterpolationMs: 0,
-                        targetFPS: lowerTier
-                    )
-                    self.syncDisplayLinkState()
-                    self.appendLog("[remote][perf] \(reason)")
-                }
-            },
-            onAnomaly: { [weak self] isSceneCut, outlierRatio, nonFiniteCount in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isTokenValid(token) else { return }
-                    if isSceneCut {
-                        self.rawSceneCutCount += 1
-                    }
-                    if nonFiniteCount > 0 || outlierRatio > 0.25 {
-                        self.rawFlowAnomalyCount += 1
-                        if self.rawFlowAnomalyCount <= 5 {
-                            self.appendLog("[remote][flow-anom] 光流异常(#\(self.rawFlowAnomalyCount)): nonFinite=\(nonFiniteCount), outlier=\(String(format: "%.1f%%", outlierRatio * 100.0)), cut=\(isSceneCut)")
-                        }
-                    }
-                }
-            },
-            onLog: { [weak self] message in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isTokenValid(token) else { return }
-                    self.appendLog(message)
-                }
-            }
-        ) { [weak self] frames, delta, avgMs, label in
-            guard let self else { return }
-            self.enqueueRemoteInterpolatedFrames(
-                frames,
-                interpolatedDelta: delta,
-                avgMs: avgMs,
-                backendLabel: label,
-                token: token
-            )
-        }
-    }
-
-    private func enqueueRemoteInterpolatedFrames(
-        _ frames: [RemoteOpticalFlowOutputFrame],
-        interpolatedDelta: Int,
-        avgMs: Double,
-        backendLabel: String,
-        token: UUID
-    ) {
-        guard isTokenValid(token) else { return }
-        let hasFlowWarped = frames.contains {
-            switch $0.payload {
-            case .flowWarped, .metalFlowWarped:
-                return true
-            case .pixelBuffer:
-                return false
-            }
-        }
-        let hasMetalFlowWarped = frames.contains {
-            if case .metalFlowWarped = $0.payload { return true }
-            return false
-        }
-        bufferLock.lock()
-        let queueCap = hasFlowWarped
-            ? RemoteOpticalFlowBudgetPlanner.recommendedFlowQueueCap(
-                targetFPS: Double(maxQueuedFrames) * 2.0,
-                maxQueued: maxQueuedFrames
-            )
-            : maxQueuedFrames
-        for item in frames {
-            if remoteFrameQueue.count >= queueCap {
-                remoteFrameQueue.removeFirst()
-            }
-            remoteFrameQueue.append((pts: item.pts, buffer: item.payload))
-            if item.pts > lastEnqueuedPTS {
-                lastEnqueuedPTS = item.pts
-            }
-        }
-        bufferLock.unlock()
-
-        Task { @MainActor [weak self] in
-            guard let self, self.isTokenValid(token) else { return }
-            if interpolatedDelta > 0 {
-                self.rawInterpolatedFrameCount += interpolatedDelta
-                self.rawAverageInterpolationMs = avgMs
-                if avgMs > 0 {
-                    let safeSrc = self.sourceFPS > 1.0 ? self.sourceFPS : 24.0
-                    let targetLag = hasMetalFlowWarped
-                        ? RemoteOpticalFlowBudgetPlanner.recommendedMetalFlowPacerLagSeconds(
-                            sourceFPS: safeSrc,
-                            averageFlowMs: avgMs
-                        )
-                        : RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                            sourceFPS: safeSrc,
-                            averageInterpolationMs: avgMs,
-                            targetFPS: self.effectiveTargetFPS
-                        )
-                    let clampedLag = (hasFlowWarped && !hasMetalFlowWarped) ? min(targetLag, 0.110) : targetLag
-                    self.remotePacerLagSeconds = self.remotePacerLagSeconds * 0.8 + clampedLag * 0.2
-                }
-                self.flushPublishedTelemetryIfNeeded()
-            }
-            if !backendLabel.isEmpty && self.activeBackendLabel != backendLabel {
-                self.activeBackendLabel = backendLabel
-            }
-        }
-    }
 
     @MainActor
     func clearError() {
@@ -2721,23 +513,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         appendLog("[error] \(message)")
     }
 
-    @MainActor
-    private func scheduleRemoteVideoWatchdog(token: UUID) {
-        remoteWatchdogHolder.task?.cancel()
-        remoteWatchdogHolder.task = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(3.5))
-            guard let self,
-                  !Task.isCancelled,
-                  self.isTokenValid(token),
-                  !self.isPaused,
-                  self.isPipelineReadyToPlay,
-                  self.rawPresentedFrameCount == 0 else {
-                return
-            }
-            self.appendLog("[remote][warn] 云端流已起播音频但 3.5s 内未收到视频解码帧，触发自动切流/提示兜底")
-            self.onRemoteVideoTrackUnplayable?("音频已起播但视频轨未输出画面（可能为非原生封装或编码不兼容）")
-        }
-    }
 
     @MainActor
     func load(
@@ -3260,7 +1035,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func stopInternal(preservingCallbacks: Bool = false) {
+    func stopInternal(preservingCallbacks: Bool = false) {
         let hadActiveSession = (
             currentURL != nil
             || displayLink != nil
@@ -3322,8 +1097,17 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         averageInterpolationMs = 0
         latestAVDeltaMs = nil
         sceneCutCount = 0
+        flashBypassCount = 0
+        flowCollapseCount = 0
         flowAnomalyCount = 0
         bufferStallCount = 0
+        peakOutlierRatio = 0
+        peakFBInconsistentRatio = 0
+        dropLateCount = 0
+        dropBusyCount = 0
+        dropInputOverflowCount = 0
+        activePixelFormatLabel = "--"
+        activeColorPipelineLabel = "BT.709 SDR"
         lastInterpolationError = nil
         isLoadingPipeline = false
         pipelineStatusText = ""
@@ -3384,7 +1168,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func updatePlaybackActivity(isActive: Bool) {
+    func updatePlaybackActivity(isActive: Bool) {
         let needsLatencyCritical = (effectiveTargetFPS == .fps96 || effectiveTargetFPS == .fps120)
         if isActive {
             if playbackActivityHolder.token != nil && activeActivityIncludesLatencyCritical == needsLatencyCritical {
@@ -3410,7 +1194,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func startActiveClockIfNeeded() {
+    func startActiveClockIfNeeded() {
         syncDisplayLinkState()
         guard displayLayer != nil, isPipelineReadyToPlay, !isPaused else { return }
         if usesSyntheticClock {
@@ -3469,13 +1253,13 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private func logAsync(_ line: String) {
+    func logAsync(_ line: String) {
         Task { @MainActor [weak self] in
             self?.appendLog(line)
         }
     }
 
-    private func clearBufferedFrames() {
+    func clearBufferedFrames() {
         bufferLock.lock()
         frameQueue.removeAll()
         remoteFrameQueue.removeAll()
@@ -3487,427 +1271,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         bufferLock.unlock()
     }
 
-    private struct SendablePixelBuffer: @unchecked Sendable {
-        let buffer: CVPixelBuffer
-    }
-
-    private func startPassthroughPipeline(
-        url: URL,
-        sourceFPS: Double,
-        startSeconds: Double,
-        prefer10Bit: Bool,
-        token: UUID
-    ) {
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            await self.runPassthroughTask(
-                url: url,
-                sourceFPS: sourceFPS,
-                startSeconds: startSeconds,
-                prefer10Bit: prefer10Bit,
-                token: token
-            )
-        }
-    }
-
-    private func runPassthroughTask(
-        url: URL,
-        sourceFPS: Double,
-        startSeconds: Double,
-        prefer10Bit: Bool,
-        token: UUID
-    ) async {
-        do {
-            let asset = AVURLAsset(url: url)
-            let tracks = try await asset.loadTracks(withMediaType: .video)
-            guard let videoTrack = await Self.selectPrimaryVideoTrack(from: tracks) else {
-                Task { @MainActor [weak self] in
-                    self?.isLoadingPipeline = false
-                    self?.pipelineStatusText = ""
-                    self?.errorMessage = "未找到视频轨道。"
-                }
-                return
-            }
-            let trackFormatDescriptions = (try? await videoTrack.load(.formatDescriptions)) ?? []
-            let fallbackTrackDesc = trackFormatDescriptions.first
-            let preferredPixFmt: OSType = prefer10Bit
-                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-
-            var didStartAudioClock = false
-            var didCachePendingFirstFrame = false
-
-            func emitPassthroughFrame(_ buffer: CVPixelBuffer, ptsSeconds: Double) {
-                inspectDecodedBufferColorOnceIfNeeded(buffer, token: token)
-                if !didCachePendingFirstFrame {
-                    didCachePendingFirstFrame = true
-                    cachePendingFirstFrame(buffer, ptsSeconds: ptsSeconds)
-                    let previewBox = SendablePixelBuffer(buffer: buffer)
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.isTokenValid(token),
-                              self.isPaused,
-                              self.rawPresentedFrameCount == 0,
-                              let layer = self.displayLayer else { return }
-                        self.presentFrame(previewBox.buffer, ptsSeconds: ptsSeconds, on: layer)
-                    }
-                }
-                enqueueDecodedFrame(pts: ptsSeconds, buffer: buffer)
-                if !didStartAudioClock && queuedCount() >= readPrebufferFrameTarget() {
-                    didStartAudioClock = true
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isTokenValid(token) else { return }
-                        self.isPipelineReadyToPlay = true
-                        self.pipelineStatusText = ""
-                        self.startActiveClockIfNeeded()
-                    }
-                }
-            }
-
-            var primaryError: Error?
-            var openedReader: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, tierLabel: String, pixelFormat: OSType)?
-            let forcedPassthrough = isPassthroughForced(for: url)
-            if forcedPassthrough {
-                logAsync("[pass] 命中片源透传缓存，跳过常规 AVAssetReader 直走压缩透传硬解")
-            } else {
-                do {
-                    openedReader = try openAssetReaderWithFallback(
-                        asset: asset,
-                        videoTrack: videoTrack,
-                        startSeconds: startSeconds,
-                        preferredPixelFormat: preferredPixFmt,
-                        prefer10Bit: prefer10Bit
-                    )
-                } catch {
-                    primaryError = error
-                    markPassthroughRequired(for: url)
-                }
-            }
-
-            var activeReader: AVAssetReader?
-            var decodedAnyPrimaryFrame = false
-
-            if let openedReader {
-                let reader = openedReader.reader
-                let trackOutput = openedReader.output
-                activeReader = reader
-
-                while reader.status == .reading {
-                    if !isTokenValid(token) {
-                        reader.cancelReading()
-                        return
-                    }
-                    while queuedCount() >= readMaxQueuedFrames() && !hasPendingUserSwitch() {
-                        if !isTokenValid(token) {
-                            reader.cancelReading()
-                            return
-                        }
-                        try? await Task.sleep(for: .milliseconds(8))
-                    }
-                    guard let sample = trackOutput.copyNextSampleBuffer(),
-                          let currentBuffer = CMSampleBufferGetImageBuffer(sample) else {
-                        break
-                    }
-                    decodedAnyPrimaryFrame = true
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-                    if pts.isValid, pts.seconds.isFinite {
-                        emitPassthroughFrame(currentBuffer, ptsSeconds: pts.seconds)
-                    }
-                }
-
-                if !decodedAnyPrimaryFrame && reader.status == .failed && isTokenValid(token) {
-                    primaryError = reader.error ?? primaryError
-                    markPassthroughRequired(for: url)
-                }
-            }
-
-            let shouldUsePassthroughFallback = forcedPassthrough
-                || (openedReader == nil)
-                || (!decodedAnyPrimaryFrame && activeReader?.status == .failed && isTokenValid(token))
-
-            if shouldUsePassthroughFallback {
-                if !forcedPassthrough {
-                    let reasonText = Self.formatDetailedError(primaryError)
-                    logAsync("[pass][warn] 常规 AVAssetReader 失败，切换压缩透传 + VTDecompressionSession 硬解直通: \(reasonText)")
-                }
-
-                let passthrough = try openCompressedPassthroughReader(
-                    asset: asset,
-                    videoTrack: videoTrack,
-                    startSeconds: startSeconds
-                )
-                let passthroughReader = passthrough.reader
-                let passthroughOutput = passthrough.output
-                activeReader = passthroughReader
-
-                var holder: VTDecompressionSessionHolder?
-                defer { holder?.invalidate() }
-                var reorderBuffer = OpticalFlowPTSReorderBuffer<CVPixelBuffer>(maxDepth: 6)
-
-                while passthroughReader.status == .reading {
-                    if !isTokenValid(token) {
-                        passthroughReader.cancelReading()
-                        return
-                    }
-                    while queuedCount() >= readMaxQueuedFrames() && !hasPendingUserSwitch() {
-                        if !isTokenValid(token) {
-                            passthroughReader.cancelReading()
-                            return
-                        }
-                        try? await Task.sleep(for: .milliseconds(8))
-                    }
-                    guard let sample = passthroughOutput.copyNextSampleBuffer() else {
-                        break
-                    }
-                    guard CMSampleBufferGetDataBuffer(sample) != nil else {
-                        continue
-                    }
-
-                    if holder == nil {
-                        guard let rawDesc = CMSampleBufferGetFormatDescription(sample) ?? fallbackTrackDesc else {
-                            passthroughReader.cancelReading()
-                            throw NSError(domain: "GlassMPV.Passthrough.Decompress", code: -202, userInfo: [
-                                NSLocalizedDescriptionKey: "压缩透传流缺少视频格式描述，无法建立硬解直通"
-                            ])
-                        }
-                        let leadingData = HEVCFormatNormalizer.copyLeadingData(from: sample)
-                        guard let created = createDecompressionSessionWithFallback(
-                            rawDesc: rawDesc,
-                            fallbackSampleData: leadingData,
-                            preferredPixelFormat: preferredPixFmt,
-                            prefer10Bit: prefer10Bit
-                        ) else {
-                            passthroughReader.cancelReading()
-                            throw NSError(domain: "GlassMPV.Passthrough.Decompress", code: -203, userInfo: [
-                                NSLocalizedDescriptionKey: "VTDecompressionSession 硬解直通创建失败 (\(HEVCFormatNormalizer.describeFormat(rawDesc)))"
-                            ])
-                        }
-                        holder = created
-                    }
-
-                    guard let activeHolder = holder else { continue }
-                    let decodeResult = activeHolder.decode(sampleBuffer: sample)
-                    for frame in decodeResult.drained.frames {
-                        guard frame.pts.isValid, frame.pts.seconds.isFinite else { continue }
-                        reorderBuffer.insert(pts: frame.pts.seconds, frame: frame.buffer)
-                        while let ready = reorderBuffer.popNextIfReady() {
-                            if startSeconds > 0.1 && ready.pts < startSeconds - 0.05 {
-                                continue
-                            }
-                            emitPassthroughFrame(ready.frame, ptsSeconds: ready.pts)
-                        }
-                    }
-                }
-
-                if passthroughReader.status != .failed && isTokenValid(token) {
-                    if let activeHolder = holder {
-                        let tail = activeHolder.waitForAsyncFrames()
-                        for frame in tail.frames {
-                            guard frame.pts.isValid, frame.pts.seconds.isFinite else { continue }
-                            reorderBuffer.insert(pts: frame.pts.seconds, frame: frame.buffer)
-                        }
-                    }
-                    for ready in reorderBuffer.drainAll() {
-                        if !isTokenValid(token) { return }
-                        if startSeconds > 0.1 && ready.pts < startSeconds - 0.05 {
-                            continue
-                        }
-                        emitPassthroughFrame(ready.frame, ptsSeconds: ready.pts)
-                    }
-                }
-            }
-
-            if let activeReader, activeReader.status == .failed && isTokenValid(token) {
-                let errDesc = Self.formatDetailedError(activeReader.error)
-                logAsync("[pass][error] 原帧率直通读取异常: \(errDesc)")
-                if !didStartAudioClock {
-                    Task { @MainActor [weak self] in
-                        self?.isLoadingPipeline = false
-                        self?.pipelineStatusText = ""
-                        self?.errorMessage = "原帧率硬解直通失败：\(errDesc)"
-                    }
-                }
-            } else if isTokenValid(token) {
-                markReaderEOF()
-                if !didStartAudioClock && queuedCount() > 0 {
-                    didStartAudioClock = true
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isTokenValid(token) else { return }
-                        self.isPipelineReadyToPlay = true
-                        self.pipelineStatusText = ""
-                        self.startActiveClockIfNeeded()
-                    }
-                } else if queuedCount() == 0 && !didStartAudioClock {
-                    Task { @MainActor [weak self] in
-                        self?.isLoadingPipeline = false
-                        self?.pipelineStatusText = ""
-                    }
-                }
-            }
-        } catch {
-            let desc = Self.formatDetailedError(error)
-            logAsync("[pass][error] 原帧率硬解直通运行异常：\(desc)")
-            Task { @MainActor [weak self] in
-                self?.isLoadingPipeline = false
-                self?.pipelineStatusText = ""
-                self?.errorMessage = "原帧率硬解直通运行异常：\(desc)"
-            }
-        }
-    }
-
-    private func openAssetReaderWithFallback(
-        asset: AVURLAsset,
-        videoTrack: AVAssetTrack,
-        startSeconds: Double,
-        preferredPixelFormat: OSType,
-        prefer10Bit: Bool,
-        targetDimensions: (width: Int, height: Int)? = nil
-    ) throws -> (reader: AVAssetReader, output: AVAssetReaderTrackOutput, tierLabel: String, pixelFormat: OSType) {
-        let tiers = Self.buildReaderSettingsTiers(
-            preferredFormat: preferredPixelFormat,
-            prefer10Bit: prefer10Bit,
-            targetDimensions: targetDimensions
-        )
-        var failures: [String] = []
-        for tier in tiers {
-            let reader = try AVAssetReader(asset: asset)
-            if startSeconds > 0 {
-                reader.timeRange = CMTimeRange(
-                    start: CMTime(seconds: startSeconds, preferredTimescale: 600),
-                    duration: .positiveInfinity
-                )
-            }
-            let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: tier.settings)
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else {
-                let msg = "tier=\(tier.label): canAdd=false"
-                failures.append(msg)
-                logAsync("[ane][warn] AVAssetReader \(msg)")
-                continue
-            }
-            reader.add(output)
-            if reader.startReading() {
-                logAsync("[ane] AVAssetReader 启动成功 (tier=\(tier.label), pixFmt=\(Self.fourCCString(tier.pixelFormat)))")
-                return (reader: reader, output: output, tierLabel: tier.label, pixelFormat: tier.pixelFormat)
-            } else {
-                let errStr = Self.formatDetailedError(reader.error)
-                let msg = "tier=\(tier.label): startReading=false (\(errStr))"
-                failures.append(msg)
-                logAsync("[ane][warn] AVAssetReader \(msg)")
-                reader.cancelReading()
-            }
-        }
-        let summary = failures.joined(separator: " | ")
-        throw NSError(domain: "GlassMPV.OpticalFlow.Reader", code: -201, userInfo: [
-            NSLocalizedDescriptionKey: "所有 AVAssetReader 解码档位均失败: \(summary)"
-        ])
-    }
-
-    private func openCompressedPassthroughReader(
-        asset: AVURLAsset,
-        videoTrack: AVAssetTrack,
-        startSeconds: Double
-    ) throws -> (reader: AVAssetReader, output: AVAssetReaderTrackOutput) {
-        let reader = try AVAssetReader(asset: asset)
-        if startSeconds > 0 {
-            reader.timeRange = CMTimeRange(
-                start: CMTime(seconds: startSeconds, preferredTimescale: 600),
-                duration: .positiveInfinity
-            )
-        }
-        let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw NSError(domain: "GlassMPV.OpticalFlow.Passthrough", code: -211, userInfo: [
-                NSLocalizedDescriptionKey: "压缩透传 AVAssetReaderTrackOutput(outputSettings: nil) 无法挂载"
-            ])
-        }
-        reader.add(output)
-        guard reader.startReading() else {
-            let errStr = Self.formatDetailedError(reader.error)
-            reader.cancelReading()
-            throw NSError(domain: "GlassMPV.OpticalFlow.Passthrough", code: -212, userInfo: [
-                NSLocalizedDescriptionKey: "压缩透传 AVAssetReader.startReading 失败: \(errStr)"
-            ])
-        }
-        logAsync("[ane] 压缩透传 AVAssetReader 启动成功 (outputSettings=nil, start=\(String(format: "%.2f", startSeconds))s)")
-        return (reader: reader, output: output)
-    }
-
-    private func createDecompressionSessionWithFallback(
-        rawDesc: CMVideoFormatDescription,
-        fallbackSampleData: Data?,
-        preferredPixelFormat: OSType,
-        prefer10Bit: Bool,
-        targetDimensions: (width: Int, height: Int)? = nil
-    ) -> VTDecompressionSessionHolder? {
-        let candidates = HEVCFormatNormalizer.makeNormalizedFormatDescriptionCandidates(
-            from: rawDesc,
-            fallbackSampleData: fallbackSampleData
-        )
-        let pixelFormats = OpticalFlowResolutionPlanner.nativeDecodePixelFormats(
-            prefer10Bit: prefer10Bit,
-            preferredPixelFormat: preferredPixelFormat
-        )
-        let dimensionOptions: [(dims: (width: Int, height: Int)?, scaled: Bool)]
-        if let targetDimensions, targetDimensions.width >= 2, targetDimensions.height >= 2 {
-            dimensionOptions = [(targetDimensions, true), (nil, false)]
-        } else {
-            dimensionOptions = [(nil, false)]
-        }
-
-        var failures: [String] = []
-        for candidate in candidates {
-            for dimOption in dimensionOptions {
-                for fmt in pixelFormats {
-                    var attrs: [String: Any] = [
-                        kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: fmt),
-                        kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-                        kCVPixelBufferMetalCompatibilityKey as String: true
-                    ]
-                    if let dims = dimOption.dims {
-                        attrs[kCVPixelBufferWidthKey as String] = NSNumber(value: dims.width)
-                        attrs[kCVPixelBufferHeightKey as String] = NSNumber(value: dims.height)
-                    }
-                    var session: VTDecompressionSession?
-                    let status = VTDecompressionSessionCreate(
-                        allocator: kCFAllocatorDefault,
-                        formatDescription: candidate.description,
-                        decoderSpecification: nil,
-                        imageBufferAttributes: attrs as CFDictionary,
-                        outputCallback: nil,
-                        decompressionSessionOut: &session
-                    )
-                    if status == noErr, let session {
-                        _ = VTSessionSetProperty(
-                            session,
-                            key: kVTDecompressionPropertyKey_RealTime,
-                            value: kCFBooleanTrue
-                        )
-                        _ = VTSessionSetProperty(
-                            session,
-                            key: kVTDecompressionPropertyKey_PropagatePerFrameHDRDisplayMetadata,
-                            value: kCFBooleanTrue
-                        )
-                        let scaleTag = dimOption.dims.map { ", hwScale=\($0.width)x\($0.height)" } ?? ""
-                        logAsync("[ane] VTDecompressionSession 硬解兜底已启动 (strategy=\(candidate.strategy), pixFmt=\(Self.fourCCString(fmt))\(scaleTag))")
-                        return VTDecompressionSessionHolder(
-                            session: session,
-                            formatDescription: candidate.description,
-                            strategy: candidate.strategy,
-                            isHardwareScaled: dimOption.scaled
-                        )
-                    }
-                    let scaleTag = dimOption.dims.map { ":\($0.width)x\($0.height)" } ?? ""
-                    failures.append("\(candidate.strategy)/\(Self.fourCCString(fmt))\(scaleTag)=\(status)")
-                }
-            }
-        }
-        logAsync("[ane][error] VTDecompressionSession 硬解兜底全部创建失败: \(failures.joined(separator: ", "))")
-        return nil
-    }
-
-    private func startPipeline(
+    func startPipeline(
         url: URL,
         width: Int,
         height: Int,
@@ -3939,7 +1303,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
 #if !targetEnvironment(simulator)
-    private enum ActiveOpticalFlowConfiguration {
+    enum ActiveOpticalFlowConfiguration {
         case lowLatency(VTLowLatencyFrameInterpolationConfiguration)
         case frameRateConversion(VTFrameRateConversionConfiguration)
 
@@ -3971,7 +1335,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private struct ActivatedOpticalFlowSession: @unchecked Sendable {
+    struct ActivatedOpticalFlowSession: @unchecked Sendable {
         let candidateIndex: Int
         let candidate: OpticalFlowCandidate
         let configuration: ActiveOpticalFlowConfiguration
@@ -4525,8 +1889,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 #endif
 
-    @MainActor
-    @objc private func onDisplayTick() {
+    @objc func onDisplayTick() {
         let hostTick = CACurrentMediaTime()
         if hostTick - lastDisplayTickHostTime < 0.003 {
             return
@@ -4617,164 +1980,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    @MainActor
-    private func handleRemoteDisplayTick(on layer: AVSampleBufferDisplayLayer) {
-        guard !isPaused, let output = remoteVideoOutput, let player = audioPlayer else { return }
-        let hostTime = CACurrentMediaTime()
-        let hostItemTime = output.itemTime(forHostTime: hostTime)
-        let currentItemTime = player.currentTime()
-        let queryTime = hostItemTime.isValid ? hostItemTime : currentItemTime
-        var pulledBuffer: CVPixelBuffer?
-        var samplePTS = currentItemTime.seconds
-        if queryTime.isValid && output.hasNewPixelBuffer(forItemTime: queryTime) {
-            var displayItemTime = CMTime.invalid
-            if let pb = output.copyPixelBuffer(forItemTime: queryTime, itemTimeForDisplay: &displayItemTime) {
-                pulledBuffer = pb
-                let resolved = displayItemTime.isValid ? displayItemTime.seconds : queryTime.seconds
-                if resolved.isFinite {
-                    samplePTS = resolved
-                }
-                if videoWidth == 0 || videoHeight == 0 {
-                    videoWidth = CVPixelBufferGetWidth(pb)
-                    videoHeight = CVPixelBufferGetHeight(pb)
-                }
-                if !didLogFirstRemoteFrame {
-                    didLogFirstRemoteFrame = true
-                    remoteWatchdogHolder.task?.cancel()
-                    let w = CVPixelBufferGetWidth(pb)
-                    let h = CVPixelBufferGetHeight(pb)
-                    let fmt = Self.fourCCString(CVPixelBufferGetPixelFormatType(pb))
-                    appendLog("[remote] 首帧视频解码缓冲就绪: \(w)×\(h), fmt=\(fmt)")
-                }
-                inspectDecodedBufferColorOnceIfNeeded(pb, token: sessionToken)
-            }
-        }
-
-        guard samplePTS.isFinite else { return }
-
-        if !isInterpolationEnabled || remoteFlowWorker == nil {
-            if remoteClockGuard.isSeekPending {
-                if remoteClockGuard.seekTargetPTS >= 0,
-                   abs(samplePTS - remoteClockGuard.seekTargetPTS) <= 2.5 {
-                    remoteClockGuard.completeSeek()
-                } else {
-                    return
-                }
-            }
-            if let pb = pulledBuffer,
-               (samplePTS < lastRemoteSamplePTS - 0.50 || abs(samplePTS - lastRemoteSamplePTS) > 0.002) {
-                lastRemoteSamplePTS = samplePTS
-                lastRemotePresentedHostTime = hostTime
-                presentFrame(pb, ptsSeconds: samplePTS, on: layer)
-            }
-            return
-        }
-
-        let mediaClock = (hostItemTime.isValid && hostItemTime.seconds.isFinite) ? hostItemTime.seconds : currentItemTime.seconds
-        let isActivelyPlaying = (player.timeControlStatus == .playing)
-        let tickDecision = remoteClockGuard.evaluateTick(
-            mediaClock: mediaClock,
-            pulledSamplePTS: pulledBuffer != nil ? samplePTS : nil,
-            isActivelyPlaying: isActivelyPlaying
-        )
-
-        let activeClockPTS: Double
-        switch tickDecision {
-        case .ignorePendingSeek:
-            return
-        case .resetPipelineAndContinue(let resolvedClockPTS, let shouldSubmitSample):
-            clearBufferedFrames()
-            remoteCadenceGuard.reset()
-            remoteFlowWorker?.reset()
-            lastRemotePresentedHostTime = 0
-            lastRemoteClockPTS = resolvedClockPTS
-            lastRemoteSamplePTS = (shouldSubmitSample && pulledBuffer != nil) ? samplePTS : -1
-            appendLog("[remote][seek] 检测到播放时钟跳变，已重置光流管线 (clock=\(String(format: "%.2f", resolvedClockPTS))s)")
-            if shouldSubmitSample, let pb = pulledBuffer, let worker = remoteFlowWorker {
-                worker.submitFrame(pts: samplePTS, box: RemoteSendablePixelBuffer(buffer: pb))
-            }
-            activeClockPTS = resolvedClockPTS
-        case .normal(let resolvedClockPTS, let shouldSubmitSample):
-            lastRemoteClockPTS = resolvedClockPTS
-            if shouldSubmitSample, let pb = pulledBuffer, let worker = remoteFlowWorker {
-                lastRemoteSamplePTS = samplePTS
-                worker.submitFrame(pts: samplePTS, box: RemoteSendablePixelBuffer(buffer: pb))
-            }
-            activeClockPTS = resolvedClockPTS
-        }
-        let pacerNow = max(0, activeClockPTS - remotePacerLagSeconds)
-
-        var skippedStaleBurst = false
-        bufferLock.lock()
-        if remoteFrameQueue.count > 2, pacerNow - remoteFrameQueue[0].pts > 0.40 {
-            while remoteFrameQueue.count > 2, remoteFrameQueue[0].pts < pacerNow - 0.06 {
-                remoteFrameQueue.removeFirst()
-                skippedStaleBurst = true
-            }
-        }
-        let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
-            from: &remoteFrameQueue,
-            now: pacerNow,
-            isInterpolationEnabled: true,
-            maxLateGraceSeconds: 0.120
-        )
-        let isQueueEmptyAfterPop = remoteFrameQueue.isEmpty
-        bufferLock.unlock()
-
-        if skippedStaleBurst || paceResult.droppedCount > 0 {
-            if paceResult.droppedCount > 0 {
-                rawDroppedFrames += Int64(paceResult.droppedCount)
-            }
-        }
-        if let payload = paceResult.frame,
-           let mediaPTS = paceResult.presentedPTS,
-           remoteCadenceGuard.shouldAcceptQueueFrame(mediaPTS: mediaPTS) {
-            lastRemotePresentedHostTime = hostTime
-            switch payload {
-            case .pixelBuffer(let buffer):
-                presentFrame(buffer, ptsSeconds: hostTime, on: layer)
-            case .flowWarped(let prevBuffer, let currBuffer, let forwardFlow, let backwardFlow, let phase, let flowSignX, let flowSignY, let isNormalizedUV):
-                presentFlowWarpedFrame(
-                    prevBuffer: prevBuffer,
-                    currBuffer: currBuffer,
-                    forwardFlow: forwardFlow,
-                    backwardFlow: backwardFlow,
-                    phase: phase,
-                    flowSignX: flowSignX,
-                    flowSignY: flowSignY,
-                    isNormalizedUV: isNormalizedUV,
-                    ptsSeconds: hostTime,
-                    on: layer
-                )
-            case .metalFlowWarped(let prevBuffer, let currBuffer, let forwardFlow, let backwardFlow, let phase, let isSceneCut):
-                presentMetalFlowWarpedFrame(
-                    prevBuffer: prevBuffer,
-                    currBuffer: currBuffer,
-                    forwardFlow: forwardFlow,
-                    backwardFlow: backwardFlow,
-                    phase: phase,
-                    isSceneCut: isSceneCut,
-                    ptsSeconds: hostTime,
-                    on: layer
-                )
-            }
-        } else if let pb = pulledBuffer,
-                  remoteCadenceGuard.shouldAcceptDirectFallback(
-                      samplePTS: samplePTS,
-                      hostTime: hostTime,
-                      queueIsEmpty: isQueueEmptyAfterPop,
-                      interpolatedCount: rawInterpolatedFrameCount,
-                      lastPresentedHostTime: lastRemotePresentedHostTime
-                  ) {
-            lastRemotePresentedHostTime = hostTime
-            presentFrame(pb, ptsSeconds: hostTime, on: layer)
-        } else if paceResult.droppedCount > 0 {
-            flushPublishedTelemetryIfNeeded()
-        }
-    }
 
     @MainActor
-    private func updatePresentedFrameMetrics(isRefresh: Bool, enhanceMs: Double) {
+    func updatePresentedFrameMetrics(isRefresh: Bool, enhanceMs: Double) {
         rawQualityEnhanceMs = enhanceMs
         guard !isRefresh else {
             flushPublishedTelemetryIfNeeded(force: true)
@@ -4799,7 +2007,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func presentFlowWarpedFrame(
+    func presentFlowWarpedFrame(
         prevBuffer: CVPixelBuffer,
         currBuffer: CVPixelBuffer,
         forwardFlow: CVPixelBuffer,
@@ -4863,6 +2071,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 updatePresentedFrameMetrics(isRefresh: false, enhanceMs: metalEnhancer.averageProcessMs)
                 return
             case .skippedBusy:
+                rawDropBusyCount += 1
                 container.setMetalOverlayActive(true)
                 return
             case .unavailable:
@@ -4874,7 +2083,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func presentMetalFlowWarpedFrame(
+    func presentMetalFlowWarpedFrame(
         prevBuffer: CVPixelBuffer,
         currBuffer: CVPixelBuffer,
         forwardFlow: SendableMetalTexture,
@@ -4886,6 +2095,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     ) {
         lastRawPresentedBuffer = currBuffer
         lastRawPresentedPTS = ptsSeconds
+        updateActiveRenderFormatTelemetry(for: currBuffer, edrActive: displayContainer?.isMetalEDRActive ?? false)
 
         let activeCompareMode: VideoEnhancementCompareMode
         if isComparingOriginalQuality || qualityCompareMode == .original {
@@ -4934,6 +2144,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 updatePresentedFrameMetrics(isRefresh: false, enhanceMs: metalEnhancer.averageProcessMs)
                 return
             case .skippedBusy:
+                rawDropBusyCount += 1
                 container.setMetalOverlayActive(true)
                 return
             case .unavailable:
@@ -4945,9 +2156,27 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func presentFrame(_ buffer: CVPixelBuffer, ptsSeconds: Double, on layer: AVSampleBufferDisplayLayer, isRefresh: Bool = false) {
+    func updateActiveRenderFormatTelemetry(for buffer: CVPixelBuffer, edrActive: Bool) {
+        let fmtStr = Self.fourCCString(CVPixelBufferGetPixelFormatType(buffer))
+        if !fmtStr.isEmpty && activePixelFormatLabel != fmtStr {
+            activePixelFormatLabel = fmtStr
+        }
+        let matrixCode = MetalVideoEnhancer.colorMatrixCode(on: buffer)
+        let transferCode = MetalVideoEnhancer.transferModeCode(on: buffer)
+        let matrixName = (matrixCode == 2) ? "BT.2020" : ((matrixCode == 1) ? "BT.601" : "BT.709")
+        let transferName = (transferCode == 1) ? "PQ" : ((transferCode == 2) ? "HLG" : "SDR")
+        let targetName = edrActive ? "EDR(rgba16Float)" : "SDR(bgra8Unorm)"
+        let pipeline = "\(matrixName) \(transferName) -> \(targetName)"
+        if activeColorPipelineLabel != pipeline {
+            activeColorPipelineLabel = pipeline
+        }
+    }
+
+    @MainActor
+    func presentFrame(_ buffer: CVPixelBuffer, ptsSeconds: Double, on layer: AVSampleBufferDisplayLayer, isRefresh: Bool = false) {
         lastRawPresentedBuffer = buffer
         lastRawPresentedPTS = ptsSeconds
+        updateActiveRenderFormatTelemetry(for: buffer, edrActive: displayContainer?.isMetalEDRActive ?? false)
 
         let displayBuffer: CVPixelBuffer
         let activeCompareMode: VideoEnhancementCompareMode
@@ -5022,6 +2251,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     updatePresentedFrameMetrics(isRefresh: isRefresh, enhanceMs: reportedEnhanceMs)
                     return
                 case .skippedBusy:
+                    rawDropBusyCount += 1
                     container.setMetalOverlayActive(true)
                     return
                 case .unavailable:
@@ -5081,7 +2311,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private func rotateToken() -> UUID {
+    func rotateToken() -> UUID {
         let next = UUID()
         tokenLock.lock()
         sessionToken = next
@@ -5089,35 +2319,35 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return next
     }
 
-    private func isTokenValid(_ token: UUID) -> Bool {
+    func isTokenValid(_ token: UUID) -> Bool {
         tokenLock.lock()
         let valid = (sessionToken == token)
         tokenLock.unlock()
         return valid
     }
 
-    private func currentSessionToken() -> UUID {
+    func currentSessionToken() -> UUID {
         tokenLock.lock()
         let tok = sessionToken
         tokenLock.unlock()
         return tok
     }
 
-    private func queuedCount() -> Int {
+    func queuedCount() -> Int {
         bufferLock.lock()
         let count = frameQueue.count + remoteFrameQueue.count
         bufferLock.unlock()
         return count
     }
 
-    private func updateQueueLimits(maxQueued: Int, prebuffer: Int) {
+    func updateQueueLimits(maxQueued: Int, prebuffer: Int) {
         bufferLock.lock()
         maxQueuedFrames = max(8, maxQueued)
         prebufferFrameTarget = max(2, min(prebuffer, maxQueuedFrames / 2))
         bufferLock.unlock()
     }
 
-    private func readMaxQueuedFrames() -> Int {
+    func readMaxQueuedFrames() -> Int {
         bufferLock.lock()
         let value = maxQueuedFrames
         bufferLock.unlock()
@@ -5129,7 +2359,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         queuedCount()
     }
 
-    private func isPassthroughForced(for url: URL) -> Bool {
+    func isPassthroughForced(for url: URL) -> Bool {
         let key = url.standardizedFileURL.path
         passthroughCacheLock.lock()
         let exists = passthroughRequiredURLKeys.contains(key)
@@ -5137,7 +2367,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return exists
     }
 
-    private func markPassthroughRequired(for url: URL) {
+    func markPassthroughRequired(for url: URL) {
         let key = url.standardizedFileURL.path
         passthroughCacheLock.lock()
         if passthroughRequiredURLKeys.count >= 32 {
@@ -5147,13 +2377,13 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         passthroughCacheLock.unlock()
     }
 
-    private func enqueuePendingUserSwitch(target: OpticalFlowTargetFPS, spatial2x: Bool) {
+    func enqueuePendingUserSwitch(target: OpticalFlowTargetFPS, spatial2x: Bool) {
         bufferLock.lock()
         pendingUserSwitch = (target: target, spatial2x: spatial2x)
         bufferLock.unlock()
     }
 
-    private func takePendingUserSwitch() -> (target: OpticalFlowTargetFPS, spatial2x: Bool)? {
+    func takePendingUserSwitch() -> (target: OpticalFlowTargetFPS, spatial2x: Bool)? {
         bufferLock.lock()
         let pending = pendingUserSwitch
         pendingUserSwitch = nil
@@ -5161,28 +2391,28 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return pending
     }
 
-    private func hasPendingUserSwitch() -> Bool {
+    func hasPendingUserSwitch() -> Bool {
         bufferLock.lock()
         let hasPending = (pendingUserSwitch != nil)
         bufferLock.unlock()
         return hasPending
     }
 
-    private func readIsReaderEOF() -> Bool {
+    func readIsReaderEOF() -> Bool {
         bufferLock.lock()
         let eof = isReaderEOF
         bufferLock.unlock()
         return eof
     }
 
-    private func pruneExpiredFrames(before minPTS: Double) {
+    func pruneExpiredFrames(before minPTS: Double) {
         bufferLock.lock()
         frameQueue.removeAll { $0.pts < minPTS }
         remoteFrameQueue.removeAll { $0.pts < minPTS }
         bufferLock.unlock()
     }
 
-    private func setColorFallbackMetadata(
+    func setColorFallbackMetadata(
         from formatDescription: CMFormatDescription?,
         trackMetrics: (width: Int, height: Int, codec: String, bitDepth: String, hdrTag: String, isHDR: Bool, isDolbyVision: Bool, transferName: String?)
     ) {
@@ -5215,21 +2445,21 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         bufferLock.unlock()
     }
 
-    private func readColorFallbackMetadata() -> TrackColorFallbackMetadata {
+    func readColorFallbackMetadata() -> TrackColorFallbackMetadata {
         bufferLock.lock()
         let meta = colorFallbackMetadata
         bufferLock.unlock()
         return meta
     }
 
-    private func clearColorFallbackMetadata() {
+    func clearColorFallbackMetadata() {
         bufferLock.lock()
         colorFallbackMetadata = TrackColorFallbackMetadata()
         didInspectFirstDecodedColor = false
         bufferLock.unlock()
     }
 
-    private func inspectDecodedBufferColorOnceIfNeeded(_ buffer: CVPixelBuffer, token: UUID) {
+    func inspectDecodedBufferColorOnceIfNeeded(_ buffer: CVPixelBuffer, token: UUID) {
         bufferLock.lock()
         let alreadyChecked = didInspectFirstDecodedColor
         if !alreadyChecked {
@@ -5272,7 +2502,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return (isHDR, transferName, parsedDepth == "--" ? nil : parsedDepth)
     }
 
-    private static func selectPrimaryVideoTrack(
+    static func selectPrimaryVideoTrack(
         from tracks: [AVAssetTrack],
         isolation: isolated (any Actor)? = #isolation
     ) async -> AVAssetTrack? {
@@ -5304,7 +2534,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private static func selectPlayableAudioTrack(from tracks: [AVAssetTrack]) async -> AVAssetTrack? {
+    static func selectPlayableAudioTrack(from tracks: [AVAssetTrack]) async -> AVAssetTrack? {
         guard tracks.count > 1 else { return tracks.first }
         for track in tracks {
             let isPlayable = (try? await track.load(.isPlayable)) ?? true
@@ -5316,133 +2546,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return tracks.first
     }
 
-    @MainActor
-    var canHotToggleInterpolation: Bool {
-        isRemoteStream
-            && currentURL != nil
-            && isPipelineReadyToPlay
-            && errorMessage == nil
-            && audioPlayer != nil
-            && remoteVideoOutput != nil
-    }
 
-    @MainActor
-    func setRemoteInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS) {
-        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        if !enabled {
-            isInterpolationEnabled = false
-            enableSpatial2xUpscale = false
-            remoteFlowWorker = nil
-            clearBufferedFrames()
-            interpolatedFPS = safeSrc
-            activeBackendLabel = "远程硬解直通"
-            if videoEnhancementPreset == .off {
-                displayContainer?.setMetalOverlayActive(false)
-            }
-            syncDisplayLinkState()
-            appendLog("[remote][switch] 云端流在线热关闭补帧，无缝切回原画直通")
-            return
-        }
-
-        isInterpolationEnabled = true
-        requestedTargetFPS = targetFPS
-        effectiveTargetFPS = targetFPS
-        enableSpatial2xUpscale = false
-        let resolvedFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-        interpolatedFPS = resolvedFPS
-        let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedFPS)
-        updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
-        remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-            sourceFPS: safeSrc,
-            averageInterpolationMs: 0,
-            targetFPS: targetFPS
-        )
-        clearBufferedFrames()
-        lastRemoteSamplePTS = -1
-        lastRemoteClockPTS = -1
-        lastRemotePresentedHostTime = 0
-        remoteCadenceGuard.reset()
-        remoteClockGuard.reset()
-        remoteSeekGeneration &+= 1
-        remoteFlowWorker = makeRemoteFlowWorker(
-            targetFPS: targetFPS,
-            sourceFPS: safeSrc,
-            token: currentSessionToken()
-        )
-        activeBackendLabel = "远程·ANE准备中"
-        syncDisplayLinkState()
-        appendLog("[remote][switch] 云端流在线热开启补帧: \(targetFPS.shortBadge)")
-    }
-
-    @MainActor
-    func updateTargetConfiguration(targetFPS: OpticalFlowTargetFPS, spatial2x: Bool) {
-        requestedTargetFPS = targetFPS
-        effectiveTargetFPS = targetFPS
-        let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)
-        let allowedSpatial = isInterpolationEnabled && spatial2x && targetFPS.allowsSpatial2x && !is4K
-        enableSpatial2xUpscale = allowedSpatial
-        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        interpolatedFPS = isInterpolationEnabled
-            ? targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-            : safeSrc
-        syncDisplayLinkState()
-
-        if isRemoteStream {
-            if isInterpolationEnabled {
-                let resolvedTargetFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-                let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedTargetFPS)
-                updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
-                remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                    sourceFPS: safeSrc,
-                    averageInterpolationMs: 0,
-                    targetFPS: targetFPS
-                )
-            }
-            clearBufferedFrames()
-            remoteCadenceGuard.reset()
-            remoteFlowWorker?.reconfigure(targetFPS: targetFPS, sourceFPS: safeSrc)
-            appendLog("[remote][switch] 云端流在线切换目标档位: \(targetFPS.shortBadge)")
-            return
-        }
-
-#if !targetEnvironment(simulator)
-        if isInterpolationEnabled,
-           currentURL != nil,
-           !isPaused,
-           !isLoadingPipeline,
-           errorMessage == nil,
-           !readIsReaderEOF() {
-            let resolvedTargetFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-            let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedTargetFPS)
-            if newLimits.maxQueued > readMaxQueuedFrames() {
-                updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
-            }
-            enqueuePendingUserSwitch(target: targetFPS, spatial2x: allowedSpatial)
-            appendLog("[ane][switch] 请求在线切换目标档位: \(targetFPS.shortBadge) (spatial2x=\(allowedSpatial))")
-            return
-        }
-#endif
-
-        if let url = currentURL {
-            load(
-                url: url,
-                spatial2x: spatial2x,
-                targetFPS: targetFPS,
-                startAt: currentTime,
-                autoPlay: !isPaused,
-                enableInterpolation: isInterpolationEnabled
-            )
-        }
-    }
-
-    private func readPrebufferFrameTarget() -> Int {
+    func readPrebufferFrameTarget() -> Int {
         bufferLock.lock()
         let value = prebufferFrameTarget
         bufferLock.unlock()
         return value
     }
 
-    private func enqueueDecodedFrame(pts: Double, buffer: CVPixelBuffer) {
+    func enqueueDecodedFrame(pts: Double, buffer: CVPixelBuffer) {
         bufferLock.lock()
         frameQueue.append((pts: pts, buffer: buffer))
         if pts > lastEnqueuedPTS {
@@ -5451,19 +2563,19 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         bufferLock.unlock()
     }
 
-    private func markReaderEOF() {
+    func markReaderEOF() {
         bufferLock.lock()
         isReaderEOF = true
         bufferLock.unlock()
     }
 
-    private func updateLatestAudioTime(_ seconds: Double) {
+    func updateLatestAudioTime(_ seconds: Double) {
         audioClockLock.lock()
         latestAudioTimeSeconds = seconds
         audioClockLock.unlock()
     }
 
-    private func readLatestAudioTime() -> Double {
+    func readLatestAudioTime() -> Double {
         audioClockLock.lock()
         let val = latestAudioTimeSeconds
         audioClockLock.unlock()
@@ -5471,7 +2583,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
 #if !targetEnvironment(simulator)
-    private static func queryDimensionBounds(
+    static func queryDimensionBounds(
         for configType: any VTFrameProcessorConfiguration.Type
     ) -> OpticalFlowResolutionPlanner.DimensionBounds? {
         let minDims = configType.minimumDimensions
@@ -5485,12 +2597,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         )
     }
 
-    private static func formatDimensionBounds(_ bounds: OpticalFlowResolutionPlanner.DimensionBounds?) -> String {
+    static func formatDimensionBounds(_ bounds: OpticalFlowResolutionPlanner.DimensionBounds?) -> String {
         guard let bounds else { return "none" }
         return "\(bounds.minWidth)x\(bounds.minHeight)..\(bounds.maxWidth)x\(bounds.maxHeight)"
     }
 
-    private func buildCandidatePlanForDevice(
+    func buildCandidatePlanForDevice(
         sourceWidth: Int,
         sourceHeight: Int,
         requestedSpatial2x: Bool,
@@ -5520,7 +2632,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return plan
     }
 
-    private func instantiateConfiguration(for candidate: OpticalFlowCandidate) -> ActiveOpticalFlowConfiguration? {
+    func instantiateConfiguration(for candidate: OpticalFlowCandidate) -> ActiveOpticalFlowConfiguration? {
         switch candidate.backend {
         case .lowLatency:
             if candidate.spatial2x {
@@ -5558,7 +2670,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private func activateCandidate(
+    func activateCandidate(
         in candidates: [OpticalFlowCandidate],
         startingAt startIndex: Int,
         prefer10Bit: Bool
@@ -5643,7 +2755,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return nil
     }
 
-    private func applyActivatedSession(
+    func applyActivatedSession(
         _ activated: ActivatedOpticalFlowSession,
         to state: OpticalFlowPipelineState,
         token: UUID,
@@ -5679,14 +2791,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         logAsync("[ane] 激活光流后端(\(reason)): \(activated.candidate.displayLabel), pixFmt=\(Self.fourCCString(activated.pixelFormat)), forceNorm=\(state.forceNormalizeSource)")
     }
 
-    private func canDowngradeResolution(in state: OpticalFlowPipelineState) -> Bool {
+    func canDowngradeResolution(in state: OpticalFlowPipelineState) -> Bool {
         let currentArea = state.activeWidth * state.activeHeight
         let nextStart = state.candidateIndex + 1
         guard nextStart < state.candidates.count else { return false }
         return state.candidates[nextStart...].contains { ($0.width * $0.height) < currentArea }
     }
 
-    private func downgradeResolutionIfPossible(
+    func downgradeResolutionIfPossible(
         state: OpticalFlowPipelineState,
         token: UUID,
         reason: String
@@ -5715,11 +2827,11 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return true
     }
 
-    private func canDowngradeTargetFPS(in state: OpticalFlowPipelineState) -> Bool {
+    func canDowngradeTargetFPS(in state: OpticalFlowPipelineState) -> Bool {
         state.activeTargetFPS.nextLowerTier != nil
     }
 
-    private func downgradeTargetFPSIfPossible(
+    func downgradeTargetFPSIfPossible(
         state: OpticalFlowPipelineState,
         token: UUID,
         reason: String
@@ -5734,7 +2846,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return false
     }
 
-    private func downgradeTargetFPS(
+    func downgradeTargetFPS(
         to targetTier: OpticalFlowTargetFPS,
         state: OpticalFlowPipelineState,
         token: UUID,
@@ -5780,7 +2892,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return false
     }
 
-    private func recordInterpolationFailure(
+    func recordInterpolationFailure(
         _ reason: String,
         consecutiveFailures: Int,
         totalSuccesses: Int,
@@ -5802,7 +2914,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private func resolveSourcePixelFormat(
+    func resolveSourcePixelFormat(
         from configuration: ActiveOpticalFlowConfiguration,
         prefer10Bit: Bool
     ) -> OSType {
@@ -5819,7 +2931,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
 
-    private func applyUserSwitchInPlace(
+    func applyUserSwitchInPlace(
         target: OpticalFlowTargetFPS,
         requestedSpatial2x: Bool,
         state: OpticalFlowPipelineState,
@@ -5888,7 +3000,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
     }
 
-    private func processDecodedFrame(
+    func processDecodedFrame(
         _ frameBox: SendablePixelBuffer,
         currentPTS: CMTime,
         state: OpticalFlowPipelineState,
@@ -6298,7 +3410,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         state.previousPTS = currentPTS
     }
 
-    private func makeSourceNormalizationPool(
+    func makeSourceNormalizationPool(
         configuration: ActiveOpticalFlowConfiguration,
         width: Int,
         height: Int,
@@ -6343,7 +3455,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return pool
     }
 
-    private func normalizeSourceBufferIfNeeded(
+    func normalizeSourceBufferIfNeeded(
         _ buffer: CVPixelBuffer,
         targetWidth: Int,
         targetHeight: Int,
@@ -6379,7 +3491,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return buffer
     }
 
-    private func makeDestinationPool(
+    func makeDestinationPool(
         configuration: ActiveOpticalFlowConfiguration,
         fallbackWidth: Int,
         fallbackHeight: Int,
@@ -6429,7 +3541,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return pool
     }
 
-    private func scaleIfNeeded(
+    func scaleIfNeeded(
         _ sourceBuffer: CVPixelBuffer,
         spatial2x: Bool,
         transferSession: VTPixelTransferSession?,
@@ -6452,239 +3564,4 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 #endif
 
-    private func backfillHDRColorAttachmentsIfNeeded(on pixelBuffer: CVPixelBuffer) {
-        let meta = readColorFallbackMetadata()
-        guard meta.isHDR || meta.isDolbyVision else { return }
-        if CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) == nil {
-            let primaries = meta.colorPrimaries ?? kCVImageBufferColorPrimaries_ITU_R_2020
-            let transfer = meta.transferFunction ?? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
-            let matrix = meta.ycbcrMatrix ?? kCVImageBufferYCbCrMatrix_ITU_R_2020
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, matrix, .shouldPropagate)
-        }
-        if let mdcv = meta.masteringDisplayColorVolume,
-           CVBufferCopyAttachment(pixelBuffer, kCVImageBufferMasteringDisplayColorVolumeKey, nil) == nil {
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferMasteringDisplayColorVolumeKey, mdcv, .shouldPropagate)
-        }
-        if let clli = meta.contentLightLevelInfo,
-           CVBufferCopyAttachment(pixelBuffer, kCVImageBufferContentLightLevelInfoKey, nil) == nil {
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferContentLightLevelInfoKey, clli, .shouldPropagate)
-        }
-    }
-
-    func makeSampleBuffer(from pixelBuffer: CVPixelBuffer, ptsSeconds: Double) -> CMSampleBuffer? {
-        backfillHDRColorAttachmentsIfNeeded(on: pixelBuffer)
-        var formatDesc: CMVideoFormatDescription?
-        let descStatus = CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &formatDesc
-        )
-        guard descStatus == noErr, let formatDesc else { return nil }
-
-        let resolvedPTS: CMTime
-        if let displayTimebase {
-            resolvedPTS = CMTimebaseGetTime(displayTimebase)
-        } else {
-            resolvedPTS = CMTime(seconds: ptsSeconds, preferredTimescale: 600)
-        }
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 120),
-            presentationTimeStamp: resolvedPTS,
-            decodeTimeStamp: .invalid
-        )
-        var sampleBuffer: CMSampleBuffer?
-        let status = CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescription: formatDesc,
-            sampleTiming: &timing,
-            sampleBufferOut: &sampleBuffer
-        )
-        guard status == noErr, let sampleBuffer else { return nil }
-
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
-        }
-        return sampleBuffer
-    }
-
-    private static func displayDimensions(naturalSize: CGSize, transform: CGAffineTransform) -> (width: Int, height: Int) {
-        let w = Int(abs(naturalSize.width))
-        let h = Int(abs(naturalSize.height))
-        if SampleBufferDisplayContainerView.isQuarterTurnTransform(transform) {
-            return (h, w)
-        }
-        return (w, h)
-    }
-
-    private static func shouldPrefer10Bit(
-        from metrics: (width: Int, height: Int, codec: String, bitDepth: String, hdrTag: String, isHDR: Bool, isDolbyVision: Bool, transferName: String?)
-    ) -> Bool {
-        metrics.bitDepth == "10-bit" || metrics.isHDR || metrics.isDolbyVision || metrics.hdrTag != "SDR"
-    }
-
-    private static func extractTrackMetrics(
-        from formatDescription: CMFormatDescription?,
-        naturalSize: CGSize
-    ) -> (width: Int, height: Int, codec: String, bitDepth: String, hdrTag: String, isHDR: Bool, isDolbyVision: Bool, transferName: String?) {
-        let width = Int(abs(naturalSize.width))
-        let height = Int(abs(naturalSize.height))
-        guard let desc = formatDescription else {
-            return (width, height, "", "--", "SDR", false, false, nil)
-        }
-
-        let subType = CMFormatDescriptionGetMediaSubType(desc)
-        let codec = fourCCString(subType)
-        let extensions = CMFormatDescriptionGetExtensions(desc) as? [String: Any]
-        let atoms = extensions?[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
-        let isDolbyVision = HEVCFormatNormalizer.isDolbyVision(subType: subType, atoms: atoms)
-        let transfer = extensions?[kCMFormatDescriptionExtension_TransferFunction as String] as? String
-        let transferLower = (transfer ?? "").lowercased()
-        let isHDR = isDolbyVision || transferLower.contains("2084") || transferLower.contains("pq") || transferLower.contains("hlg")
-        let hdrTag = PlaybackHUDMetrics.formatHDRTag(
-            isHDRContent: isHDR,
-            transferName: transfer,
-            isHDRActive: false,
-            isDolbyVision: isDolbyVision
-        )
-
-        let bitDepth: String
-        if let bpc = extensions?[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int, bpc > 0 {
-            bitDepth = "\(bpc)-bit"
-        } else if isHDR || isDolbyVision {
-            bitDepth = "10-bit"
-        } else {
-            bitDepth = "--"
-        }
-
-        return (width, height, codec, bitDepth, hdrTag, isHDR, isDolbyVision, transfer)
-    }
-
-    nonisolated static func formatDetailedError(_ error: Error?) -> String {
-        guard let error else { return "未知错误" }
-        let nsErr = error as NSError
-        var parts = ["\(nsErr.domain)(\(nsErr.code)): \(nsErr.localizedDescription)"]
-        if let reason = nsErr.localizedFailureReason,
-           !reason.isEmpty,
-           !nsErr.localizedDescription.contains(reason) {
-            parts.append("reason: \(reason)")
-        }
-        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
-            parts.append("[underlying: \(underlying.domain)(\(underlying.code)): \(underlying.localizedDescription)]")
-        }
-        return parts.joined(separator: " ")
-    }
-
-    nonisolated static func buildReaderSettingsTiers(
-        preferredFormat: OSType,
-        prefer10Bit: Bool,
-        targetDimensions: (width: Int, height: Int)? = nil
-    ) -> [(label: String, pixelFormat: OSType, settings: [String: Any])] {
-        var tiers: [(label: String, pixelFormat: OSType, settings: [String: Any])] = []
-        let ioMetalBase: [String: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-            kCVPixelBufferMetalCompatibilityKey as String: true
-        ]
-
-        func appendTier(
-            label: String,
-            format: OSType,
-            includeIOMetal: Bool,
-            dimensions: (width: Int, height: Int)? = nil
-        ) {
-            var settings: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: format
-            ]
-            if let dimensions, dimensions.width >= 2, dimensions.height >= 2 {
-                settings[kCVPixelBufferWidthKey as String] = dimensions.width
-                settings[kCVPixelBufferHeightKey as String] = dimensions.height
-            }
-            if includeIOMetal {
-                for (k, v) in ioMetalBase {
-                    settings[k] = v
-                }
-                if prefer10Bit && (format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_32BGRA) {
-                    settings[AVVideoAllowWideColorKey] = true
-                }
-            }
-            tiers.append((label: label, pixelFormat: format, settings: settings))
-        }
-
-        let format10Bit = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        let format8Bit = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let initialFormat = OpticalFlowResolutionPlanner.isHeavyPixelFormat(preferredFormat)
-            ? (prefer10Bit ? format10Bit : format8Bit)
-            : preferredFormat
-
-        if let targetDimensions, targetDimensions.width >= 2, targetDimensions.height >= 2 {
-            appendTier(
-                label: "scaled-preferred(\(fourCCString(initialFormat)))",
-                format: initialFormat,
-                includeIOMetal: true,
-                dimensions: targetDimensions
-            )
-            if initialFormat != format8Bit {
-                appendTier(
-                    label: "scaled-420v",
-                    format: format8Bit,
-                    includeIOMetal: true,
-                    dimensions: targetDimensions
-                )
-            }
-        }
-
-        appendTier(label: "preferred(\(fourCCString(initialFormat)))", format: initialFormat, includeIOMetal: true)
-
-        if initialFormat != format8Bit {
-            appendTier(label: "fallback-420v", format: format8Bit, includeIOMetal: true)
-        } else if prefer10Bit {
-            appendTier(label: "fallback-p010", format: format10Bit, includeIOMetal: true)
-        }
-
-        let formatBGRA = kCVPixelFormatType_32BGRA
-        if initialFormat != formatBGRA {
-            appendTier(label: "fallback-BGRA", format: formatBGRA, includeIOMetal: true)
-        }
-
-        appendTier(label: "minimal-420v", format: format8Bit, includeIOMetal: false)
-        appendTier(label: "minimal-BGRA", format: formatBGRA, includeIOMetal: false)
-        return tiers
-    }
-
-    nonisolated private static func fourCCString(_ code: FourCharCode) -> String {
-        let bytes: [UInt8] = [
-            UInt8((code >> 24) & 0xFF),
-            UInt8((code >> 16) & 0xFF),
-            UInt8((code >> 8) & 0xFF),
-            UInt8(code & 0xFF)
-        ]
-        let chars = bytes.map { byte -> Character in
-            (32...126).contains(byte) ? Character(UnicodeScalar(byte)) : "?"
-        }
-        return String(chars).trimmingCharacters(in: .whitespaces)
-    }
-}
-
-/// Apple Silicon 光流渲染图层桥接视图
-struct OpticalFlowVideoSurface: UIViewRepresentable {
-    let controller: OpticalFlowPlayerController
-
-    func makeUIView(context: Context) -> SampleBufferDisplayContainerView {
-        let view = SampleBufferDisplayContainerView(frame: .zero)
-        controller.attach(to: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: SampleBufferDisplayContainerView, context: Context) {
-        uiView.applyVideoTransform(controller.videoTransform)
-    }
 }

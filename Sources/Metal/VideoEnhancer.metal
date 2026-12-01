@@ -519,7 +519,7 @@ kernel void splatFlowToMidpoint(
     float2 flowScale = float2(u.flowScaleX, u.flowScaleY);
     float t = clamp(u.phase, 0.0f, 1.0f);
 
-    // 1. Frame 0 -> Frame t 前向泼溅（保留前景速度主导与极端离群过滤）
+    // 1. Frame 0 -> Frame t 前向泼溅（一致性主导权重 + 拦截高速错配离群向量，保留低速背景遮挡可见性）
     float2 f = inForwardFlow.sample(linearSampler, uv).rg * flowScale;
     if (!isfinite(f.x) || !isfinite(f.y)) { f = float2(0.0f); }
     float mag0 = length(f);
@@ -529,11 +529,11 @@ kernel void splatFlowToMidpoint(
         float2 bDest = inBackwardFlow.sample(linearSampler, clamp(pNext, float2(0.0f), float2(1.0f))).rg * flowScale;
         if (!isfinite(bDest.x) || !isfinite(bDest.y)) { bDest = -f; }
         float fbErr0 = length(f + bDest);
-        if (!(fbErr0 > 0.08f && mag0 > 0.12f)) {
+        if (!(fbErr0 > 0.035f && mag0 > 0.025f)) {
             float occ0 = oob0 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr0);
 
-            float speed0 = clamp(mag0 * 5.0f, 0.0f, 0.55f);
-            float visBoost0 = (1.0f - occ0) * 0.45f;
+            float visBoost0 = (1.0f - occ0) * 0.50f;
+            float speed0 = (1.0f - occ0 * 0.60f) * clamp(mag0 * 5.0f, 0.0f, 0.50f);
             uint prio0 = uint(clamp(speed0 + visBoost0, 0.0f, 1.0f) * 65534.0f) + 1u;
 
             int2 dst0 = int2(round(float2(gid) + t * f * dims));
@@ -554,11 +554,11 @@ kernel void splatFlowToMidpoint(
         float2 fSrc = inForwardFlow.sample(linearSampler, clamp(qPrev, float2(0.0f), float2(1.0f))).rg * flowScale;
         if (!isfinite(fSrc.x) || !isfinite(fSrc.y)) { fSrc = -b; }
         float fbErr1 = length(b + fSrc);
-        if (!(fbErr1 > 0.08f && mag1 > 0.12f)) {
+        if (!(fbErr1 > 0.035f && mag1 > 0.025f)) {
             float occ1 = oob1 ? 1.0f : smoothstep(0.0035f, 0.014f, fbErr1);
 
-            float speed1 = clamp(mag1 * 5.0f, 0.0f, 0.55f);
-            float visBoost1 = (1.0f - occ1) * 0.45f;
+            float visBoost1 = (1.0f - occ1) * 0.50f;
+            float speed1 = (1.0f - occ1 * 0.60f) * clamp(mag1 * 5.0f, 0.0f, 0.50f);
             uint prio1 = uint(clamp(speed1 + visBoost1, 0.0f, 1.0f) * 65534.0f) + 1u;
 
             int2 dst1 = int2(round(float2(gid) + (1.0f - t) * b * dims));
@@ -740,6 +740,10 @@ kernel void resolveMidpointFlowAndVisibility(
         }
     }
 
+    if (!isfinite(outV.x) || !isfinite(outV.y)) {
+        outV = float2(0.0f);
+    }
+    outV = clamp(outV, float2(-0.18f), float2(0.18f));
     outMidFlowVis.write(half4(half(outV.x), half(outV.y), half(vis0), half(vis1)), gid);
 }
 
@@ -870,6 +874,47 @@ fragment half4 displayFlowWarpYUVFragment(
                     bestY0 = cy0;
                     bestY1 = cy1;
                 }
+            }
+        }
+    }
+
+    // 光度与空间邻域一致性软阻尼：仅在双帧可见且变形后亮度仍剧烈失配时，平滑抑制局部错配/局部闪光灯撕裂与叠影
+    if (vis0 > 0.5f && vis1 > 0.5f && bestDiff > 0.10f) {
+        half rawPrevC = toUnitLumaH(inPrevY.sample(linearSampler, uv).r, u.isVideoRange);
+        half rawCurrC = toUnitLumaH(inCurrY.sample(linearSampler, uv).r, u.isVideoRange);
+        float staticDiff = abs(float(rawPrevC) - float(rawCurrC));
+
+        float2 nOffsets[4] = {
+            float2(-flowStep.x, 0.0f),
+            float2( flowStep.x, 0.0f),
+            float2(0.0f, -flowStep.y),
+            float2(0.0f,  flowStep.y)
+        };
+        float maxNeighborFlowJump = 0.0f;
+        for (int nk = 0; nk < 4; ++nk) {
+            float2 nUV = clamp(uv + nOffsets[nk], float2(0.0f), float2(1.0f));
+            float2 nFlow = float4(inMidFlowVis.sample(nearestSampler, nUV)).rg;
+            if (isfinite(nFlow.x) && isfinite(nFlow.y)) {
+                maxNeighborFlowJump = max(maxNeighborFlowJump, length(bestFlow - nFlow));
+            }
+        }
+
+        float spatialCorrupt = smoothstep(0.13f, 0.22f, bestDiff) * smoothstep(0.035f, 0.075f, maxNeighborFlowJump);
+        float severeMismatch = (bestDiff > 0.22f && bestDiff > staticDiff * 0.90f) ? smoothstep(0.22f, 0.32f, bestDiff) : 0.0f;
+        float damp = clamp(max(spatialCorrupt, severeMismatch), 0.0f, 1.0f);
+
+        if (damp > 0.01f) {
+            bestFlow *= (1.0f - damp);
+            bestUV0Raw = uv - t * bestFlow;
+            bestUV1Raw = uv + (1.0f - t) * bestFlow;
+            bestUV0 = clamp(bestUV0Raw, float2(0.0f), float2(1.0f));
+            bestUV1 = clamp(bestUV1Raw, float2(0.0f), float2(1.0f));
+            bestY0 = toUnitLumaH(inPrevY.sample(linearSampler, bestUV0).r, u.isVideoRange);
+            bestY1 = toUnitLumaH(inCurrY.sample(linearSampler, bestUV1).r, u.isVideoRange);
+            bestDiff = abs(float(bestY0) - float(bestY1));
+            if (damp > 0.55f) {
+                vis0 = (t < 0.5f) ? 1.0f : 0.0f;
+                vis1 = 1.0f - vis0;
             }
         }
     }

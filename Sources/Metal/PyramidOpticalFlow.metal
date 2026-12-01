@@ -116,7 +116,7 @@ static inline float patchMatchFeatureCost(
             half3 fA = refFeat.sample(linearSampler, uvRef + delta).rgb;
             half3 fB = tgtFeat.sample(linearSampler, uvTgt + delta).rgb;
             half3 diff = abs(fA - fB);
-            sum += half(0.65h) * diff.r + half(0.35h) * (diff.g + diff.b);
+            sum += half(0.50h) * diff.r + half(0.50h) * (diff.g + diff.b);
             count += 1.0f;
         }
     }
@@ -133,8 +133,21 @@ kernel void estimateFlowCoarse(
     if (gid.x >= u.width || gid.y >= u.height) {
         return;
     }
+    constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
     float2 invSize = float2(1.0f / max(1.0f, float(u.width)), 1.0f / max(1.0f, float(u.height)));
     float2 uvRef = (float2(gid) + 0.5f) * invSize;
+
+    // 统计局部 5×5 参考块梯度能量，平坦/低照度 PQ 暗区加重位移正则以防噪声误匹配±4离群向量
+    float gradEnergy = 0.0f;
+    for (int py = -2; py <= 2; ++py) {
+        for (int px = -2; px <= 2; ++px) {
+            float2 delta = float2(float(px), float(py)) * invSize;
+            half2 g = refFeat.sample(linearSampler, uvRef + delta).gb;
+            gradEnergy += float(abs(g.x) + abs(g.y));
+        }
+    }
+    gradEnergy /= 25.0f;
+    float lowTexScale = (gradEnergy < 0.04f) ? 2.4f : 1.0f;
 
     int r = max(1, u.searchRadius);
     float bestCost = 1e9f;
@@ -145,7 +158,11 @@ kernel void estimateFlowCoarse(
             float2 deltaPx = float2(float(dx), float(dy));
             float cost = patchMatchFeatureCost(refFeat, tgtFeat, uvRef, deltaPx * invSize, invSize, 2, 1.0f);
             if (dx != 0 || dy != 0) {
-                cost += 0.0025f + 0.0003f * length(deltaPx);
+                float len = length(deltaPx);
+                cost += (0.0040f + 0.0016f * len) * lowTexScale;
+                if (len > 2.5f) {
+                    cost += 0.0030f * (len - 2.5f) * lowTexScale;
+                }
             }
             if (cost < bestCost) {
                 bestCost = cost;
@@ -169,19 +186,63 @@ kernel void refineFlowLevel(
         return;
     }
     constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
+    constexpr sampler nearestSampler(address::clamp_to_edge, filter::nearest);
     float2 invSize = float2(1.0f / max(1.0f, float(u.width)), 1.0f / max(1.0f, float(u.height)));
+    float2 invCoarse = float2(1.0f / max(1.0f, float(u.coarseWidth)), 1.0f / max(1.0f, float(u.coarseHeight)));
     float2 uvRef = (float2(gid) + 0.5f) * invSize;
 
     float2 scaleFromCoarse = float2(
         float(u.width) / max(1.0f, float(u.coarseWidth)),
         float(u.height) / max(1.0f, float(u.coarseHeight))
     );
-    float2 predPx = coarseFlow.sample(linearSampler, uvRef).rg * scaleFromCoarse;
-    float2 basePx = round(predPx);
+
+    // 5 邻域离散粗层传播 + 双线性基线，防止运动人物边缘产生半速光环
+    float2 rawCands[6];
+    rawCands[0] = coarseFlow.sample(nearestSampler, uvRef).rg * scaleFromCoarse;
+    rawCands[1] = coarseFlow.sample(linearSampler, uvRef).rg * scaleFromCoarse;
+    rawCands[2] = coarseFlow.sample(nearestSampler, uvRef + float2(-invCoarse.x, 0.0f)).rg * scaleFromCoarse;
+    rawCands[3] = coarseFlow.sample(nearestSampler, uvRef + float2( invCoarse.x, 0.0f)).rg * scaleFromCoarse;
+    rawCands[4] = coarseFlow.sample(nearestSampler, uvRef + float2(0.0f, -invCoarse.y)).rg * scaleFromCoarse;
+    rawCands[5] = coarseFlow.sample(nearestSampler, uvRef + float2(0.0f,  invCoarse.y)).rg * scaleFromCoarse;
 
     int r = max(1, u.searchRadius);
     int patchRadius = 1;
     float regWeight = (u.levelIndex >= 3u) ? 0.0006f : 0.0010f;
+
+    float2 predPx = rawCands[1];
+    if (!isfinite(predPx.x) || !isfinite(predPx.y)) {
+        predPx = float2(0.0f);
+    }
+    float2 basePx = round(predPx);
+    float seedBestCost = 1e9f;
+    float2 testedBases[6];
+    int testedCount = 0;
+
+    for (int ci = 0; ci < 6; ++ci) {
+        float2 cPred = rawCands[ci];
+        if (!isfinite(cPred.x) || !isfinite(cPred.y)) {
+            continue;
+        }
+        float2 cBase = round(cPred);
+        bool dup = false;
+        for (int prevIdx = 0; prevIdx < testedCount; ++prevIdx) {
+            if (abs(cBase.x - testedBases[prevIdx].x) < 0.25f && abs(cBase.y - testedBases[prevIdx].y) < 0.25f) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        testedBases[testedCount] = cBase;
+        testedCount += 1;
+        float candCost = patchMatchFeatureCost(refFeat, tgtFeat, uvRef, cBase * invSize, invSize, patchRadius, u.patchStep);
+        if (candCost < seedBestCost) {
+            seedBestCost = candCost;
+            basePx = cBase;
+            predPx = cPred;
+        }
+    }
 
     float bestCost = 1e9f;
     float2 bestPx = basePx;
@@ -232,6 +293,52 @@ kernel void refineFlowLevel(
     }
 }
 
+kernel void medianFilterFlow3x3(
+    texture2d<float, access::read> inFlow [[texture(0)]],
+    texture2d<float, access::write> outFlow [[texture(1)]],
+    constant PyramidStatsUniforms& u [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= u.width || gid.y >= u.height) {
+        return;
+    }
+    int maxX = max(0, int(u.width) - 1);
+    int maxY = max(0, int(u.height) - 1);
+    float xs[9];
+    float ys[9];
+    int k = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int sy = clamp(int(gid.y) + dy, 0, maxY);
+        for (int dx = -1; dx <= 1; ++dx) {
+            int sx = clamp(int(gid.x) + dx, 0, maxX);
+            float2 f = inFlow.read(uint2(uint(sx), uint(sy))).rg;
+            if (!isfinite(f.x) || !isfinite(f.y)) {
+                f = float2(0.0f);
+            }
+            xs[k] = f.x;
+            ys[k] = f.y;
+            k += 1;
+        }
+    }
+    for (int i = 1; i < 9; ++i) {
+        float vx = xs[i];
+        float vy = ys[i];
+        int jx = i - 1;
+        while (jx >= 0 && xs[jx] > vx) {
+            xs[jx + 1] = xs[jx];
+            jx -= 1;
+        }
+        xs[jx + 1] = vx;
+        int jy = i - 1;
+        while (jy >= 0 && ys[jy] > vy) {
+            ys[jy + 1] = ys[jy];
+            jy -= 1;
+        }
+        ys[jy + 1] = vy;
+    }
+    outFlow.write(float4(xs[4], ys[4], 0.0f, 1.0f), gid);
+}
+
 kernel void bilateralSmoothFlow(
     texture2d<float, access::sample> inFlow [[texture(0)]],
     texture2d<float, access::sample> guideLuma [[texture(1)]],
@@ -280,6 +387,7 @@ kernel void computeSceneCutStats(
     texture2d<float, access::sample> prevLumaL0 [[texture(0)]],
     texture2d<float, access::sample> currLumaL0 [[texture(1)]],
     texture2d<float, access::sample> forwardFlow [[texture(2)]],
+    texture2d<float, access::sample> backwardFlow [[texture(3)]],
     device float* outStats [[buffer(0)]],
     constant PyramidStatsUniforms& u [[buffer(1)]],
     uint tid [[thread_index_in_threadgroup]],
@@ -290,6 +398,11 @@ kernel void computeSceneCutStats(
     threadgroup float sharedCount[256];
     threadgroup float sharedOutlier[256];
     threadgroup float sharedNonFinite[256];
+    threadgroup float sharedSignedDelta[256];
+    threadgroup float sharedFBBad[256];
+    threadgroup float sharedFlashPos[256];
+    threadgroup float sharedFlashNeg[256];
+    threadgroup float sharedMaxMag[256];
 
     constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
     uint totalThreads = tgSize.x * tgSize.y;
@@ -301,6 +414,11 @@ kernel void computeSceneCutStats(
     float warpedAcc = 0.0f;
     float outlierAcc = 0.0f;
     float nonFiniteAcc = 0.0f;
+    float signedDeltaAcc = 0.0f;
+    float fbBadAcc = 0.0f;
+    float flashPosAcc = 0.0f;
+    float flashNegAcc = 0.0f;
+    float maxMagAcc = 0.0f;
     float cnt = 0.0f;
 
     for (uint idx = tid; idx < totalPixels; idx += totalThreads) {
@@ -314,11 +432,29 @@ kernel void computeSceneCutStats(
         if (!isfinite(rawF.x) || !isfinite(rawF.y)) {
             nonFiniteAcc += 1.0f;
             f = float2(0.0f);
-        } else if (length(rawF) > 0.12f) {
-            outlierAcc += 1.0f;
+        } else {
+            float mag = length(rawF);
+            maxMagAcc = max(maxMagAcc, mag);
+            if (mag > 0.12f) {
+                outlierAcc += 1.0f;
+            }
+        }
+        float2 bDest = backwardFlow.sample(linearSampler, clamp(uv + f, float2(0.0f), float2(1.0f))).rg;
+        if (!isfinite(bDest.x) || !isfinite(bDest.y)) {
+            nonFiniteAcc += 1.0f;
+            fbBadAcc += 1.0f;
+        } else if (length(f + bDest) > 0.025f) {
+            fbBadAcc += 1.0f;
         }
         float y1Warp = currLumaL0.sample(linearSampler, clamp(uv + f, float2(0.0f), float2(1.0f))).r;
-        rawAcc += abs(y0 - y1Raw);
+        float lumaDiffSigned = y1Raw - y0;
+        if (lumaDiffSigned > 0.12f) {
+            flashPosAcc += 1.0f;
+        } else if (lumaDiffSigned < -0.12f) {
+            flashNegAcc += 1.0f;
+        }
+        signedDeltaAcc += lumaDiffSigned;
+        rawAcc += abs(lumaDiffSigned);
         warpedAcc += abs(y0 - y1Warp);
         cnt += 1.0f;
     }
@@ -328,6 +464,11 @@ kernel void computeSceneCutStats(
     sharedCount[tid] = cnt;
     sharedOutlier[tid] = outlierAcc;
     sharedNonFinite[tid] = nonFiniteAcc;
+    sharedSignedDelta[tid] = signedDeltaAcc;
+    sharedFBBad[tid] = fbBadAcc;
+    sharedFlashPos[tid] = flashPosAcc;
+    sharedFlashNeg[tid] = flashNegAcc;
+    sharedMaxMag[tid] = maxMagAcc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     for (uint stride = totalThreads >> 1; stride > 0; stride >>= 1) {
@@ -337,6 +478,11 @@ kernel void computeSceneCutStats(
             sharedCount[tid] += sharedCount[tid + stride];
             sharedOutlier[tid] += sharedOutlier[tid + stride];
             sharedNonFinite[tid] += sharedNonFinite[tid + stride];
+            sharedSignedDelta[tid] += sharedSignedDelta[tid + stride];
+            sharedFBBad[tid] += sharedFBBad[tid + stride];
+            sharedFlashPos[tid] += sharedFlashPos[tid + stride];
+            sharedFlashNeg[tid] += sharedFlashNeg[tid + stride];
+            sharedMaxMag[tid] = max(sharedMaxMag[tid], sharedMaxMag[tid + stride]);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -347,5 +493,9 @@ kernel void computeSceneCutStats(
         outStats[1] = sharedWarped[0] / denom;
         outStats[2] = sharedOutlier[0] / denom;
         outStats[3] = sharedNonFinite[0];
+        outStats[4] = abs(sharedSignedDelta[0]) / denom;
+        outStats[5] = sharedFBBad[0] / denom;
+        outStats[6] = abs(sharedFlashPos[0] - sharedFlashNeg[0]) / denom;
+        outStats[7] = sharedMaxMag[0];
     }
 }

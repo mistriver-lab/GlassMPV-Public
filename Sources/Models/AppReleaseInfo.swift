@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.20"
+    static let releaseTag = "0.1.0-beta.21"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.21",
+            date: "2026-12-01",
+            highlights: [
+                "算法级根治「人物运动部位花屏」与「闪光灯/频闪花屏」：在金字塔光流新增低纹理 PQ 暗噪正则锚定、层间 3×3 中值滤波 (`medianFilterFlow3x3`)、5 邻域粗层空间传播及闪光灯/前后一致性 8 项 GPU 统计熔断 (`flashStrobe`/`flowCollapse`)；同步修复中点泼溅优先级反转与 `displayFlowWarpYUVFragment` 局部错配软阻尼",
+                "全面补齐日志遥测与真机 6 项硬件自测闭环 (`RealDeviceDiagnosticSuite`)：修复云端补帧 `avDelta` 恒为 `--`、放宽 `[remote][flow-anom]` 日志上限并附带 8 项诊断字段、拆解 `drop(late/busy/in)` 细分计数与本地代理遥测、退回首页自检保留 `[上次会话缓存]`，并在运行日志中心上线一键 6 项硬件与着色器实测",
+                "完成演进计划一期 B 模块拆分与二期 A 纯原生路由落地：将 `VTOpticalFlowEngine`、`LiquidGlassPlayerView`、`LocalHTTPStreamProxy` 及 `GlassMPVTests` 拆分为 20+ 单一职责模块与 5 组独立 XCTest 套件，并扩展 `PlaybackBackendControlling` / `PlaybackBackendRouter`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.20",
             date: "2026-12-01",

@@ -7,6 +7,13 @@ struct SendableMetalTexture: @unchecked Sendable {
     let texture: MTLTexture
 }
 
+enum OpticalFlowFallbackReason: String, Sendable {
+    case none
+    case sceneCut
+    case flashStrobe
+    case flowCollapse
+}
+
 struct MetalOpticalFlowResult: Sendable {
     let forwardFlow: SendableMetalTexture
     let backwardFlow: SendableMetalTexture
@@ -17,6 +24,11 @@ struct MetalOpticalFlowResult: Sendable {
     let warpedSAD: Float
     let outlierFlowRatio: Float
     let nonFiniteFlowCount: Int
+    let meanLumaDelta: Float
+    let fbInconsistentRatio: Float
+    let signedFlashRatio: Float
+    let maxFlowMagnitude: Float
+    let fallbackReason: OpticalFlowFallbackReason
     let elapsedMs: Double
 }
 
@@ -59,6 +71,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
     private var buildFeatureFromLumaPipeline: MTLComputePipelineState?
     private var estimateCoarsePipeline: MTLComputePipelineState?
     private var refineFlowPipeline: MTLComputePipelineState?
+    private var medianFilterPipeline: MTLComputePipelineState?
     private var bilateralSmoothPipeline: MTLComputePipelineState?
     private var sceneCutStatsPipeline: MTLComputePipelineState?
 
@@ -70,6 +83,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
     private var currFeaturePyramid: [MTLTexture] = []
     private var fwdScratch: [MTLTexture] = []
     private var bwdScratch: [MTLTexture] = []
+    private var fwdFiltered: [MTLTexture] = []
+    private var bwdFiltered: [MTLTexture] = []
     private var flowRing: [(fwd: MTLTexture, bwd: MTLTexture)] = []
     private var ringCursor: Int = 0
     private var statsBuffer: MTLBuffer?
@@ -84,7 +99,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             var cache: CVMetalTextureCache?
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
             self.textureCache = cache
-            self.statsBuffer = dev.makeBuffer(length: 4 * MemoryLayout<Float>.size, options: .storageModeShared)
+            self.statsBuffer = dev.makeBuffer(length: 8 * MemoryLayout<Float>.size, options: .storageModeShared)
             do {
                 let library = try MetalShaderLibrary.loadDefaultLibrary(device: dev)
                 self.buildLumaPipeline = try library.makeFunction(name: "buildLumaLevel3").map {
@@ -100,6 +115,9 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                     try dev.makeComputePipelineState(function: $0)
                 }
                 self.refineFlowPipeline = try library.makeFunction(name: "refineFlowLevel").map {
+                    try dev.makeComputePipelineState(function: $0)
+                }
+                self.medianFilterPipeline = try library.makeFunction(name: "medianFilterFlow3x3").map {
                     try dev.makeComputePipelineState(function: $0)
                 }
                 self.bilateralSmoothPipeline = try library.makeFunction(name: "bilateralSmoothFlow").map {
@@ -142,6 +160,30 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
         return rawSAD > 0.22 && warpedSAD > 0.16 && warpedSAD > rawSAD * 0.78
     }
 
+    static func evaluateFallbackReason(
+        rawSAD: Float,
+        warpedSAD: Float,
+        outlierRatio: Float,
+        nonFiniteCount: Int,
+        meanLumaDelta: Float,
+        fbInconsistentRatio: Float,
+        signedFlashRatio: Float
+    ) -> OpticalFlowFallbackReason {
+        if (meanLumaDelta.isFinite && meanLumaDelta >= 0.065)
+            || (signedFlashRatio.isFinite && signedFlashRatio >= 0.16) {
+            return .flashStrobe
+        }
+        if evaluateSceneCut(rawSAD: rawSAD, warpedSAD: warpedSAD) {
+            return .sceneCut
+        }
+        if nonFiniteCount > 0
+            || (outlierRatio.isFinite && outlierRatio >= 0.22)
+            || (fbInconsistentRatio.isFinite && fbInconsistentRatio >= 0.38) {
+            return .flowCollapse
+        }
+        return .none
+    }
+
     func estimateFlow(prevBuffer: CVPixelBuffer, currBuffer: CVPixelBuffer) async -> MetalOpticalFlowResult? {
         guard let encoded = encodeFlowCommandBuffer(prevBuffer: prevBuffer, currBuffer: currBuffer) else {
             return nil
@@ -162,7 +204,20 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                 let warpedSAD = statsPtr[1]
                 let outlierRatio = statsPtr[2].isFinite ? max(0, min(1, statsPtr[2])) : 0
                 let nonFiniteCount = statsPtr[3].isFinite ? max(0, Int(statsPtr[3].rounded())) : 0
-                let isCut = Self.evaluateSceneCut(rawSAD: rawSAD, warpedSAD: warpedSAD)
+                let meanLumaDelta = statsPtr[4].isFinite ? max(0, min(1, statsPtr[4])) : 0
+                let fbInconsistentRatio = statsPtr[5].isFinite ? max(0, min(1, statsPtr[5])) : 0
+                let signedFlashRatio = statsPtr[6].isFinite ? max(0, min(1, statsPtr[6])) : 0
+                let maxFlowMagnitude = statsPtr[7].isFinite ? max(0, statsPtr[7]) : 0
+                let fallbackReason = Self.evaluateFallbackReason(
+                    rawSAD: rawSAD,
+                    warpedSAD: warpedSAD,
+                    outlierRatio: outlierRatio,
+                    nonFiniteCount: nonFiniteCount,
+                    meanLumaDelta: meanLumaDelta,
+                    fbInconsistentRatio: fbInconsistentRatio,
+                    signedFlashRatio: signedFlashRatio
+                )
+                let isCut = fallbackReason != .none
                 continuation.resume(
                     returning: MetalOpticalFlowResult(
                         forwardFlow: SendableMetalTexture(texture: fwdTex),
@@ -174,6 +229,11 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                         warpedSAD: warpedSAD,
                         outlierFlowRatio: outlierRatio,
                         nonFiniteFlowCount: nonFiniteCount,
+                        meanLumaDelta: meanLumaDelta,
+                        fbInconsistentRatio: fbInconsistentRatio,
+                        signedFlashRatio: signedFlashRatio,
+                        maxFlowMagnitude: maxFlowMagnitude,
+                        fallbackReason: fallbackReason,
                         elapsedMs: elapsedMs
                     )
                 )
@@ -212,6 +272,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
               let buildFeatureFromLumaPipeline,
               let estimateCoarsePipeline,
               let refineFlowPipeline,
+              let medianFilterPipeline,
               let bilateralSmoothPipeline,
               let sceneCutStatsPipeline else {
             return nil
@@ -224,6 +285,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
               currFeaturePyramid.count == 4,
               fwdScratch.count == 4,
               bwdScratch.count == 4,
+              fwdFiltered.count == 3,
+              bwdFiltered.count == 3,
               !flowRing.isEmpty else {
             return nil
         }
@@ -274,10 +337,12 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             tgtFeaturePyramid: currFeaturePyramid,
             guideLumaL3: prevPyramid[3],
             scratchFlows: fwdScratch,
+            filteredFlows: fwdFiltered,
             finalFlow: outPair.fwd,
             commandBuffer: commandBuffer,
             coarsePipeline: estimateCoarsePipeline,
             refinePipeline: refineFlowPipeline,
+            medianPipeline: medianFilterPipeline,
             bilateralPipeline: bilateralSmoothPipeline
         )
 
@@ -287,14 +352,16 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             tgtFeaturePyramid: prevFeaturePyramid,
             guideLumaL3: currPyramid[3],
             scratchFlows: bwdScratch,
+            filteredFlows: bwdFiltered,
             finalFlow: outPair.bwd,
             commandBuffer: commandBuffer,
             coarsePipeline: estimateCoarsePipeline,
             refinePipeline: refineFlowPipeline,
+            medianPipeline: medianFilterPipeline,
             bilateralPipeline: bilateralSmoothPipeline
         )
 
-        // 4. Scene-cut SAD statistics over L0
+        // 4. Scene-cut, flash/strobe & FB-consistency SAD statistics over L0
         if let statsEnc = commandBuffer.makeComputeCommandEncoder() {
             let l0W = prevPyramid[0].width
             let l0H = prevPyramid[0].height
@@ -303,6 +370,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             statsEnc.setTexture(prevPyramid[0], index: 0)
             statsEnc.setTexture(currPyramid[0], index: 1)
             statsEnc.setTexture(outPair.fwd, index: 2)
+            statsEnc.setTexture(outPair.bwd, index: 3)
             statsEnc.setBuffer(statsBuffer, offset: 0, index: 0)
             statsEnc.setBytes(&statsU, length: MemoryLayout<PyramidStatsUniforms>.size, index: 1)
             let tgCount = min(256, max(1, sceneCutStatsPipeline.maxTotalThreadsPerThreadgroup))
@@ -390,10 +458,12 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
         tgtFeaturePyramid: [MTLTexture],
         guideLumaL3: MTLTexture,
         scratchFlows: [MTLTexture],
+        filteredFlows: [MTLTexture],
         finalFlow: MTLTexture,
         commandBuffer: MTLCommandBuffer,
         coarsePipeline: MTLComputePipelineState,
         refinePipeline: MTLComputePipelineState,
+        medianPipeline: MTLComputePipelineState,
         bilateralPipeline: MTLComputePipelineState
     ) {
         let l0Ref = refFeaturePyramid[0]
@@ -419,10 +489,21 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             enc.endEncoding()
         }
 
+        if let enc = commandBuffer.makeComputeCommandEncoder() {
+            let l0Filt = filteredFlows[0]
+            var u = PyramidStatsUniforms(width: UInt32(l0Filt.width), height: UInt32(l0Filt.height))
+            enc.setComputePipelineState(medianPipeline)
+            enc.setTexture(l0Out, index: 0)
+            enc.setTexture(l0Filt, index: 1)
+            enc.setBytes(&u, length: MemoryLayout<PyramidStatsUniforms>.size, index: 0)
+            dispatch2D(encoder: enc, pipeline: medianPipeline, width: l0Filt.width, height: l0Filt.height)
+            enc.endEncoding()
+        }
+
         for level in 1...3 {
             let refL = refFeaturePyramid[level]
             let tgtL = tgtFeaturePyramid[level]
-            let coarseF = scratchFlows[level - 1]
+            let coarseF = filteredFlows[level - 1]
             let dstF = scratchFlows[level]
             let radius: Int32 = (level == 3) ? 1 : 2
             if let enc = commandBuffer.makeComputeCommandEncoder() {
@@ -443,6 +524,17 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
                 enc.setTexture(dstF, index: 3)
                 enc.setBytes(&u, length: MemoryLayout<PyramidMatchUniforms>.size, index: 0)
                 dispatch2D(encoder: enc, pipeline: refinePipeline, width: dstF.width, height: dstF.height)
+                enc.endEncoding()
+            }
+
+            if level < 3, let enc = commandBuffer.makeComputeCommandEncoder() {
+                let filtOut = filteredFlows[level]
+                var u = PyramidStatsUniforms(width: UInt32(filtOut.width), height: UInt32(filtOut.height))
+                enc.setComputePipelineState(medianPipeline)
+                enc.setTexture(dstF, index: 0)
+                enc.setTexture(filtOut, index: 1)
+                enc.setBytes(&u, length: MemoryLayout<PyramidStatsUniforms>.size, index: 0)
+                dispatch2D(encoder: enc, pipeline: medianPipeline, width: filtOut.width, height: filtOut.height)
                 enc.endEncoding()
             }
         }
@@ -468,6 +560,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
            currFeaturePyramid.count == 4,
            fwdScratch.count == 4,
            bwdScratch.count == 4,
+           fwdFiltered.count == 3,
+           bwdFiltered.count == 3,
            flowRing.count == Self.ringCapacity {
             return true
         }
@@ -478,6 +572,8 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
         currFeaturePyramid.removeAll(keepingCapacity: true)
         fwdScratch.removeAll(keepingCapacity: true)
         bwdScratch.removeAll(keepingCapacity: true)
+        fwdFiltered.removeAll(keepingCapacity: true)
+        bwdFiltered.removeAll(keepingCapacity: true)
         flowRing.removeAll(keepingCapacity: true)
 
         func makeTex(format: MTLPixelFormat, w: Int, h: Int, shared: Bool) -> MTLTexture? {
@@ -499,7 +595,7 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             (flowW, flowH)
         ]
 
-        for (w, h) in dims {
+        for (index, (w, h)) in dims.enumerated() {
             guard let pL = makeTex(format: .r16Float, w: w, h: h, shared: false),
                   let cL = makeTex(format: .r16Float, w: w, h: h, shared: false),
                   let pF = makeTex(format: .rgba16Float, w: w, h: h, shared: false),
@@ -516,6 +612,16 @@ final class MetalPyramidOpticalFlowEngine: @unchecked Sendable {
             currFeaturePyramid.append(cF)
             fwdScratch.append(fS)
             bwdScratch.append(bS)
+            if index < 3 {
+                guard let fF = makeTex(format: .rg16Float, w: w, h: h, shared: false),
+                      let bF = makeTex(format: .rg16Float, w: w, h: h, shared: false) else {
+                    allocatedFlowW = 0
+                    allocatedFlowH = 0
+                    return false
+                }
+                fwdFiltered.append(fF)
+                bwdFiltered.append(bF)
+            }
         }
 
         for _ in 0..<Self.ringCapacity {

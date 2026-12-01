@@ -474,6 +474,19 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     }
 }
 
+struct OpticalFlowAnomalyEvent: Sendable {
+    let fallbackReason: OpticalFlowFallbackReason
+    let isSceneCut: Bool
+    let rawSAD: Float
+    let warpedSAD: Float
+    let outlierRatio: Float
+    let nonFiniteCount: Int
+    let meanLumaDelta: Float
+    let fbInconsistentRatio: Float
+    let signedFlashRatio: Float
+    let maxFlowMagnitude: Float
+}
+
 /// 面向云端流媒体 (`AVPlayerItemVideoOutput`) 的实时 ANE 硬件光流异步工作器
 final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     typealias FrameBatchCallback = @Sendable (
@@ -487,7 +500,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private let onBatch: FrameBatchCallback
     private let onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)?
     private let onLog: (@Sendable (_ message: String) -> Void)?
-    private let onAnomaly: (@Sendable (_ isSceneCut: Bool, _ outlierRatio: Float, _ nonFiniteCount: Int) -> Void)?
+    private let onAnomaly: (@Sendable (_ event: OpticalFlowAnomalyEvent) -> Void)?
+    private let onInputDrop: (@Sendable (_ droppedCount: Int) -> Void)?
 
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
@@ -552,7 +566,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
-        onAnomaly: (@Sendable (_ isSceneCut: Bool, _ outlierRatio: Float, _ nonFiniteCount: Int) -> Void)? = nil,
+        onAnomaly: (@Sendable (_ event: OpticalFlowAnomalyEvent) -> Void)? = nil,
+        onInputDrop: (@Sendable (_ droppedCount: Int) -> Void)? = nil,
         onLog: (@Sendable (_ message: String) -> Void)? = nil,
         onBatch: @escaping FrameBatchCallback
     ) {
@@ -562,6 +577,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
         self.onTargetDowngrade = onTargetDowngrade
         self.onAnomaly = onAnomaly
+        self.onInputDrop = onInputDrop
         self.onLog = onLog
         self.onBatch = onBatch
     }
@@ -589,10 +605,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     }
 
     func submitFrame(pts: Double, box: RemoteSendablePixelBuffer) {
+        var didDropInput = false
         lock.lock()
         if pendingInputs.count >= 6 {
             pendingInputs.removeFirst()
             droppedInputCounter += 1
+            didDropInput = true
         }
         pendingInputs.append((pts: pts, box: box))
         let shouldLaunch = !isProcessing
@@ -601,6 +619,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         }
         lock.unlock()
 
+        if didDropInput {
+            onInputDrop?(1)
+        }
         if shouldLaunch {
             Task.detached(priority: .high) { [weak self] in
                 await self?.drainLoop()
@@ -751,8 +772,21 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     if batchCount == 1 {
                         onLog?("[remote][gpu] 已激活零降采样 Metal 金字塔光流 (矢量网格=\(flowResult.flowWidth)×\(flowResult.flowHeight), 原画直采=\(srcW)×\(srcH), 耗时=\(String(format: "%.1f", flowResult.elapsedMs))ms)")
                     }
-                    if flowResult.isSceneCut || flowResult.nonFiniteFlowCount > 0 || flowResult.outlierFlowRatio > 0.25 {
-                        onAnomaly?(flowResult.isSceneCut, flowResult.outlierFlowRatio, flowResult.nonFiniteFlowCount)
+                    if flowResult.fallbackReason != .none || flowResult.nonFiniteFlowCount > 0 || flowResult.outlierFlowRatio > 0.20 {
+                        onAnomaly?(
+                            OpticalFlowAnomalyEvent(
+                                fallbackReason: flowResult.fallbackReason,
+                                isSceneCut: flowResult.isSceneCut,
+                                rawSAD: flowResult.rawSAD,
+                                warpedSAD: flowResult.warpedSAD,
+                                outlierRatio: flowResult.outlierFlowRatio,
+                                nonFiniteCount: flowResult.nonFiniteFlowCount,
+                                meanLumaDelta: flowResult.meanLumaDelta,
+                                fbInconsistentRatio: flowResult.fbInconsistentRatio,
+                                signedFlashRatio: flowResult.signedFlashRatio,
+                                maxFlowMagnitude: flowResult.maxFlowMagnitude
+                            )
+                        )
                     }
 
                     var outFrames: [RemoteOpticalFlowOutputFrame] = []

@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.21] - 2026-12-01
+
+### 运动人物/闪光灯抗花屏重构、诊断遥测自测升级与一期B模块化拆分
+- **根治「人物运动处花屏」与「闪光灯/频闪花屏」(`PyramidOpticalFlow.metal` + `VideoEnhancer.metal` + `MetalPyramidOpticalFlow`)**：
+  - `patchMatchFeatureCost` 将亮度与梯度权重重平衡为 `0.50/0.50` 抗亮度跳变干扰；`estimateFlowCoarse` 为平坦/低照度 PQ 暗噪区增加 `2.4×` 位移正则防乱跳；金字塔层间新增 `medianFilterFlow3x3` 消除孤立飞点；`refineFlowLevel` 新增 5 邻域粗层空间传播消除运动轮廓半速光环。
+  - `computeSceneCutStats` 升级为 8 指标核（含 `meanLumaDelta`、`signedFlashRatio`、`fbInconsistentRatio`、`maxFlowMag`），在全屏闪光灯/频闪或光流崩溃时自动触发 `.flashStrobe` / `.flowCollapse` 旁路直出清晰帧；`splatFlowToMidpoint` 拦截高速错配向量 (`fbErr > 0.035 && mag > 0.025`) 并修复可见性优先级权重；`displayFlowWarpYUVFragment` 新增光度与空间邻域一致性软阻尼，抑制局部闪光与错配重影。
+- **诊断日志全链路补全与 6 项真机硬件自测 (`RealDeviceDiagnosticSuite` + `PlayerCoordinator` + `LocalHTTPStreamProxy`)**：
+  - 修复云端补帧 `avDelta` 恒为 `--` 的采集缺失；升级 `[remote][flow-anom]` 记录前 20 条及每 10 条的完整 8 维诊断指标；新增 `flashBypassCount`、`flowCollapseCount`、`peakOutlierRatio`、`peakFBInconsistentRatio`、`drop(late/busy/in)` 细分及本地代理 `proxyDiagnosticSummary()`；退回首页后自检保留 `[上次会话缓存]`。
+  - 新增 `RealDeviceDiagnosticSuite` 并在「运行日志中心」提供「一键运行真机 6 项硬件自测」（`default.metallib`、ProMotion/EDR、运动人物抗花屏、闪光灯熔断、10-bit PQ EDR 零 NaN、本地代理环回与沙盒读写）。
+- **完成演进计划一期 B（模块拆分）与二期 A（纯原生后端路由）**：
+  - 将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件，并扩展 `PlaybackBackendControlling`、`PlaybackBackendCapabilities` 与 `PlaybackBackendRouter`。
+
 ## [v0.1.0-beta.20] - 2026-12-01
 
 ### 预编译 Metal 着色器管线、真 EDR HDR10 10-bit 升级与后端抽象一期 (KSPlayer / Swiftfin Architecture Benchmark)
