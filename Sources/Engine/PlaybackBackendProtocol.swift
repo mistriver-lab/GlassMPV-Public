@@ -16,21 +16,20 @@ struct PlaybackColorMetadata: Equatable, Sendable {
 }
 
 /// Unified player backend contract decoupling SwiftUI/HUD layers from concrete decoding & rendering engines.
-@MainActor
 protocol PlaybackBackendControlling: AnyObject {
-    var isPaused: Bool { get }
-    var isHDRContent: Bool { get }
-    var isHDRActive: Bool { get }
-    var currentTime: Double { get }
-    var duration: Double { get }
+    @MainActor var isPaused: Bool { get }
+    @MainActor var isHDRContent: Bool { get }
+    @MainActor var isHDRActive: Bool { get }
+    @MainActor var currentTime: Double { get }
+    @MainActor var duration: Double { get }
 
-    func setEDREnabled(_ enabled: Bool)
-    func setAspectFill(_ enabled: Bool)
-    func stop()
+    @MainActor func setEDREnabled(_ enabled: Bool)
+    @MainActor func setAspectFill(_ enabled: Bool)
+    @MainActor func stop()
 }
 
 extension PlaybackBackendControlling {
-    var isPlaying: Bool { !isPaused }
-    var currentTimeSeconds: Double { currentTime }
-    var durationSeconds: Double { duration }
+    @MainActor var isPlaying: Bool { !isPaused }
+    @MainActor var currentTimeSeconds: Double { currentTime }
+    @MainActor var durationSeconds: Double { duration }
 }
