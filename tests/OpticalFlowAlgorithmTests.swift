@@ -953,7 +953,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         let recorder = BatchRecorder()
         let worker = RemoteStreamOpticalFlowWorker(
             targetFPS: .fps60,
-            sourceFPS: 25.0
+            sourceFPS: 25.0,
+            enginePreference: .gpu4KNative
         ) { frames, delta, _, _ in
             recorder.record(frames, delta: delta)
         }
