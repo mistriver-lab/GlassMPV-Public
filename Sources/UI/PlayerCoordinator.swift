@@ -127,6 +127,8 @@ final class PlayerCoordinator: ObservableObject {
     private var thumbnailCapturedEntryIDs: Set<String> = []
     private var speedBeforeHold: Double = 1.0
     private var cloudContextGeneration: UInt64 = 0
+    private var streamSwitchGeneration: UInt64 = 0
+    private var isStreamFallbackInFlight: Bool = false
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -308,6 +310,8 @@ final class PlayerCoordinator: ObservableObject {
     func open(url: URL, isSecurityScoped: Bool = false, seekTo: Double? = nil) {
         opticalFlowController.clearError()
         cloudContextGeneration &+= 1
+        streamSwitchGeneration &+= 1
+        isStreamFallbackInFlight = false
         activeMediaRequest = nil
         currentStreamVariants = []
         autoFallbackAttemptedURLs.removeAll()
@@ -549,6 +553,8 @@ final class PlayerCoordinator: ObservableObject {
     ) {
         opticalFlowController.clearError()
         cloudContextGeneration &+= 1
+        streamSwitchGeneration &+= 1
+        isStreamFallbackInFlight = false
         autoFallbackAttemptedURLs.removeAll()
         autoFallbackAttemptedVariantIDs.removeAll()
         activeMediaRequest = request
@@ -573,12 +579,17 @@ final class PlayerCoordinator: ObservableObject {
 
     func switchStreamVariant(_ variant: StreamVariantOption) {
         guard let currentReq = activeMediaRequest,
-              (variant.url != currentURL || opticalFlowController.errorMessage != nil) else { return }
+              (variant.url != currentURL || opticalFlowController.errorMessage != nil) else {
+            isStreamFallbackInFlight = false
+            return
+        }
         // 用户或自动切流进入新清晰度前，不保留陈旧的临时黑名单，确保原画不可播时始终优先回退最高清晰度 (如夸克 4K)
         if variant.id == "quark-original" {
             autoFallbackAttemptedURLs.removeAll()
             autoFallbackAttemptedVariantIDs.removeAll()
         }
+        streamSwitchGeneration &+= 1
+        let switchGen = streamSwitchGeneration
         let resumeTime = activeCurrentTime > 0 ? activeCurrentTime : pendingSeekSeconds
         if let accountID = currentReq.accountID,
            let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),
@@ -591,7 +602,12 @@ final class PlayerCoordinator: ObservableObject {
             recordUISwitch("switchStreamVariant(refresh quark) -> \(variant.label) (t=\(String(format: "%.1f", resumeTime))s)")
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                defer { self.isResolvingHistoryResume = false }
+                defer {
+                    if self.streamSwitchGeneration == switchGen {
+                        self.isResolvingHistoryResume = false
+                        self.isStreamFallbackInFlight = false
+                    }
+                }
                 var targetVariant = variant
                 if let resolved = try? await QuarkDriveClient.resolvePlaybackStream(
                     item: item,
@@ -608,13 +624,17 @@ final class PlayerCoordinator: ObservableObject {
                         targetVariant = refreshedMatch
                     }
                 }
-                guard self.currentURL != nil, self.activeMediaRequest?.cloudItem?.id == item.id else {
+                guard self.streamSwitchGeneration == switchGen,
+                      self.currentURL != nil,
+                      self.activeMediaRequest?.cloudItem?.id == item.id else {
                     return
                 }
+                self.isStreamFallbackInFlight = false
                 self.applyStreamVariantSwitch(targetVariant, currentReq: currentReq, resumeTime: resumeTime)
             }
             return
         }
+        isStreamFallbackInFlight = false
         recordUISwitch("switchStreamVariant -> \(variant.label) (t=\(String(format: "%.1f", resumeTime))s)")
         applyStreamVariantSwitch(variant, currentReq: currentReq, resumeTime: resumeTime)
     }
@@ -756,6 +776,8 @@ final class PlayerCoordinator: ObservableObject {
         pendingSeekSeconds = 0
         isHoldFastForwarding = false
         cloudContextGeneration &+= 1
+        streamSwitchGeneration &+= 1
+        isStreamFallbackInFlight = false
         subtitleManager.resetForNewMedia()
         opticalFlowController.stop()
         currentURL = nil
@@ -1648,7 +1670,7 @@ final class PlayerCoordinator: ObservableObject {
             opticalFlowController.onRemoteCookieRefresh = nil
         }
         opticalFlowController.onRemoteVideoTrackUnplayable = { [weak self] reason in
-            guard let self else { return }
+            guard let self, !self.isStreamFallbackInFlight else { return }
             if let current = self.currentURL {
                 self.autoFallbackAttemptedURLs.insert(current)
                 if let currentID = self.currentStreamVariants.first(where: { $0.url == current })?.id {
@@ -1663,8 +1685,10 @@ final class PlayerCoordinator: ObservableObject {
             if let fallback = candidates.first(where: { !$0.isHLS && $0.id != "quark-original" })
                 ?? candidates.first(where: \.isHLS)
                 ?? candidates.first {
+                self.isStreamFallbackInFlight = true
                 self.opticalFlowController.appendLog("[remote][fallback] \(reason)，自动切流 -> \(fallback.label)")
                 self.showStreamNotice("已自动切换至 \(fallback.label)")
+                self.opticalFlowController.stop()
                 self.switchStreamVariant(fallback)
             } else {
                 self.opticalFlowController.recordExternalError("\(reason)。请点击底部「画质流」切换为「夸克 4K / 1080P」，或长按列表中的「缓存到本地离线精播」。")
@@ -1672,6 +1696,9 @@ final class PlayerCoordinator: ObservableObject {
         }
         opticalFlowController.onRemoteStreamFailed = { [weak self] detail in
             guard let self else { return false }
+            if self.isStreamFallbackInFlight {
+                return true
+            }
             let failedVariant = self.currentStreamVariants.first { $0.url == self.currentURL }
             let failedWasHLS = (failedVariant?.isHLS == true) || (self.activeMediaRequest?.isHLS == true)
             if let current = self.currentURL {
@@ -1694,8 +1721,10 @@ final class PlayerCoordinator: ObservableObject {
                     ?? candidates.first
             }
             if let fallback {
+                self.isStreamFallbackInFlight = true
                 self.opticalFlowController.appendLog("[remote][fallback] 主流加载失败（\(detail)），自动切流 -> \(fallback.label)")
                 self.showStreamNotice("主流超时/失败，已自动切换至 \(fallback.label)")
+                self.opticalFlowController.stop()
                 self.switchStreamVariant(fallback)
                 return true
             }

@@ -4,7 +4,10 @@
 
 ## [v0.1.0-beta.24] - 2026-12-01
 
-### 影院级无框融入字幕与历史记录原云盘目录字幕自动找回
+### 影院级无框融入字幕、历史原云盘目录字幕找回 & 高刷 ANE 卡顿与双切流根治
+- **高刷 ANE 补帧失效/卡顿与双切流死锁根治 (`RemoteStreamOpticalFlowWorker.swift` + `MetalVideoEnhancer.swift` + `PlayerCoordinator.swift`)**：
+  - 根据实机日志 `GlassMPV-Log-20261201-210605.txt` 定位并消除 4 项卡顿根因：移除 A17 Pro `VTLowLatencyFrameInterpolation` 必败的 `2240×1260` 档与超 2×–3× 预算的 `1600×900/1440×810 [×4]`，24fps→`60/96/120fps` 稳定直落 `1280×720`；`ensureSession` 改按真实硬件会话签名 `(W×H, exp)` 复用，消除 `96fps→60fps` 切档 6.4s `q=0` 卡顿。
+  - `recommendedAutoMetalFXDimensions` 在高刷（`>65fps`）非 `.nominal` 热态时自动退避为 0.5ms 轻量化 YUV→EDR 片元 CAS，避免 GPU MetalFX 与高刷 ANE 抢占统一内存带宽引发过热雪崩；同时为 `onRemoteVideoTrackUnplayable` / `onRemoteStreamFailed` 增加 `isStreamFallbackInFlight` + `streamSwitchGeneration` 单飞护栏，根治 MKV 秒探切流与 `-1005` 并发重入导致卡死 `远程·ANE准备中`。
 - **影院级自然融入字幕渲染 (`SubtitleModels.swift` + `SubtitleManager.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
   - 废除默认黑底胶囊圆角体：默认切换为无边框柔白 (`#F0F0EB`) 影院黑体，采用 8 向高斯微柔边细描边 + 双层影院环境投影 (`CinematicSubtitleBlock`)，在亮部与暗部画面中都自然融入。
   - 新增 `SubtitleTextLayout` 双语自动分层（中文主行稳重清晰、英文/拉丁次行 `0.78×` 字号 + `0.84` 不透明度轻量排版）、4 套影院风格预设（`影院柔边` / `院线柔黄` / `轻雾柔衬` / `极简净透`）、设置面板实时效果预览卡，以及 `v1 → v2` 老配置自动升级迁移。

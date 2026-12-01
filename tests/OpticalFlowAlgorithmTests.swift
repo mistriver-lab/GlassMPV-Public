@@ -2177,7 +2177,33 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
     }
 
     func testFP16HDRMetalFXAndLinearCASPreservesEDRHeadroom() async throws {
-        // 1. 验证贴合手机物理分辨率的自适应超分目标尺寸规划
+        // 1. 验证贴合手机物理分辨率且避免与高刷 ANE 抢带宽的超分目标尺寸规划
+        let fx48Nominal = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 48.0,
+                thermalState: .nominal
+            )
+        )
+        XCTAssertEqual(fx48Nominal.width, 2240)
+        XCTAssertEqual(fx48Nominal.height, 1260)
+
+        let fx48Fair = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 48.0,
+                thermalState: .fair
+            )
+        )
+        XCTAssertEqual(fx48Fair.width, 1920)
+        XCTAssertEqual(fx48Fair.height, 1080)
+
         let fx120Nominal = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
@@ -2188,10 +2214,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertEqual(fx120Nominal.width, 2240)
-        XCTAssertEqual(fx120Nominal.height, 1260)
+        XCTAssertEqual(fx120Nominal.width, 1920)
+        XCTAssertEqual(fx120Nominal.height, 1080)
 
-        let fx120Fair = try XCTUnwrap(
+        XCTAssertNil(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
                 inputHeight: 720,
@@ -2201,8 +2227,6 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
-        XCTAssertEqual(fx120Fair.width, 1920)
-        XCTAssertEqual(fx120Fair.height, 1080)
 
         XCTAssertNil(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(

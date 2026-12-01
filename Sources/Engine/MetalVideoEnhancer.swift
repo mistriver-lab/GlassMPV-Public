@@ -349,17 +349,19 @@ final class MetalVideoEnhancer {
         }
         let fpsCapLong: Int
         let fpsCapShort: Int
-        if outputFPS > 105.0 {
-            if thermalState == .fair {
-                fpsCapLong = 1920
-                fpsCapShort = 1080
-            } else {
-                fpsCapLong = 2240
-                fpsCapShort = 1260
+        if outputFPS > 65.0 {
+            // 96fps/120fps 高刷下与 ANE 共享带宽：仅低温 (.nominal) 时开启 1080p MetalFX，升温自动让路给 0.5ms 轻量化片段 CAS，防止内存/热节流反拖累 ANE
+            guard thermalState == .nominal else {
+                return nil
             }
+            fpsCapLong = 1920
+            fpsCapShort = 1080
+        } else if thermalState == .fair {
+            fpsCapLong = 1920
+            fpsCapShort = 1080
         } else {
-            fpsCapLong = 2304
-            fpsCapShort = 1296
+            fpsCapLong = 2240
+            fpsCapShort = 1260
         }
 
         let drawLong = max(drawableWidth, drawableHeight)

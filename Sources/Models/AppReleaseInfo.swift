@@ -28,6 +28,7 @@ enum AppReleaseInfo {
             version: "v0.1.0-beta.24",
             date: "2026-12-01",
             highlights: [
+                "根治 v0.1.0-beta.23 高刷 ANE 补帧失效/卡顿与双切流卡死：锚定 ANE 硬件安全上限（2× 最高 1080p、24fps→60/96/120fps 锁 720p），96fps→60fps 零停顿复用 ANE 会话（消除 6.4s `q=0` 卡死）；高刷升温时 MetalFX 自动让渡带宽给轻量片元 CAS；`PlayerCoordinator` 增加切流防重入护栏消灭并发双切 `夸克 4K` 卡预热",
                 "影院级无框融入字幕渲染 (`CinematicSubtitleBlock`)：去除生硬黑框胶囊，采用默认柔白、影院黑体、8 向柔边细描边 + 双层影院柔和投影，新增双语中大英小自动分层 (`SubtitleTextLayout`)、4 套影院风格预设、实时渐变预览卡与 v1→v2 老配置平滑迁移",
                 "历史记录原云盘目录字幕与剧集自动找回 (`hydrateCloudFolderContextAfterResume`)：WatchHistory 持久化云端父目录、缓存字幕与用户选择，并对老版本存量历史记录在续播时自动反查原云盘目录（夸克 `get_path`+`listDirectory` / Emby `fetchItemDetail` / WebDAV 父目录），秒级挂载同目录外挂字幕与上下集列表",
                 "智能中文/双语外挂字幕优选 (`SubtitleTrackMatcher`)：识别剧集号防错选串集，并在单片文件夹及多音轨外挂间优先自动选中双语/简体中文字幕"

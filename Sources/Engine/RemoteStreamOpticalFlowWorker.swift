@@ -359,12 +359,9 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
 
     static func resolutionCaps(forMaxInterpolatedFrames maxInterp: Int) -> [(Int, Int)] {
         if maxInterp <= 1 {
-            return [(2240, 1260), (1920, 1080), (1440, 810)]
+            return [(1920, 1080), (1440, 810)]
         }
         if maxInterp == 2 {
-            return [(1600, 900), (1440, 810), (1280, 720)]
-        }
-        if maxInterp <= 3 {
             return [(1440, 810), (1280, 720)]
         }
         return [(1280, 720)]
@@ -378,21 +375,18 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     ) -> [(Int, Int)] {
         switch targetFPS {
         case .x2:
-            let topLong = min(2240, max(1920, screenMaxLongSide))
-            let topShort = min(1260, max(1080, screenMaxShortSide))
+            let topLong = min(1920, max(1440, screenMaxLongSide))
+            let topShort = min(1080, max(810, screenMaxShortSide))
             var caps: [(Int, Int)] = []
-            if topLong > 1920 && topShort > 1080 {
+            if topLong > 1440 && topShort > 810 {
                 caps.append((topLong, topShort))
             }
-            caps.append((1920, 1080))
             caps.append((1440, 810))
             return caps
-        case .fps60:
-            return [(1600, 900), (1440, 810), (1280, 720)]
-        case .fps96:
-            return [(1440, 810), (1280, 720)]
+        case .fps60, .fps96:
+            return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
-            return maxInterp <= 3 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
+            return [(1280, 720)]
         }
     }
 
@@ -1070,7 +1064,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     candidateIndex = 0
                                     candidates.removeAll(keepingCapacity: true)
                                     candidatePlanSignature = ""
-                                    teardownSession()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     onTargetDowngrade?(lower, "远程光流分辨率已触底，自动稳帧降档至 \(lower.shortBadge)")
@@ -1083,7 +1076,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     candidateIndex = 0
                                     candidates.removeAll(keepingCapacity: true)
                                     candidatePlanSignature = ""
-                                    teardownSession()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     onTargetDowngrade?(lower, "远程光流持续超预算或追帧跳过，自动稳帧至 \(lower.shortBadge)")
@@ -1309,8 +1301,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         guard candidateIndex < candidates.count else {
             return false
         }
-        let sig = "\(planSig):\(exponent):idx\(candidateIndex)"
-        if sig == activeSignature, processor != nil, destPool != nil {
+        let targetCandidate = candidates[candidateIndex]
+        let sessionSig = "\(targetCandidate.width)x\(targetCandidate.height):exp\(exponent)"
+        if sessionSig == activeSignature, processor != nil, destPool != nil {
+            self.activeCandidate = targetCandidate
             return true
         }
         teardownSession()
@@ -1389,7 +1383,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             self.sourceNormPool = normPool
             self.sourceTransferSession = xfer
             self.destPool = outPool
-            self.activeSignature = "\(planSig):\(exponent):idx\(index)"
+            self.activeSignature = "\(candidate.width)x\(candidate.height):exp\(exponent)"
             self.warmupPairsRemaining = 8
             onLog?("[remote][ane] 已激活苹果 ANE 神经光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
             return true

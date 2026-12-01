@@ -641,15 +641,23 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             targetFPS: .x2,
             maxInterpolatedFrames: 1
         )
-        XCTAssertEqual(plan2x.map(\.height), [1260, 1080, 810])
+        XCTAssertEqual(plan2x.map(\.height), [1080, 810])
 
-        let plan60 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+        let plan60From24 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
             sourceHeight: 2160,
             targetFPS: .fps60,
             maxInterpolatedFrames: 3
         )
-        XCTAssertEqual(plan60.map(\.height), [900, 810, 720])
+        XCTAssertEqual(plan60From24.map(\.height), [720])
+
+        let plan60From30 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            targetFPS: .fps60,
+            maxInterpolatedFrames: 2
+        )
+        XCTAssertEqual(plan60From30.map(\.height), [810, 720])
 
         let plan96 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
@@ -657,7 +665,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             targetFPS: .fps96,
             maxInterpolatedFrames: 3
         )
-        XCTAssertEqual(plan96.map(\.height), [810, 720])
+        XCTAssertEqual(plan96.map(\.height), [720])
         XCTAssertFalse(plan96.contains(where: { $0.height < 720 }))
 
         let plan120 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
