@@ -126,6 +126,7 @@ final class PlayerCoordinator: ObservableObject {
     private var pendingSeekSeconds: Double = 0
     private var thumbnailCapturedEntryIDs: Set<String> = []
     private var speedBeforeHold: Double = 1.0
+    private var cloudContextGeneration: UInt64 = 0
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -306,6 +307,7 @@ final class PlayerCoordinator: ObservableObject {
 
     func open(url: URL, isSecurityScoped: Bool = false, seekTo: Double? = nil) {
         opticalFlowController.clearError()
+        cloudContextGeneration &+= 1
         activeMediaRequest = nil
         currentStreamVariants = []
         autoFallbackAttemptedURLs.removeAll()
@@ -509,53 +511,13 @@ final class PlayerCoordinator: ObservableObject {
                     )
                 }
 
-                var subCandidates: [CloudSubtitleCandidate] = targetItem.embeddedSubtitleCandidates.map {
-                    CloudSubtitleCandidate(
-                        id: $0.id,
-                        name: $0.name,
-                        fileExtension: $0.fileExtension,
-                        sourceKind: $0.sourceKind,
-                        accountID: account.id,
-                        directURL: $0.directURL,
-                        headers: $0.headers,
-                        embySubtitleStreamIndex: $0.embySubtitleStreamIndex,
-                        mediaSourceId: $0.mediaSourceId,
-                        itemId: $0.itemId
-                    )
-                }
-                let videoStem = (targetItem.name as NSString).deletingPathExtension.lowercased()
-                let authHeaders: [String: String]
-                switch account.kind {
-                case .quark: authHeaders = QuarkDriveClient.requestHeaders(cookie: secret)
-                case .emby: authHeaders = EmbyClient.requestHeaders(token: secret)
-                case .webdav:
-                    if let auth = WebDAVClient.basicAuthHeader(username: account.username, password: secret) {
-                        authHeaders = ["Authorization": auth]
-                    } else {
-                        authHeaders = [:]
-                    }
-                }
-                let sortedSubs = dirSubs.sorted { lhs, rhs in
-                    let lStem = (lhs.name as NSString).deletingPathExtension.lowercased()
-                    let rStem = (rhs.name as NSString).deletingPathExtension.lowercased()
-                    let lMatch = !videoStem.isEmpty && (lStem == videoStem || lStem.hasPrefix(videoStem) || videoStem.hasPrefix(lStem))
-                    let rMatch = !videoStem.isEmpty && (rStem == videoStem || rStem.hasPrefix(videoStem) || videoStem.hasPrefix(rStem))
-                    if lMatch != rMatch { return lMatch && !rMatch }
-                    return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-                }
-                for sub in sortedSubs {
-                    subCandidates.append(
-                        CloudSubtitleCandidate(
-                            id: sub.id,
-                            name: sub.name,
-                            fileExtension: sub.fileExtension,
-                            sourceKind: account.kind,
-                            accountID: account.id,
-                            directURL: sub.directURL,
-                            headers: authHeaders
-                        )
-                    )
-                }
+                let subCandidates = SubtitleManager.buildCloudSubtitleCandidates(
+                    for: targetItem,
+                    directorySubtitles: dirSubs,
+                    account: account,
+                    secret: secret,
+                    isSingleVideoFolder: playlistSnapshot.count <= 1
+                )
 
                 let req = PlaybackMediaRequest(
                     url: resolved.url,
@@ -570,7 +532,8 @@ final class PlayerCoordinator: ObservableObject {
                     playlist: playlistSnapshot,
                     playlistIndex: index,
                     directorySubtitles: dirSubs,
-                    folderKey: self.activeMediaRequest?.folderKey
+                    folderKey: self.activeMediaRequest?.folderKey,
+                    cloudParentFolderKey: self.activeMediaRequest?.cloudParentFolderKey ?? resolved.parentFolderKey ?? targetItem.parentFolderKey
                 )
                 self.openCloudStream(req, seekTo: seekTarget)
             } catch {
@@ -579,8 +542,13 @@ final class PlayerCoordinator: ObservableObject {
         }
     }
 
-    func openCloudStream(_ request: PlaybackMediaRequest, seekTo: Double = 0) {
+    func openCloudStream(
+        _ request: PlaybackMediaRequest,
+        seekTo: Double = 0,
+        preferredSubtitleTrackID: String? = nil
+    ) {
         opticalFlowController.clearError()
+        cloudContextGeneration &+= 1
         autoFallbackAttemptedURLs.removeAll()
         autoFallbackAttemptedVariantIDs.removeAll()
         activeMediaRequest = request
@@ -594,7 +562,9 @@ final class PlayerCoordinator: ObservableObject {
             let storeRef = mediaSourceStore
             subtitleManager.attachCloudCandidates(
                 request.subtitleCandidates,
-                preferredTitle: request.displayTitle
+                preferredTitle: request.displayTitle,
+                preferredTrackID: preferredSubtitleTrackID,
+                isSingleVideoFolder: request.playlist.count <= 1
             ) { accountID in
                 storeRef.secret(for: accountID)
             }
@@ -654,6 +624,7 @@ final class PlayerCoordinator: ObservableObject {
         currentReq: PlaybackMediaRequest,
         resumeTime: Double
     ) {
+        let preservedTrackID = subtitleManager.selectedTrackID
         let updatedVariants = currentStreamVariants.isEmpty ? currentReq.alternatives : currentStreamVariants
         let updated = PlaybackMediaRequest(
             url: variant.url,
@@ -668,7 +639,8 @@ final class PlayerCoordinator: ObservableObject {
             playlist: currentReq.playlist,
             playlistIndex: currentReq.playlistIndex,
             directorySubtitles: currentReq.directorySubtitles,
-            folderKey: currentReq.folderKey
+            folderKey: currentReq.folderKey,
+            cloudParentFolderKey: currentReq.cloudParentFolderKey
         )
         activeMediaRequest = updated
         beginPlayback(url: updated.url, seekTo: resumeTime)
@@ -676,7 +648,9 @@ final class PlayerCoordinator: ObservableObject {
             let storeRef = mediaSourceStore
             subtitleManager.attachCloudCandidates(
                 updated.subtitleCandidates,
-                preferredTitle: updated.displayTitle
+                preferredTitle: updated.displayTitle,
+                preferredTrackID: preservedTrackID,
+                isSingleVideoFolder: updated.playlist.count <= 1
             ) { accountID in
                 storeRef.secret(for: accountID)
             }
@@ -701,6 +675,7 @@ final class PlayerCoordinator: ObservableObject {
             return
         }
         let resumeTime = activeCurrentTime > 0 ? activeCurrentTime : pendingSeekSeconds
+        let preservedTrackID = subtitleManager.selectedTrackID
         let secret = mediaSourceStore.secret(for: account.id)
         let storeRef = mediaSourceStore
         opticalFlowController.clearError()
@@ -755,9 +730,10 @@ final class PlayerCoordinator: ObservableObject {
                     playlist: req.playlist,
                     playlistIndex: req.playlistIndex,
                     directorySubtitles: req.directorySubtitles,
-                    folderKey: req.folderKey
+                    folderKey: req.folderKey,
+                    cloudParentFolderKey: req.cloudParentFolderKey ?? resolved.parentFolderKey ?? item.parentFolderKey
                 )
-                self.openCloudStream(updated, seekTo: resumeTime)
+                self.openCloudStream(updated, seekTo: resumeTime, preferredSubtitleTrackID: preservedTrackID)
             } catch {
                 self.opticalFlowController.recordExternalError("刷新片源直链失败：\(error.localizedDescription)")
             }
@@ -779,6 +755,7 @@ final class PlayerCoordinator: ObservableObject {
         streamNoticeText = nil
         pendingSeekSeconds = 0
         isHoldFastForwarding = false
+        cloudContextGeneration &+= 1
         subtitleManager.resetForNewMedia()
         opticalFlowController.stop()
         currentURL = nil
@@ -873,6 +850,10 @@ final class PlayerCoordinator: ObservableObject {
                 sourceBadge: badge,
                 accountID: req.accountID,
                 cloudItem: req.cloudItem,
+                cloudParentFolderKey: req.cloudParentFolderKey ?? req.cloudItem?.parentFolderKey,
+                folderKey: req.folderKey,
+                subtitleCandidates: req.subtitleCandidates.isEmpty ? nil : req.subtitleCandidates,
+                selectedSubtitleTrackID: subtitleManager.selectedTrackID,
                 streamURL: req.cloudItem == nil ? req.url : nil,
                 artworkURL: req.cloudItem?.artworkURL,
                 positionSeconds: pos,
@@ -921,6 +902,23 @@ final class PlayerCoordinator: ObservableObject {
         }
     }
 
+    func recordSelectedSubtitleTrackID(_ trackID: String?) {
+        guard let entryID = activeHistoryEntryID else { return }
+        watchHistoryStore.updateSubtitleContext(
+            forID: entryID,
+            selectedSubtitleTrackID: .some(trackID)
+        )
+    }
+
+    private static func extractRawFolderKey(fromPinnedID pinnedID: String?, accountID: UUID) -> String? {
+        guard let pinnedID, !pinnedID.isEmpty else { return nil }
+        let prefix = "\(accountID.uuidString)::"
+        if pinnedID.hasPrefix(prefix) {
+            return String(pinnedID.dropFirst(prefix.count))
+        }
+        return nil
+    }
+
     func resumeFromHistory(_ entry: WatchHistoryEntry, fromBeginning: Bool = false) {
         let seekTarget = (fromBeginning || entry.isCompleted) ? 0 : max(0, entry.positionSeconds - 2.0)
         opticalFlowController.clearError()
@@ -953,6 +951,9 @@ final class PlayerCoordinator: ObservableObject {
                 return
             }
             let secret = mediaSourceStore.secret(for: account.id)
+            let initialParentKey = entry.cloudParentFolderKey
+                ?? Self.extractRawFolderKey(fromPinnedID: entry.folderKey, accountID: account.id)
+                ?? (account.kind == .webdav ? URL(string: itemID).flatMap { WebDAVClient.parentDirectoryURL(for: $0)?.absoluteString } : nil)
             let item = CloudMediaItem(
                 id: itemID,
                 name: entry.cloudItemName ?? entry.title,
@@ -964,7 +965,8 @@ final class PlayerCoordinator: ObservableObject {
                 sourceKind: account.kind,
                 mediaSourceId: entry.cloudMediaSourceID,
                 container: entry.cloudContainer,
-                directURL: account.kind == .webdav ? URL(string: itemID) : nil
+                directURL: account.kind == .webdav ? URL(string: itemID) : nil,
+                parentFolderKey: initialParentKey
             )
             isResolvingHistoryResume = true
             let storeRef = mediaSourceStore
@@ -1002,6 +1004,10 @@ final class PlayerCoordinator: ObservableObject {
                             password: secret
                         )
                     }
+                    let effectiveParentKey = initialParentKey ?? resolved.parentFolderKey
+                    let effectiveFolderKey = entry.folderKey
+                        ?? effectiveParentKey.map { PinnedFolder.makeID(accountID: account.id, folderKey: $0) }
+                    let cachedSubs = entry.cachedSubtitleCandidates ?? []
                     let req = PlaybackMediaRequest(
                         url: resolved.url,
                         headers: resolved.headers,
@@ -1010,13 +1016,184 @@ final class PlayerCoordinator: ObservableObject {
                         isHLS: resolved.isHLS,
                         alternatives: resolved.alternatives,
                         accountID: account.id,
-                        cloudItem: item
+                        cloudItem: item,
+                        subtitleCandidates: cachedSubs,
+                        folderKey: effectiveFolderKey,
+                        cloudParentFolderKey: effectiveParentKey
                     )
-                    self.openCloudStream(req, seekTo: seekTarget)
+                    self.openCloudStream(
+                        req,
+                        seekTo: seekTarget,
+                        preferredSubtitleTrackID: entry.selectedSubtitleTrackID
+                    )
+                    self.hydrateCloudFolderContextAfterResume(
+                        entryID: entry.id,
+                        account: account,
+                        item: item,
+                        knownParentFolderKey: effectiveParentKey,
+                        preferredSubtitleTrackID: entry.selectedSubtitleTrackID
+                    )
                 } catch {
                     self.opticalFlowController.recordExternalError("续播《\(entry.title)》失败：\(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    private func hydrateCloudFolderContextAfterResume(
+        entryID: String,
+        account: MediaSourceAccount,
+        item: CloudMediaItem,
+        knownParentFolderKey: String?,
+        preferredSubtitleTrackID: String?
+    ) {
+        let scanGen = cloudContextGeneration
+        let secret = mediaSourceStore.secret(for: account.id)
+        let storeRef = mediaSourceStore
+        subtitleManager.isScanningCloudDirectory = true
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.cloudContextGeneration == scanGen {
+                    self.subtitleManager.isScanningCloudDirectory = false
+                }
+            }
+
+            var resolvedParentKey = knownParentFolderKey
+            var effectiveItem = item
+            var directoryItems: [CloudMediaItem] = []
+
+            switch account.kind {
+            case .quark:
+                if resolvedParentKey == nil || resolvedParentKey?.isEmpty == true {
+                    resolvedParentKey = await QuarkDriveClient.fetchParentFolderID(
+                        fid: item.id,
+                        cookie: secret,
+                        onCookieRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    )
+                }
+                if let parentKey = resolvedParentKey {
+                    let quarkPid = parentKey.isEmpty ? "0" : parentKey
+                    if let fetched = try? await QuarkDriveClient.listDirectory(
+                        parentFid: quarkPid,
+                        cookie: secret,
+                        onCookieRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    ) {
+                        directoryItems = fetched
+                    }
+                }
+
+            case .emby:
+                if resolvedParentKey == nil || effectiveItem.embeddedSubtitleCandidates.isEmpty {
+                    if let detailed = try? await EmbyClient.fetchItemDetail(
+                        account: account,
+                        token: secret,
+                        itemId: item.id
+                    ) {
+                        effectiveItem = detailed
+                        if resolvedParentKey == nil {
+                            resolvedParentKey = detailed.parentFolderKey
+                        }
+                    }
+                }
+                if let parentKey = resolvedParentKey, !parentKey.isEmpty,
+                   let fetched = try? await EmbyClient.listItems(
+                    account: account,
+                    token: secret,
+                    parentId: parentKey
+                   ) {
+                    directoryItems = fetched
+                }
+
+            case .webdav:
+                let parentURL = resolvedParentKey.flatMap { URL(string: $0) }
+                    ?? item.directURL.flatMap { WebDAVClient.parentDirectoryURL(for: $0) }
+                if let parentURL {
+                    resolvedParentKey = parentURL.absoluteString
+                    if let fetched = try? await WebDAVClient.listDirectory(
+                        url: parentURL,
+                        username: account.username,
+                        password: secret
+                    ) {
+                        directoryItems = fetched
+                    }
+                }
+            }
+
+            guard self.cloudContextGeneration == scanGen,
+                  let currentReq = self.activeMediaRequest,
+                  currentReq.cloudItem?.id == item.id else {
+                return
+            }
+
+            if let matchedFromDir = directoryItems.first(where: { $0.id == item.id }) {
+                effectiveItem = matchedFromDir
+            }
+            let freshSecret = storeRef.secret(for: account.id)
+            let dirSubs = directoryItems.filter { $0.isSubtitle }
+            let videoPlaylist = directoryItems.filter { !$0.isDirectory && !$0.isSubtitle }
+            let playlistIdx = videoPlaylist.firstIndex(where: { $0.id == item.id })
+            let effectiveFolderKey = currentReq.folderKey
+                ?? resolvedParentKey.map { PinnedFolder.makeID(accountID: account.id, folderKey: $0) }
+
+            let subCandidates = SubtitleManager.buildCloudSubtitleCandidates(
+                for: effectiveItem,
+                directorySubtitles: dirSubs,
+                account: account,
+                secret: freshSecret,
+                isSingleVideoFolder: videoPlaylist.count <= 1
+            )
+
+            let enrichedReq = PlaybackMediaRequest(
+                url: currentReq.url,
+                headers: currentReq.headers,
+                displayTitle: currentReq.displayTitle,
+                sourceLabel: currentReq.sourceLabel,
+                isHLS: currentReq.isHLS,
+                alternatives: currentReq.alternatives,
+                accountID: currentReq.accountID,
+                cloudItem: effectiveItem,
+                subtitleCandidates: subCandidates,
+                playlist: videoPlaylist,
+                playlistIndex: playlistIdx,
+                directorySubtitles: dirSubs,
+                folderKey: effectiveFolderKey,
+                cloudParentFolderKey: resolvedParentKey
+            )
+            self.activeMediaRequest = enrichedReq
+            self.activePlaylist = videoPlaylist
+            self.activePlaylistIndex = playlistIdx
+            self.activeDirectorySubtitles = dirSubs
+
+            if !subCandidates.isEmpty {
+                self.subtitleManager.attachCloudCandidates(
+                    subCandidates,
+                    preferredTitle: effectiveItem.name,
+                    preferredTrackID: preferredSubtitleTrackID,
+                    isSingleVideoFolder: videoPlaylist.count <= 1
+                ) { accID in
+                    storeRef.secret(for: accID)
+                }
+            }
+
+            self.watchHistoryStore.updateSubtitleContext(
+                forID: entryID,
+                cloudParentFolderKey: resolvedParentKey,
+                folderKey: effectiveFolderKey,
+                subtitleCandidates: subCandidates.isEmpty ? nil : subCandidates
+            )
+            self.opticalFlowController.appendLog(
+                "[sub] 历史续播已扫描原云盘目录(\(resolvedParentKey ?? "unknown"))：发现 \(dirSubs.count) 条同目录字幕 / \(subCandidates.count) 条候选"
+            )
         }
     }
 

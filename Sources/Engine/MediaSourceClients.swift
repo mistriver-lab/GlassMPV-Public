@@ -242,7 +242,7 @@ enum QuarkDriveClient: Sendable {
             onCookieRefresh?(refreshed)
         }
         try validateHTTPResponse(resp, data: data, serviceName: "夸克网盘")
-        return try parseFileListJSON(data)
+        return try parseFileListJSON(data, parentFid: parentFid)
     }
 
     static func buildQRLoginURL(token: String) -> URL {
@@ -421,7 +421,7 @@ enum QuarkDriveClient: Sendable {
             onCookieRefresh?(refreshed)
         }
 
-        async let downloadResult: URL? = try? fetchDownloadURL(
+        async let downloadResult: (url: URL, parentFid: String?)? = try? fetchDownloadInfo(
             fid: item.id,
             headers: apiHeaders,
             session: session,
@@ -434,7 +434,7 @@ enum QuarkDriveClient: Sendable {
             onCookieRefresh: combinedRefresh
         )) ?? []
 
-        let downloadURL = await downloadResult
+        let downloadInfo = await downloadResult
         let rawVariants = await variantsResult
         let freshMediaHeaders = mediaHeaders(cookie: cookieBox.snapshot())
         let cloudVariants = rawVariants.map { variant in
@@ -449,14 +449,15 @@ enum QuarkDriveClient: Sendable {
 
         return try selectBestStream(
             item: item,
-            downloadURL: downloadURL,
+            downloadURL: downloadInfo?.url,
             cloudVariants: cloudVariants,
             headers: freshMediaHeaders,
-            preferTranscode: preferTranscode
+            preferTranscode: preferTranscode,
+            parentFolderKey: downloadInfo?.parentFid ?? item.parentFolderKey
         )
     }
 
-    static func parseFileListJSON(_ data: Data) throws -> [CloudMediaItem] {
+    static func parseFileListJSON(_ data: Data, parentFid: String? = nil) throws -> [CloudMediaItem] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaSourceClientError.serverError("夸克网盘响应不是合法 JSON")
         }
@@ -519,6 +520,7 @@ enum QuarkDriveClient: Sendable {
                 if !sizeStr.isEmpty { subtitleParts.append(sizeStr) }
             }
 
+            let resolvedParentFid = (entry["pdir_fid"] as? String) ?? parentFid
             parsed.append(CloudMediaItem(
                 id: fid,
                 name: fileName,
@@ -528,7 +530,8 @@ enum QuarkDriveClient: Sendable {
                 fileExtension: ext,
                 subtitle: subtitleParts.joined(separator: " · "),
                 artworkURL: previewURL,
-                sourceKind: .quark
+                sourceKind: .quark,
+                parentFolderKey: resolvedParentFid
             ))
         }
 
@@ -540,7 +543,7 @@ enum QuarkDriveClient: Sendable {
         }
     }
 
-    static func parseDownloadURLJSON(_ data: Data) throws -> URL {
+    static func parseDownloadInfoJSON(_ data: Data) throws -> (url: URL, parentFid: String?) {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaSourceClientError.serverError("夸克下载接口响应解析失败")
         }
@@ -552,14 +555,62 @@ enum QuarkDriveClient: Sendable {
            let first = arr.first,
            let urlStr = first["download_url"] as? String,
            let url = URL(string: urlStr) {
-            return url
+            let pdir = (first["pdir_fid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return (url: url, parentFid: pdir)
         }
         if let dict = root["data"] as? [String: Any],
            let urlStr = dict["download_url"] as? String,
            let url = URL(string: urlStr) {
-            return url
+            let pdir = (dict["pdir_fid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return (url: url, parentFid: pdir)
         }
         throw MediaSourceClientError.emptyStream("夸克未返回有效的 download_url")
+    }
+
+    static func parseDownloadURLJSON(_ data: Data) throws -> URL {
+        try parseDownloadInfoJSON(data).url
+    }
+
+    static func parseParentFolderIDFromPathJSON(_ data: Data, targetFid: String) -> String? {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let code = root["code"] as? Int, code != 0 {
+            return nil
+        }
+        if let arr = root["data"] as? [[String: Any]], let first = arr.first {
+            if let pdir = first["pdir_fid"] as? String, !pdir.isEmpty, pdir != targetFid {
+                return pdir
+            }
+            if let pathNodes = first["path"] as? [[String: Any]] {
+                let pathIDs = pathNodes.compactMap { $0["fid"] as? String }.filter { !$0.isEmpty }
+                if let last = pathIDs.last {
+                    if last == targetFid, pathIDs.count >= 2 {
+                        return pathIDs[pathIDs.count - 2]
+                    }
+                    if last != targetFid {
+                        return last
+                    }
+                }
+            }
+        }
+        if let dict = root["data"] as? [String: Any] {
+            if let pdir = dict["pdir_fid"] as? String, !pdir.isEmpty, pdir != targetFid {
+                return pdir
+            }
+            if let pathNodes = dict["path"] as? [[String: Any]] {
+                let pathIDs = pathNodes.compactMap { $0["fid"] as? String }.filter { !$0.isEmpty }
+                if let last = pathIDs.last {
+                    if last == targetFid, pathIDs.count >= 2 {
+                        return pathIDs[pathIDs.count - 2]
+                    }
+                    if last != targetFid {
+                        return last
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     static func parsePlayVariantsJSON(
@@ -625,8 +676,10 @@ enum QuarkDriveClient: Sendable {
         downloadURL: URL?,
         cloudVariants: [StreamVariantOption],
         headers: [String: String],
-        preferTranscode: Bool = false
+        preferTranscode: Bool = false,
+        parentFolderKey: String? = nil
     ) throws -> ResolvedPlaybackStream {
+        let resolvedParent = parentFolderKey ?? item.parentFolderKey
         var allOptions: [StreamVariantOption] = []
         if let downloadURL {
             allOptions.append(StreamVariantOption(
@@ -647,7 +700,8 @@ enum QuarkDriveClient: Sendable {
                 title: item.name,
                 qualityLabel: "原画直链",
                 isHLS: false,
-                alternatives: allOptions
+                alternatives: allOptions,
+                parentFolderKey: resolvedParent
             )
         }
         if let bestTranscode = cloudVariants.first {
@@ -657,7 +711,8 @@ enum QuarkDriveClient: Sendable {
                 title: item.name,
                 qualityLabel: bestTranscode.label,
                 isHLS: bestTranscode.isHLS,
-                alternatives: allOptions
+                alternatives: allOptions,
+                parentFolderKey: resolvedParent
             )
         }
         if let downloadURL {
@@ -667,7 +722,8 @@ enum QuarkDriveClient: Sendable {
                 title: item.name,
                 qualityLabel: "原画直链",
                 isHLS: false,
-                alternatives: allOptions
+                alternatives: allOptions,
+                parentFolderKey: resolvedParent
             )
         }
         throw MediaSourceClientError.emptyStream("未能获取《\(item.name)》的可播放地址，请检查 Cookie 是否过期。")
@@ -680,20 +736,51 @@ enum QuarkDriveClient: Sendable {
         onCookieRefresh: (@Sendable (String) -> Void)? = nil
     ) async throws -> URL {
         let headers = requestHeaders(cookie: cookie)
-        return try await fetchDownloadURL(
+        return try await fetchDownloadInfo(
             fid: fid,
             headers: headers,
             session: session,
             onCookieRefresh: onCookieRefresh
-        )
+        ).url
     }
 
-    private static func fetchDownloadURL(
+    static func fetchParentFolderID(
+        fid: String,
+        cookie: String,
+        session: URLSession = .shared,
+        onCookieRefresh: (@Sendable (String) -> Void)? = nil
+    ) async -> String? {
+        let trimmedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCookie.isEmpty,
+              let url = URL(string: "\(baseAPIHost)/1/clouddrive/file/get_path?pr=ucpro&fr=pc&uc_param_str=") else {
+            return nil
+        }
+        let headers = requestHeaders(cookie: trimmedCookie)
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        req.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        guard let body = try? JSONSerialization.data(withJSONObject: ["fids": [fid]]) else {
+            return nil
+        }
+        req.httpBody = body
+        guard let (data, resp) = try? await session.data(for: req) else {
+            return nil
+        }
+        if let refreshed = extractRefreshedCookie(from: resp, currentCookie: trimmedCookie) {
+            onCookieRefresh?(refreshed)
+        }
+        return parseParentFolderIDFromPathJSON(data, targetFid: fid)
+    }
+
+    private static func fetchDownloadInfo(
         fid: String,
         headers: [String: String],
         session: URLSession,
         onCookieRefresh: (@Sendable (String) -> Void)? = nil
-    ) async throws -> URL {
+    ) async throws -> (url: URL, parentFid: String?) {
         guard let url = URL(string: "\(baseAPIHost)/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=") else {
             throw MediaSourceClientError.invalidURL("夸克下载接口 URL 无效")
         }
@@ -711,7 +798,7 @@ enum QuarkDriveClient: Sendable {
             onCookieRefresh?(refreshed)
         }
         try validateHTTPResponse(resp, data: data, serviceName: "夸克直链")
-        return try parseDownloadURLJSON(data)
+        return try parseDownloadInfoJSON(data)
     }
 
     private static func fetchPlayVariants(
@@ -869,7 +956,7 @@ enum EmbyClient: Sendable {
             URLQueryItem(name: "ParentId", value: parentId),
             URLQueryItem(name: "SortBy", value: "IsFolder,SortName"),
             URLQueryItem(name: "SortOrder", value: "Ascending"),
-            URLQueryItem(name: "Fields", value: "MediaSources,Overview,RunTimeTicks,Path,Container")
+            URLQueryItem(name: "Fields", value: "MediaSources,Overview,RunTimeTicks,Path,Container,ParentId")
         ]
         guard let url = comps?.url else {
             throw MediaSourceClientError.invalidURL("Emby 列表 URL 构造失败")
@@ -880,127 +967,162 @@ enum EmbyClient: Sendable {
         }
         let (data, resp) = try await session.data(for: req)
         try validateHTTPResponse(resp, data: data, serviceName: "Emby")
-        return try parseItemsJSON(data, baseURL: baseURL, token: token)
+        return try parseItemsJSON(data, baseURL: baseURL, token: token, defaultParentId: parentId)
+    }
+
+    static func fetchItemDetail(
+        account: MediaSourceAccount,
+        token: String,
+        itemId: String,
+        session: URLSession = .shared
+    ) async throws -> CloudMediaItem? {
+        guard let baseURL = normalizedBaseURL(account.baseURL) else {
+            throw MediaSourceClientError.invalidURL("Emby 服务器地址无效")
+        }
+        let basePath = account.userId.isEmpty
+            ? "emby/Items"
+            : "emby/Users/\(account.userId)/Items"
+        var comps = URLComponents(url: baseURL.appendingPathComponent(basePath), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [
+            URLQueryItem(name: "Ids", value: itemId),
+            URLQueryItem(name: "Fields", value: "MediaSources,Overview,RunTimeTicks,Path,Container,ParentId")
+        ]
+        guard let url = comps?.url else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        for (k, v) in requestHeaders(token: token) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTPResponse(resp, data: data, serviceName: "Emby")
+        return try parseItemsJSON(data, baseURL: baseURL, token: token).first
     }
 
     static func parseItemsJSON(
         _ data: Data,
         baseURL: URL,
-        token: String
+        token: String,
+        defaultParentId: String? = nil
     ) throws -> [CloudMediaItem] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaSourceClientError.serverError("Emby 列表响应不是合法 JSON")
         }
         let rawItems = root["Items"] as? [[String: Any]] ?? []
-        let folderTypes: Set<String> = ["CollectionFolder", "Folder", "Series", "Season", "BoxSet"]
-        var parsed: [CloudMediaItem] = []
-        parsed.reserveCapacity(rawItems.count)
-
-        for entry in rawItems {
-            guard let id = entry["Id"] as? String,
-                  let name = entry["Name"] as? String else {
-                continue
-            }
-            let itemType = (entry["Type"] as? String) ?? ""
-            let isFolder = (entry["IsFolder"] as? Bool) ?? folderTypes.contains(itemType)
-            let mediaType = (entry["MediaType"] as? String) ?? ""
-            if !isFolder && !mediaType.isEmpty && mediaType.lowercased() != "video" {
-                continue
-            }
-            let mediaSources = entry["MediaSources"] as? [[String: Any]]
-            let firstSource = mediaSources?.first
-            let msId = (firstSource?["Id"] as? String) ?? id
-            let container = ((entry["Container"] as? String) ?? (firstSource?["Container"] as? String) ?? "mp4").lowercased()
-            let ticks = (entry["RunTimeTicks"] as? Double)
-                ?? (entry["RunTimeTicks"] as? Int64).map(Double.init)
-                ?? (entry["RunTimeTicks"] as? Int).map(Double.init)
-            let durationSec = ticks.map { $0 / 10_000_000.0 }
-            let sizeBytes: Int64? = (firstSource?["Size"] as? Int64)
-                ?? (firstSource?["Size"] as? Int).map(Int64.init)
-                ?? (firstSource?["Size"] as? Double).map(Int64.init)
-
-            var subtitleParts: [String] = []
-            if let ep = entry["IndexNumber"] as? Int, itemType == "Episode" {
-                if let seasonNum = entry["ParentIndexNumber"] as? Int {
-                    subtitleParts.append("S\(seasonNum)E\(ep)")
-                } else {
-                    subtitleParts.append("第\(ep)集")
-                }
-            } else if let year = entry["ProductionYear"] as? Int {
-                subtitleParts.append("\(year)")
-            }
-            if isFolder {
-                if subtitleParts.isEmpty { subtitleParts.append(itemType.isEmpty ? "目录" : itemType) }
-            } else {
-                subtitleParts.append(container.uppercased())
-            }
-
-            var artComps = URLComponents(
-                url: baseURL.appendingPathComponent("emby/Items/\(id)/Images/Primary"),
-                resolvingAgainstBaseURL: false
-            )
-            artComps?.queryItems = [
-                URLQueryItem(name: "maxWidth", value: "400"),
-                URLQueryItem(name: "api_key", value: token)
-            ]
-
-            var embySubCandidates: [CloudSubtitleCandidate] = []
-            if let mediaStreams = firstSource?["MediaStreams"] as? [[String: Any]] {
-                for stream in mediaStreams {
-                    let sType = (stream["Type"] as? String) ?? ""
-                    guard sType.caseInsensitiveCompare("Subtitle") == .orderedSame,
-                          let streamIndex = stream["Index"] as? Int else {
-                        continue
-                    }
-                    let isText = (stream["IsTextSubtitleStream"] as? Bool) ?? true
-                    guard isText else { continue }
-                    let lang = (stream["Language"] as? String) ?? ""
-                    let displayTitle = (stream["DisplayTitle"] as? String)
-                        ?? (stream["Title"] as? String)
-                        ?? (lang.isEmpty ? "字幕 #\(streamIndex)" : lang.uppercased())
-                    var subComps = URLComponents(
-                        url: baseURL.appendingPathComponent("emby/Videos/\(id)/\(msId)/Subtitles/\(streamIndex)/Stream.vtt"),
-                        resolvingAgainstBaseURL: false
-                    )
-                    subComps?.queryItems = [
-                        URLQueryItem(name: "api_key", value: token)
-                    ]
-                    if let subURL = subComps?.url {
-                        embySubCandidates.append(
-                            CloudSubtitleCandidate(
-                                id: "emby-\(id)-\(msId)-\(streamIndex)",
-                                name: displayTitle,
-                                fileExtension: "vtt",
-                                sourceKind: .emby,
-                                directURL: subURL,
-                                headers: requestHeaders(token: token),
-                                embySubtitleStreamIndex: streamIndex,
-                                mediaSourceId: msId,
-                                itemId: id
-                            )
-                        )
-                    }
-                }
-            }
-
-            parsed.append(CloudMediaItem(
-                id: id,
-                name: name,
-                isDirectory: isFolder,
-                sizeBytes: sizeBytes,
-                durationSeconds: durationSec,
-                fileExtension: container,
-                subtitle: subtitleParts.joined(separator: " · "),
-                artworkURL: artComps?.url,
-                artworkHeaders: requestHeaders(token: token),
-                sourceKind: .emby,
-                embyItemType: itemType,
-                mediaSourceId: msId,
-                container: container,
-                embeddedSubtitleCandidates: embySubCandidates
-            ))
+        return rawItems.compactMap { entry in
+            parseSingleItemDict(entry, baseURL: baseURL, token: token, defaultParentId: defaultParentId)
         }
-        return parsed
+    }
+
+    private static func parseSingleItemDict(
+        _ entry: [String: Any],
+        baseURL: URL,
+        token: String,
+        defaultParentId: String? = nil
+    ) -> CloudMediaItem? {
+        let folderTypes: Set<String> = ["CollectionFolder", "Folder", "Series", "Season", "BoxSet"]
+        guard let id = entry["Id"] as? String,
+              let name = entry["Name"] as? String else {
+            return nil
+        }
+        let itemType = (entry["Type"] as? String) ?? ""
+        let isFolder = (entry["IsFolder"] as? Bool) ?? folderTypes.contains(itemType)
+        let mediaType = (entry["MediaType"] as? String) ?? ""
+        if !isFolder && !mediaType.isEmpty && mediaType.lowercased() != "video" {
+            return nil
+        }
+        let mediaSources = entry["MediaSources"] as? [[String: Any]]
+        let firstSource = mediaSources?.first
+        let msId = (firstSource?["Id"] as? String) ?? id
+        let container = ((entry["Container"] as? String) ?? (firstSource?["Container"] as? String) ?? "mp4").lowercased()
+        let ticks = (entry["RunTimeTicks"] as? Double)
+            ?? (entry["RunTimeTicks"] as? Int64).map(Double.init)
+            ?? (entry["RunTimeTicks"] as? Int).map(Double.init)
+        let durationSec = ticks.map { $0 / 10_000_000.0 }
+        let sizeBytes: Int64? = (firstSource?["Size"] as? Int64)
+            ?? (firstSource?["Size"] as? Int).map(Int64.init)
+            ?? (firstSource?["Size"] as? Double).map(Int64.init)
+
+        var subtitleParts: [String] = []
+        if let ep = entry["IndexNumber"] as? Int, itemType == "Episode" {
+            if let seasonNum = entry["ParentIndexNumber"] as? Int {
+                subtitleParts.append("S\(seasonNum)E\(ep)")
+            } else {
+                subtitleParts.append("第\(ep)集")
+            }
+        } else if let year = entry["ProductionYear"] as? Int {
+            subtitleParts.append("\(year)")
+        }
+        if isFolder {
+            if subtitleParts.isEmpty { subtitleParts.append(itemType.isEmpty ? "目录" : itemType) }
+        } else {
+            subtitleParts.append(container.uppercased())
+        }
+
+        var artComps = URLComponents(
+            url: baseURL.appendingPathComponent("emby/Items/\(id)/Images/Primary"),
+            resolvingAgainstBaseURL: false
+        )
+        artComps?.queryItems = [
+            URLQueryItem(name: "maxWidth", value: "400"),
+            URLQueryItem(name: "api_key", value: token)
+        ]
+
+        var embySubCandidates: [CloudSubtitleCandidate] = []
+        if let mediaStreams = firstSource?["MediaStreams"] as? [[String: Any]] {
+            for stream in mediaStreams {
+                let sType = (stream["Type"] as? String) ?? ""
+                guard sType.caseInsensitiveCompare("Subtitle") == .orderedSame,
+                      let streamIndex = stream["Index"] as? Int else {
+                    continue
+                }
+                let isText = (stream["IsTextSubtitleStream"] as? Bool) ?? true
+                guard isText else { continue }
+                let lang = (stream["Language"] as? String) ?? ""
+                let displayTitle = (stream["DisplayTitle"] as? String)
+                    ?? (stream["Title"] as? String)
+                    ?? (lang.isEmpty ? "字幕 #\(streamIndex)" : lang.uppercased())
+                var subComps = URLComponents(
+                    url: baseURL.appendingPathComponent("emby/Videos/\(id)/\(msId)/Subtitles/\(streamIndex)/Stream.vtt"),
+                    resolvingAgainstBaseURL: false
+                )
+                subComps?.queryItems = [
+                    URLQueryItem(name: "api_key", value: token)
+                ]
+                if let subURL = subComps?.url {
+                    embySubCandidates.append(
+                        CloudSubtitleCandidate(
+                            id: "emby-\(id)-\(msId)-\(streamIndex)",
+                            name: displayTitle,
+                            fileExtension: "vtt",
+                            sourceKind: .emby,
+                            directURL: subURL,
+                            headers: requestHeaders(token: token),
+                            embySubtitleStreamIndex: streamIndex,
+                            mediaSourceId: msId,
+                            itemId: id
+                        )
+                    )
+                }
+            }
+        }
+
+        let parentId = (entry["ParentId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? defaultParentId
+        return CloudMediaItem(
+            id: id,
+            name: name,
+            isDirectory: isFolder,
+            sizeBytes: sizeBytes,
+            durationSeconds: durationSec,
+            fileExtension: container,
+            subtitle: subtitleParts.joined(separator: " · "),
+            artworkURL: artComps?.url,
+            artworkHeaders: requestHeaders(token: token),
+            sourceKind: .emby,
+            embyItemType: itemType,
+            mediaSourceId: msId,
+            container: container,
+            parentFolderKey: parentId,
+            embeddedSubtitleCandidates: embySubCandidates
+        )
     }
 
     static func buildPlaybackStream(
@@ -1067,7 +1189,8 @@ enum EmbyClient: Sendable {
                 title: item.name,
                 qualityLabel: directOpt.label,
                 isHLS: false,
-                alternatives: variants
+                alternatives: variants,
+                parentFolderKey: item.parentFolderKey
             )
         }
         return ResolvedPlaybackStream(
@@ -1076,7 +1199,8 @@ enum EmbyClient: Sendable {
             title: item.name,
             qualityLabel: hlsOpt.label,
             isHLS: true,
-            alternatives: variants
+            alternatives: variants,
+            parentFolderKey: item.parentFolderKey
         )
     }
 }
@@ -1164,7 +1288,8 @@ enum WebDAVClient: Sendable {
                 fileExtension: ext,
                 subtitle: subtitle,
                 sourceKind: .webdav,
-                directURL: resolvedURL
+                directURL: resolvedURL,
+                parentFolderKey: baseURL.absoluteString
             ))
         }
 
@@ -1174,6 +1299,14 @@ enum WebDAVClient: Sendable {
             }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+    }
+
+    static func parentDirectoryURL(for fileURL: URL) -> URL? {
+        var dir = fileURL.deletingLastPathComponent()
+        if !dir.absoluteString.hasSuffix("/") {
+            dir = URL(string: dir.absoluteString + "/") ?? dir
+        }
+        return dir
     }
 
     static func buildPlaybackStream(
@@ -1201,7 +1334,8 @@ enum WebDAVClient: Sendable {
             title: item.name,
             qualityLabel: opt.label,
             isHLS: false,
-            alternatives: [opt]
+            alternatives: [opt],
+            parentFolderKey: item.parentFolderKey ?? parentDirectoryURL(for: url)?.absoluteString
         )
     }
 

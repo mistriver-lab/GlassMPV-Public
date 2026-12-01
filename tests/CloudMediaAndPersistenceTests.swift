@@ -360,4 +360,187 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         XCTAssertEqual(coordinator.opticalFlowController.interpolationEnginePreference, .gpu4KNative)
         XCTAssertTrue(coordinator.uiAuditLogs.last?.contains("setInterpolationEngine") == true)
     }
+
+    @MainActor
+    func testCinematicSubtitleStyleMigrationAndBilingualLayout() throws {
+        let suiteName = "glassmpv.substyle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacyJSON = Data("""
+        {"fontSize":23,"bottomPadding":34,"timeOffsetSeconds":0.25,"backgroundOpacity":0.45,"colorPreset":"纯白"}
+        """.utf8)
+        defaults.set(legacyJSON, forKey: "glassmpv.subtitle.style.v1")
+
+        let manager = SubtitleManager(defaults: defaults)
+        XCTAssertEqual(manager.style.backgroundOpacity, 0.0, accuracy: 0.001)
+        XCTAssertEqual(manager.style.colorPreset, .softWhite)
+        XCTAssertEqual(manager.style.fontSize, 23.0, accuracy: 0.001)
+        XCTAssertEqual(manager.style.bottomPadding, 34.0, accuracy: 0.001)
+        XCTAssertEqual(manager.style.timeOffsetSeconds, 0.25, accuracy: 0.001)
+        XCTAssertEqual(manager.style.appearancePreset, .cinemaSoft)
+        XCTAssertTrue(manager.style.bilingualHierarchy)
+        XCTAssertNotNil(defaults.data(forKey: "glassmpv.subtitle.style.v2"))
+
+        var updatedStyle = manager.style
+        updatedStyle.applyPreset(.theaterWarm)
+        XCTAssertEqual(updatedStyle.colorPreset, .yellow)
+        XCTAssertEqual(updatedStyle.fontSize, 23.0, accuracy: 0.001)
+        XCTAssertEqual(updatedStyle.bottomPadding, 34.0, accuracy: 0.001)
+
+        let bilingual = SubtitleTextLayout.classifyLines(
+            ["这就是我想让你看到的画面\nThis is what I wanted you to see"],
+            bilingualHierarchy: true
+        )
+        XCTAssertEqual(bilingual.count, 2)
+        XCTAssertEqual(bilingual[0], StyledSubtitleLine(text: "这就是我想让你看到的画面", isSecondary: false))
+        XCTAssertEqual(bilingual[1], StyledSubtitleLine(text: "This is what I wanted you to see", isSecondary: true))
+
+        let flat = SubtitleTextLayout.classifyLines(
+            ["这就是我想让你看到的画面\nThis is what I wanted you to see"],
+            bilingualHierarchy: false
+        )
+        XCTAssertTrue(flat.allSatisfy { !$0.isSecondary })
+    }
+
+    func testSubtitleSmartMatchingChinesePriorityAndSingleMovieFolder() throws {
+        let accountID = UUID()
+        func makeCloudTrack(_ id: String, _ name: String) -> SubtitleTrackOption {
+            let ext = (name as NSString).pathExtension.lowercased()
+            return SubtitleTrackOption(
+                id: "cloud:\(id)",
+                displayName: name,
+                detail: ext.uppercased(),
+                source: .externalCloud(
+                    candidate: CloudSubtitleCandidate(
+                        id: id,
+                        name: name,
+                        fileExtension: ext,
+                        sourceKind: .quark,
+                        accountID: accountID
+                    )
+                )
+            )
+        }
+
+        let ep1Ch = makeCloudTrack("s1", "Show.S01E01.简体.srt")
+        let ep8Eng = makeCloudTrack("s2", "Show.S01E08.eng.srt")
+        let ep8Bi = makeCloudTrack("s3", "Show.S01E08.chs&eng.ass")
+        let matchedEp8 = SubtitleTrackMatcher.bestAutoSelectTrack(
+            from: [ep1Ch, ep8Eng, ep8Bi],
+            videoTitle: "Show.S01E08.2160p.HDR.mp4",
+            isSingleVideoFolder: false
+        )
+        XCTAssertEqual(matchedEp8?.id, "cloud:s3")
+
+        // 多集目录中没有匹配集数的字幕时，不误选其他集的字幕
+        let noMismatch = SubtitleTrackMatcher.bestAutoSelectTrack(
+            from: [ep1Ch, ep8Eng],
+            videoTitle: "Show.S01E03.2160p.mp4",
+            isSingleVideoFolder: false
+        )
+        XCTAssertNil(noMismatch)
+
+        // 单片文件夹内即使命名不同，也优先匹配中文字幕
+        let movieEng = makeCloudTrack("m1", "English.srt")
+        let movieBi = makeCloudTrack("m2", "中英双语特效.ass")
+        let singleMovieMatch = SubtitleTrackMatcher.bestAutoSelectTrack(
+            from: [movieEng, movieBi],
+            videoTitle: "Iron.Man.2008.2160p.mp4",
+            isSingleVideoFolder: true
+        )
+        XCTAssertEqual(singleMovieMatch?.id, "cloud:m2")
+
+        // 用户显式偏好优先于默认匹配
+        let preferred = SubtitleTrackMatcher.bestAutoSelectTrack(
+            from: [movieEng, movieBi],
+            videoTitle: "Iron.Man.2008.2160p.mp4",
+            preferredTrackID: "cloud:m1",
+            isSingleVideoFolder: true
+        )
+        XCTAssertEqual(preferred?.id, "cloud:m1")
+    }
+
+    @MainActor
+    func testWatchHistoryCloudFolderAndSubtitlePersistenceAndQuarkParentParsing() throws {
+        let dlJSON = Data("{\"code\":0,\"data\":[{\"download_url\":\"https://cdn.example.com/movie.mp4\",\"pdir_fid\":\"dir_parent_88\"}]}".utf8)
+        let dlInfo = try QuarkDriveClient.parseDownloadInfoJSON(dlJSON)
+        XCTAssertEqual(dlInfo.url.absoluteString, "https://cdn.example.com/movie.mp4")
+        XCTAssertEqual(dlInfo.parentFid, "dir_parent_88")
+
+        let pathJSON = Data("""
+        {"code":0,"data":[{"fid":"file_99","path":[{"fid":"0","file_name":"根目录"},{"fid":"dir_movie_77","file_name":"漫威合集"},{"fid":"file_99","file_name":"Iron.Man.mp4"}]}]}
+        """.utf8)
+        XCTAssertEqual(QuarkDriveClient.parseParentFolderIDFromPathJSON(pathJSON, targetFid: "file_99"), "dir_movie_77")
+
+        let davFile = try XCTUnwrap(URL(string: "http://192.168.1.10:5244/dav/Movies/Iron%20Man/movie.mkv"))
+        XCTAssertEqual(
+            WebDAVClient.parentDirectoryURL(for: davFile)?.absoluteString,
+            "http://192.168.1.10:5244/dav/Movies/Iron%20Man/"
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("glassmpv_hist_sub_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let accountID = UUID()
+        let subCand = CloudSubtitleCandidate(
+            id: "sub_fid_1",
+            name: "Iron.Man.2008.chs&eng.ass",
+            fileExtension: "ass",
+            sourceKind: .quark,
+            accountID: accountID
+        )
+        let item = CloudMediaItem(
+            id: "file_99",
+            name: "Iron.Man.2008.mkv",
+            isDirectory: false,
+            durationSeconds: 7200,
+            fileExtension: "mkv",
+            sourceKind: .quark,
+            parentFolderKey: "dir_movie_77"
+        )
+        let entryID = WatchHistoryEntry.makeEntryID(sourceKind: .quark, accountID: accountID, cloudItemID: item.id)
+
+        let store1 = WatchHistoryStore(storageDirectory: tempDir)
+        _ = store1.upsertProgress(
+            id: entryID,
+            title: item.name,
+            sourceKind: .quark,
+            accountID: accountID,
+            cloudItem: item,
+            cloudParentFolderKey: "dir_movie_77",
+            folderKey: PinnedFolder.makeID(accountID: accountID, folderKey: "dir_movie_77"),
+            subtitleCandidates: [subCand],
+            selectedSubtitleTrackID: "cloud:sub_fid_1",
+            positionSeconds: 120,
+            durationSeconds: 7200
+        )
+        // 后续进度 tick 不传字幕字段时，不应抹除已保存的目录与字幕缓存
+        _ = store1.upsertProgress(
+            id: entryID,
+            title: item.name,
+            sourceKind: .quark,
+            accountID: accountID,
+            cloudItem: item,
+            positionSeconds: 240,
+            durationSeconds: 7200
+        )
+
+        let store2 = WatchHistoryStore(storageDirectory: tempDir)
+        let reloaded = try XCTUnwrap(store2.entry(forCloudItemID: "file_99", accountID: accountID))
+        XCTAssertEqual(reloaded.cloudParentFolderKey, "dir_movie_77")
+        XCTAssertEqual(reloaded.cachedSubtitleCandidates?.count, 1)
+        XCTAssertEqual(reloaded.selectedSubtitleTrackID, "cloud:sub_fid_1")
+
+        store2.updateSubtitleContext(
+            forID: entryID,
+            cloudParentFolderKey: "dir_updated_99",
+            selectedSubtitleTrackID: .some(nil)
+        )
+        let store3 = WatchHistoryStore(storageDirectory: tempDir)
+        let afterUpdate = try XCTUnwrap(store3.entry(forID: entryID))
+        XCTAssertEqual(afterUpdate.cloudParentFolderKey, "dir_updated_99")
+        XCTAssertNil(afterUpdate.selectedSubtitleTrackID)
+    }
 }

@@ -418,14 +418,20 @@ def test_swift_sources_non_empty_and_balanced():
     sub_models_src = (ROOT / "Sources" / "Models" / "SubtitleModels.swift").read_text(encoding="utf-8")
     assert "SubtitleParser" in sub_models_src
     assert "SubtitleCue" in sub_models_src
+    assert "SubtitleAppearancePreset" in sub_models_src
+    assert "SubtitleTextLayout" in sub_models_src
+    assert "SubtitleTrackMatcher" in sub_models_src
 
     sub_mgr_src = (ROOT / "Sources" / "Engine" / "SubtitleManager.swift").read_text(encoding="utf-8")
     assert "final class SubtitleManager" in sub_mgr_src
     assert "AVPlayerItemLegibleOutput" in sub_mgr_src
+    assert "buildCloudSubtitleCandidates" in sub_mgr_src
 
     history_src = (ROOT / "Sources" / "Models" / "WatchHistoryStore.swift").read_text(encoding="utf-8")
     assert "final class WatchHistoryStore" in history_src
     assert "WatchHistoryEntry" in history_src
+    assert "cloudParentFolderKey" in history_src
+    assert "cachedSubtitleCandidates" in history_src
 
     media_clients_src = (ROOT / "Sources" / "Engine" / "MediaSourceClients.swift").read_text(encoding="utf-8")
     assert "getTokenForQrcodeLogin" in media_clients_src
@@ -570,12 +576,14 @@ def test_swift_sources_non_empty_and_balanced():
         "recordUISwitch",
         "DeviceDiagnosticsSampler",
         "SubtitleControlSheet",
+        "CinematicSubtitleBlock",
         "WatchHistorySheet",
         "EpisodePlaylistSheet",
         "PlayerGestureOverlay",
         "subtitleManager",
         "watchHistoryStore",
         "reResolveCurrentCloudStream",
+        "hydrateCloudFolderContextAfterResume",
         "PlayerOverlayLayoutPolicy",
     ):
         assert sym in ui_all_src, f"Missing {sym} in UI modules"
@@ -639,6 +647,9 @@ def test_swift_sources_non_empty_and_balanced():
         "testInterpolationEnginePreferencePersistenceAndCoordinatorSwitch",
         "testFP16HDRMetalFXAndLinearCASPreservesEDRHeadroom",
         "testStreamContainerMagicProbeDetectsMKVHTMLAndMP4",
+        "testCinematicSubtitleStyleMigrationAndBilingualLayout",
+        "testSubtitleSmartMatchingChinesePriorityAndSingleMovieFolder",
+        "testWatchHistoryCloudFolderAndSubtitlePersistenceAndQuarkParentParsing",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 

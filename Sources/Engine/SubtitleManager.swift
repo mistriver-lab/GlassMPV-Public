@@ -35,12 +35,14 @@ final class SubtitleManager: ObservableObject {
         }
     }
     @Published var isLoadingTrack: Bool = false
+    @Published var isScanningCloudDirectory: Bool = false
     @Published var statusMessage: String?
     @Published private(set) var embeddedLiveLines: [String] = []
 
     private(set) var loadedCues: [SubtitleCue] = []
 
-    private let styleDefaultsKey = "glassmpv.subtitle.style.v1"
+    private let styleDefaultsKey = "glassmpv.subtitle.style.v2"
+    private let legacyStyleDefaultsKey = "glassmpv.subtitle.style.v1"
     private let styleDefaults: UserDefaults
     private weak var activePlayerItem: AVPlayerItem?
     private var activeLocalURL: URL?
@@ -54,6 +56,17 @@ final class SubtitleManager: ObservableObject {
         if let data = defaults.data(forKey: styleDefaultsKey),
            let decoded = try? JSONDecoder().decode(SubtitleStyleSettings.self, from: data) {
             self.style = decoded
+        } else if let legacyData = defaults.data(forKey: legacyStyleDefaultsKey),
+                  var migrated = try? JSONDecoder().decode(SubtitleStyleSettings.self, from: legacyData) {
+            if abs(migrated.backgroundOpacity - 0.45) < 0.02 {
+                migrated.backgroundOpacity = 0.0
+                migrated.outlineWidth = 1.6
+                migrated.shadowStrength = 0.85
+                migrated.textOpacity = 0.94
+                migrated.appearancePreset = .cinemaSoft
+            }
+            self.style = migrated
+            persistStyle()
         } else {
             self.style = .default
         }
@@ -81,12 +94,15 @@ final class SubtitleManager: ObservableObject {
         loadedCues.removeAll()
         embeddedLiveLines.removeAll()
         isLoadingTrack = false
+        isScanningCloudDirectory = false
         statusMessage = nil
     }
 
     func attachCloudCandidates(
         _ candidates: [CloudSubtitleCandidate],
         preferredTitle: String,
+        preferredTrackID: String? = nil,
+        isSingleVideoFolder: Bool = false,
         cloudAccountSecretProvider: ((UUID) -> String)? = nil
     ) {
         guard !candidates.isEmpty else { return }
@@ -105,14 +121,22 @@ final class SubtitleManager: ObservableObject {
             availableTracks.append(opt)
             appended.append(opt)
         }
-        guard !appended.isEmpty, selectedTrackID == nil else { return }
+        guard !appended.isEmpty else { return }
 
-        let targetStem = normalizedStem(preferredTitle)
-        let exactMatch = appended.first { opt in
-            let stem = normalizedStem(opt.displayName)
-            return !targetStem.isEmpty && (stem == targetStem || stem.hasPrefix(targetStem) || targetStem.hasPrefix(stem))
+        if let preferredTrackID,
+           selectedTrackID != preferredTrackID,
+           let preferredTrack = availableTracks.first(where: { $0.id == preferredTrackID }) {
+            selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider)
+            return
         }
-        if let match = exactMatch ?? (appended.count == 1 ? appended.first : nil) {
+
+        guard selectedTrackID == nil else { return }
+        if let match = SubtitleTrackMatcher.bestAutoSelectTrack(
+            from: availableTracks,
+            videoTitle: preferredTitle,
+            preferredTrackID: preferredTrackID,
+            isSingleVideoFolder: isSingleVideoFolder
+        ) {
             selectTrack(match, cloudAccountSecretProvider: cloudAccountSecretProvider)
         }
     }
@@ -414,14 +438,70 @@ final class SubtitleManager: ObservableObject {
         legibleBridge = nil
     }
 
-    private func normalizedStem(_ name: String) -> String {
-        let base = (name as NSString).deletingPathExtension.lowercased()
-        let parts = base.split(separator: ".").map(String.init)
-        if parts.count >= 2, let last = parts.last, last.count <= 8 {
-            // 剥离如 .zh / .chs / .eng / .sc 等语言后缀做前缀比对
-            return parts.dropLast().joined(separator: ".")
+    nonisolated static func buildCloudSubtitleCandidates(
+        for videoItem: CloudMediaItem,
+        directorySubtitles: [CloudMediaItem],
+        account: MediaSourceAccount,
+        secret: String,
+        isSingleVideoFolder: Bool = false
+    ) -> [CloudSubtitleCandidate] {
+        var result: [CloudSubtitleCandidate] = videoItem.embeddedSubtitleCandidates.map {
+            CloudSubtitleCandidate(
+                id: $0.id,
+                name: $0.name,
+                fileExtension: $0.fileExtension,
+                sourceKind: $0.sourceKind,
+                accountID: account.id,
+                directURL: $0.directURL,
+                headers: $0.headers,
+                embySubtitleStreamIndex: $0.embySubtitleStreamIndex,
+                mediaSourceId: $0.mediaSourceId,
+                itemId: $0.itemId
+            )
         }
-        return base
+        let authHeaders: [String: String]
+        switch account.kind {
+        case .quark:
+            authHeaders = QuarkDriveClient.requestHeaders(cookie: secret)
+        case .emby:
+            authHeaders = EmbyClient.requestHeaders(token: secret)
+        case .webdav:
+            if let auth = WebDAVClient.basicAuthHeader(username: account.username, password: secret) {
+                authHeaders = ["Authorization": auth]
+            } else {
+                authHeaders = [:]
+            }
+        }
+        let sortedSubs = directorySubtitles.sorted { lhs, rhs in
+            let lScore = SubtitleTrackMatcher.score(
+                trackName: lhs.name,
+                videoTitle: videoItem.name,
+                isSingleVideoFolder: isSingleVideoFolder
+            )
+            let rScore = SubtitleTrackMatcher.score(
+                trackName: rhs.name,
+                videoTitle: videoItem.name,
+                isSingleVideoFolder: isSingleVideoFolder
+            )
+            if lScore != rScore {
+                return lScore > rScore
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        for sub in sortedSubs {
+            result.append(
+                CloudSubtitleCandidate(
+                    id: sub.id,
+                    name: sub.name,
+                    fileExtension: sub.fileExtension,
+                    sourceKind: account.kind,
+                    accountID: account.id,
+                    directURL: sub.directURL,
+                    headers: authHeaders
+                )
+            )
+        }
+        return result
     }
 
     private nonisolated static func extractCuesFromLocalAsset(url: URL, optionIndex: Int) async -> [SubtitleCue] {

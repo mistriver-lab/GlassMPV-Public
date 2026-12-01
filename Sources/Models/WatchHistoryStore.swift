@@ -33,6 +33,10 @@ struct WatchHistoryEntry: Identifiable, Codable, Equatable, Sendable {
     var cloudItemExtension: String?
     var cloudMediaSourceID: String?
     var cloudContainer: String?
+    var cloudParentFolderKey: String?
+    var folderKey: String?
+    var cachedSubtitleCandidates: [CloudSubtitleCandidate]?
+    var selectedSubtitleTrackID: String?
     var localFilePath: String?
     var streamURLString: String?
     var artworkURLString: String?
@@ -188,6 +192,10 @@ final class WatchHistoryStore: ObservableObject {
         sourceBadge: String? = nil,
         accountID: UUID? = nil,
         cloudItem: CloudMediaItem? = nil,
+        cloudParentFolderKey: String? = nil,
+        folderKey: String? = nil,
+        subtitleCandidates: [CloudSubtitleCandidate]? = nil,
+        selectedSubtitleTrackID: String? = nil,
         localURL: URL? = nil,
         streamURL: URL? = nil,
         artworkURL: URL? = nil,
@@ -199,6 +207,7 @@ final class WatchHistoryStore: ObservableObject {
         let resolvedTitle = cleanTitle.isEmpty ? "未命名影片" : cleanTitle
         let safePos = positionSeconds.isFinite ? max(0, positionSeconds) : 0
         let safeDur = durationSeconds.isFinite ? max(0, durationSeconds) : 0
+        let resolvedParentKey = cloudParentFolderKey ?? cloudItem?.parentFolderKey
 
         var next = entries
         let existingIndex = next.firstIndex(where: { $0.id == id })
@@ -214,6 +223,10 @@ final class WatchHistoryStore: ObservableObject {
             cloudItemExtension: cloudItem?.fileExtension,
             cloudMediaSourceID: cloudItem?.mediaSourceId,
             cloudContainer: cloudItem?.container,
+            cloudParentFolderKey: resolvedParentKey,
+            folderKey: folderKey,
+            cachedSubtitleCandidates: subtitleCandidates,
+            selectedSubtitleTrackID: selectedSubtitleTrackID,
             localFilePath: localURL?.isFileURL == true ? localURL?.path : nil,
             streamURLString: streamURL?.absoluteString,
             artworkURLString: artworkURL?.absoluteString ?? cloudItem?.artworkURL?.absoluteString,
@@ -240,9 +253,24 @@ final class WatchHistoryStore: ObservableObject {
             entry.cloudItemExtension = cloudItem.fileExtension
             entry.cloudMediaSourceID = cloudItem.mediaSourceId
             entry.cloudContainer = cloudItem.container
+            if let itemParent = cloudItem.parentFolderKey, !itemParent.isEmpty {
+                entry.cloudParentFolderKey = itemParent
+            }
             if let art = cloudItem.artworkURL {
                 entry.artworkURLString = art.absoluteString
             }
+        }
+        if let cloudParentFolderKey, !cloudParentFolderKey.isEmpty {
+            entry.cloudParentFolderKey = cloudParentFolderKey
+        }
+        if let folderKey, !folderKey.isEmpty {
+            entry.folderKey = folderKey
+        }
+        if let subtitleCandidates, !subtitleCandidates.isEmpty {
+            entry.cachedSubtitleCandidates = subtitleCandidates
+        }
+        if let selectedSubtitleTrackID {
+            entry.selectedSubtitleTrackID = selectedSubtitleTrackID
         }
         if let localURL, localURL.isFileURL {
             entry.localFilePath = localURL.path
@@ -286,6 +314,31 @@ final class WatchHistoryStore: ObservableObject {
 
     func entry(forID id: String) -> WatchHistoryEntry? {
         entries.first { $0.id == id }
+    }
+
+    func updateSubtitleContext(
+        forID id: String,
+        cloudParentFolderKey: String? = nil,
+        folderKey: String? = nil,
+        subtitleCandidates: [CloudSubtitleCandidate]? = nil,
+        selectedSubtitleTrackID: String?? = nil
+    ) {
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        var updated = entries
+        if let cloudParentFolderKey, !cloudParentFolderKey.isEmpty {
+            updated[idx].cloudParentFolderKey = cloudParentFolderKey
+        }
+        if let folderKey, !folderKey.isEmpty {
+            updated[idx].folderKey = folderKey
+        }
+        if let subtitleCandidates {
+            updated[idx].cachedSubtitleCandidates = subtitleCandidates
+        }
+        if let trackSelection = selectedSubtitleTrackID {
+            updated[idx].selectedSubtitleTrackID = trackSelection
+        }
+        entries = updated
+        persist()
     }
 
     func entry(forCloudItemID itemID: String, accountID: UUID) -> WatchHistoryEntry? {

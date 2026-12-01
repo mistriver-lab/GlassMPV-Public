@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.24] - 2026-12-01
+
+### 影院级无框融入字幕与历史记录原云盘目录字幕自动找回
+- **影院级自然融入字幕渲染 (`SubtitleModels.swift` + `SubtitleManager.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
+  - 废除默认黑底胶囊圆角体：默认切换为无边框柔白 (`#F0F0EB`) 影院黑体，采用 8 向高斯微柔边细描边 + 双层影院环境投影 (`CinematicSubtitleBlock`)，在亮部与暗部画面中都自然融入。
+  - 新增 `SubtitleTextLayout` 双语自动分层（中文主行稳重清晰、英文/拉丁次行 `0.78×` 字号 + `0.84` 不透明度轻量排版）、4 套影院风格预设（`影院柔边` / `院线柔黄` / `轻雾柔衬` / `极简净透`）、设置面板实时效果预览卡，以及 `v1 → v2` 老配置自动升级迁移。
+- **历史记录原云盘目录字幕与选集列表自动恢复 (`WatchHistoryStore.swift` + `MediaSourceClients.swift` + `PlayerCoordinator.swift`)**：
+  - `WatchHistoryEntry` 新增持久化 `cloudParentFolderKey`、`folderKey`、`cachedSubtitleCandidates` 与 `selectedSubtitleTrackID`。
+  - 新增 `hydrateCloudFolderContextAfterResume`：无论是新播放还是老版本遗留的无目录字段历史记录，从历史续播夸克/Emby/WebDAV 时都会立即异步反查原所在文件夹（夸克 `pdir_fid` / `/1/clouddrive/file/get_path`、Emby `ParentId` / `fetchItemDetail`、WebDAV 父目录 `PROPFIND`），自动扫描挂载同目录外挂字幕并恢复上下集列表。
+- **中文/双语字幕智能匹配 (`SubtitleTrackMatcher`)**：
+  - 按片名词干与剧集号（`SxxExx` / `Exx` / `第x集`）防止多集目录误选错集，在单片目录及多语言候选间优先自动选中双语或简体中文字幕，同时在字幕设置界面展示原云盘目录扫描状态。
+
 ## [v0.1.0-beta.23] - 2026-12-01
 
 ### HDR10 FP16 MetalFX 硬件超分、ANE 屏幕点对点提档与原画直链 50ms 魔数探测
@@ -442,3 +454,8 @@
 - [x] `v0.1.0-beta.1 (Build 18)` 性能温控与夸克代理架构重构（`399bd85` / 公开镜像 `08be28d`）：
 
 - [x] **零拷贝异步 FP16 直绘与温控减负**：针对 `160642` 日志暴露的 `waitUntilCompleted()` 与 `+36MB` 冗余拷贝，新增 `CAMetalLayer` 全异步 Fragment Shader（16-bit `half` 5 点硬件双线性采样、零 `copyChroma`、零中间缓冲池、`addCompletedHandler` 非阻塞统计 GPU 耗时）；`48/60fps` 释放 `.latencyCritical`。
+
+- [x] **HDR MetalFX 超分 + 自适应清晰度阶梯 + 50ms 原画魔数嗅探 (`v0.1.0-beta.23`)**：
+      - [Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal) 与 [Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：新增 `yuvToLinearEDRClean`、`bicubicUpscaleHDR` 及片元 `compareMode == 4u` 线性 BT.2020 HDR 无光晕 CAS + `edrSoftKneeF`；真机开启 `.rgba16Float` + `MTLFXSpatialScaler` `.hdr` 模式，解除 `isDrawableEDR` 下自动 MetalFX 禁用，让 ANE 1080p/900p/720p HDR 插帧画面实时超分至屏幕分辨率（如 `2293×1290`）。
+      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)：新增 `resolutionCaps(forTargetFPS:maxInterpolatedFrames:screenMaxLongSide:screenMaxShortSide:)`，按帧率预算梯级探测清晰度（`2×` 尝试 `2240×1260 → 1920×1080 → 1440×810`、`60fps` `1600×900 → 1440×810 → 1280×720`、`96fps` `1440×810 → 1280×720`、`120fps` `1280×720` 配 GPU MetalFX HDR）。
+      - [Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)、[Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：新增 `StreamContainerMagicProbe` 在首包 `offset 0`（~50ms）即拦截 MKV/HTML/JSON/AVI/FLV 等原生不兼容直链容器并触发单次回退，并在切向 `原画直链` 时清理过期 `夸克 4K` 黑名单。

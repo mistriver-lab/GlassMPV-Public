@@ -83,6 +83,7 @@ struct CloudMediaItem: Identifiable, Hashable, Sendable {
     let mediaSourceId: String?
     let container: String?
     let directURL: URL?
+    let parentFolderKey: String?
     let embeddedSubtitleCandidates: [CloudSubtitleCandidate]
 
     static let supportedVideoExtensions: Set<String> = [
@@ -117,6 +118,7 @@ struct CloudMediaItem: Identifiable, Hashable, Sendable {
         mediaSourceId: String? = nil,
         container: String? = nil,
         directURL: URL? = nil,
+        parentFolderKey: String? = nil,
         embeddedSubtitleCandidates: [CloudSubtitleCandidate] = []
     ) {
         self.id = id
@@ -133,6 +135,7 @@ struct CloudMediaItem: Identifiable, Hashable, Sendable {
         self.mediaSourceId = mediaSourceId
         self.container = container
         self.directURL = directURL
+        self.parentFolderKey = parentFolderKey
         self.embeddedSubtitleCandidates = embeddedSubtitleCandidates
     }
 
@@ -172,6 +175,25 @@ struct ResolvedPlaybackStream: Sendable, Equatable {
     let qualityLabel: String
     let isHLS: Bool
     let alternatives: [StreamVariantOption]
+    let parentFolderKey: String?
+
+    init(
+        url: URL,
+        headers: [String: String],
+        title: String,
+        qualityLabel: String,
+        isHLS: Bool,
+        alternatives: [StreamVariantOption],
+        parentFolderKey: String? = nil
+    ) {
+        self.url = url
+        self.headers = headers
+        self.title = title
+        self.qualityLabel = qualityLabel
+        self.isHLS = isHLS
+        self.alternatives = alternatives
+        self.parentFolderKey = parentFolderKey
+    }
 }
 
 struct PlaybackMediaRequest: Sendable, Equatable {
@@ -188,6 +210,7 @@ struct PlaybackMediaRequest: Sendable, Equatable {
     let playlistIndex: Int?
     let directorySubtitles: [CloudMediaItem]
     let folderKey: String?
+    let cloudParentFolderKey: String?
 
     init(
         url: URL,
@@ -202,7 +225,8 @@ struct PlaybackMediaRequest: Sendable, Equatable {
         playlist: [CloudMediaItem] = [],
         playlistIndex: Int? = nil,
         directorySubtitles: [CloudMediaItem] = [],
-        folderKey: String? = nil
+        folderKey: String? = nil,
+        cloudParentFolderKey: String? = nil
     ) {
         self.url = url
         self.headers = headers
@@ -217,5 +241,6 @@ struct PlaybackMediaRequest: Sendable, Equatable {
         self.playlistIndex = playlistIndex
         self.directorySubtitles = directorySubtitles
         self.folderKey = folderKey
+        self.cloudParentFolderKey = cloudParentFolderKey
     }
 }

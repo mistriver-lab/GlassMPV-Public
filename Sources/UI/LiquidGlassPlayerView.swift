@@ -205,7 +205,7 @@ struct LiquidGlassPlayerView: View {
                     SubtitleOverlayView(
                         subtitleManager: subtitleManager,
                         optical: optical,
-                        bottomInset: (showHUD && !isScreenLocked) ? 108.0 : 0.0
+                        bottomInset: (showHUD && !isScreenLocked) ? 98.0 : 0.0
                     )
                     .allowsHitTesting(false)
                 }

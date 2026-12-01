@@ -1012,59 +1012,18 @@ struct CloudDirectoryBrowserView: View {
         isLoading = false
     }
 
-    private func buildSubtitleCandidates(for videoItem: CloudMediaItem, secret: String) -> [CloudSubtitleCandidate] {
-        var result: [CloudSubtitleCandidate] = videoItem.embeddedSubtitleCandidates.map {
-            CloudSubtitleCandidate(
-                id: $0.id,
-                name: $0.name,
-                fileExtension: $0.fileExtension,
-                sourceKind: $0.sourceKind,
-                accountID: account.id,
-                directURL: $0.directURL,
-                headers: $0.headers,
-                embySubtitleStreamIndex: $0.embySubtitleStreamIndex,
-                mediaSourceId: $0.mediaSourceId,
-                itemId: $0.itemId
-            )
-        }
-        let videoStem = (videoItem.name as NSString).deletingPathExtension.lowercased()
-        let authHeaders: [String: String]
-        switch account.kind {
-        case .quark:
-            authHeaders = QuarkDriveClient.requestHeaders(cookie: secret)
-        case .emby:
-            authHeaders = EmbyClient.requestHeaders(token: secret)
-        case .webdav:
-            if let auth = WebDAVClient.basicAuthHeader(username: account.username, password: secret) {
-                authHeaders = ["Authorization": auth]
-            } else {
-                authHeaders = [:]
-            }
-        }
-        let sortedSubs = directorySubtitleItems.sorted { lhs, rhs in
-            let lStem = (lhs.name as NSString).deletingPathExtension.lowercased()
-            let rStem = (rhs.name as NSString).deletingPathExtension.lowercased()
-            let lMatch = !videoStem.isEmpty && (lStem == videoStem || lStem.hasPrefix(videoStem) || videoStem.hasPrefix(lStem))
-            let rMatch = !videoStem.isEmpty && (rStem == videoStem || rStem.hasPrefix(videoStem) || videoStem.hasPrefix(rStem))
-            if lMatch != rMatch {
-                return lMatch && !rMatch
-            }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-        for sub in sortedSubs {
-            result.append(
-                CloudSubtitleCandidate(
-                    id: sub.id,
-                    name: sub.name,
-                    fileExtension: sub.fileExtension,
-                    sourceKind: account.kind,
-                    accountID: account.id,
-                    directURL: sub.directURL,
-                    headers: authHeaders
-                )
-            )
-        }
-        return result
+    private func buildSubtitleCandidates(
+        for videoItem: CloudMediaItem,
+        secret: String,
+        isSingleVideoFolder: Bool
+    ) -> [CloudSubtitleCandidate] {
+        SubtitleManager.buildCloudSubtitleCandidates(
+            for: videoItem,
+            directorySubtitles: directorySubtitleItems,
+            account: account,
+            secret: secret,
+            isSingleVideoFolder: isSingleVideoFolder
+        )
     }
 
     private func handleItemTap(_ item: CloudMediaItem, preferAlternate: Bool = false, seekTo: Double = 0) {
@@ -1078,11 +1037,15 @@ struct CloudDirectoryBrowserView: View {
         busyMessage = "正在解析播放直链..."
         errorMessage = nil
         let secret = store.secret(for: account.id)
-        let subCandidates = buildSubtitleCandidates(for: item, secret: secret)
-
         let videoPlaylist = items.filter { !$0.isDirectory && !$0.isSubtitle }
+        let subCandidates = buildSubtitleCandidates(
+            for: item,
+            secret: secret,
+            isSingleVideoFolder: videoPlaylist.count <= 1
+        )
         let playlistIdx = videoPlaylist.firstIndex(where: { $0.id == item.id })
-        let folderKeyID = PinnedFolder.makeID(accountID: account.id, folderKey: currentCrumb.folderKey)
+        let rawParentKey = currentCrumb.folderKey
+        let folderKeyID = PinnedFolder.makeID(accountID: account.id, folderKey: rawParentKey)
 
         Task { @MainActor in
             do {
@@ -1100,7 +1063,8 @@ struct CloudDirectoryBrowserView: View {
                     playlist: videoPlaylist,
                     playlistIndex: playlistIdx,
                     directorySubtitles: directorySubtitleItems,
-                    folderKey: folderKeyID
+                    folderKey: folderKeyID,
+                    cloudParentFolderKey: rawParentKey
                 )
                 busyMessage = nil
                 if showsCloseButton {

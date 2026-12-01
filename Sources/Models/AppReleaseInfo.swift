@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.23"
+    static let releaseTag = "0.1.0-beta.24"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.24",
+            date: "2026-12-01",
+            highlights: [
+                "影院级无框融入字幕渲染 (`CinematicSubtitleBlock`)：去除生硬黑框胶囊，采用默认柔白、影院黑体、8 向柔边细描边 + 双层影院柔和投影，新增双语中大英小自动分层 (`SubtitleTextLayout`)、4 套影院风格预设、实时渐变预览卡与 v1→v2 老配置平滑迁移",
+                "历史记录原云盘目录字幕与剧集自动找回 (`hydrateCloudFolderContextAfterResume`)：WatchHistory 持久化云端父目录、缓存字幕与用户选择，并对老版本存量历史记录在续播时自动反查原云盘目录（夸克 `get_path`+`listDirectory` / Emby `fetchItemDetail` / WebDAV 父目录），秒级挂载同目录外挂字幕与上下集列表",
+                "智能中文/双语外挂字幕优选 (`SubtitleTrackMatcher`)：识别剧集号防错选串集，并在单片文件夹及多音轨外挂间优先自动选中双语/简体中文字幕"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.23",
             date: "2026-12-01",

@@ -300,7 +300,103 @@ struct WatchHistorySheet: View {
     }
 }
 
-// MARK: - Native Subtitle Overlay & Control Sheet
+// MARK: - Native Cinema Subtitle Overlay & Control Sheet
+
+struct CinematicSubtitleBlock: View, Equatable {
+    let lines: [StyledSubtitleLine]
+    let style: SubtitleStyleSettings
+
+    private static let outlineDirections: [(CGFloat, CGFloat)] = [
+        (-1, 0), (1, 0), (0, -1), (0, 1),
+        (-0.707, -0.707), (0.707, -0.707), (-0.707, 0.707), (0.707, 0.707)
+    ]
+
+    var body: some View {
+        let baseColor = foregroundColor(for: style.colorPreset)
+        let strokeRadius = CGFloat(max(0, style.outlineWidth)) * 0.68
+        let shadowAlpha = min(1.0, max(0.0, style.shadowStrength))
+        let bgAlpha = min(0.85, max(0.0, style.backgroundOpacity))
+
+        VStack(spacing: 3) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                let lineSize = line.isSecondary
+                    ? CGFloat(max(12.0, style.fontSize * 0.78))
+                    : CGFloat(style.fontSize)
+                let lineWeight: Font.Weight = line.isSecondary ? .regular : .medium
+                let lineOpacity = line.isSecondary ? (style.textOpacity * 0.84) : style.textOpacity
+                let font = Font.system(size: lineSize, weight: lineWeight, design: swiftUIDesign(for: style.fontDesign))
+
+                ZStack {
+                    if strokeRadius > 0.08 {
+                        ZStack {
+                            ForEach(0..<Self.outlineDirections.count, id: \.self) { idx in
+                                let dir = Self.outlineDirections[idx]
+                                Text(line.text)
+                                    .font(font)
+                                    .foregroundStyle(Color.black.opacity(0.76))
+                                    .offset(x: dir.0 * strokeRadius, y: dir.1 * strokeRadius)
+                            }
+                        }
+                        .blur(radius: 0.35)
+                        .compositingGroup()
+                    }
+
+                    Text(line.text)
+                        .font(font)
+                        .foregroundStyle(baseColor.opacity(lineOpacity))
+                        .shadow(
+                            color: Color.black.opacity(0.68 * shadowAlpha),
+                            radius: 2.2,
+                            x: 0,
+                            y: 1
+                        )
+                        .shadow(
+                            color: Color.black.opacity(0.42 * shadowAlpha),
+                            radius: 7.0,
+                            x: 0,
+                            y: 2.5
+                        )
+                }
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+            }
+        }
+        .padding(.horizontal, bgAlpha > 0.01 ? 12 : 0)
+        .padding(.vertical, bgAlpha > 0.01 ? 5 : 0)
+        .background {
+            if bgAlpha > 0.01 {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(bgAlpha * 0.85),
+                                Color.black.opacity(bgAlpha)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+        }
+    }
+
+    private func swiftUIDesign(for design: SubtitleFontDesign) -> Font.Design {
+        switch design {
+        case .sans: return .default
+        case .serif: return .serif
+        case .rounded: return .rounded
+        }
+    }
+
+    private func foregroundColor(for preset: SubtitleColorPreset) -> Color {
+        switch preset {
+        case .softWhite: return Color(red: 0.94, green: 0.94, blue: 0.92)
+        case .pureWhite: return .white
+        case .yellow: return Color(red: 0.96, green: 0.88, blue: 0.56)
+        case .cyan: return Color(red: 0.62, green: 0.92, blue: 0.98)
+        }
+    }
+}
 
 struct SubtitleOverlayView: View {
     @ObservedObject var subtitleManager: SubtitleManager
@@ -308,35 +404,28 @@ struct SubtitleOverlayView: View {
     let bottomInset: Double
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.12)) { _ in
-            let lines = subtitleManager.displayLines(at: optical.currentTime)
-            if !lines.isEmpty {
+        GeometryReader { geo in
+            let maxLineWidth = min(max(240, geo.size.width * 0.78), 680)
+            TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+                let rawLines = subtitleManager.displayLines(at: optical.currentTime)
+                let styledLines = SubtitleTextLayout.classifyLines(
+                    rawLines,
+                    bilingualHierarchy: subtitleManager.style.bilingualHierarchy
+                )
                 VStack {
                     Spacer()
-                    Text(lines.joined(separator: "\n"))
-                        .font(.system(size: subtitleManager.style.fontSize, weight: .semibold, design: .rounded))
-                        .foregroundStyle(foregroundColor(for: subtitleManager.style.colorPreset))
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(3)
-                        .shadow(color: .black.opacity(0.85), radius: 2.5, x: 0, y: 1)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.black.opacity(subtitleManager.style.backgroundOpacity))
-                        )
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, subtitleManager.style.bottomPadding + bottomInset)
+                    if !styledLines.isEmpty {
+                        CinematicSubtitleBlock(lines: styledLines, style: subtitleManager.style)
+                            .equatable()
+                            .frame(maxWidth: maxLineWidth)
+                            .transition(.opacity)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, subtitleManager.style.bottomPadding + bottomInset)
+                .animation(.easeOut(duration: 0.10), value: styledLines)
+                .animation(.easeOut(duration: 0.22), value: bottomInset)
             }
-        }
-    }
-
-    private func foregroundColor(for preset: SubtitleColorPreset) -> Color {
-        switch preset {
-        case .white: return .white
-        case .yellow: return Color(red: 1.0, green: 0.92, blue: 0.45)
-        case .cyan: return .cyan
         }
     }
 }
@@ -349,6 +438,15 @@ struct SubtitleSettingsSections: View {
     var body: some View {
         Section("字幕轨道") {
             Toggle("显示字幕", isOn: $subtitleManager.isEnabled)
+
+            if subtitleManager.isScanningCloudDirectory {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在扫描原云盘目录字幕...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if subtitleManager.isLoadingTrack {
                 HStack(spacing: 8) {
@@ -366,12 +464,15 @@ struct SubtitleSettingsSections: View {
             }
 
             if subtitleManager.availableTracks.isEmpty {
-                Text("未发现内嵌或同目录字幕，可点击下方按钮导入本地 .srt / .ass / .vtt 字幕")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !subtitleManager.isScanningCloudDirectory {
+                    Text("未发现内嵌或同目录字幕，可点击下方按钮导入本地 .srt / .ass / .vtt 字幕")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 Button {
                     subtitleManager.selectTrack(nil)
+                    coordinator.recordSelectedSubtitleTrackID(nil)
                 } label: {
                     HStack {
                         Text("关闭字幕")
@@ -389,6 +490,7 @@ struct SubtitleSettingsSections: View {
                         subtitleManager.selectTrack(track) { accountID in
                             storeRef.secret(for: accountID)
                         }
+                        coordinator.recordSelectedSubtitleTrackID(track.id)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -420,6 +522,79 @@ struct SubtitleSettingsSections: View {
             }
         }
 
+        Section("影院融合预设与效果预览") {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.08, green: 0.13, blue: 0.20),
+                                Color(red: 0.28, green: 0.34, blue: 0.42),
+                                Color(red: 0.56, green: 0.52, blue: 0.44),
+                                Color(red: 0.11, green: 0.12, blue: 0.16)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(height: 98)
+
+                CinematicSubtitleBlock(
+                    lines: SubtitleTextLayout.classifyLines(
+                        ["这就是我想让你看到的画面\nThis is what I wanted you to see"],
+                        bilingualHierarchy: subtitleManager.style.bilingualHierarchy
+                    ),
+                    style: subtitleManager.style
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+
+            HStack(spacing: 8) {
+                ForEach(SubtitleAppearancePreset.allCases) { preset in
+                    let isSelected = subtitleManager.style.appearancePreset == preset
+                    Button {
+                        subtitleManager.style.applyPreset(preset)
+                    } label: {
+                        Text(preset.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isSelected ? Color.cyan.opacity(0.22) : Color.secondary.opacity(0.12))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.cyan : Color.clear, lineWidth: 1)
+                            )
+                            .foregroundStyle(isSelected ? .cyan : .primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+
+            Toggle("双语自动分层 (中文主 / 英文次)", isOn: $subtitleManager.style.bilingualHierarchy)
+
+            Picker("字体风格", selection: $subtitleManager.style.fontDesign) {
+                ForEach(SubtitleFontDesign.allCases) { design in
+                    Text(design.rawValue).tag(design)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("字体颜色", selection: $subtitleManager.style.colorPreset) {
+                ForEach(SubtitleColorPreset.allCases) { preset in
+                    Text(preset.rawValue).tag(preset)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+
         Section("样式与同步微调") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -435,19 +610,43 @@ struct SubtitleSettingsSections: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("底部边距")
+                    Text("柔边描边粗细")
                     Spacer()
-                    Text("\(Int(subtitleManager.style.bottomPadding)) pt")
+                    Text(String(format: "%.1f px", subtitleManager.style.outlineWidth))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $subtitleManager.style.bottomPadding, in: 10...90, step: 2)
+                Slider(value: $subtitleManager.style.outlineWidth, in: 0...3.0, step: 0.2)
                     .tint(.cyan)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("背景不透明度")
+                    Text("画面融合透明度")
+                    Spacer()
+                    Text("\(Int((subtitleManager.style.textOpacity * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $subtitleManager.style.textOpacity, in: 0.65...1.0, step: 0.02)
+                    .tint(.cyan)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("阴影深度")
+                    Spacer()
+                    Text("\(Int((subtitleManager.style.shadowStrength * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $subtitleManager.style.shadowStrength, in: 0...1.0, step: 0.05)
+                    .tint(.cyan)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("背景底衬 (0% 即无框)")
                     Spacer()
                     Text("\(Int((subtitleManager.style.backgroundOpacity * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
@@ -457,12 +656,17 @@ struct SubtitleSettingsSections: View {
                     .tint(.cyan)
             }
 
-            Picker("字体颜色", selection: $subtitleManager.style.colorPreset) {
-                ForEach(SubtitleColorPreset.allCases) { preset in
-                    Text(preset.rawValue).tag(preset)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("底部边距")
+                    Spacer()
+                    Text("\(Int(subtitleManager.style.bottomPadding)) pt")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
+                Slider(value: $subtitleManager.style.bottomPadding, in: 8...90, step: 2)
+                    .tint(.cyan)
             }
-            .pickerStyle(.segmented)
 
             HStack {
                 Text("时间偏移")
