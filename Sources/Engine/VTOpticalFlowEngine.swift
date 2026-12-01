@@ -501,8 +501,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-
-    @MainActor
     func clearError() {
         errorMessage = nil
     }

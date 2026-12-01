@@ -5,6 +5,7 @@ import Foundation
 import QuartzCore
 
 extension OpticalFlowPlayerController {
+    @MainActor
     func startRemoteStreamSession(
         url: URL,
         httpHeaders: [String: String],
