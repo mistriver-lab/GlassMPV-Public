@@ -243,7 +243,7 @@ extension OpticalFlowPlayerController {
             if interpActive {
                 shouldSubmitToWorker = true
             } else {
-                let cap = videoWidth >= 3000 ? 6 : 8
+                let cap = CVPixelBufferGetWidth(box.buffer) >= 3000 ? 6 : 8
                 if remoteFrameQueue.count >= cap {
                     remoteFrameQueue.removeFirst()
                 }
