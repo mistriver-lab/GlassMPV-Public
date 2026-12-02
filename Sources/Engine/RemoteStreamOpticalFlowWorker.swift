@@ -1124,11 +1124,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     }
                                     CVBufferPropagateAttachments(currBuffer, srBuf)
                                     guard let srcFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
-                                          let dstFrame = VTFrameProcessorFrame(buffer: srBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
-                                          let srParams = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcFrame, destinationFrame: dstFrame) else {
+                                          let dstFrame = VTFrameProcessorFrame(buffer: srBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)) else {
                                         srFailedThisBatch = true
                                         break
                                     }
+                                    let srParams = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcFrame, destinationFrame: dstFrame)
                                     do {
                                         _ = try await srProc.process(parameters: srParams)
                                         CVBufferPropagateAttachments(currBuffer, srBuf)
@@ -1638,15 +1638,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             let oh = Int((Double(inHeight) * Double($0)).rounded())
             return $0 > 1.05 && ow <= 1920 && oh <= 1080
         }
-        guard let chosenScale = validScales.first(where: { abs($0 - 1.5) < 0.05 }) ?? validScales.max(),
-              let cfg = VTLowLatencySuperResolutionScalerConfiguration(
-                  frameWidth: inWidth,
-                  frameHeight: inHeight,
-                  scaleFactor: chosenScale
-              ) else {
+        guard let chosenScale = validScales.first(where: { abs($0 - 1.5) < 0.05 }) ?? validScales.max() else {
             vtsrDisabledForSession = true
             return false
         }
+        let cfg = VTLowLatencySuperResolutionScalerConfiguration(
+            frameWidth: inWidth,
+            frameHeight: inHeight,
+            scaleFactor: chosenScale
+        )
         let srcFmts = Self.extractPixelFormatTypes(from: cfg.sourcePixelBufferAttributes)
         if !srcFmts.isEmpty && !srcFmts.contains(sourcePixelFormat) {
             vtsrDisabledForSession = true

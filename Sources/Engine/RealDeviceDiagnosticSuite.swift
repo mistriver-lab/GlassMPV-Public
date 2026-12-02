@@ -1280,14 +1280,14 @@ enum RealDeviceDiagnosticSuite: Sendable {
                   frameWidth: 1280,
                   frameHeight: 720,
                   numberOfInterpolatedFrames: 2
-              ),
-              let srCfg = VTLowLatencySuperResolutionScalerConfiguration(
-                  frameWidth: 1280,
-                  frameHeight: 720,
-                  scaleFactor: 1.5
               ) else {
             return "unsupported"
         }
+        let srCfg = VTLowLatencySuperResolutionScalerConfiguration(
+            frameWidth: 1280,
+            frameHeight: 720,
+            scaleFactor: 1.5
+        )
         guard let prevBuf = allocatePixelBufferMatching(attributes: interpCfg.sourcePixelBufferAttributes, width: 1280, height: 720),
               let currBuf = allocatePixelBufferMatching(attributes: interpCfg.sourcePixelBufferAttributes, width: 1280, height: 720),
               let dstBuf1 = allocatePixelBufferMatching(attributes: interpCfg.destinationPixelBufferAttributes, width: 1280, height: 720),
@@ -1326,11 +1326,11 @@ enum RealDeviceDiagnosticSuite: Sendable {
             previousFrame: prevFrame,
             interpolationPhase: [0.4, 0.8],
             destinationFrames: [dstFrame1, dstFrame2]
-        ),
-              let srParams1 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn1, destinationFrame: srOut1),
-              let srParams2 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn2, destinationFrame: srOut2) else {
+        ) else {
             return "paramsNil"
         }
+        let srParams1 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn1, destinationFrame: srOut1)
+        let srParams2 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn2, destinationFrame: srOut2)
 
         do {
             _ = try await interpProc.process(parameters: interpParams)
