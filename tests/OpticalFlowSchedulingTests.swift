@@ -261,12 +261,10 @@ final class OpticalFlowSchedulingTests: XCTestCase {
     func testOpticalFlowPhaseSchedulerAndMultiTierTargets() throws {
         XCTAssertTrue(OpticalFlowTargetFPS.x2.allowsSpatial2x)
         XCTAssertFalse(OpticalFlowTargetFPS.fps60.allowsSpatial2x)
-        XCTAssertFalse(OpticalFlowTargetFPS.fps96.allowsSpatial2x)
         XCTAssertFalse(OpticalFlowTargetFPS.fps120.allowsSpatial2x)
-        XCTAssertEqual(OpticalFlowTargetFPS.allCases, [.x2, .fps60, .fps96, .fps120])
+        XCTAssertEqual(OpticalFlowTargetFPS.allCases, [.x2, .fps60, .fps120])
 
-        XCTAssertEqual(OpticalFlowTargetFPS.fps120.nextLowerTier, .fps96)
-        XCTAssertEqual(OpticalFlowTargetFPS.fps96.nextLowerTier, .fps60)
+        XCTAssertEqual(OpticalFlowTargetFPS.fps120.nextLowerTier, .fps60)
         XCTAssertEqual(OpticalFlowTargetFPS.fps60.nextLowerTier, .x2)
         XCTAssertNil(OpticalFlowTargetFPS.x2.nextLowerTier)
 
@@ -281,8 +279,8 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         XCTAssertEqual(planMaxInterp2.first, OpticalFlowCandidate(backend: .lowLatency, width: 986, height: 720, spatial2x: false, maxInterpolatedFrames: 2))
 
         let presets24 = OpticalFlowTargetFPS.smartPresets(forSourceFPS: 23.976)
-        XCTAssertEqual(presets24.map(\.target), [nil, .x2, .fps60, .fps96, .fps120])
-        XCTAssertEqual(presets24.map(\.primaryTitle), ["原画", "48 fps", "60 fps", "96 fps", "120 fps"])
+        XCTAssertEqual(presets24.map(\.target), [nil, .x2, .fps60, .fps120])
+        XCTAssertEqual(presets24.map(\.primaryTitle), ["原画", "48 fps", "60 fps", "120 fps"])
 
         let presets30 = OpticalFlowTargetFPS.smartPresets(forSourceFPS: 30.0)
         XCTAssertEqual(presets30.map(\.target), [nil, .x2, .fps120])
@@ -296,7 +294,6 @@ final class OpticalFlowSchedulingTests: XCTestCase {
 
         XCTAssertEqual(OpticalFlowTargetFPS.x2.maxInterpolatedFramesPerPair(sourceFPS: 24.0), 1)
         XCTAssertEqual(OpticalFlowTargetFPS.fps60.maxInterpolatedFramesPerPair(sourceFPS: 24.0), 3)
-        XCTAssertEqual(OpticalFlowTargetFPS.fps96.maxInterpolatedFramesPerPair(sourceFPS: 24.0), 3)
         XCTAssertEqual(OpticalFlowTargetFPS.fps120.maxInterpolatedFramesPerPair(sourceFPS: 24.0), 4)
         XCTAssertEqual(OpticalFlowTargetFPS.fps60.maxInterpolatedFramesPerPair(sourceFPS: 60.0), 0)
 
@@ -321,13 +318,11 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         XCTAssertFalse(frcPlan.contains(where: { $0.spatial2x }))
         XCTAssertTrue(frcPlan.first?.displayLabel.contains("[×5]") == true)
 
-        var sched96 = OpticalFlowPhaseScheduler(targetTier: .fps96, sourceFPS: 24.0)
-        let step96 = sched96.planStep(previousPTS: 0.0, currentPTS: 1.0 / 24.0, maxAllowedSlots: 4)
-        XCTAssertTrue(step96.shouldEmitOriginalFrame)
-        XCTAssertEqual(step96.interpolatedSlots.count, 3)
-        XCTAssertEqual(Double(step96.interpolatedSlots[0].phase), 0.25, accuracy: 0.005)
-        XCTAssertEqual(Double(step96.interpolatedSlots[1].phase), 0.50, accuracy: 0.005)
-        XCTAssertEqual(Double(step96.interpolatedSlots[2].phase), 0.75, accuracy: 0.005)
+        var sched60 = OpticalFlowPhaseScheduler(targetTier: .fps60, sourceFPS: 24.0)
+        let step60 = sched60.planStep(previousPTS: 0.0, currentPTS: 1.0 / 24.0, maxAllowedSlots: 4)
+        XCTAssertTrue(step60.shouldEmitOriginalFrame)
+        XCTAssertEqual(step60.interpolatedSlots.count, 2)
+        XCTAssertEqual(Double(step60.interpolatedSlots[0].phase), 0.375, accuracy: 0.08)
 
         var sched120 = OpticalFlowPhaseScheduler(targetTier: .fps120, sourceFPS: 24.0)
         let step120 = sched120.planStep(previousPTS: 0.0, currentPTS: 1.0 / 24.0, maxAllowedSlots: 4)
@@ -507,10 +502,6 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps120, thermalState: .nominal, isLowPowerMode: true)?.tier,
             .fps60
         )
-        XCTAssertEqual(
-            OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps96, thermalState: .nominal, isLowPowerMode: true)?.tier,
-            .fps60
-        )
         XCTAssertNil(
             OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps60, thermalState: .nominal, isLowPowerMode: true)
         )
@@ -658,7 +649,31 @@ final class OpticalFlowSchedulingTests: XCTestCase {
                 sourceHeight: 2160,
                 candidateWidth: 1280,
                 candidateHeight: 720,
-                vtsrDisabledForSession: false
+                vtsrDisabledForSession: false,
+                thermalState: .nominal
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+                targetFPS: .fps60,
+                sourceWidth: 3840,
+                sourceHeight: 2160,
+                candidateWidth: 1280,
+                candidateHeight: 720,
+                vtsrDisabledForSession: false,
+                thermalState: .fair
+            ),
+            "温热 (.fair) 应主动禁用 VTSR 1080p 超分以稳住 60fps 720p，杜绝 62.6ms 超时连坐跌回 2×"
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+                targetFPS: .fps60,
+                sourceWidth: 3840,
+                sourceHeight: 2160,
+                candidateWidth: 1280,
+                candidateHeight: 720,
+                vtsrDisabledForSession: false,
+                thermalState: .serious
             )
         )
         XCTAssertFalse(
@@ -699,15 +714,6 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             maxInterpolatedFrames: 2
         )
         XCTAssertEqual(plan60From30.map(\.height), [810, 720])
-
-        let plan96 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
-            sourceWidth: 3840,
-            sourceHeight: 2160,
-            targetFPS: .fps96,
-            maxInterpolatedFrames: 3
-        )
-        XCTAssertEqual(plan96.map(\.height), [720])
-        XCTAssertFalse(plan96.contains(where: { $0.height < 720 }))
 
         let plan120 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,

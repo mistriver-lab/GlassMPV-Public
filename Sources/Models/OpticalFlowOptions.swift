@@ -50,7 +50,6 @@ enum InterpolationEnginePreference: String, CaseIterable, Identifiable, Codable,
 enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendable {
     case x2 = "2×"
     case fps60 = "60fps"
-    case fps96 = "96fps"
     case fps120 = "120fps"
 
     var id: Self { self }
@@ -61,7 +60,6 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
         switch self {
         case .x2: return "2×"
         case .fps60: return "60"
-        case .fps96: return "96"
         case .fps120: return "120"
         }
     }
@@ -70,7 +68,6 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
         switch self {
         case .x2: return nil
         case .fps60: return 60.0
-        case .fps96: return 96.0
         case .fps120: return 120.0
         }
     }
@@ -82,8 +79,7 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
 
     var nextLowerTier: OpticalFlowTargetFPS? {
         switch self {
-        case .fps120: return .fps96
-        case .fps96: return .fps60
+        case .fps120: return .fps60
         case .fps60: return .x2
         case .x2: return nil
         }
@@ -93,9 +89,6 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
         let safeSrc = (sourceFPS.isFinite && sourceFPS > 1.0) ? sourceFPS : 24.0
         guard let fixed = targetFPSValue else {
             return safeSrc * 2.0
-        }
-        if self == .fps96, (24.5...25.5).contains(safeSrc) {
-            return safeSrc * 4.0
         }
         return max(safeSrc, fixed)
     }
@@ -125,9 +118,8 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
 
         if safeSrc < 27.0 {
             let x2FPS = Int((safeSrc * 2.0).rounded())
-            items.append(FrameRatePresetItem(target: .x2, primaryTitle: "\(x2FPS) fps", subtitle: "2× 清晰省电"))
+            items.append(FrameRatePresetItem(target: .x2, primaryTitle: "\(x2FPS) fps", subtitle: "2× 清晰凉爽"))
             items.append(FrameRatePresetItem(target: .fps60, primaryTitle: "60 fps", subtitle: "高清丝滑推荐"))
-            items.append(FrameRatePresetItem(target: .fps96, primaryTitle: "96 fps", subtitle: "4× 高刷甜点"))
             items.append(FrameRatePresetItem(target: .fps120, primaryTitle: "120 fps", subtitle: "720p 极速高刷"))
         } else if safeSrc < 45.0 {
             let x2FPS = Int((safeSrc * 2.0).rounded())
@@ -162,8 +154,6 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
             subtitle = spatial2x ? "2×+超分" : "2× 清晰"
         case .fps60:
             subtitle = "高清丝滑"
-        case .fps96:
-            subtitle = "高刷甜点"
         case .fps120:
             subtitle = "120Hz"
         }

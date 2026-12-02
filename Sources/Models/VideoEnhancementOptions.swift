@@ -171,7 +171,7 @@ enum VideoEnhancementPlanner: Sendable {
         }
     }
 
-    /// 按热状态规划 MetalFX 空间超分输出上限：仅严重过热时关闭，高刷下正常温度保持 2240×1260 物理屏贴合重建、温热保底 1080p
+    /// 按热状态规划 MetalFX 空间超分输出上限：仅严重过热时关闭，温热态 120fps 主动停用超分以防 GPU 降频丢帧，60fps 温热保底 1080p
     static func effectiveUpscaleBudget(
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
@@ -180,9 +180,12 @@ enum VideoEnhancementPlanner: Sendable {
             return (allowSpatialUpscale: false, maxLongSide: 0, maxShortSide: 0)
         }
         if thermalState == .fair {
+            if outputFPS > 65.0 {
+                return (allowSpatialUpscale: false, maxLongSide: 0, maxShortSide: 0)
+            }
             return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
         }
-        if outputFPS > 100.0 {
+        if outputFPS > 65.0 {
             return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
         }
         if outputFPS > 35.0 {

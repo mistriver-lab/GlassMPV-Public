@@ -345,13 +345,27 @@ final class MetalVideoEnhancer {
         preset: VideoEnhancementPreset,
         allowPassthrough: Bool,
         isDownsampledOpticalFlow: Bool,
-        thermalState: ProcessInfo.ThermalState
+        thermalState: ProcessInfo.ThermalState,
+        outputFPS: Double = 60.0,
+        inputWidth: Int = 1280,
+        inputHeight: Int = 720
     ) -> Bool {
-        preset == .off
-            && allowPassthrough
-            && isDownsampledOpticalFlow
-            && thermalState != .serious
-            && thermalState != .critical
+        guard preset == .off,
+              allowPassthrough,
+              isDownsampledOpticalFlow,
+              thermalState != .serious,
+              thermalState != .critical else {
+            return false
+        }
+        // 1080p 及以上光流输出（如 2× 1080p 或 60fps+VTSR 1080p）已达清晰基线，原画模式直走单 Pass EDR 直绘，消除多余 GPU 发热
+        if min(inputWidth, inputHeight) >= 1000 {
+            return false
+        }
+        // 温热 (.fair) 时对 >65fps (120fps) 关闭 MetalFX 多 Pass 与重型感知域锐化，根除 GPU 降频导致的三缓冲 busy 丢帧
+        if thermalState == .fair && outputFPS > 65.0 {
+            return false
+        }
+        return true
     }
 
     /// 根据输入分辨率、屏幕 Drawable 物理像素、输出帧率与热状态，规划贴合手机物理屏的 MetalFX 超分目标尺寸
@@ -367,20 +381,19 @@ final class MetalVideoEnhancer {
               thermalState != .serious, thermalState != .critical else {
             return nil
         }
+        if thermalState == .fair && outputFPS > 65.0 {
+            return nil
+        }
         let fpsCapLong: Int
         let fpsCapShort: Int
         if thermalState == .fair {
-            // 温热时统一守住 1080p MetalFX 重建，避免高刷下退回 720p 软放大变糊
+            // 温热时 <=65fps 守住 1080p MetalFX 重建
             fpsCapLong = 1920
             fpsCapShort = 1080
         } else if outputFPS <= 65.0 {
             // 60fps 档位拥有 16.67ms 宽裕 GPU 预算：正常温度放开至 2560×1440 按物理屏幕尺寸跑满高清 MetalFX HDR
             fpsCapLong = 2560
             fpsCapShort = 1440
-        } else if outputFPS <= 100.0 {
-            // 96fps 档位兼顾功耗与带宽，启用 2240×1260 贴合手机物理屏重建
-            fpsCapLong = 2240
-            fpsCapShort = 1260
         } else {
             // 120fps 仅 8.33ms 帧预算，收敛至 1920×1080 降低 MetalFX HDR 显存带宽与渲染耗时，防止主线程掉 VSync 引起 avDelta 滞后
             fpsCapLong = 1920
@@ -454,6 +467,27 @@ final class MetalVideoEnhancer {
             )
         }
         return opticalFlowDownsampleRestoreParameters()
+    }
+
+    /// 120fps 或温热 (.fair) 时退为轻量纯 CAS（关闭高开销双尺度 deblur），将渲染 ALU/纹素采样减半并防止 GPU 降频导致 busy 丢帧
+    nonisolated static func opticalFlowDownsampleRestoreParameters(
+        inputWidth: Int,
+        outputFPS: Double,
+        thermalState: ProcessInfo.ThermalState
+    ) -> VideoEnhancementParameters {
+        if outputFPS > 100.0 || thermalState == .fair {
+            return VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.028,
+                casStrength: inputWidth <= 1360 ? 0.38 : 0.32,
+                lineDarken: 0.0,
+                clarityStrength: 0.0,
+                wantsSpatialUpscale: false,
+                deblurStrength: 0.0,
+                noiseDeadzone: 0.018
+            )
+        }
+        return opticalFlowDownsampleRestoreParameters(inputWidth: inputWidth)
     }
 
     nonisolated static func flowMetalPixelFormat(for pixelFormat: OSType) -> MTLPixelFormat? {
@@ -1162,12 +1196,6 @@ final class MetalVideoEnhancer {
     ) -> MetalDirectRenderResult {
         let isPassthroughDraw = allowPassthrough && (preset == .off || compareMode == .original)
         let useHighFPSNeutralCubic = isPassthroughDraw && preset == .off && compareMode != .original && outputFPS > 65.0
-        let wantsAutoMetalFX = Self.shouldAutoMetalFXUpscaleOpticalFlow(
-            preset: preset,
-            allowPassthrough: allowPassthrough,
-            isDownsampledOpticalFlow: autoOpticalFlowUpscale,
-            thermalState: thermalState
-        )
         guard isPassthroughDraw || (preset != .off && compareMode != .original) else {
             activePipelineLabel = compareMode == .original ? "原画对比" : "关闭"
             return .unavailable
@@ -1190,6 +1218,19 @@ final class MetalVideoEnhancer {
         let srcW = CVPixelBufferGetWidth(sourceBuffer)
         let srcH = CVPixelBufferGetHeight(sourceBuffer)
         guard srcW >= 2, srcH >= 2 else { return .unavailable }
+
+        let wantsAutoMetalFX = Self.shouldAutoMetalFXUpscaleOpticalFlow(
+            preset: preset,
+            allowPassthrough: allowPassthrough,
+            isDownsampledOpticalFlow: autoOpticalFlowUpscale,
+            thermalState: thermalState,
+            outputFPS: outputFPS,
+            inputWidth: srcW,
+            inputHeight: srcH
+        )
+        if !wantsAutoMetalFX && preset == .off && scalerOutputTexture != nil {
+            releaseScalerResources()
+        }
 
         guard inFlightCounter.tryAcquire(maxInFlight: 3) else {
             return .skippedBusy
@@ -1411,7 +1452,11 @@ final class MetalVideoEnhancer {
                         spatialScaler.outputTexture = upscaledTex
                         spatialScaler.encode(commandBuffer: commandBuffer)
                         renderedBGRAInput = upscaledTex
-                        let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
+                        let restoreParams = Self.opticalFlowDownsampleRestoreParameters(
+                            inputWidth: srcW,
+                            outputFPS: outputFPS,
+                            thermalState: thermalState
+                        )
                         uniforms = makeUniforms(
                             params: restoreParams,
                             isVideoRange: 0,
@@ -1432,7 +1477,11 @@ final class MetalVideoEnhancer {
         }
 
         if renderedBGRAInput == nil, wantsAutoMetalFX, compareMode != .original {
-            let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
+            let restoreParams = Self.opticalFlowDownsampleRestoreParameters(
+                inputWidth: srcW,
+                outputFPS: outputFPS,
+                thermalState: thermalState
+            )
             uniforms = makeUniforms(
                 params: restoreParams,
                 isVideoRange: isVideoRange,

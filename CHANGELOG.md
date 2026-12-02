@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.34] - 2026-12-02
+
+### 聚焦 2× / 60fps / 120fps 三档定向抗发热降频与防连环降级
+- **精简并聚焦三档核心档位 (`OpticalFlowOptions.swift` + 全链路)**：
+  - 将目标档位精简为 `2×`、`60fps`、`120fps`，移除中间过渡档 `96fps`，集中算力与温控阈值调优。
+- **分档 GPU 温控减负 (`MetalVideoEnhancer.swift` + `VideoEnhancementOptions.swift` + `VTOpticalFlowEngine.swift` + `PlayerCoordinator.swift`)**：
+  - `min(inputWidth, inputHeight) >= 1000`（如 `2× 1080p` / `60fps+VTSR`）在原画模式不强叠 MetalFX 多 Pass；`120fps` 与 `.fair` 温热态自动切换轻量纯 CAS（关闭双尺度 `deblurStrength`）；
+  - `.fair` 温热态下对 `120fps` 停用 `MetalFX HDR` 多 Pass 并立即释放冗余中间纹理，同时仅在 `nominal` 温度 + `120fps` 挂载 `.latencyCritical`，系统热状态变更实时同步活跃标记，彻底消除 GPU 降频导致的 `busy` 丢帧。
+- **温热态门控 `VTSR` & 全降级路径清积压防连坐 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - `shouldEnableANEVTSuperResolution` 门控仅在 `.nominal` 常温下开启 `VTSR 1080p`，温热态切 `60fps` 无缝卸载 `VTSR` 稳跑 `720p`；
+  - 新增 `clearPendingInputsForTransition()`，在 VTSR 回退与 `downgradeTargetFPS` 时清空积压帧、归零跳过计数并重置 `warmupPairsRemaining = 6`，阻止上档位积压连坐导致 `60fps` 误跌 `2×`。
+
 ## [v0.1.0-beta.33] - 2026-12-02
 
 ### 120fps 单帧温和泄压稳帧、保住 60fps+VTSR 1080p 与诊断/续播体验打磨

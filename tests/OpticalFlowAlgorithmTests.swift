@@ -36,10 +36,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(budget60.maxLongSide, 2240)
         XCTAssertEqual(budget60.maxShortSide, 1260)
 
-        let budget96 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 96.0, thermalState: .nominal)
-        XCTAssertTrue(budget96.allowSpatialUpscale)
-        XCTAssertEqual(budget96.maxLongSide, 2240)
-        XCTAssertEqual(budget96.maxShortSide, 1260)
+        let budget60Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 60.0, thermalState: .fair)
+        XCTAssertTrue(budget60Fair.allowSpatialUpscale)
+        XCTAssertEqual(budget60Fair.maxLongSide, 1920)
+        XCTAssertEqual(budget60Fair.maxShortSide, 1080)
 
         let budget120 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .nominal)
         XCTAssertTrue(budget120.allowSpatialUpscale)
@@ -47,9 +47,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(budget120.maxShortSide, 1080)
 
         let budget120Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .fair)
-        XCTAssertTrue(budget120Fair.allowSpatialUpscale)
-        XCTAssertEqual(budget120Fair.maxLongSide, 1920)
-        XCTAssertEqual(budget120Fair.maxShortSide, 1080)
+        XCTAssertFalse(budget120Fair.allowSpatialUpscale)
 
         let budgetSerious = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 24.0, thermalState: .serious)
         XCTAssertFalse(budgetSerious.allowSpatialUpscale)
@@ -396,7 +394,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 preset: .off,
                 allowPassthrough: true,
                 isDownsampledOpticalFlow: true,
-                thermalState: .nominal
+                thermalState: .nominal,
+                outputFPS: 60.0,
+                inputWidth: 1280,
+                inputHeight: 720
             )
         )
         XCTAssertTrue(
@@ -404,8 +405,46 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 preset: .off,
                 allowPassthrough: true,
                 isDownsampledOpticalFlow: true,
-                thermalState: .fair
+                thermalState: .fair,
+                outputFPS: 60.0,
+                inputWidth: 1280,
+                inputHeight: 720
             )
+        )
+        XCTAssertTrue(
+            MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
+                preset: .off,
+                allowPassthrough: true,
+                isDownsampledOpticalFlow: true,
+                thermalState: .nominal,
+                outputFPS: 120.0,
+                inputWidth: 1280,
+                inputHeight: 720
+            )
+        )
+        XCTAssertFalse(
+            MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
+                preset: .off,
+                allowPassthrough: true,
+                isDownsampledOpticalFlow: true,
+                thermalState: .fair,
+                outputFPS: 120.0,
+                inputWidth: 1280,
+                inputHeight: 720
+            ),
+            "温热 (.fair) 120fps 应停止自动 MetalFX，防 GPU 降频三缓冲 busy 丢帧"
+        )
+        XCTAssertFalse(
+            MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
+                preset: .off,
+                allowPassthrough: true,
+                isDownsampledOpticalFlow: true,
+                thermalState: .nominal,
+                outputFPS: 48.0,
+                inputWidth: 1920,
+                inputHeight: 1080
+            ),
+            "1080p 输出不再盲目叠加 MetalFX，原画直走单 Pass 直绘降低发热"
         )
         XCTAssertFalse(
             MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
@@ -434,6 +473,21 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         let restoreParams = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters()
         XCTAssertGreaterThan(restoreParams.casStrength, 0)
         XCTAssertEqual(restoreParams.lineDarken, 0, accuracy: 0.0001)
+
+        let lite120 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(
+            inputWidth: 1280,
+            outputFPS: 120.0,
+            thermalState: .nominal
+        )
+        XCTAssertEqual(lite120.deblurStrength, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(lite120.casStrength, 0)
+
+        let liteFair60 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(
+            inputWidth: 1280,
+            outputFPS: 60.0,
+            thermalState: .fair
+        )
+        XCTAssertEqual(liteFair60.deblurStrength, 0, accuracy: 0.0001)
     }
     @MainActor
     func testHybrid4KFlowWarpPlannerAndMetalRender() throws {
@@ -463,7 +517,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
                 sourceWidth: 3840,
                 sourceHeight: 2160,
-                targetFPS: .fps96,
+                targetFPS: .fps60,
                 isHDR: false,
                 isDolbyVision: false,
                 is8BitSDRPixelFormat: true
@@ -515,8 +569,6 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             ),
             "1080p 及以下 2× 保持原生分辨率 ANE 硬件光流，不降画质"
         )
-        XCTAssertEqual(OpticalFlowTargetFPS.fps96.effectiveTargetFPS(sourceFPS: 25.0), 100.0, accuracy: 0.01)
-        XCTAssertEqual(OpticalFlowTargetFPS.fps96.maxInterpolatedFramesPerPair(sourceFPS: 25.0), 3)
         XCTAssertEqual(OpticalFlowResolutionPlanner.lowLatencyExponent(forInterpolatedFrames: 3), 2)
         XCTAssertFalse(
             RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
@@ -2228,19 +2280,6 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(fx48Fair.width, 1920)
         XCTAssertEqual(fx48Fair.height, 1080)
 
-        let fx96Nominal = try XCTUnwrap(
-            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
-                inputWidth: 1280,
-                inputHeight: 720,
-                drawableWidth: 2560,
-                drawableHeight: 1440,
-                outputFPS: 96.0,
-                thermalState: .nominal
-            )
-        )
-        XCTAssertEqual(fx96Nominal.width, 2240)
-        XCTAssertEqual(fx96Nominal.height, 1260)
-
         let fx120Nominal = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
@@ -2254,7 +2293,20 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(fx120Nominal.width, 1920)
         XCTAssertEqual(fx120Nominal.height, 1080)
 
-        let fx120Fair = try XCTUnwrap(
+        let fx60Fair = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 60.0,
+                thermalState: .fair
+            )
+        )
+        XCTAssertEqual(fx60Fair.width, 1920)
+        XCTAssertEqual(fx60Fair.height, 1080)
+
+        XCTAssertNil(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
                 inputHeight: 720,
@@ -2264,8 +2316,6 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
-        XCTAssertEqual(fx120Fair.width, 1920)
-        XCTAssertEqual(fx120Fair.height, 1080)
 
         XCTAssertNil(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(

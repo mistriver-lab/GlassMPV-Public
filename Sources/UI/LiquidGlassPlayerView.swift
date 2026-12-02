@@ -582,7 +582,7 @@ struct LiquidGlassPlayerView: View {
     private var usesLightweightHighFPSHUD: Bool {
         optical.isInterpolationEnabled
             && !optical.isPaused
-            && (optical.effectiveTargetFPS == .fps96 || optical.effectiveTargetFPS == .fps120)
+            && optical.effectiveTargetFPS == .fps120
     }
 
     @ViewBuilder

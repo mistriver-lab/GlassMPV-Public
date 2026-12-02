@@ -397,7 +397,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
             }
             caps.append((1440, 810))
             return caps
-        case .fps60, .fps96:
+        case .fps60:
             return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
             return [(1280, 720)]
@@ -537,9 +537,11 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         sourceHeight: Int,
         candidateWidth: Int,
         candidateHeight: Int,
-        vtsrDisabledForSession: Bool
+        vtsrDisabledForSession: Bool,
+        thermalState: ProcessInfo.ThermalState = .nominal
     ) -> Bool {
         !vtsrDisabledForSession
+            && thermalState == .nominal
             && targetFPS == .fps60
             && max(sourceWidth, sourceHeight) >= 1920
             && candidateWidth <= 1280
@@ -922,6 +924,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func clearPendingInputsForTransition() {
+        lock.lock()
+        pendingInputs.removeAll(keepingCapacity: true)
+        droppedInputCounter = 0
+        lock.unlock()
+    }
+
     private func drainLoop() async {
         var workingTargetFPS: OpticalFlowTargetFPS?
         while let job = popNextJob() {
@@ -1205,14 +1214,20 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                            destinationFrames: destFrames
                        ) {
                         let tAfterPrep = CACurrentMediaTime()
-                        let wantsVTSR = RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+                        let thermalNow = ProcessInfo.processInfo.thermalState
+                        let shouldRunVTSR = RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
                             targetFPS: targetFPS,
                             sourceWidth: srcW,
                             sourceHeight: srcH,
                             candidateWidth: activeCandidate.width,
                             candidateHeight: activeCandidate.height,
-                            vtsrDisabledForSession: vtsrDisabledForSession
-                        ) && ensureVTSRSession(
+                            vtsrDisabledForSession: vtsrDisabledForSession,
+                            thermalState: thermalNow
+                        )
+                        if !shouldRunVTSR && vtsrProcessor != nil {
+                            teardownVTSRSession()
+                        }
+                        let wantsVTSR = shouldRunVTSR && ensureVTSRSession(
                             inWidth: activeCandidate.width,
                             inHeight: activeCandidate.height,
                             sourcePixelFormat: activePixelFormat
@@ -1369,6 +1384,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                         vtsrDisabledForSession = true
                                         vtsrOverloadStreak = 0
                                         teardownVTSRSession()
+                                        clearPendingInputsForTransition()
+                                        warmupPairsRemaining = 6
                                         budgetGuard.reset()
                                         totalInterpolationMs = 0
                                         batchCount = 0
@@ -1408,6 +1425,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     vtsrDisabledForSession = true
                                     vtsrOverloadStreak = 0
                                     teardownVTSRSession()
+                                    clearPendingInputsForTransition()
+                                    warmupPairsRemaining = 6
+                                    budgetGuard.reset()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     onLog?("[remote][perf] 60fps+VTSR 联合耗时持续超预算 (均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，先关闭 VTSR 保持 60fps（720p + MetalFX HDR）")
@@ -1427,6 +1447,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     candidateIndex = 0
                                     candidates.removeAll(keepingCapacity: true)
                                     candidatePlanSignature = ""
+                                    previousFrame = nil
+                                    teardownSession()
+                                    clearPendingInputsForTransition()
+                                    warmupPairsRemaining = 6
+                                    budgetGuard.reset()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     onTargetDowngrade?(lower, "远程光流分辨率已触底，自动稳帧降档至 \(lower.shortBadge)")
@@ -1439,6 +1464,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     candidateIndex = 0
                                     candidates.removeAll(keepingCapacity: true)
                                     candidatePlanSignature = ""
+                                    previousFrame = nil
+                                    teardownSession()
+                                    clearPendingInputsForTransition()
+                                    warmupPairsRemaining = 6
+                                    budgetGuard.reset()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     onTargetDowngrade?(lower, "远程光流持续超预算或追帧跳过，自动稳帧至 \(lower.shortBadge)")

@@ -260,8 +260,7 @@ enum OpticalFlowResolutionPlanner: Sendable {
         switch tier {
         case .x2: return 0
         case .fps60: return 1
-        case .fps96: return 2
-        case .fps120: return 3
+        case .fps120: return 2
         }
     }
 

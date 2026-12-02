@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.33"
+    static let releaseTag = "0.1.0-beta.34"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.34",
+            date: "2026-12-02",
+            highlights: [
+                "精简补帧档位聚焦三大核心甜点（`原画 / 2× / 60fps / 120fps`），下线冗余 `96fps` 中间档并集中调优各档位功耗与温控策略",
+                "分档定向抗发热降频与防连环降级：1080p 原画输出及温热 `.fair` 下 `120fps` 自动卸载 `MetalFX HDR` 多 Pass 与重型双尺度去模糊改走轻量单 Pass CAS 直绘（根治 GPU 降频三缓冲 `busy=232` 卡顿），`120fps` 与 `60fps+VTSR` 在温热态主动让渡 `.latencyCritical` 锁频并关闭高负载 `VTSR 1080p`",
+                "全量降档路径清空输入积压并重置预热窗口 (`clearPendingInputsForTransition` + `warmupPairsRemaining = 6`)，彻底杜绝上一段积压连坐将满血 `60fps 720p` 误杀跌回 `2×`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.33",
             date: "2026-12-02",

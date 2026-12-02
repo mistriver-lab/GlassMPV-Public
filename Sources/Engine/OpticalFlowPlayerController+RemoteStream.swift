@@ -720,8 +720,8 @@ extension OpticalFlowPlayerController {
                 skippedStaleBurst = true
             }
         }
-        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.115 : 0.120
-        let gentleCatchupLag: Double? = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.045 : nil
+        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120) ? 0.115 : 0.120
+        let gentleCatchupLag: Double? = (effectiveTargetFPS == .fps120) ? 0.045 : nil
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,

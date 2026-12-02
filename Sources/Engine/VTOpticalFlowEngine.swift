@@ -1240,7 +1240,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func updatePlaybackActivity(isActive: Bool) {
-        let needsLatencyCritical = (effectiveTargetFPS == .fps96 || effectiveTargetFPS == .fps120)
+        let needsLatencyCritical = (effectiveTargetFPS == .fps120
+            && ProcessInfo.processInfo.thermalState == .nominal)
         if isActive {
             if playbackActivityHolder.token != nil && activeActivityIncludesLatencyCritical == needsLatencyCritical {
                 return
@@ -2365,7 +2366,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             && isInterpolationEnabled
             && (isDownsampledOpticalFlow
                 || effectiveTargetFPS == .fps60
-                || effectiveTargetFPS == .fps96
                 || effectiveTargetFPS == .fps120
                 || activeBackendLabel.contains("GPU光流")
                 || (effectiveTargetFPS == .x2 && origLong > 1920))

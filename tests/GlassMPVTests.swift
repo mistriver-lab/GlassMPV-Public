@@ -451,10 +451,10 @@ final class GlassMPVTests: XCTestCase {
         coordinator.setOpticalFlowTargetFPS(.x2)
         XCTAssertEqual(coordinator.uiAuditLogs.count, 0)
 
-        // 若自动降档至 96fps，即使 requested 仍为 120fps，再次点选 120fps 应放行重试
+        // 若自动降档至 60fps，即使 requested 仍为 120fps，再次点选 120fps 应放行重试
         coordinator.setOpticalFlowTargetFPS(.fps120)
         XCTAssertEqual(coordinator.uiAuditLogs.count, 1)
-        coordinator.opticalFlowController.effectiveTargetFPS = .fps96
+        coordinator.opticalFlowController.effectiveTargetFPS = .fps60
         coordinator.setOpticalFlowTargetFPS(.fps120)
         XCTAssertEqual(coordinator.uiAuditLogs.count, 2)
 
@@ -578,10 +578,10 @@ final class GlassMPVTests: XCTestCase {
         let coordinator = PlayerCoordinator()
         defer { coordinator.closeToHome() }
 
-        coordinator.selectFrameRateOption(.fps96)
+        coordinator.selectFrameRateOption(.fps60)
         XCTAssertEqual(coordinator.interpolationMode, .vtOpticalFlow)
-        XCTAssertEqual(coordinator.opticalFlowTargetFPS, .fps96)
-        XCTAssertEqual(coordinator.opticalFlowController.requestedTargetFPS, .fps96)
+        XCTAssertEqual(coordinator.opticalFlowTargetFPS, .fps60)
+        XCTAssertEqual(coordinator.opticalFlowController.requestedTargetFPS, .fps60)
 
         coordinator.selectFrameRateOption(.fps120)
         XCTAssertEqual(coordinator.opticalFlowTargetFPS, .fps120)

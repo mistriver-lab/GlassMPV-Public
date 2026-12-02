@@ -190,7 +190,9 @@ final class PlayerCoordinator: ObservableObject {
         ) { [weak self] _ in
             let current = ProcessInfo.processInfo.thermalState
             Task { @MainActor [weak self] in
-                self?.thermalState = current
+                guard let self else { return }
+                self.thermalState = current
+                self.opticalFlowController.syncDisplayLinkState()
             }
         }
 
