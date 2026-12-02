@@ -22,7 +22,7 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         switch self {
         case .off: return "关闭增强"
         case .old4KRestore: return "假4K修复"
-        case .animeLineArt: return "线条锐利"
+        case .animeLineArt: return "Anime4K超分"
         case .lowResSuperRes: return "MetalFX重建"
         }
     }
@@ -43,9 +43,25 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         case .old4KRestore:
             return "专治标称 4K 但高压缩发糊老片：多尺度纯亮度去糊 + 防光晕 CAS 锐化 + 去灰提透。"
         case .animeLineArt:
-            return "针对动画/老番：抑制蚊噪浮尘并压实深色描边线条，保持纯净色彩无彩边。"
+            return "纯 Metal 多 Pass Anime4K（原画满血细线重建、2×/60fps 持续 Fast 协同、120fps/高温自动 Lite 稳帧）。"
         case .lowResSuperRes:
-            return "针对 480p/720p/1080p 低清视频与光流帧：MetalFX 感知重建 + 多尺度锐度收尾（高刷/高温自动切省电直锐）。"
+            return "针对 480p/720p/1080p 真人/电影片源：MetalFX 感知重建 + 多尺度锐度收尾（高刷/高温自动切省电直锐）。"
+        }
+    }
+}
+
+enum Anime4KQualityTier: String, Equatable, Sendable {
+    case off
+    case lite
+    case fast
+    case full
+
+    var badgeLabel: String {
+        switch self {
+        case .off: return ""
+        case .lite: return "Anime4K-Lite"
+        case .fast: return "Anime4K-Fast"
+        case .full: return "Anime4K-Full"
         }
     }
 }
@@ -224,5 +240,24 @@ enum VideoEnhancementPlanner: Sendable {
 
     static func shouldBypassForDolbyVision(isDolbyVision: Bool) -> Bool {
         isDolbyVision
+    }
+
+    static func recommendedAnime4KTier(
+        preset: VideoEnhancementPreset,
+        outputFPS: Double,
+        thermalState: ProcessInfo.ThermalState,
+        isInterpolationEnabled: Bool
+    ) -> Anime4KQualityTier {
+        guard preset == .animeLineArt else { return .off }
+        if thermalState == .serious || thermalState == .critical || outputFPS > 65.0 {
+            return .lite
+        }
+        if thermalState == .fair {
+            return outputFPS > 50.0 ? .lite : .fast
+        }
+        if !isInterpolationEnabled || outputFPS <= 32.0 {
+            return .full
+        }
+        return .fast
     }
 }

@@ -141,6 +141,7 @@ final class PlayerCoordinator: ObservableObject {
     let subtitleManager = SubtitleManager()
     let watchHistoryStore = WatchHistoryStore()
     let preferencesStore = UserPreferencesStore()
+    let nowPlayingManager = NowPlayingRemoteControlManager()
     private let thermalToken = ThermalObserverToken()
     private let powerModeToken = ThermalObserverToken()
     private let telemetryLoopToken = TelemetryLoopToken()
@@ -182,6 +183,7 @@ final class PlayerCoordinator: ObservableObject {
                 self.playNextEpisode()
             }
         }
+        configureNowPlayingRemoteControls()
 
         thermalToken.observer = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
@@ -840,6 +842,7 @@ final class PlayerCoordinator: ObservableObject {
             persistLastSessionReport()
         }
         recordUISwitch("closeToHome interp=\(interpolationMode.rawValue) target=\(opticalFlowTargetFPS.shortBadge)")
+        clearNowPlayingInfo()
         stopRuntimeTelemetrySampling()
         resumeToastTask?.cancel()
         resumeToastText = nil
@@ -1313,6 +1316,7 @@ final class PlayerCoordinator: ObservableObject {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, self.currentURL != nil else { break }
                 self.captureRuntimeTelemetrySample()
+                self.syncNowPlayingInfo()
             }
         }
         telemetryLoopToken.task = loopTask

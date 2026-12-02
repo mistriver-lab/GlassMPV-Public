@@ -32,6 +32,14 @@ final class SubtitleManager: ObservableObject {
     @Published var style: SubtitleStyleSettings {
         didSet {
             persistStyle()
+            if oldValue.preferredEncoding != style.preferredEncoding,
+               let rawData = lastLoadedSubtitleRawData {
+                loadedCues = SubtitleParser.parse(
+                    data: rawData,
+                    fileExtension: lastLoadedSubtitleExtension,
+                    preferredEncoding: style.preferredEncoding
+                )
+            }
         }
     }
     @Published var isLoadingTrack: Bool = false
@@ -40,6 +48,8 @@ final class SubtitleManager: ObservableObject {
     @Published private(set) var embeddedLiveLines: [String] = []
 
     private(set) var loadedCues: [SubtitleCue] = []
+    private var lastLoadedSubtitleRawData: Data?
+    private var lastLoadedSubtitleExtension: String = ""
 
     private let styleDefaultsKey = "glassmpv.subtitle.style.v2"
     private let legacyStyleDefaultsKey = "glassmpv.subtitle.style.v1"
@@ -92,6 +102,8 @@ final class SubtitleManager: ObservableObject {
         availableTracks.removeAll()
         selectedTrackID = nil
         loadedCues.removeAll()
+        lastLoadedSubtitleRawData = nil
+        lastLoadedSubtitleExtension = ""
         embeddedLiveLines.removeAll()
         isLoadingTrack = false
         isScanningCloudDirectory = false
@@ -327,13 +339,16 @@ final class SubtitleManager: ObservableObject {
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
+            let encodingOption = style.preferredEncoding
             Task.detached(priority: .userInitiated) { [weak self] in
                 do {
                     let data = try Data(contentsOf: url)
-                    let cues = SubtitleParser.parse(data: data, fileExtension: url.pathExtension)
+                    let cues = SubtitleParser.parse(data: data, fileExtension: url.pathExtension, preferredEncoding: encodingOption)
                     await MainActor.run {
                         guard let self, self.loadGeneration == gen else { return }
                         self.isLoadingTrack = false
+                        self.lastLoadedSubtitleRawData = data
+                        self.lastLoadedSubtitleExtension = url.pathExtension
                         self.loadedCues = cues
                         self.statusMessage = cues.isEmpty
                             ? "未解析到有效字幕条目（\(name)）"
@@ -343,6 +358,7 @@ final class SubtitleManager: ObservableObject {
                     await MainActor.run {
                         guard let self, self.loadGeneration == gen else { return }
                         self.isLoadingTrack = false
+                        self.lastLoadedSubtitleRawData = nil
                         self.loadedCues = []
                         self.statusMessage = "读取字幕失败：\(error.localizedDescription)"
                     }
@@ -353,6 +369,7 @@ final class SubtitleManager: ObservableObject {
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
+            let encodingOption = style.preferredEncoding
             let secret = candidate.accountID.flatMap { cloudAccountSecretProvider?($0) } ?? ""
             Task.detached(priority: .userInitiated) { [weak self] in
                 do {
@@ -378,10 +395,12 @@ final class SubtitleManager: ObservableObject {
                     if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         throw MediaSourceClientError.serverError("字幕下载失败 HTTP \(http.statusCode)")
                     }
-                    let cues = SubtitleParser.parse(data: data, fileExtension: candidate.fileExtension)
+                    let cues = SubtitleParser.parse(data: data, fileExtension: candidate.fileExtension, preferredEncoding: encodingOption)
                     await MainActor.run {
                         guard let self, self.loadGeneration == gen else { return }
                         self.isLoadingTrack = false
+                        self.lastLoadedSubtitleRawData = data
+                        self.lastLoadedSubtitleExtension = candidate.fileExtension
                         self.loadedCues = cues
                         self.statusMessage = cues.isEmpty
                             ? "云端字幕解析为空（\(candidate.name)）"
@@ -391,6 +410,7 @@ final class SubtitleManager: ObservableObject {
                     await MainActor.run {
                         guard let self, self.loadGeneration == gen else { return }
                         self.isLoadingTrack = false
+                        self.lastLoadedSubtitleRawData = nil
                         self.loadedCues = []
                         self.statusMessage = "云端字幕加载失败：\(error.localizedDescription)"
                     }
@@ -401,15 +421,21 @@ final class SubtitleManager: ObservableObject {
 
     func displayLines(at mediaTime: Double) -> [String] {
         guard isEnabled, selectedTrackID != nil else { return [] }
+        let rawLines: [String]
         if let activeTrack, case .embedded = activeTrack.source, activePlayerItem != nil {
-            return embeddedLiveLines
+            rawLines = embeddedLiveLines
+        } else {
+            let cues = SubtitleParser.activeCues(
+                in: loadedCues,
+                at: mediaTime,
+                offset: style.timeOffsetSeconds
+            )
+            rawLines = cues.map(\.text)
         }
-        let cues = SubtitleParser.activeCues(
-            in: loadedCues,
-            at: mediaTime,
-            offset: style.timeOffsetSeconds
-        )
-        return cues.map(\.text)
+        if style.convertTraditionalToSimplified {
+            return rawLines.map { SubtitleTextConverter.toSimplifiedChinese($0) }
+        }
+        return rawLines
     }
 
     private func attachLegibleOutputIfNeeded(to item: AVPlayerItem) {

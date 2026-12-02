@@ -7,7 +7,7 @@ import MetalFX
 import QuartzCore
 import VideoToolbox
 
-private struct MetalEnhanceUniforms {
+struct MetalEnhanceUniforms {
     var deblurStrength: Float
     var casStrength: Float
     var lineDarken: Float
@@ -145,22 +145,33 @@ final class MetalVideoEnhancer {
     private(set) var enhancedFrameCount: Int = 0
     private(set) var shaderInitError: String?
 
-    private let device: MTLDevice?
+    private(set) var lastActiveQualityEnhanceMs: Double = 0
+    private(set) var lastActiveQualityPipelineLabel: String = ""
+
+    let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
-    private var textureCache: CVMetalTextureCache?
+    var textureCache: CVMetalTextureCache?
     private let gpuTimingTracker = MetalGPUTimingTracker()
     private let inFlightCounter = MetalInFlightCounter()
 
     private var enhanceLumaPipeline: MTLComputePipelineState?
     private var copyChromaPipeline: MTLComputePipelineState?
     private var enhanceBGRAPipeline: MTLComputePipelineState?
-    private var yuvToBGRAPipeline: MTLComputePipelineState?
-    private var yuvToLinearEDRPipeline: MTLComputePipelineState?
+    var yuvToBGRAPipeline: MTLComputePipelineState?
+    var yuvToLinearEDRPipeline: MTLComputePipelineState?
     private var bicubicBGRAPipeline: MTLComputePipelineState?
     private var bicubicHDRPipeline: MTLComputePipelineState?
     private var clearSplatBuffersPipeline: MTLComputePipelineState?
     private var splatFlowToMidpointPipeline: MTLComputePipelineState?
     private var resolveMidpointFlowPipeline: MTLComputePipelineState?
+    var anime4KClampGradPipeline: MTLComputePipelineState?
+    var anime4KThinPipeline: MTLComputePipelineState?
+    var anime4KRefinePipeline: MTLComputePipelineState?
+    var anime4KTexA: MTLTexture?
+    var anime4KTexB: MTLTexture?
+    var anime4KGradTex: MTLTexture?
+    var anime4KSourceTex: MTLTexture?
+    var anime4KTextureSignature: String = ""
 
     private var displayYUVRenderPipeline: MTLRenderPipelineState?
     private var displayBGRARenderPipeline: MTLRenderPipelineState?
@@ -224,6 +235,7 @@ final class MetalVideoEnhancer {
                 if let fn = library.makeFunction(name: "resolveMidpointFlowAndVisibility") {
                     self.resolveMidpointFlowPipeline = try dev.makeComputePipelineState(function: fn)
                 }
+                try loadAnime4KPipelines(library: library, device: dev)
 
                 if let vertexFn = library.makeFunction(name: "fullscreenQuadVertex") {
                     if let yuvFrag = library.makeFunction(name: "displayEnhanceYUVFragment") {
@@ -287,6 +299,7 @@ final class MetalVideoEnhancer {
                 self.displayBGRARenderPipelineEDR = nil
                 self.displayBGRADetailRenderPipelineEDR = nil
                 self.displayFlowWarpYUVRenderPipelineEDR = nil
+                resetAnime4KPipelines()
             }
         }
     }
@@ -301,10 +314,13 @@ final class MetalVideoEnhancer {
         scalerOutputTexture = nil
         scalerSignature = ""
         isUsingHardwareMetalFX = false
+        releaseAnime4KResources()
         splatSlots.removeAll()
         splatSlotCursor = 0
         activePipelineLabel = "关闭"
+        lastActiveQualityPipelineLabel = ""
         averageProcessMs = 0
+        lastActiveQualityEnhanceMs = 0
         enhancedFrameCount = 0
         gpuTimingTracker.reset()
         inFlightCounter.reset()
@@ -1288,8 +1304,15 @@ final class MetalVideoEnhancer {
             outputFPS: outputFPS,
             thermalState: thermalState
         )
+        let animeTier = VideoEnhancementPlanner.recommendedAnime4KTier(
+            preset: preset,
+            outputFPS: outputFPS,
+            thermalState: thermalState,
+            isInterpolationEnabled: outputFPS > 32.0 || autoOpticalFlowUpscale
+        )
 
         var renderedBGRAInput: MTLTexture?
+        var outDimsApplied: (width: Int, height: Int)?
         var nextLabel = useHighFPSNeutralCubic
             ? "原画高刷直绘"
             : (isPassthroughDraw
@@ -1298,7 +1321,7 @@ final class MetalVideoEnhancer {
 
         if !isPassthroughDraw,
            (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
-           (params.wantsSpatialUpscale || autoOpticalFlowUpscale),
+           (params.wantsSpatialUpscale || autoOpticalFlowUpscale || (preset == .animeLineArt && animeTier != .lite)),
            upscaleBudget.allowSpatialUpscale,
            let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
            let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
@@ -1322,16 +1345,12 @@ final class MetalVideoEnhancer {
                        let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                        let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
                        let preEncoder = commandBuffer.makeComputeCommandEncoder() {
-                            var preUniforms = makeUniforms(
-                                params: params,
-                                isVideoRange: isVideoRange,
-                                colorMatrix: colorMatrix,
-                                compareUniform: 0,
-                                transferMode: transferMode,
-                                outputEDR: resolvedOutputEDR,
-                                edrHeadroom: clampedHeadroom,
-                                colorPrimaries: colorPrimaries
-                            )
+                        let preParams = (animeTier == .fast || animeTier == .full) ? VideoEnhancementPlanner.parameters(for: .off, strength: .standard) : params
+                        var preUniforms = makeUniforms(
+                            params: preParams, isVideoRange: isVideoRange, colorMatrix: colorMatrix,
+                            compareUniform: 0, transferMode: transferMode, outputEDR: resolvedOutputEDR,
+                            edrHeadroom: clampedHeadroom, colorPrimaries: colorPrimaries
+                        )
                         preEncoder.setComputePipelineState(prePassPipeline)
                         preEncoder.setTexture(yTex, index: 0)
                         preEncoder.setTexture(uvTex, index: 1)
@@ -1378,6 +1397,7 @@ final class MetalVideoEnhancer {
 #endif
                     if encodedScale {
                         renderedBGRAInput = upscaledTex
+                        outDimsApplied = outDims
                         uniforms.isVideoRange = 0
                         uniforms.transferMode = 0
                         if isDrawableEDR {
@@ -1475,6 +1495,15 @@ final class MetalVideoEnhancer {
             }
 #endif
         }
+
+        applyAnime4KIfNeeded(
+            commandBuffer: commandBuffer, sourceBuffer: sourceBuffer, renderedBGRAInput: &renderedBGRAInput,
+            uniforms: &uniforms, nextLabel: &nextLabel, outDimsApplied: outDimsApplied, srcW: srcW, srcH: srcH,
+            yuvFormats: yuvFormats, isBGRA: isBGRA, isDrawableEDR: isDrawableEDR, isVideoRange: isVideoRange,
+            colorMatrix: colorMatrix, colorPrimaries: colorPrimaries, transferMode: transferMode,
+            resolvedOutputEDR: resolvedOutputEDR, clampedHeadroom: clampedHeadroom, preset: preset,
+            compareMode: compareMode, isPassthroughDraw: isPassthroughDraw, animeTier: animeTier, strength: strength
+        )
 
         if renderedBGRAInput == nil, wantsAutoMetalFX, compareMode != .original {
             let restoreParams = Self.opticalFlowDownsampleRestoreParameters(
@@ -1576,6 +1605,10 @@ final class MetalVideoEnhancer {
         let snapMs = gpuTimingTracker.snapshotAverageMs()
         if snapMs > 0 {
             averageProcessMs = snapMs
+        }
+        if preset != .off && compareMode != .original {
+            lastActiveQualityPipelineLabel = nextLabel
+            if snapMs > 0 { lastActiveQualityEnhanceMs = snapMs }
         }
         if enhancedFrameCount % 12 == 0 {
             CVMetalTextureCacheFlush(textureCache, 0)
@@ -1736,7 +1769,7 @@ final class MetalVideoEnhancer {
         }
     }
 
-    private func makeUniforms(
+    func makeUniforms(
         params: VideoEnhancementParameters,
         isVideoRange: UInt32,
         colorMatrix: UInt32,
@@ -2023,6 +2056,7 @@ final class MetalVideoEnhancer {
         spatialScaler = nil
 #endif
         isUsingHardwareMetalFX = false
+        releaseAnime4KResources()
     }
 
     func releaseScalerResources() {
@@ -2033,6 +2067,7 @@ final class MetalVideoEnhancer {
         spatialScaler = nil
 #endif
         isUsingHardwareMetalFX = false
+        releaseAnime4KResources()
     }
 
     private func allocateOutputBuffer(width: Int, height: Int, pixelFormat: OSType) -> CVPixelBuffer? {
@@ -2070,7 +2105,7 @@ final class MetalVideoEnhancer {
         return status == kCVReturnSuccess ? buffer : nil
     }
 
-    private func makeTexture(
+    func makeTexture(
         from pixelBuffer: CVPixelBuffer,
         pixelFormat: MTLPixelFormat,
         plane: Int,
@@ -2098,7 +2133,7 @@ final class MetalVideoEnhancer {
         return CVMetalTextureGetTexture(cvTexture)
     }
 
-    private func dispatch2D(
+    func dispatch2D(
         encoder: MTLComputeCommandEncoder,
         pipeline: MTLComputePipelineState,
         width: Int,

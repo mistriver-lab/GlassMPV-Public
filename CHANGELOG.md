@@ -2,6 +2,21 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.36] - 2026-12-02
+
+### 纯 Metal 多 Pass Anime4K 超分引擎与 Infuse 级 5 项零依赖播放器标配
+- **纯 Metal 多 Pass Anime4K 超分 + 异构协同 (`Anime4KSuperRes.metal` + `MetalVideoEnhancer+Anime4K.swift` + `VideoEnhancementOptions.swift`)**：
+  - 实现 3 个半精度 Compute Kernel（`anime4KClampAndLumaGrad` 振铃钳制与 Sobel 梯度、`anime4KThinLines` 梯度细线收敛、`anime4KRefineAndDarken` 切线方向反锯齿与描边压实），完整兼容 SDR、EDR 与分屏对比；
+  - 按 `recommendedAnime4KTier` 与补帧/热状态异构分档：原画跑满血 3-Pass `Anime4K-Full`，`2×`/`60fps` 跑 2-Pass `Anime4K-Fast` 与 ANE 补帧持续共存，`120fps`/温热自动切换 `Anime4K-Lite` 稳帧；真人写实片源继续走 `VTSR` / `MetalFX` 与去糊抗振铃路径，互不误伤。
+- **后台音频与锁屏/耳机线控 (`Info.plist` + `NowPlayingRemoteControlManager.swift` + `PlayerCoordinator+SystemIntegration.swift`)**：
+  - 声明 `UIBackgroundModes: audio` 并接入 `MPNowPlayingInfoCenter` 与 `MPRemoteCommandCenter`（支持播放/暂停、进度拖动、快进/快退 15s、剧集上/下一集）。
+- **外部 URL Scheme 拉起与字幕文件关联 (`Info.plist` + `PlayerCoordinator+SystemIntegration.swift` + `GlassMPVApp.swift`)**：
+  - 注册 `glassmpv://play?url=...&title=...&seek=...` 与 `.srt/.ass/.ssa` UTI，支持从外部 App 一键直链起播或向在播视频热挂载外挂字幕。
+- **字幕多字符编码 + 零依赖繁转简 (`SubtitleEncodingAndConversion.swift` + `SubtitleModels.swift` + `SubtitleManager.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
+  - 支持自动嗅探及手动切换 UTF-8 / GB18030 / Big5 / Shift-JIS / EUC-KR / UTF-16 / Latin-1 并即时重解析缓存字幕，新增系统 `Hant-Hans` 繁转简开关。
+- **局域网 Bonjour NAS 自动发现 (`LocalNetworkDiscoveryService.swift` + `LocalNetworkDiscoveryStripView.swift` + `CloudMediaLibraryView.swift`)**：
+  - 基于系统 `NWBrowser` 扫描 `_webdav._tcp` 与 `_http._tcp` 服务，在添加 WebDAV / Emby 页面一键填入局域网服务地址。
+
 ## [v0.1.0-beta.35] - 2026-12-02
 
 ### 修复 Seek 后有声定格、打通云端 `spatial2x` 与补齐高刷/MKV 诊断护栏

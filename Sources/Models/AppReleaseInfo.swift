@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.35"
+    static let releaseTag = "0.1.0-beta.36"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.36",
+            date: "2026-12-02",
+            highlights: [
+                "上线纯 Metal 多 Pass **Anime4K** 超分引擎（[Anime4KSuperRes.metal]：`Clamp+Sobel梯度 -> 梯度细线收敛 -> 切线抗锯齿+描边压实`，支持分屏对比与 EDR 线性管线）与补帧异构分档协同（原画 `Full` 3-Pass、`2×/60fps` 持续 `Fast` 2-Pass、`120fps`/高温自动 `Lite` 稳帧）",
+                "补齐 Infuse 级 5 项零依赖成熟播放器标配：后台音频 (`UIBackgroundModes: audio`) + 锁屏/耳机线控 (`MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`)、`glassmpv://play?...` 外部直链拉起与 `.srt/.ass/.ssa` 字幕文件关联",
+                "新增同网段 Bonjour NAS 自动发现（`NWBrowser` 扫描 `_webdav._tcp` / `_http._tcp` 一键填充地址）以及字幕 8 种字符编码切换（UTF-8 / GB18030 / Big5 / Shift-JIS / EUC-KR 等）与零依赖系统繁转简开关"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.35",
             date: "2026-12-02",

@@ -55,6 +55,8 @@ struct SubtitleStyleSettings: Codable, Equatable, Sendable {
     var fontDesign: SubtitleFontDesign = .sans
     var bilingualHierarchy: Bool = true
     var appearancePreset: SubtitleAppearancePreset = .cinemaSoft
+    var preferredEncoding: SubtitleTextEncodingOption = .auto
+    var convertTraditionalToSimplified: Bool = false
 
     static let `default` = SubtitleStyleSettings()
 
@@ -70,6 +72,8 @@ struct SubtitleStyleSettings: Codable, Equatable, Sendable {
         case fontDesign
         case bilingualHierarchy
         case appearancePreset
+        case preferredEncoding
+        case convertTraditionalToSimplified
     }
 
     init(
@@ -83,7 +87,9 @@ struct SubtitleStyleSettings: Codable, Equatable, Sendable {
         colorPreset: SubtitleColorPreset = .softWhite,
         fontDesign: SubtitleFontDesign = .sans,
         bilingualHierarchy: Bool = true,
-        appearancePreset: SubtitleAppearancePreset = .cinemaSoft
+        appearancePreset: SubtitleAppearancePreset = .cinemaSoft,
+        preferredEncoding: SubtitleTextEncodingOption = .auto,
+        convertTraditionalToSimplified: Bool = false
     ) {
         self.fontSize = fontSize
         self.bottomPadding = bottomPadding
@@ -96,6 +102,8 @@ struct SubtitleStyleSettings: Codable, Equatable, Sendable {
         self.fontDesign = fontDesign
         self.bilingualHierarchy = bilingualHierarchy
         self.appearancePreset = appearancePreset
+        self.preferredEncoding = preferredEncoding
+        self.convertTraditionalToSimplified = convertTraditionalToSimplified
     }
 
     init(from decoder: Decoder) throws {
@@ -111,6 +119,8 @@ struct SubtitleStyleSettings: Codable, Equatable, Sendable {
         self.fontDesign = try c.decodeIfPresent(SubtitleFontDesign.self, forKey: .fontDesign) ?? .sans
         self.bilingualHierarchy = try c.decodeIfPresent(Bool.self, forKey: .bilingualHierarchy) ?? true
         self.appearancePreset = try c.decodeIfPresent(SubtitleAppearancePreset.self, forKey: .appearancePreset) ?? .cinemaSoft
+        self.preferredEncoding = try c.decodeIfPresent(SubtitleTextEncodingOption.self, forKey: .preferredEncoding) ?? .auto
+        self.convertTraditionalToSimplified = try c.decodeIfPresent(Bool.self, forKey: .convertTraditionalToSimplified) ?? false
     }
 
     mutating func applyPreset(_ preset: SubtitleAppearancePreset) {
@@ -419,40 +429,19 @@ struct SubtitleTrackOption: Identifiable, Equatable, Hashable, Sendable {
 }
 
 enum SubtitleParser: Sendable {
-    static func decodeText(from data: Data) -> String {
-        guard !data.isEmpty else { return "" }
-        let utf8Check = data.prefix(3)
-        var normalizedData = data
-        if utf8Check.count == 3 && Array(utf8Check) == [0xEF, 0xBB, 0xBF] {
-            normalizedData = data.dropFirst(3)
-        }
-        if let str = String(data: normalizedData, encoding: .utf8) {
-            return stripLeadingBOM(str)
-        }
-        if let str = String(data: data, encoding: .utf16) {
-            return stripLeadingBOM(str)
-        }
-        if let str = String(data: data, encoding: .utf16LittleEndian) {
-            return stripLeadingBOM(str)
-        }
-        if let str = String(data: data, encoding: .utf16BigEndian) {
-            return stripLeadingBOM(str)
-        }
-        let gbEncodingRaw = CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-        )
-        let gbEncoding = String.Encoding(rawValue: gbEncodingRaw)
-        if let str = String(data: normalizedData, encoding: gbEncoding) {
-            return stripLeadingBOM(str)
-        }
-        if let str = String(data: normalizedData, encoding: .isoLatin1) {
-            return stripLeadingBOM(str)
-        }
-        return String(decoding: normalizedData, as: UTF8.self)
+    static func decodeText(
+        from data: Data,
+        preferredEncoding: SubtitleTextEncodingOption = .auto
+    ) -> String {
+        preferredEncoding.decode(data)
     }
 
-    static func parse(data: Data, fileExtension: String) -> [SubtitleCue] {
-        let text = decodeText(from: data)
+    static func parse(
+        data: Data,
+        fileExtension: String,
+        preferredEncoding: SubtitleTextEncodingOption = .auto
+    ) -> [SubtitleCue] {
+        let text = decodeText(from: data, preferredEncoding: preferredEncoding)
         return parse(text: text, fileExtension: fileExtension)
     }
 

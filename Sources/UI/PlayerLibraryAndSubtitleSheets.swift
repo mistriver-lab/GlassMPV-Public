@@ -579,6 +579,12 @@ struct SubtitleSettingsSections: View {
             .padding(.vertical, 4)
 
             Toggle("双语自动分层 (中文主 / 英文次)", isOn: $subtitleManager.style.bilingualHierarchy)
+            Toggle("繁体转简体 (零依赖)", isOn: $subtitleManager.style.convertTraditionalToSimplified)
+            Picker("文本编码", selection: $subtitleManager.style.preferredEncoding) {
+                ForEach(SubtitleTextEncodingOption.allCases) { opt in
+                    Text(opt.rawValue).tag(opt)
+                }
+            }
 
             Picker("字体风格", selection: $subtitleManager.style.fontDesign) {
                 ForEach(SubtitleFontDesign.allCases) { design in

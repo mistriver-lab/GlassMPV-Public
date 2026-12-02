@@ -571,6 +571,7 @@ struct AddMediaSourceSheet: View {
 
                 case .emby:
                     Section {
+                        LocalNetworkDiscoveryStripView { embyServerURL = $0 }
                         TextField("服务器地址 (如 http://192.168.1.10:8096)", text: $embyServerURL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -599,6 +600,7 @@ struct AddMediaSourceSheet: View {
 
                 case .webdav:
                     Section {
+                        LocalNetworkDiscoveryStripView { webdavURL = $0 }
                         TextField("WebDAV / Alist 地址 (如 http://192.168.1.10:5244/dav)", text: $webdavURL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)

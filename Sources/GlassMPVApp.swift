@@ -22,7 +22,7 @@ struct GlassMPVApp: App {
             LiquidGlassPlayerView(coordinator: coordinator)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    coordinator.open(url: url, isSecurityScoped: url.isFileURL)
+                    coordinator.handleIncomingURL(url)
                 }
         }
     }
