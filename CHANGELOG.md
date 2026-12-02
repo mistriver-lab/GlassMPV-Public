@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.30] - 2026-12-02
+
+### 修复全档位 HDR 补帧越开越暗 & 60fps 接入 Apple 原生 VTSR 1080p AI 超分
+- **四大 HDR 补帧变暗根因修复 (`SampleBufferDisplayContainerView.swift` + `VideoEnhancer.metal` + `MetalVideoEnhancer.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：
+  - `resolveTargetEDRHeadroom` 解除系统 `currentEDRHeadroom=1.20x` 按需反馈死锁，主动申请 `min(potential, 4.0)x` HDR 峰值窗口；
+  - HDR10 PQ 参考白从 `/ 203.0f` 优化为 `/ 125.0f` 对齐原生电影亮度，同时消除 `yuvToLinearEDRClean` 前置 `edrSoftKneeF` 造成的 `60/120fps MetalFX HDR` 双次高光压扁；
+  - 将 `opticalFlowDownsampleRestoreParameters` 默认 `clarityStrength` 归零不再压暗电影暗部/中灰，并前置 `CVBufferPropagateAttachments` 确保缩放不误转 SDR。
+- **消除 `60fps` 切档 2 秒卡顿 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - 24fps→60fps 恢复直接稳落 `1280×720 [×4]`，彻底消除 `1440×810` 超预算触发的 82 次丢帧与 2 秒降档卡顿。
+- **为 `60fps` 接入 Apple 原生 AI 视频超分 `VTSR (720p→1080p)` + Check #8 联合探针 (`RemoteStreamOpticalFlowWorker.swift` + `RealDeviceDiagnosticSuite.swift`)**：
+  - 在 24fps→60fps 降采样 ANE 会话中自动挂载 `VTLowLatencySuperResolutionScaler (1.5×)` 将 2 张 720p 中间帧重建为 `1920×1080`，原帧同步从 4K 缩至 `1920×1080`；若联合耗时连续 4 对超过 94% 预算，自动无缝退回 `720p + MetalFX HDR` 不掉帧；Check #8 新增 `ANE60+VTSR2x` 真机端到端耗时探针。
+
 ## [v0.1.0-beta.29] - 2026-12-02
 
 ### 下线高耗 4K 盲注入止血发热 & 全面拉满 60fps 清晰度与丝滑度

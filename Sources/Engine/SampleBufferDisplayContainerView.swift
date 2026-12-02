@@ -131,6 +131,20 @@ final class SampleBufferDisplayContainerView: UIView {
         CATransaction.commit()
     }
 
+    /// 突破系统 currentEDRHeadroom=1.20x 按需死锁：在安全 headroom 下优先向系统申请高达 4.0x EDR 峰值窗口
+    nonisolated static func resolveTargetEDRHeadroom(
+        current: CGFloat,
+        potential: CGFloat,
+        isHDRContent: Bool,
+        isEDREnabled: Bool
+    ) -> Float {
+        guard isHDRContent, isEDREnabled, potential > 1.05 else {
+            return 1.0
+        }
+        let target = max(current, min(potential, 4.0))
+        return Float(max(1.0, min(8.0, target)))
+    }
+
     @MainActor
     @discardableResult
     func configureMetalEDR(isHDRContent: Bool, isEDREnabled: Bool, overrideHeadroom: Float? = nil) -> Float {
@@ -153,7 +167,15 @@ final class SampleBufferDisplayContainerView: UIView {
             CATransaction.commit()
             isMetalEDRActive = shouldEnableEDR
         }
-        return shouldEnableEDR ? Float(max(1.0, min(current, 8.0))) : 1.0
+        if overrideHeadroom != nil {
+            return shouldEnableEDR ? Float(max(1.0, min(potential, 8.0))) : 1.0
+        }
+        return Self.resolveTargetEDRHeadroom(
+            current: current,
+            potential: potential,
+            isHDRContent: isHDRContent,
+            isEDREnabled: isEDREnabled
+        )
     }
 
     @available(*, unavailable)

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.29"
+    static let releaseTag = "0.1.0-beta.30"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.30",
+            date: "2026-12-02",
+            highlights: [
+                "彻底修复「补帧越开越暗 / 高刷比 2× 更暗」四大 HDR 亮度缺陷：打破 `currentEDRHeadroom=1.20x` 按需死锁并主动申请最高 `4.0x` EDR 动态余量 (`resolveTargetEDRHeadroom`)，HDR10 PQ 白点调优至 `125 nits`，消除 `yuvToLinearEDRClean` 前置高光二次滚降，默认原画恢复参数归零暗部压暗 `clarity`，并在 `VTPixelTransferSession` 缩放前前置传播色彩附件",
+                "消除 `60fps` 切档 2 秒卡顿与丢帧：移除必超预算的 `1440×810` 起步（24fps→60fps 稳落 `1280×720 [×4]`）",
+                "正式为 `60fps` 接入 Apple 原生 AI 视频超分 `VTLowLatencySuperResolutionScaler (720p→1920×1080)`：中间帧走原生 AI 1080p 重建，原帧由 4K 直接缩 1080p 同分辨对齐；同步配置 4 对连续超预算无感退回 `720p + MetalFX HDR` 护栏，Check #8 新增 `ANE60+VTSR2x` 端到端实机耗时探针"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.29",
             date: "2026-12-02",

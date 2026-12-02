@@ -299,9 +299,13 @@ def test_swift_sources_non_empty_and_balanced():
     diag_suite = (ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift").read_text(encoding="utf-8")
     assert "hdr-rcas-60fps-fullres" in diag_suite
     assert "benchmarkLowLatency60fps" in diag_suite
+    assert "benchmarkANE60WithVTSR" in diag_suite
     remote_worker = (ROOT / "Sources" / "Engine" / "RemoteStreamOpticalFlowWorker.swift").read_text(encoding="utf-8")
     assert "detailAssistedPixelBuffer" in remote_worker
     assert "shouldAttachRawDetailReference" in remote_worker
+    assert "shouldEnableANEVTSuperResolution" in remote_worker
+    container_src = (ROOT / "Sources" / "Engine" / "SampleBufferDisplayContainerView.swift").read_text(encoding="utf-8")
+    assert "resolveTargetEDRHeadroom" in container_src
 
     pyramid_metal = ROOT / "Sources" / "Metal" / "PyramidOpticalFlow.metal"
     assert pyramid_metal.is_file(), f"Missing {pyramid_metal}"

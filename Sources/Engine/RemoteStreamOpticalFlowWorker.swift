@@ -391,9 +391,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
             }
             caps.append((1440, 810))
             return caps
-        case .fps60:
-            return [(1440, 810), (1280, 720)]
-        case .fps96:
+        case .fps60, .fps96:
             return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
             return [(1280, 720)]
@@ -447,6 +445,22 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         _ = candidateWidth
         _ = candidateHeight
         return false
+    }
+
+    static func shouldEnableANEVTSuperResolution(
+        targetFPS: OpticalFlowTargetFPS,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        candidateWidth: Int,
+        candidateHeight: Int,
+        vtsrDisabledForSession: Bool
+    ) -> Bool {
+        !vtsrDisabledForSession
+            && targetFPS == .fps60
+            && max(sourceWidth, sourceHeight) >= 1920
+            && candidateWidth <= 1280
+            && candidateHeight <= 1280
+            && candidateWidth >= 960
     }
 
     static func isCatchUpOverload(
@@ -642,6 +656,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var destPool: CVPixelBufferPool?
     private var activeSignature: String = ""
     private var lastErrorLogTime: CFTimeInterval = 0
+    private var vtsrProcessor: VTFrameProcessor?
+    private var vtsrDestPool: CVPixelBufferPool?
+    private var vtsrSignature: String = ""
+    private var vtsrOutWidth: Int = 0
+    private var vtsrOutHeight: Int = 0
+    private var orig1080Pool: CVPixelBufferPool?
+    private var orig1080TransferSession: VTPixelTransferSession?
+    private var vtsrDisabledForSession: Bool = false
+    private var vtsrOverloadStreak: Int = 0
 #endif
 
     init(
@@ -813,6 +836,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 candidateIndex = 0
                 candidates.removeAll(keepingCapacity: true)
                 candidatePlanSignature = ""
+                vtsrOverloadStreak = 0
                 flowCandidateIndex = 0
                 flowCandidates.removeAll(keepingCapacity: true)
                 flowPlanSignature = ""
@@ -1066,66 +1090,100 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             _ = try await processor.process(parameters: params)
                             consecutiveLowLatencyErrors = 0
                             guard readGeneration() == jobGeneration else { return nil }
+
+                            var usedVTSR = false
+                            var srFailedThisBatch = false
+                            var resolvedOutBuffers: [CVPixelBuffer] = destBuffers
+                            var orig1080Buffer: CVPixelBuffer?
+
+                            if RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+                                targetFPS: targetFPS,
+                                sourceWidth: srcW,
+                                sourceHeight: srcH,
+                                candidateWidth: activeCandidate.width,
+                                candidateHeight: activeCandidate.height,
+                                vtsrDisabledForSession: vtsrDisabledForSession
+                            ),
+                               ensureVTSRSession(
+                                   inWidth: activeCandidate.width,
+                                   inHeight: activeCandidate.height,
+                                   sourcePixelFormat: activePixelFormat
+                               ),
+                               let srProc = vtsrProcessor,
+                               let srPool = vtsrDestPool {
+                                var upgraded: [CVPixelBuffer] = []
+                                upgraded.reserveCapacity(destBuffers.count)
+                                for destBuf in destBuffers {
+                                    CVBufferPropagateAttachments(currBuffer, destBuf)
+                                    var srOpt: CVPixelBuffer?
+                                    let srStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, srPool, &srOpt)
+                                    guard srStatus == kCVReturnSuccess,
+                                          let srBuf = srOpt else {
+                                        srFailedThisBatch = true
+                                        break
+                                    }
+                                    CVBufferPropagateAttachments(currBuffer, srBuf)
+                                    guard let srcFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
+                                          let dstFrame = VTFrameProcessorFrame(buffer: srBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
+                                          let srParams = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcFrame, destinationFrame: dstFrame) else {
+                                        srFailedThisBatch = true
+                                        break
+                                    }
+                                    do {
+                                        _ = try await srProc.process(parameters: srParams)
+                                        CVBufferPropagateAttachments(currBuffer, srBuf)
+                                        upgraded.append(srBuf)
+                                    } catch {
+                                        srFailedThisBatch = true
+                                        onLog?("[remote][perf] Apple VTSR AI 超分执行异常，已平滑退回 720p + MetalFX HDR: \(error.localizedDescription)")
+                                        break
+                                    }
+                                }
+                                if !srFailedThisBatch && upgraded.count == destBuffers.count {
+                                    usedVTSR = true
+                                    resolvedOutBuffers = upgraded
+                                    if step.shouldEmitOriginalFrame || resolvedOutBuffers.isEmpty {
+                                        orig1080Buffer = prepareScaledBuffer(
+                                            currBuffer,
+                                            pool: orig1080Pool,
+                                            transferSession: orig1080TransferSession
+                                        )
+                                    }
+                                } else {
+                                    vtsrDisabledForSession = true
+                                    teardownVTSRSession()
+                                }
+                            }
+
+                            guard readGeneration() == jobGeneration else { return nil }
                             let elapsedMs = (CACurrentMediaTime() - pairStartHost) * 1000.0
                             totalInterpolationMs += elapsedMs
                             batchCount += 1
                             let avgMs = totalInterpolationMs / Double(max(1, batchCount))
 
-                            let attachRawDetail = RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
-                                sourceWidth: srcW,
-                                sourceHeight: srcH,
-                                candidateWidth: activeCandidate.width,
-                                candidateHeight: activeCandidate.height
-                            )
-                                && CVPixelBufferGetWidth(prev.rawBuffer) == srcW
-                                && CVPixelBufferGetHeight(prev.rawBuffer) == srcH
-                                && MetalVideoEnhancer.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prev.rawBuffer)) != nil
-                                && MetalVideoEnhancer.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currBuffer)) != nil
-
                             var outFrames: [RemoteOpticalFlowOutputFrame] = []
                             outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
-                            for (slot, destBuf) in zip(step.interpolatedSlots, destBuffers) {
-                                CVBufferPropagateAttachments(currBuffer, destBuf)
-                                if attachRawDetail {
-                                    outFrames.append(
-                                        RemoteOpticalFlowOutputFrame(
-                                            pts: slot.pts,
-                                            payload: .detailAssistedPixelBuffer(
-                                                buffer: destBuf,
-                                                prevRaw: prev.rawBuffer,
-                                                currRaw: currBuffer,
-                                                phase: slot.phase
-                                            )
-                                        )
-                                    )
-                                } else {
-                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: destBuf))
-                                }
+                            for (slot, frameBuf) in zip(step.interpolatedSlots, resolvedOutBuffers) {
+                                CVBufferPropagateAttachments(currBuffer, frameBuf)
+                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
                             }
                             if step.shouldEmitOriginalFrame || outFrames.isEmpty {
-                                let originalOutBuffer: CVPixelBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
-                                    sourceWidth: srcW,
-                                    sourceHeight: srcH,
-                                    candidateWidth: activeCandidate.width,
-                                    candidateHeight: activeCandidate.height
-                                ) ? preparedCurr : currBuffer
-                                if attachRawDetail && originalOutBuffer !== currBuffer {
-                                    outFrames.append(
-                                        RemoteOpticalFlowOutputFrame(
-                                            pts: currPTS,
-                                            payload: .detailAssistedPixelBuffer(
-                                                buffer: originalOutBuffer,
-                                                prevRaw: prev.rawBuffer,
-                                                currRaw: currBuffer,
-                                                phase: 1.0
-                                            )
-                                        )
-                                    )
+                                let originalOutBuffer: CVPixelBuffer
+                                if usedVTSR, let orig1080Buffer {
+                                    originalOutBuffer = orig1080Buffer
                                 } else {
-                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                    originalOutBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
+                                        sourceWidth: srcW,
+                                        sourceHeight: srcH,
+                                        candidateWidth: activeCandidate.width,
+                                        candidateHeight: activeCandidate.height
+                                    ) ? preparedCurr : currBuffer
                                 }
+                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
                             }
-                            let emittedLabel = "ANE神经·\(activeCandidate.displayLabel)"
+                            let emittedLabel = usedVTSR
+                                ? "ANE神经·\(activeCandidate.displayLabel)+VTSR \(vtsrOutWidth)×\(vtsrOutHeight)"
+                                : "ANE神经·\(activeCandidate.displayLabel)"
                             previousFrame = (
                                 pts: currPTS,
                                 rawBuffer: currBuffer,
@@ -1142,6 +1200,23 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
 
                             let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
+                            if usedVTSR {
+                                if elapsedMs > sourceIntervalMs * 0.94 {
+                                    vtsrOverloadStreak += 1
+                                    if vtsrOverloadStreak >= 4 {
+                                        vtsrDisabledForSession = true
+                                        vtsrOverloadStreak = 0
+                                        teardownVTSRSession()
+                                        budgetGuard.reset()
+                                        totalInterpolationMs = 0
+                                        batchCount = 0
+                                        onLog?("[remote][perf] VTSR 1080p AI 超分联合耗时超预算 (单对=\(String(format: "%.1f", elapsedMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，自动无缝退回 720p + MetalFX HDR")
+                                        return nil
+                                    }
+                                } else {
+                                    vtsrOverloadStreak = 0
+                                }
+                            }
                             let canDowngradeRes = (candidateIndex + 1) < candidates.count
                             let canDowngradeFPS = targetFPS.nextLowerTier != nil
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
@@ -1511,23 +1586,162 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         _ = targetWidth
         _ = targetHeight
         _ = targetFormat
-        // 强制经 VTPixelTransferSession 写入由 VTFrameProcessor 属性池分配的标准 IOSurface 缓冲，
-        // 避免同分辨率 1440×810 / 1080p AVPlayerItemVideoOutput 解码缓冲直传触发 -19740 与内存泄漏
-        guard RemoteOpticalFlowBudgetPlanner.shouldForceNormalizeSourceBuffer(hasNormPool: sourceNormPool != nil),
-              let normPool = sourceNormPool,
-              let xfer = sourceTransferSession else {
+        return prepareScaledBuffer(
+            buffer,
+            pool: sourceNormPool,
+            transferSession: sourceTransferSession
+        )
+    }
+
+    private func prepareScaledBuffer(
+        _ buffer: CVPixelBuffer,
+        pool: CVPixelBufferPool?,
+        transferSession: VTPixelTransferSession?
+    ) -> CVPixelBuffer? {
+        guard RemoteOpticalFlowBudgetPlanner.shouldForceNormalizeSourceBuffer(hasNormPool: pool != nil),
+              let pool,
+              let xfer = transferSession else {
             return nil
         }
         var outOpt: CVPixelBuffer?
-        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, normPool, &outOpt)
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
         guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+        // 缩放前先写入色彩附件，避免 VTPixelTransferSession 将无附件目标误判为 SDR BT.709 导致二次压暗
+        CVBufferPropagateAttachments(buffer, outBuf)
         let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: buffer, to: outBuf)
         guard xferStatus == noErr else { return nil }
         CVBufferPropagateAttachments(buffer, outBuf)
         return outBuf
     }
 
+    private func ensureVTSRSession(
+        inWidth: Int,
+        inHeight: Int,
+        sourcePixelFormat: OSType
+    ) -> Bool {
+        guard !vtsrDisabledForSession,
+              VTLowLatencySuperResolutionScalerConfiguration.isSupported else {
+            return false
+        }
+        let sig = "\(inWidth)x\(inHeight):\(sourcePixelFormat)"
+        if sig == vtsrSignature, vtsrProcessor != nil, vtsrDestPool != nil {
+            return true
+        }
+        teardownVTSRSession()
+
+        let scales = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(
+            frameWidth: inWidth,
+            frameHeight: inHeight
+        )
+        let validScales = scales.filter {
+            let ow = Int((Double(inWidth) * Double($0)).rounded())
+            let oh = Int((Double(inHeight) * Double($0)).rounded())
+            return $0 > 1.05 && ow <= 1920 && oh <= 1080
+        }
+        guard let chosenScale = validScales.first(where: { abs($0 - 1.5) < 0.05 }) ?? validScales.max(),
+              let cfg = VTLowLatencySuperResolutionScalerConfiguration(
+                  frameWidth: inWidth,
+                  frameHeight: inHeight,
+                  scaleFactor: chosenScale
+              ) else {
+            vtsrDisabledForSession = true
+            return false
+        }
+        let srcFmts = Self.extractPixelFormatTypes(from: cfg.sourcePixelBufferAttributes)
+        if !srcFmts.isEmpty && !srcFmts.contains(sourcePixelFormat) {
+            vtsrDisabledForSession = true
+            return false
+        }
+
+        let dstFmts = Self.extractPixelFormatTypes(from: cfg.destinationPixelBufferAttributes)
+        let chosenDstFormat: OSType
+        if dstFmts.isEmpty || dstFmts.contains(sourcePixelFormat) {
+            chosenDstFormat = sourcePixelFormat
+        } else {
+            chosenDstFormat = OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: dstFmts, prefer10Bit: false)
+        }
+        guard MetalVideoEnhancer.biPlanarMetalFormats(for: chosenDstFormat) != nil else {
+            vtsrDisabledForSession = true
+            return false
+        }
+
+        let proc = VTFrameProcessor()
+        do {
+            try proc.startSession(configuration: cfg)
+        } catch {
+            proc.endSession()
+            vtsrDisabledForSession = true
+            return false
+        }
+
+        let rawOutW = Int((Double(inWidth) * Double(chosenScale)).rounded())
+        let rawOutH = Int((Double(inHeight) * Double(chosenScale)).rounded())
+        let outW = max(64, rawOutW - (rawOutW % 2))
+        let outH = max(64, rawOutH - (rawOutH % 2))
+
+        var dstAttrs: [String: Any] = [:]
+        for (k, v) in cfg.destinationPixelBufferAttributes {
+            dstAttrs[k] = v
+        }
+        dstAttrs[kCVPixelBufferWidthKey as String] = outW
+        dstAttrs[kCVPixelBufferHeightKey as String] = outH
+        dstAttrs[kCVPixelBufferPixelFormatTypeKey as String] = NSNumber(value: chosenDstFormat)
+        if dstAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
+            dstAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
+        }
+        if dstAttrs[kCVPixelBufferMetalCompatibilityKey as String] == nil {
+            dstAttrs[kCVPixelBufferMetalCompatibilityKey as String] = true
+        }
+        var srPool: CVPixelBufferPool?
+        let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 8]
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, dstAttrs as CFDictionary, &srPool) == kCVReturnSuccess,
+              let srPool else {
+            proc.endSession()
+            vtsrDisabledForSession = true
+            return false
+        }
+
+        var origPool: CVPixelBufferPool?
+        let origPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+        let origBufAttrs: [String: Any] = [
+            kCVPixelBufferWidthKey as String: outW,
+            kCVPixelBufferHeightKey as String: outH,
+            kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: chosenDstFormat),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, origPoolAttrs as CFDictionary, origBufAttrs as CFDictionary, &origPool)
+        var origXfer: VTPixelTransferSession?
+        VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &origXfer)
+
+        self.vtsrProcessor = proc
+        self.vtsrDestPool = srPool
+        self.vtsrOutWidth = outW
+        self.vtsrOutHeight = outH
+        self.vtsrSignature = sig
+        self.orig1080Pool = origPool
+        self.orig1080TransferSession = origXfer
+        self.vtsrOverloadStreak = 0
+        onLog?("[remote][ane] 已激活苹果原生 AI 超分 VTSR: \(inWidth)×\(inHeight) -> \(outW)×\(outH) (\(String(format: "%.2g", Double(chosenScale)))x)")
+        return true
+    }
+
+    private func teardownVTSRSession() {
+        vtsrProcessor?.endSession()
+        vtsrProcessor = nil
+        vtsrDestPool = nil
+        vtsrSignature = ""
+        vtsrOutWidth = 0
+        vtsrOutHeight = 0
+        orig1080Pool = nil
+        if let xfer = orig1080TransferSession {
+            VTPixelTransferSessionInvalidate(xfer)
+            orig1080TransferSession = nil
+        }
+    }
+
     private func teardownSession() {
+        teardownVTSRSession()
         processor?.endSession()
         processor = nil
         configuration = nil

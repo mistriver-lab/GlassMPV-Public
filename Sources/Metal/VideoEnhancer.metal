@@ -194,7 +194,7 @@ static inline half4 finalizeColorOutputH(
     if (outputEDR != 0u) {
         float3 lin2020;
         if (transferMode == 1u) {
-            float3 lin = pqToLinearNitsF(float3(rgb)) / 203.0f;
+            float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
             lin2020 = (colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
             lin2020 = edrSoftKneeF(lin2020, edrHeadroom);
         } else if (transferMode == 2u) {
@@ -1359,7 +1359,22 @@ kernel void yuvToLinearEDRClean(
     float2 normCoord = (float2(gid) + 0.5f) / float2(float(outColor.get_width()), float(outColor.get_height()));
     half2 uvRaw = inUV.sample(chromaSampler, normCoord).rg;
     half3 rgb = yuvSampleToRGBH(yUnit, uvRaw, u.isVideoRange, u.colorMatrix);
-    outColor.write(finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, 1u, u.edrHeadroom), gid);
+    // 消除 MetalFX HDR 前置 edrSoftKneeF 二次压暗：前序仅做线性 BT.2020 转换，唯一的柔和护顶保留在末级输出 Pass
+    float3 lin2020;
+    if (u.transferMode == 1u) {
+        float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
+        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+        lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 16.0f), isfinite(lin2020));
+    } else if (u.transferMode == 2u) {
+        float3 lin = hlgToLinearEDRF(float3(rgb), u.edrHeadroom);
+        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+        lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 16.0f), isfinite(lin2020));
+    } else {
+        float3 lin = srgbToLinearF(float3(rgb));
+        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+        lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 1.0f), isfinite(lin2020));
+    }
+    outColor.write(half4(half3(lin2020), half(1.0h)), gid);
 }
 
 static inline float catmullRomWeight(float x) {

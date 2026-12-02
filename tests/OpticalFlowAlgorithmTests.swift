@@ -2358,6 +2358,30 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertGreaterThan(params810.casStrength, params1080.casStrength)
         XCTAssertGreaterThan(params720.deblurStrength, params810.deblurStrength)
         XCTAssertGreaterThan(params810.deblurStrength, params1080.deblurStrength)
+        XCTAssertEqual(params720.clarityStrength, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(params810.clarityStrength, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(params1080.clarityStrength, 0.0, accuracy: 0.0001)
+
+        XCTAssertEqual(
+            SampleBufferDisplayContainerView.resolveTargetEDRHeadroom(
+                current: 1.20,
+                potential: 8.0,
+                isHDRContent: true,
+                isEDREnabled: true
+            ),
+            4.0,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            SampleBufferDisplayContainerView.resolveTargetEDRHeadroom(
+                current: 1.20,
+                potential: 8.0,
+                isHDRContent: true,
+                isEDREnabled: false
+            ),
+            1.0,
+            accuracy: 0.01
+        )
 
         let fx60_810 = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(

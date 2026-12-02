@@ -892,10 +892,11 @@ enum RealDeviceDiagnosticSuite: Sendable {
         let ane60_720Text = await benchmarkLowLatency60fps(width: 1280, height: 720)
         let ane60_810Text = await benchmarkLowLatency60fps(width: 1440, height: 810)
         let ane60_900Text = await benchmarkLowLatency60fps(width: 1600, height: 900)
+        let ane60VTSRText = await benchmarkANE60WithVTSR()
 
         let mfxText = benchmarkMetalFXHDRBaseline(inWidth: 1440, inHeight: 810, outWidth: 2098, outHeight: 1180)
 
-        let detail = "VTSR(sup=\(vtSRSupported ? "Y" : "N"),max=\(maxDimsText),720p=\(vt720Text)) | ANE60(720p=\(ane60_720Text),810p=\(ane60_810Text),900p=\(ane60_900Text)) | MetalFXHDR(810->1180p=\(mfxText))"
+        let detail = "VTSR(sup=\(vtSRSupported ? "Y" : "N"),max=\(maxDimsText),720p=\(vt720Text)) | ANE60(720p=\(ane60_720Text),810p=\(ane60_810Text),900p=\(ane60_900Text)) | ANE60+VTSR2x=\(ane60VTSRText) | MetalFXHDR(810->1180p=\(mfxText))"
         return DiagnosticCheckItem(
             id: "ane-neural-sr-bench",
             name: "8. ANE 60fps 多分辨率与超分基准",
@@ -1263,6 +1264,84 @@ enum RealDeviceDiagnosticSuite: Sendable {
             for _ in 0..<3 {
                 let t0 = CACurrentMediaTime()
                 _ = try await processor.process(parameters: params)
+                totalMs += (CACurrentMediaTime() - t0) * 1000.0
+            }
+            return String(format: "%.1fms", totalMs / 3.0)
+        } catch {
+            let nsErr = error as NSError
+            return "procErr(\(nsErr.code))"
+        }
+    }
+
+    private static func benchmarkANE60WithVTSR() async -> String {
+        guard VTLowLatencyFrameInterpolationConfiguration.isSupported,
+              VTLowLatencySuperResolutionScalerConfiguration.isSupported,
+              let interpCfg = VTLowLatencyFrameInterpolationConfiguration(
+                  frameWidth: 1280,
+                  frameHeight: 720,
+                  numberOfInterpolatedFrames: 2
+              ),
+              let srCfg = VTLowLatencySuperResolutionScalerConfiguration(
+                  frameWidth: 1280,
+                  frameHeight: 720,
+                  scaleFactor: 1.5
+              ) else {
+            return "unsupported"
+        }
+        guard let prevBuf = allocatePixelBufferMatching(attributes: interpCfg.sourcePixelBufferAttributes, width: 1280, height: 720),
+              let currBuf = allocatePixelBufferMatching(attributes: interpCfg.sourcePixelBufferAttributes, width: 1280, height: 720),
+              let dstBuf1 = allocatePixelBufferMatching(attributes: interpCfg.destinationPixelBufferAttributes, width: 1280, height: 720),
+              let dstBuf2 = allocatePixelBufferMatching(attributes: interpCfg.destinationPixelBufferAttributes, width: 1280, height: 720),
+              let srDst1 = allocatePixelBufferMatching(attributes: srCfg.destinationPixelBufferAttributes, width: 1920, height: 1080),
+              let srDst2 = allocatePixelBufferMatching(attributes: srCfg.destinationPixelBufferAttributes, width: 1920, height: 1080),
+              let prevFrame = VTFrameProcessorFrame(buffer: prevBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
+              let currFrame = VTFrameProcessorFrame(buffer: currBuf, presentationTimeStamp: CMTime(value: 25, timescale: 600)),
+              let dstFrame1 = VTFrameProcessorFrame(buffer: dstBuf1, presentationTimeStamp: CMTime(value: 10, timescale: 600)),
+              let dstFrame2 = VTFrameProcessorFrame(buffer: dstBuf2, presentationTimeStamp: CMTime(value: 20, timescale: 600)),
+              let srIn1 = VTFrameProcessorFrame(buffer: dstBuf1, presentationTimeStamp: CMTime(value: 10, timescale: 600)),
+              let srOut1 = VTFrameProcessorFrame(buffer: srDst1, presentationTimeStamp: CMTime(value: 10, timescale: 600)),
+              let srIn2 = VTFrameProcessorFrame(buffer: dstBuf2, presentationTimeStamp: CMTime(value: 20, timescale: 600)),
+              let srOut2 = VTFrameProcessorFrame(buffer: srDst2, presentationTimeStamp: CMTime(value: 20, timescale: 600)) else {
+            return "bufFail"
+        }
+
+        let interpProc = VTFrameProcessor()
+        let srProc = VTFrameProcessor()
+        do {
+            try interpProc.startSession(configuration: interpCfg)
+            try srProc.startSession(configuration: srCfg)
+        } catch {
+            srProc.endSession()
+            interpProc.endSession()
+            let nsErr = error as NSError
+            return "sessErr(\(nsErr.code))"
+        }
+        defer {
+            srProc.endSession()
+            interpProc.endSession()
+        }
+
+        guard let interpParams = VTLowLatencyFrameInterpolationParameters(
+            sourceFrame: currFrame,
+            previousFrame: prevFrame,
+            interpolationPhase: [0.4, 0.8],
+            destinationFrames: [dstFrame1, dstFrame2]
+        ),
+              let srParams1 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn1, destinationFrame: srOut1),
+              let srParams2 = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srIn2, destinationFrame: srOut2) else {
+            return "paramsNil"
+        }
+
+        do {
+            _ = try await interpProc.process(parameters: interpParams)
+            _ = try await srProc.process(parameters: srParams1)
+            _ = try await srProc.process(parameters: srParams2)
+            var totalMs = 0.0
+            for _ in 0..<3 {
+                let t0 = CACurrentMediaTime()
+                _ = try await interpProc.process(parameters: interpParams)
+                _ = try await srProc.process(parameters: srParams1)
+                _ = try await srProc.process(parameters: srParams2)
                 totalMs += (CACurrentMediaTime() - t0) * 1000.0
             }
             return String(format: "%.1fms", totalMs / 3.0)

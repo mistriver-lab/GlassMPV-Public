@@ -407,21 +407,21 @@ final class MetalVideoEnhancer {
         return (outW, outH)
     }
 
-    /// 针对光流降采样帧的轻量无光晕纹理恢复参数（零黑边、增强下采样细节重建）
+    /// 针对光流降采样帧的轻量无光晕纹理恢复参数（零黑边、不压暗暗部/中灰、增强下采样细节重建）
     nonisolated static func opticalFlowDownsampleRestoreParameters() -> VideoEnhancementParameters {
         VideoEnhancementParameters(
             denoiseStrength: 0,
             denoiseThreshold: 0.028,
             casStrength: 0.52,
             lineDarken: 0.0,
-            clarityStrength: 0.14,
+            clarityStrength: 0.0,
             wantsSpatialUpscale: false,
             deblurStrength: 0.42,
             noiseDeadzone: 0.018
         )
     }
 
-    /// 针对光流降采样帧三档纹理恢复参数：720p 高刷档加强重建，810p 60fps 档平衡锐度与自然度，1080p+ 保持标准档
+    /// 针对光流降采样帧三档纹理恢复参数：clarity 归零彻底消除高刷压暗，720p/810p/1080p 分档优化锐度重建
     nonisolated static func opticalFlowDownsampleRestoreParameters(inputWidth: Int) -> VideoEnhancementParameters {
         if inputWidth <= 1360 {
             return VideoEnhancementParameters(
@@ -429,7 +429,7 @@ final class MetalVideoEnhancer {
                 denoiseThreshold: 0.024,
                 casStrength: 0.72,
                 lineDarken: 0.0,
-                clarityStrength: 0.16,
+                clarityStrength: 0.0,
                 wantsSpatialUpscale: false,
                 deblurStrength: 0.56,
                 noiseDeadzone: 0.014
@@ -441,7 +441,7 @@ final class MetalVideoEnhancer {
                 denoiseThreshold: 0.026,
                 casStrength: 0.64,
                 lineDarken: 0.0,
-                clarityStrength: 0.15,
+                clarityStrength: 0.0,
                 wantsSpatialUpscale: false,
                 deblurStrength: 0.48,
                 noiseDeadzone: 0.015
