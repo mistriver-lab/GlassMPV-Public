@@ -365,15 +365,18 @@ final class MetalVideoEnhancer {
               thermalState != .serious, thermalState != .critical else {
             return nil
         }
-        _ = outputFPS
         let fpsCapLong: Int
         let fpsCapShort: Int
         if thermalState == .fair {
             // 温热时统一守住 1080p MetalFX 重建，避免高刷下退回 720p 软放大变糊
             fpsCapLong = 1920
             fpsCapShort = 1080
+        } else if outputFPS <= 65.0 {
+            // 60fps 档位拥有 16.67ms 宽裕 GPU 预算：正常温度放开至 2560×1440 按物理屏幕尺寸跑满高清 MetalFX HDR
+            fpsCapLong = 2560
+            fpsCapShort = 1440
         } else {
-            // 正常温度全档位（含 48/60/96/120fps）均启用 2240×1260 贴合手机物理屏重建
+            // 96/120fps 高刷档位兼顾功耗与带宽，启用 2240×1260 贴合手机物理屏重建
             fpsCapLong = 2240
             fpsCapShort = 1260
         }
@@ -418,7 +421,7 @@ final class MetalVideoEnhancer {
         )
     }
 
-    /// 针对光流降采样帧分档纹理恢复参数：720p 档位加强感知域双尺度去模糊与 RCAS 锐度重建，1080p+ 保持标准档
+    /// 针对光流降采样帧三档纹理恢复参数：720p 高刷档加强重建，810p 60fps 档平衡锐度与自然度，1080p+ 保持标准档
     nonisolated static func opticalFlowDownsampleRestoreParameters(inputWidth: Int) -> VideoEnhancementParameters {
         if inputWidth <= 1360 {
             return VideoEnhancementParameters(
@@ -426,10 +429,22 @@ final class MetalVideoEnhancer {
                 denoiseThreshold: 0.024,
                 casStrength: 0.72,
                 lineDarken: 0.0,
-                clarityStrength: 0.18,
+                clarityStrength: 0.16,
                 wantsSpatialUpscale: false,
-                deblurStrength: 0.62,
+                deblurStrength: 0.56,
                 noiseDeadzone: 0.014
+            )
+        }
+        if inputWidth <= 1520 {
+            return VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.026,
+                casStrength: 0.64,
+                lineDarken: 0.0,
+                clarityStrength: 0.15,
+                wantsSpatialUpscale: false,
+                deblurStrength: 0.48,
+                noiseDeadzone: 0.015
             )
         }
         return opticalFlowDownsampleRestoreParameters()
@@ -1411,46 +1426,12 @@ final class MetalVideoEnhancer {
         }
 
         if let bgraTex = renderedBGRAInput {
-            var activeBGRAPipeline = bgraPipeline
-            var prevRawYTex: MTLTexture?
-            var currRawYTex: MTLTexture?
-            if compareMode != .original,
-               thermalState != .serious,
-               thermalState != .critical,
-               let prevRaw = detailPrevRawBuffer,
-               let currRaw = detailCurrRawBuffer,
-               let detailPipeline = isDrawableEDR ? displayBGRADetailRenderPipelineEDR : displayBGRADetailRenderPipeline {
-                let rawW = CVPixelBufferGetWidth(currRaw)
-                let rawH = CVPixelBufferGetHeight(currRaw)
-                let rawPrevW = CVPixelBufferGetWidth(prevRaw)
-                let rawPrevH = CVPixelBufferGetHeight(prevRaw)
-                if (rawW > srcW || rawH > srcH),
-                   rawW == rawPrevW,
-                   rawH == rawPrevH,
-                   let rawFmtPrev = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
-                   let rawFmtCurr = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
-                   rawFmtPrev.y == rawFmtCurr.y,
-                   let pTex = makeTexture(from: prevRaw, pixelFormat: rawFmtPrev.y, plane: 0, cache: textureCache),
-                   let cTex = makeTexture(from: currRaw, pixelFormat: rawFmtCurr.y, plane: 0, cache: textureCache) {
-                    uniforms.detailInjectStrength = (srcW <= 1360) ? 0.82 : 0.65
-                    uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
-                    uniforms.rawIsVideoRange = rawFmtCurr.isVideoRange
-                    uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
-                    prevRawYTex = pTex
-                    currRawYTex = cTex
-                    activeBGRAPipeline = detailPipeline
-                    if !nextLabel.contains("+4K纹理") {
-                        nextLabel += "+4K纹理"
-                    }
-                }
-            }
-            renderEncoder.setRenderPipelineState(activeBGRAPipeline)
+            _ = detailPrevRawBuffer
+            _ = detailCurrRawBuffer
+            _ = detailPhase
+            renderEncoder.setRenderPipelineState(bgraPipeline)
             renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
             renderEncoder.setFragmentTexture(bgraTex, index: 0)
-            if let prevRawYTex, let currRawYTex {
-                renderEncoder.setFragmentTexture(prevRawYTex, index: 1)
-                renderEncoder.setFragmentTexture(currRawYTex, index: 2)
-            }
             renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
             renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         } else if let yuvFormats,
@@ -2086,12 +2067,15 @@ final class MetalVideoEnhancer {
         transferModeCode(on: pixelBuffer) == 1
     }
 
-    /// 离屏渲染 FP16 线性 HDR 空间超分与无光晕线性 CAS 管线（专用于 10-bit PQ HDR MetalFX 闭环自测）
+    private(set) var lastOffscreenGPUMs: Double = 0
+
+    /// 离屏渲染 FP16 线性 HDR 空间超分与感知域 RCAS 管线（专用于 10-bit PQ HDR MetalFX 闭环自测）
     func renderHDRUpscaleOffscreenForTesting(
         sourceBuffer: CVPixelBuffer,
         outWidth: Int,
         outHeight: Int,
-        edrHeadroom: Float = 4.0
+        edrHeadroom: Float = 4.0,
+        enableRestore: Bool = true
     ) -> [Float]? {
         guard let device,
               let commandQueue,
@@ -2130,7 +2114,18 @@ final class MetalVideoEnhancer {
         let colorMatrix = Self.colorMatrixCode(on: sourceBuffer)
         let transferMode = Self.transferModeCode(on: sourceBuffer)
         let clampedHeadroom = max(1.0, min(edrHeadroom, 8.0))
-        let restoreParams = Self.opticalFlowDownsampleRestoreParameters()
+        let restoreParams = enableRestore
+            ? Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
+            : VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.028,
+                casStrength: 0,
+                lineDarken: 0,
+                clarityStrength: 0,
+                wantsSpatialUpscale: false,
+                deblurStrength: 0,
+                noiseDeadzone: 0.018
+            )
 
         if let preEnc = commandBuffer.makeComputeCommandEncoder() {
             var preU = makeUniforms(
@@ -2184,8 +2179,15 @@ final class MetalVideoEnhancer {
         rEnc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         rEnc.endEncoding()
 
+        let t0 = CACurrentMediaTime()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
+        let wallMs = (CACurrentMediaTime() - t0) * 1000.0
+        if commandBuffer.gpuEndTime > commandBuffer.gpuStartTime {
+            lastOffscreenGPUMs = (commandBuffer.gpuEndTime - commandBuffer.gpuStartTime) * 1000.0
+        } else {
+            lastOffscreenGPUMs = wallMs
+        }
 
         let halfCount = outWidth * outHeight * 4
         var rawHalfs = [UInt16](repeating: 0, count: halfCount)

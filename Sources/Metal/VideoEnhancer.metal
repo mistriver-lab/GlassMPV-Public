@@ -263,50 +263,45 @@ static inline float3 restoreHDRLinearPerceptualF(
     float3 weights = float3(0.2627f, 0.6780f, 0.0593f);
     float lumC = dot(safeCenter, weights);
     if ((u.deblurStrength > 0.001f || u.casStrength > 0.001f || u.clarityStrength > 0.001f || fabs(extraPerceptualDelta) > 1e-5f) && lumC > 1e-5f) {
-        float invW = 1.0f / max(1.0f, float(inColor.get_width()));
-        float invH = 1.0f / max(1.0f, float(inColor.get_height()));
-        float2 dx = float2(invW, 0.0f);
-        float2 dy = float2(0.0f, invH);
-        float2 dDiagA = float2(invW * 1.65f, invH * 1.65f);
-        float2 dDiagB = float2(invW * 1.65f, -invH * 1.65f);
-
         float pC = linearToPerceptualLumaF(lumC);
-        float pN = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dy, weights);
-        float pS = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dy, weights);
-        float pW = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dx, weights);
-        float pE = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dx, weights);
-        float pD0 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dDiagA, weights);
-        float pD1 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dDiagA, weights);
-        float pD2 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dDiagB, weights);
-        float pD3 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dDiagB, weights);
-
-        float mn4 = min(min(pN, pS), min(pW, pE));
-        float mx4 = max(max(pN, pS), max(pW, pE));
-        float mn5 = min(pC, mn4);
-        float mx5 = max(pC, mx4);
         float pWork = pC;
 
-        if (u.deblurStrength > 0.001f) {
-            float blurFine = 0.25f * (pN + pS + pW + pE);
-            float blurWide = 0.25f * (pD0 + pD1 + pD2 + pD3);
-            float detailFine = pC - blurFine;
-            float detailWide = pC - blurWide;
-            float dz = max(0.0f, u.noiseDeadzone);
-            float gatedFine = sign(detailFine) * max(0.0f, fabs(detailFine) - dz * 0.55f);
-            float gatedWide = sign(detailWide) * max(0.0f, fabs(detailWide) - dz * 0.85f);
-            float rawUnsharp = pWork + u.deblurStrength * (0.55f * gatedFine + 0.75f * gatedWide);
-            pWork = clamp(rawUnsharp, max(0.0f, mn5 - 0.022f), min(0.95f, mx5 + 0.022f));
-        }
+        if (u.deblurStrength > 0.001f || u.casStrength > 0.001f) {
+            float invW = 1.0f / max(1.0f, float(inColor.get_width()));
+            float invH = 1.0f / max(1.0f, float(inColor.get_height()));
+            float2 dx = float2(invW * 1.15f, 0.0f);
+            float2 dy = float2(0.0f, invH * 1.15f);
 
-        if (u.casStrength > 0.001f) {
-            float mn5r = min(pWork, mn4);
-            float mx5r = max(pWork, mx4);
-            float hitMin = mn5r / max(4.0f * mx4, 1e-4f);
-            float hitMax = (1.0f - mx5r) / max(4.0f - 4.0f * mn4, 1e-4f);
-            float lobe = max(-hitMin, -hitMax);
-            float w = clamp(lobe, -0.1875f, 0.0f) * clamp(u.casStrength, 0.0f, 1.0f);
-            pWork = (pWork + w * (pN + pS + pW + pE)) / max(1.0f + 4.0f * w, 0.20f);
-            pWork = clamp(pWork, max(0.0f, mn5 - 0.018f), min(0.95f, mx5 + 0.018f));
+            // 超轻 5-tap 感知域去模糊 + AMD FSR1 RCAS（告别 27-tap 4K 带宽过载）
+            float pN = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dy, weights);
+            float pS = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dy, weights);
+            float pW = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dx, weights);
+            float pE = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dx, weights);
+
+            float mn4 = min(min(pN, pS), min(pW, pE));
+            float mx4 = max(max(pN, pS), max(pW, pE));
+            float mn5 = min(pC, mn4);
+            float mx5 = max(pC, mx4);
+
+            if (u.deblurStrength > 0.001f) {
+                float blurFine = 0.25f * (pN + pS + pW + pE);
+                float detailFine = pC - blurFine;
+                float dz = max(0.0f, u.noiseDeadzone);
+                float gatedFine = sign(detailFine) * max(0.0f, fabs(detailFine) - dz * 0.55f);
+                float rawUnsharp = pWork + u.deblurStrength * (1.15f * gatedFine);
+                pWork = clamp(rawUnsharp, max(0.0f, mn5 - 0.022f), min(0.95f, mx5 + 0.022f));
+            }
+
+            if (u.casStrength > 0.001f) {
+                float mn5r = min(pWork, mn4);
+                float mx5r = max(pWork, mx4);
+                float hitMin = mn5r / max(4.0f * mx4, 1e-4f);
+                float hitMax = (1.0f - mx5r) / max(4.0f - 4.0f * mn4, 1e-4f);
+                float lobe = max(-hitMin, -hitMax);
+                float w = clamp(lobe, -0.1875f, 0.0f) * clamp(u.casStrength, 0.0f, 1.0f);
+                pWork = (pWork + w * (pN + pS + pW + pE)) / max(1.0f + 4.0f * w, 0.20f);
+                pWork = clamp(pWork, max(0.0f, mn5 - 0.018f), min(0.95f, mx5 + 0.018f));
+            }
         }
 
         if (u.clarityStrength > 0.001f) {

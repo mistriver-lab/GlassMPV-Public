@@ -391,7 +391,9 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
             }
             caps.append((1440, 810))
             return caps
-        case .fps60, .fps96:
+        case .fps60:
+            return [(1440, 810), (1280, 720)]
+        case .fps96:
             return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
             return [(1280, 720)]
@@ -440,8 +442,11 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         candidateWidth: Int,
         candidateHeight: Int
     ) -> Bool {
-        max(sourceWidth, sourceHeight) >= 1920
-            && (candidateWidth < sourceWidth || candidateHeight < sourceHeight)
+        _ = sourceWidth
+        _ = sourceHeight
+        _ = candidateWidth
+        _ = candidateHeight
+        return false
     }
 
     static func isCatchUpOverload(
@@ -467,6 +472,9 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         let inferSec = max(0.015, min(0.095, rawInferMs / 1000.0))
         if targetFPS == .x2 {
             return min(0.210, max(0.110, frameInterval + inferSec + 0.055))
+        }
+        if targetFPS == .fps60 {
+            return min(0.205, max(0.125, frameInterval + inferSec + 0.052))
         }
         return min(0.195, max(0.095, frameInterval + inferSec + 0.040))
     }

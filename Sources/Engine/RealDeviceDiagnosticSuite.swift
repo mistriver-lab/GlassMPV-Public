@@ -364,11 +364,11 @@ enum RealDeviceDiagnosticSuite: Sendable {
         // 7. 局部闪光灯与边缘零变形护栏 GPU 实测
         items.append(await runLocalFlashAndEdgeGuardCheck())
 
-        // 8. Apple 原生 ANE 神经超分 (VTLowLatencySuperResolution) 与时空联合 2× 基准探针
+        // 8. Apple 原生 ANE 神经超分 (VTLowLatencySuperResolution) 与 60fps 多分辨率实测探针
         items.append(await runANENeuralSuperResolutionBenchmark())
 
-        // 9. 120fps 感知域 HDR RCAS + 无光流 4K 静区高频纹理注入实测
-        items.append(await runHDRRCASAnd4KDetailInjectionCheck())
+        // 9. 60fps 全尺寸 1260p 感知域 HDR RCAS 闭环实测
+        items.append(await runHDRRCAS60fpsFullResCheck())
 
         return RealDeviceDiagnosticReport(generatedAt: Date(), items: items)
     }
@@ -889,18 +889,16 @@ enum RealDeviceDiagnosticSuite: Sendable {
         }()
 
         let vt720Text = await benchmarkLowLatencySuperRes(width: 1280, height: 720)
-        let vt1080Text = await benchmarkLowLatencySuperRes(width: 1920, height: 1080)
+        let ane60_720Text = await benchmarkLowLatency60fps(width: 1280, height: 720)
+        let ane60_810Text = await benchmarkLowLatency60fps(width: 1440, height: 810)
+        let ane60_900Text = await benchmarkLowLatency60fps(width: 1600, height: 900)
 
-        let j540Text = await benchmarkJointSpatialTemporal2x(width: 960, height: 540)
-        let j720Text = await benchmarkJointSpatialTemporal2x(width: 1280, height: 720)
-        let j1080Text = await benchmarkJointSpatialTemporal2x(width: 1920, height: 1080)
+        let mfxText = benchmarkMetalFXHDRBaseline(inWidth: 1440, inHeight: 810, outWidth: 2098, outHeight: 1180)
 
-        let mfxText = benchmarkMetalFXHDRBaseline(inWidth: 1280, inHeight: 720, outWidth: 2240, outHeight: 1260)
-
-        let detail = "VTSR(sup=\(vtSRSupported ? "Y" : "N"),max=\(maxDimsText),720p=\(vt720Text),1080p=\(vt1080Text)) | Joint2x(540p=\(j540Text),720p=\(j720Text),1080p=\(j1080Text)) | MetalFXHDR(720->1260p=\(mfxText))"
+        let detail = "VTSR(sup=\(vtSRSupported ? "Y" : "N"),max=\(maxDimsText),720p=\(vt720Text)) | ANE60(720p=\(ane60_720Text),810p=\(ane60_810Text),900p=\(ane60_900Text)) | MetalFXHDR(810->1180p=\(mfxText))"
         return DiagnosticCheckItem(
             id: "ane-neural-sr-bench",
-            name: "8. ANE 神经超分与时空联合基准",
+            name: "8. ANE 60fps 多分辨率与超分基准",
             passed: true,
             elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
             detail: detail
@@ -908,7 +906,7 @@ enum RealDeviceDiagnosticSuite: Sendable {
 #else
         return DiagnosticCheckItem(
             id: "ane-neural-sr-bench",
-            name: "8. ANE 神经超分与时空联合基准",
+            name: "8. ANE 60fps 多分辨率与超分基准",
             passed: true,
             elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
             detail: "Simulator 跳过真机 ANE 基准（需真机执行）"
@@ -966,141 +964,143 @@ enum RealDeviceDiagnosticSuite: Sendable {
         return buf
     }
 
-    private static func runHDRRCASAnd4KDetailInjectionCheck() async -> DiagnosticCheckItem {
+    private static func runHDRRCAS60fpsFullResCheck() async -> DiagnosticCheckItem {
         let start = CACurrentMediaTime()
+        let checkID = "hdr-rcas-60fps-fullres"
+        let checkName = "9. 60fps 全尺寸 1260p 感知域 HDR RCAS 实测"
         guard MTLCreateSystemDefaultDevice() != nil else {
             return DiagnosticCheckItem(
-                id: "hdr-rcas-4k-detail",
-                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                id: checkID,
+                name: checkName,
                 passed: false,
                 elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
                 detail: "无可用 Metal 设备"
             )
         }
-        let rawW = 320
-        let rawH = 180
-        let lowW = 160
-        let lowH = 90
-        let prevOpt = makeTenBitPQDetailPatternBuffer(width: rawW, height: rawH) { x, y in
-            if x < rawW / 2 {
-                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+#if targetEnvironment(simulator)
+        let inW = 160
+        let inH = 90
+        let outW = 320
+        let outH = 180
+        let enforceGPUBudget = false
+#else
+        let inW = 1440
+        let inH = 810
+        let outW = 2098
+        let outH = 1180
+        let enforceGPUBudget = true
+#endif
+        let srcOpt = makeTenBitPQDetailPatternBuffer(width: inW, height: inH) { x, _ in
+            if x < inW / 4 {
+                return UInt16(64 << 6)
             }
-            if x >= 192 && x < 220 && y >= 50 && y < 130 {
-                return UInt16(760 << 6)
+            if x < (inW * 3) / 4 {
+                return ((x % 2) == 0) ? UInt16(640 << 6) : UInt16(480 << 6)
             }
-            return UInt16(260 << 6)
+            return UInt16(880 << 6)
         }
-        let currOpt = makeTenBitPQDetailPatternBuffer(width: rawW, height: rawH) { x, y in
-            if x < rawW / 2 {
-                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
-            }
-            if x >= 256 && x < 284 && y >= 50 && y < 130 {
-                return UInt16(760 << 6)
-            }
-            return UInt16(260 << 6)
-        }
-        let lowOpt = makeTenBitPQDetailPatternBuffer(width: lowW, height: lowH) { x, y in
-            if x < lowW / 2 {
-                return UInt16(560 << 6)
-            }
-            if x >= 112 && x < 126 && y >= 25 && y < 65 {
-                return UInt16(760 << 6)
-            }
-            return UInt16(260 << 6)
-        }
-        guard let prevRaw = prevOpt, let currRaw = currOpt, let lowBuf = lowOpt else {
+        guard let srcBuf = srcOpt else {
             return DiagnosticCheckItem(
-                id: "hdr-rcas-4k-detail",
-                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                id: checkID,
+                name: checkName,
                 passed: false,
                 elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
-                detail: "10-bit 纹理自测帧分配失败"
+                detail: "10-bit PQ 测试帧分配失败"
             )
         }
-        let prevBox = RemoteSendablePixelBuffer(buffer: prevRaw)
-        let currBox = RemoteSendablePixelBuffer(buffer: currRaw)
-        let lowBox = RemoteSendablePixelBuffer(buffer: lowBuf)
-
-        let renderOutcome: (base: [Float]?, injected: [Float]?, gpuMs: Double) = await MainActor.run {
+        let srcBox = RemoteSendablePixelBuffer(buffer: srcBuf)
+        let renderOutcome: (base: [Float]?, rcas: [Float]?, gpuMs: Double) = await MainActor.run {
             let enhancer = MetalVideoEnhancer()
-            let base = enhancer.renderDetailAssistedHDROffscreenForTesting(
-                sourceBuffer: lowBox.buffer,
-                prevRawBuffer: prevBox.buffer,
-                currRawBuffer: currBox.buffer,
-                phase: 0.5,
-                outWidth: rawW,
-                outHeight: rawH,
-                detailStrength: 0.0,
-                edrHeadroom: 4.0
+            let base = enhancer.renderHDRUpscaleOffscreenForTesting(
+                sourceBuffer: srcBox.buffer,
+                outWidth: outW,
+                outHeight: outH,
+                edrHeadroom: 4.0,
+                enableRestore: false
             )
-            let t0 = CACurrentMediaTime()
-            let injected = enhancer.renderDetailAssistedHDROffscreenForTesting(
-                sourceBuffer: lowBox.buffer,
-                prevRawBuffer: prevBox.buffer,
-                currRawBuffer: currBox.buffer,
-                phase: 0.5,
-                outWidth: rawW,
-                outHeight: rawH,
-                detailStrength: 0.82,
-                edrHeadroom: 4.0
+            let rcas = enhancer.renderHDRUpscaleOffscreenForTesting(
+                sourceBuffer: srcBox.buffer,
+                outWidth: outW,
+                outHeight: outH,
+                edrHeadroom: 4.0,
+                enableRestore: true
             )
-            return (base, injected, (CACurrentMediaTime() - t0) * 1000.0)
+            return (base, rcas, enhancer.lastOffscreenGPUMs)
         }
         guard let baseFloats = renderOutcome.base,
-              let injectedFloats = renderOutcome.injected,
-              baseFloats.count == rawW * rawH * 4,
-              injectedFloats.count == rawW * rawH * 4 else {
+              let rcasFloats = renderOutcome.rcas,
+              baseFloats.count == outW * outH * 4,
+              rcasFloats.count == outW * outH * 4 else {
             return DiagnosticCheckItem(
-                id: "hdr-rcas-4k-detail",
-                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                id: checkID,
+                name: checkName,
                 passed: false,
                 elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
-                detail: "离屏 4K 纹理注入管线返回 nil"
+                detail: "离屏 60fps HDR RCAS 管线返回 nil"
             )
         }
-        let nonFinite = injectedFloats.reduce(into: 0) { acc, val in
-            if !val.isFinite { acc += 1 }
+
+        var nonFinite = 0
+        let stepY = max(1, outH / 48)
+        let stepX = max(1, outW / 96)
+        var darkSum: Float = 0
+        var darkCount = 0
+        var brightSum: Float = 0
+        var brightCount = 0
+        for y in stride(from: 8, to: outH - 8, by: stepY) {
+            for x in stride(from: 8, to: outW - 8, by: stepX) {
+                let idx = (y * outW + x) * 4
+                let r = rcasFloats[idx]
+                let g = rcasFloats[idx + 1]
+                let b = rcasFloats[idx + 2]
+                if !r.isFinite || !g.isFinite || !b.isFinite {
+                    nonFinite += 1
+                    continue
+                }
+                let meanRGB = (r + g + b) / 3.0
+                if x < outW / 4 - 8 {
+                    darkSum += meanRGB
+                    darkCount += 1
+                } else if x >= (outW * 3) / 4 + 8 {
+                    brightSum += meanRGB
+                    brightCount += 1
+                }
+            }
         }
         func lumaAt(_ arr: [Float], x: Int, y: Int) -> Float {
-            let idx = (y * rawW + x) * 4
+            let idx = (y * outW + x) * 4
             return 0.2627 * arr[idx] + 0.6780 * arr[idx + 1] + 0.0593 * arr[idx + 2]
         }
-
         var baseGradSum: Float = 0
-        var injGradSum: Float = 0
+        var rcasGradSum: Float = 0
         var gradCount = 0
-        for y in 24..<156 {
-            for x in 20..<139 {
+        let stripeStart = outW / 4 + 12
+        let stripeEnd = (outW * 3) / 4 - 12
+        for y in stride(from: 12, to: outH - 12, by: stepY) {
+            for x in stripeStart..<stripeEnd {
                 baseGradSum += abs(lumaAt(baseFloats, x: x + 1, y: y) - lumaAt(baseFloats, x: x, y: y))
-                injGradSum += abs(lumaAt(injectedFloats, x: x + 1, y: y) - lumaAt(injectedFloats, x: x, y: y))
+                rcasGradSum += abs(lumaAt(rcasFloats, x: x + 1, y: y) - lumaAt(rcasFloats, x: x, y: y))
                 gradCount += 1
             }
         }
+        let darkMean = darkSum / Float(max(1, darkCount))
+        let brightMean = brightSum / Float(max(1, brightCount))
         let baseGrad = baseGradSum / Float(max(1, gradCount))
-        let injGrad = injGradSum / Float(max(1, gradCount))
-
-        var ghostDiffSum: Float = 0
-        var ghostCount = 0
-        for y in 60..<120 {
-            for x in 198..<214 {
-                ghostDiffSum += abs(lumaAt(injectedFloats, x: x, y: y) - lumaAt(baseFloats, x: x, y: y))
-                ghostCount += 1
-            }
-            for x in 262..<278 {
-                ghostDiffSum += abs(lumaAt(injectedFloats, x: x, y: y) - lumaAt(baseFloats, x: x, y: y))
-                ghostCount += 1
-            }
-        }
-        let ghostDelta = ghostDiffSum / Float(max(1, ghostCount))
-        let gainRatio = injGrad / max(baseGrad, 0.0001)
-        let passed = nonFinite == 0 && injGrad > max(0.05, baseGrad * 1.45) && ghostDelta < 0.03
+        let rcasGrad = rcasGradSum / Float(max(1, gradCount))
+        let gainRatio = rcasGrad / max(baseGrad, 0.0001)
+        let gpuBudgetOK = !enforceGPUBudget || renderOutcome.gpuMs < 15.0
+        let passed = nonFinite == 0
+            && darkMean <= 0.03
+            && brightMean > 1.5
+            && rcasGrad > baseGrad * 1.12
+            && gpuBudgetOK
         let detail = String(
-            format: "nonFinite=%d, staticGrad=%.4f->%.4f(%.2fx), ghostDelta=%.4f, gpu=%.2fms",
-            nonFinite, baseGrad, injGrad, gainRatio, ghostDelta, renderOutcome.gpuMs
+            format: "size=%dx%d->%dx%d, nonFinite=%d, dark=%.4f, peak=%.2fx, grad=%.4f->%.4f(%.2fx), gpu=%.2fms",
+            inW, inH, outW, outH, nonFinite, darkMean, brightMean, baseGrad, rcasGrad, gainRatio, renderOutcome.gpuMs
         )
         return DiagnosticCheckItem(
-            id: "hdr-rcas-4k-detail",
-            name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+            id: checkID,
+            name: checkName,
             passed: passed,
             elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
             detail: detail
@@ -1219,23 +1219,23 @@ enum RealDeviceDiagnosticSuite: Sendable {
         }
     }
 
-    private static func benchmarkJointSpatialTemporal2x(width: Int, height: Int) async -> String {
+    private static func benchmarkLowLatency60fps(width: Int, height: Int) async -> String {
         guard VTLowLatencyFrameInterpolationConfiguration.isSupported,
               let cfg = VTLowLatencyFrameInterpolationConfiguration(
                   frameWidth: width,
                   frameHeight: height,
-                  spatialScaleFactor: 2
+                  numberOfInterpolatedFrames: 2
               ) else {
             return "unsupported"
         }
-        let outW = width * 2
-        let outH = height * 2
         guard let prevBuf = allocatePixelBufferMatching(attributes: cfg.sourcePixelBufferAttributes, width: width, height: height),
               let currBuf = allocatePixelBufferMatching(attributes: cfg.sourcePixelBufferAttributes, width: width, height: height),
-              let dstBuf = allocatePixelBufferMatching(attributes: cfg.destinationPixelBufferAttributes, width: outW, height: outH),
+              let dstBuf1 = allocatePixelBufferMatching(attributes: cfg.destinationPixelBufferAttributes, width: width, height: height),
+              let dstBuf2 = allocatePixelBufferMatching(attributes: cfg.destinationPixelBufferAttributes, width: width, height: height),
               let prevFrame = VTFrameProcessorFrame(buffer: prevBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
               let currFrame = VTFrameProcessorFrame(buffer: currBuf, presentationTimeStamp: CMTime(value: 25, timescale: 600)),
-              let dstFrame = VTFrameProcessorFrame(buffer: dstBuf, presentationTimeStamp: CMTime(value: 12, timescale: 600)) else {
+              let dstFrame1 = VTFrameProcessorFrame(buffer: dstBuf1, presentationTimeStamp: CMTime(value: 10, timescale: 600)),
+              let dstFrame2 = VTFrameProcessorFrame(buffer: dstBuf2, presentationTimeStamp: CMTime(value: 20, timescale: 600)) else {
             return "bufFail"
         }
         let processor = VTFrameProcessor()
@@ -1251,8 +1251,8 @@ enum RealDeviceDiagnosticSuite: Sendable {
         guard let params = VTLowLatencyFrameInterpolationParameters(
             sourceFrame: currFrame,
             previousFrame: prevFrame,
-            interpolationPhase: [0.5],
-            destinationFrames: [dstFrame]
+            interpolationPhase: [0.4, 0.8],
+            destinationFrames: [dstFrame1, dstFrame2]
         ) else {
             return "paramsNil"
         }

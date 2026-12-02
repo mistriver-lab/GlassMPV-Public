@@ -947,7 +947,7 @@ final class GlassMPVTests: XCTestCase {
         }
         XCTAssertTrue(report.formattedText.contains("9 项闭环自测"))
         XCTAssertTrue(report.items.contains { $0.id == "ane-neural-sr-bench" })
-        XCTAssertTrue(report.items.contains { $0.id == "hdr-rcas-4k-detail" })
+        XCTAssertTrue(report.items.contains { $0.id == "hdr-rcas-60fps-fullres" })
     }
 
     @MainActor

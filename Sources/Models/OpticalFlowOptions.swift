@@ -126,9 +126,9 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
         if safeSrc < 27.0 {
             let x2FPS = Int((safeSrc * 2.0).rounded())
             items.append(FrameRatePresetItem(target: .x2, primaryTitle: "\(x2FPS) fps", subtitle: "2× 清晰省电"))
-            items.append(FrameRatePresetItem(target: .fps60, primaryTitle: "60 fps", subtitle: "均衡流畅"))
+            items.append(FrameRatePresetItem(target: .fps60, primaryTitle: "60 fps", subtitle: "高清丝滑推荐"))
             items.append(FrameRatePresetItem(target: .fps96, primaryTitle: "96 fps", subtitle: "4× 高刷甜点"))
-            items.append(FrameRatePresetItem(target: .fps120, primaryTitle: "120 fps", subtitle: "120Hz 满血"))
+            items.append(FrameRatePresetItem(target: .fps120, primaryTitle: "120 fps", subtitle: "720p 极速高刷"))
         } else if safeSrc < 45.0 {
             let x2FPS = Int((safeSrc * 2.0).rounded())
             items.append(FrameRatePresetItem(target: .x2, primaryTitle: "\(x2FPS) fps", subtitle: "2× 清晰省电"))
@@ -161,7 +161,7 @@ enum OpticalFlowTargetFPS: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .x2:
             subtitle = spatial2x ? "2×+超分" : "2× 清晰"
         case .fps60:
-            subtitle = "均衡流畅"
+            subtitle = "高清丝滑"
         case .fps96:
             subtitle = "高刷甜点"
         case .fps120:

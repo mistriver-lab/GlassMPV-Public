@@ -2,6 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.29] - 2026-12-02
+
+### 下线高耗 4K 盲注入止血发热 & 全面拉满 60fps 清晰度与丝滑度
+- **彻底解决 `beta.28` 发热与带宽拥堵 (`VideoEnhancer.metal` + `MetalVideoEnhancer.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：
+  - 下线每帧绑定 4K `prevRaw/currRaw` 引发的 27-tap 缓存击穿（104ms GPU、531MB 内存与 45s 后拖崩 ANE）；
+  - 将 `compareMode == 4u` 精简为 **超轻 5-tap 感知域去模糊 + AMD FSR1 RCAS 抗振铃自适应锐化**（保留感知亮度映射、零黑位抬升与真 EDR 峰值保护，把 GPU 压回 ~4ms 低功耗区间）。
+- **「60 fps 高清丝滑」专项拉满 (`RemoteStreamOpticalFlowWorker.swift` + `MetalVideoEnhancer.swift` + `OpticalFlowOptions.swift`)**：
+  - 24fps→60fps 起步分辨率提清至 **`1440×810`**（+26.6% 像素，并保留 `1280×720` 自动稳帧兜底）；
+  - 为 `<=1520px`（`1440×810`）新增专属纹理恢复参数（`cas=0.64 / deblur=0.48 / clarity=0.15`），正常温度 `60fps` `MetalFX HDR` 目标上限放开至 **`2560×1440`** 跑满物理屏；
+  - `recommendedPacerLagSeconds` 为 `60fps` 增厚防抖缓冲水池，消除输出帧率在 `59↔63fps` 间的微抖动；UI 菜单同步明确标注 `高清丝滑推荐`（60fps）与 `720p 极速高刷`（120fps）。
+- **Check #8 / Check #9 升级 (`RealDeviceDiagnosticSuite.swift` + `OpticalFlowAlgorithmTests.swift`)**：
+  - Check #8 新增 60fps ANE (`720p` / `810p` / `900p`) 实测耗时探针 (`benchmarkLowLatency60fps`)；
+  - Check #9 (`hdr-rcas-60fps-fullres`) 实测真机全尺寸 `1440×810 → 2098×1180` 10-bit PQ BT.2020 感知域 HDR RCAS 梯度增益与真实 GPU 帧耗（`<15ms`）。
+
 ## [v0.1.0-beta.28] - 2026-12-02
 
 ### 120fps 感知域 HDR RCAS + 无光流静区 4K 原生高频纹理注入

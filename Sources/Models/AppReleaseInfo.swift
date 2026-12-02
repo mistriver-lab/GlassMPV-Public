@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.28"
+    static let releaseTag = "0.1.0-beta.29"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.29",
+            date: "2026-12-02",
+            highlights: [
+                "彻底止血发热与丢帧降档：下线会导致 104ms 带宽爆炸与 +180MB 内存暴涨的 4K 原帧盲注入，将 HDR10 感知域锐化精简为超轻 5-tap 感知域双尺度去模糊 + AMD FSR1 RCAS，GPU 渲染耗时压回 ~4ms 凉快区间",
+                "全面拉满「60 fps 高清丝滑」体验：24→60fps 起步分辨率提升至 1440×810（像素比 720p +26.6%），正常温度 `MetalFX HDR` 放开至 2560×1440 跑满物理屏并调优 810p 专属 RCAS 参数，同时增厚 60fps 时钟防抖水池消除 59↔63fps 微抖动；档位菜单诚实标注 `60 fps 高清丝滑推荐` 与 `120 fps 720p 极速高刷`",
+                "真机 9 项硬件自测升级 (`RealDeviceDiagnosticSuite`)：Check #8 新增 60fps ANE (`720p`/`810p`/`900p`) 多分辨率实测耗时，Check #9 升级为全尺寸 `1440×810→2098×1180` 感知域 HDR RCAS 锐度增益与 GPU 耗时闭环实测"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.28",
             date: "2026-12-02",

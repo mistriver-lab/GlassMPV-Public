@@ -297,7 +297,8 @@ def test_swift_sources_non_empty_and_balanced():
         assert fn_sym in video_metal_src, f"Missing {fn_sym} in VideoEnhancer.metal"
 
     diag_suite = (ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift").read_text(encoding="utf-8")
-    assert "hdr-rcas-4k-detail" in diag_suite
+    assert "hdr-rcas-60fps-fullres" in diag_suite
+    assert "benchmarkLowLatency60fps" in diag_suite
     remote_worker = (ROOT / "Sources" / "Engine" / "RemoteStreamOpticalFlowWorker.swift").read_text(encoding="utf-8")
     assert "detailAssistedPixelBuffer" in remote_worker
     assert "shouldAttachRawDetailReference" in remote_worker

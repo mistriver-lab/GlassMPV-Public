@@ -649,7 +649,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             targetFPS: .fps60,
             maxInterpolatedFrames: 3
         )
-        XCTAssertEqual(plan60From24.map(\.height), [720])
+        XCTAssertEqual(plan60From24.map(\.height), [810, 720])
 
         let plan60From30 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,

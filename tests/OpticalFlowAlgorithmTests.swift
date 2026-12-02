@@ -2207,8 +2207,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertEqual(fx48Nominal.width, 2240)
-        XCTAssertEqual(fx48Nominal.height, 1260)
+        XCTAssertEqual(fx48Nominal.width, 2560)
+        XCTAssertEqual(fx48Nominal.height, 1440)
 
         let fx48Fair = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
@@ -2352,32 +2352,32 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
 
     func testDetailInjectionPolicyAndPerceptualHDRSharpnessBoost() async throws {
         let params720 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(inputWidth: 1280)
+        let params810 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(inputWidth: 1440)
         let params1080 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(inputWidth: 1920)
-        XCTAssertGreaterThan(params720.casStrength, params1080.casStrength)
-        XCTAssertGreaterThan(params720.deblurStrength, params1080.deblurStrength)
+        XCTAssertGreaterThan(params720.casStrength, params810.casStrength)
+        XCTAssertGreaterThan(params810.casStrength, params1080.casStrength)
+        XCTAssertGreaterThan(params720.deblurStrength, params810.deblurStrength)
+        XCTAssertGreaterThan(params810.deblurStrength, params1080.deblurStrength)
 
-        XCTAssertTrue(
+        let fx60_810 = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1440,
+                inputHeight: 810,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 60.0,
+                thermalState: .nominal
+            )
+        )
+        XCTAssertEqual(fx60_810.width, 2560)
+        XCTAssertEqual(fx60_810.height, 1440)
+
+        XCTAssertFalse(
             RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
                 sourceWidth: 3840,
                 sourceHeight: 2160,
-                candidateWidth: 1280,
-                candidateHeight: 720
-            )
-        )
-        XCTAssertFalse(
-            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
-                sourceWidth: 1920,
-                sourceHeight: 1080,
-                candidateWidth: 1920,
-                candidateHeight: 1080
-            )
-        )
-        XCTAssertFalse(
-            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
-                sourceWidth: 1280,
-                sourceHeight: 720,
-                candidateWidth: 1280,
-                candidateHeight: 720
+                candidateWidth: 1440,
+                candidateHeight: 810
             )
         )
 
@@ -2424,100 +2424,79 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             return buf
         }
 
-        let rawW = 320
-        let rawH = 180
-        let lowW = 160
-        let lowH = 90
-        let prevRaw = try makePQBuffer(width: rawW, height: rawH) { x, y in
-            if x < rawW / 2 {
-                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+        let inW = 160
+        let inH = 90
+        let outW = 320
+        let outH = 180
+        let srcBuf = try makePQBuffer(width: inW, height: inH) { x, _ in
+            if x < inW / 4 {
+                return UInt16(64 << 6)
             }
-            if x >= 192 && x < 220 && y >= 50 && y < 130 {
-                return UInt16(760 << 6)
+            if x < (inW * 3) / 4 {
+                return ((x % 2) == 0) ? UInt16(640 << 6) : UInt16(480 << 6)
             }
-            return UInt16(260 << 6)
+            return UInt16(880 << 6)
         }
-        let currRaw = try makePQBuffer(width: rawW, height: rawH) { x, y in
-            if x < rawW / 2 {
-                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
-            }
-            if x >= 256 && x < 284 && y >= 50 && y < 130 {
-                return UInt16(760 << 6)
-            }
-            return UInt16(260 << 6)
-        }
-        let lowBuf = try makePQBuffer(width: lowW, height: lowH) { x, y in
-            if x < lowW / 2 {
-                return UInt16(560 << 6)
-            }
-            if x >= 112 && x < 126 && y >= 25 && y < 65 {
-                return UInt16(760 << 6)
-            }
-            return UInt16(260 << 6)
-        }
+        let srcBox = RemoteSendablePixelBuffer(buffer: srcBuf)
 
-        let prevBox = RemoteSendablePixelBuffer(buffer: prevRaw)
-        let currBox = RemoteSendablePixelBuffer(buffer: currRaw)
-        let lowBox = RemoteSendablePixelBuffer(buffer: lowBuf)
-
-        let outcome: (base: [Float]?, injected: [Float]?) = await MainActor.run {
+        let outcome: (base: [Float]?, rcas: [Float]?) = await MainActor.run {
             let enhancer = MetalVideoEnhancer()
-            let base = enhancer.renderDetailAssistedHDROffscreenForTesting(
-                sourceBuffer: lowBox.buffer,
-                prevRawBuffer: prevBox.buffer,
-                currRawBuffer: currBox.buffer,
-                phase: 0.5,
-                outWidth: rawW,
-                outHeight: rawH,
-                detailStrength: 0.0,
-                edrHeadroom: 4.0
+            let base = enhancer.renderHDRUpscaleOffscreenForTesting(
+                sourceBuffer: srcBox.buffer,
+                outWidth: outW,
+                outHeight: outH,
+                edrHeadroom: 4.0,
+                enableRestore: false
             )
-            let injected = enhancer.renderDetailAssistedHDROffscreenForTesting(
-                sourceBuffer: lowBox.buffer,
-                prevRawBuffer: prevBox.buffer,
-                currRawBuffer: currBox.buffer,
-                phase: 0.5,
-                outWidth: rawW,
-                outHeight: rawH,
-                detailStrength: 0.82,
-                edrHeadroom: 4.0
+            let rcas = enhancer.renderHDRUpscaleOffscreenForTesting(
+                sourceBuffer: srcBox.buffer,
+                outWidth: outW,
+                outHeight: outH,
+                edrHeadroom: 4.0,
+                enableRestore: true
             )
-            return (base, injected)
+            return (base, rcas)
         }
         if MTLCreateSystemDefaultDevice() != nil {
             let base = try XCTUnwrap(outcome.base)
-            let injected = try XCTUnwrap(outcome.injected)
-            XCTAssertEqual(base.count, rawW * rawH * 4)
-            XCTAssertEqual(injected.count, rawW * rawH * 4)
+            let rcas = try XCTUnwrap(outcome.rcas)
+            XCTAssertEqual(base.count, outW * outH * 4)
+            XCTAssertEqual(rcas.count, outW * outH * 4)
             func luma(_ arr: [Float], _ x: Int, _ y: Int) -> Float {
-                let i = (y * rawW + x) * 4
+                let i = (y * outW + x) * 4
                 return 0.2627 * arr[i] + 0.6780 * arr[i + 1] + 0.0593 * arr[i + 2]
             }
+
+            var darkSum: Float = 0
+            var darkCount = 0
+            var brightSum: Float = 0
+            var brightCount = 0
+            for y in 12..<(outH - 12) {
+                for x in 8..<(outW / 4 - 8) {
+                    let i = (y * outW + x) * 4
+                    darkSum += (rcas[i] + rcas[i + 1] + rcas[i + 2]) / 3.0
+                    darkCount += 1
+                }
+                for x in ((outW * 3) / 4 + 8)..<(outW - 8) {
+                    let i = (y * outW + x) * 4
+                    brightSum += (rcas[i] + rcas[i + 1] + rcas[i + 2]) / 3.0
+                    brightCount += 1
+                }
+            }
+            XCTAssertLessThanOrEqual(darkSum / Float(max(1, darkCount)), 0.03)
+            XCTAssertGreaterThan(brightSum / Float(max(1, brightCount)), 1.5)
+
             var baseGrad: Float = 0
-            var injGrad: Float = 0
+            var rcasGrad: Float = 0
             var count = 0
-            for y in 24..<156 {
-                for x in 20..<139 {
+            for y in 12..<(outH - 12) {
+                for x in (outW / 4 + 12)..<((outW * 3) / 4 - 12) {
                     baseGrad += abs(luma(base, x + 1, y) - luma(base, x, y))
-                    injGrad += abs(luma(injected, x + 1, y) - luma(injected, x, y))
+                    rcasGrad += abs(luma(rcas, x + 1, y) - luma(rcas, x, y))
                     count += 1
                 }
             }
-            XCTAssertGreaterThan(injGrad / Float(count), max(0.05, (baseGrad / Float(count)) * 1.45))
-
-            var ghostDiff: Float = 0
-            var ghostCount = 0
-            for y in 60..<120 {
-                for x in 198..<214 {
-                    ghostDiff += abs(luma(injected, x, y) - luma(base, x, y))
-                    ghostCount += 1
-                }
-                for x in 262..<278 {
-                    ghostDiff += abs(luma(injected, x, y) - luma(base, x, y))
-                    ghostCount += 1
-                }
-            }
-            XCTAssertLessThan(ghostDiff / Float(ghostCount), 0.03)
+            XCTAssertGreaterThan(rcasGrad / Float(max(1, count)), (baseGrad / Float(max(1, count))) * 1.12)
         }
     }
 }
