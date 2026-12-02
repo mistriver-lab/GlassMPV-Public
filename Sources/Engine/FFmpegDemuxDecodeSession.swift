@@ -188,7 +188,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var subtitleCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var hwDeviceCtx: UnsafeMutablePointer<AVBufferRef>?
-    var swsCtx: OpaquePointer?
+    var swsCtx: UnsafeMutablePointer<SwsContext>?
     var swsWidth: Int = 0
     var swsHeight: Int = 0
     var swsSrcFmt: AVPixelFormat = AV_PIX_FMT_NONE
@@ -552,24 +552,25 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let durSec = openedCtx.pointee.duration > 0 ? Double(openedCtx.pointee.duration) / Double(AV_TIME_BASE) : 0
         clockState.reset(pts: initialSeekSeconds, isPaused: initialPaused, rate: initialSpeed, duration: durSec)
 
-        streamColorPrimaries = Int32(vPar.color_primaries.rawValue)
-        streamColorTRC = Int32(vPar.color_trc.rawValue)
-        streamColorSpace = Int32(vPar.color_space.rawValue)
-        let isPQ = (vPar.color_trc == AVCOL_TRC_SMPTE2084)
-        let isHLG = (vPar.color_trc == AVCOL_TRC_ARIB_STD_B67)
-        let isTenBit = (vPar.format == AV_PIX_FMT_YUV420P10LE.rawValue || vPar.format == AV_PIX_FMT_P010LE.rawValue)
-        let vCodecName = avcodec_get_name(vPar.codec_id).map { String(cString: $0) } ?? "ffmpeg"
+        let vp = vPar.pointee
+        streamColorPrimaries = Int32(vp.color_primaries.rawValue)
+        streamColorTRC = Int32(vp.color_trc.rawValue)
+        streamColorSpace = Int32(vp.color_space.rawValue)
+        let isPQ = (vp.color_trc == AVCOL_TRC_SMPTE2084)
+        let isHLG = (vp.color_trc == AVCOL_TRC_ARIB_STD_B67)
+        let isTenBit = (vp.format == AV_PIX_FMT_YUV420P10LE.rawValue || vp.format == AV_PIX_FMT_P010LE.rawValue)
+        let vCodecName = avcodec_get_name(vp.codec_id).map { String(cString: $0) } ?? "ffmpeg"
 
         let meta = FFmpegMediaMetadata(
-            width: max(2, Int(vPar.width)),
-            height: max(2, Int(vPar.height)),
+            width: max(2, Int(vp.width)),
+            height: max(2, Int(vp.height)),
             fps: safeFPS,
             duration: durSec,
             videoCodecName: vCodecName,
             isHDR: isPQ || isHLG,
             isTenBit: isTenBit,
             transferName: isPQ ? "SMPTE_ST_2084_PQ" : (isHLG ? "ARIB_STD_B67_HLG" : "BT.709"),
-            colorMatrixName: vPar.color_space == AVCOL_SPC_BT2020_NCL ? "ITU_R_2020" : "ITU_R_709_2",
+            colorMatrixName: vp.color_space == AVCOL_SPC_BT2020_NCL ? "ITU_R_2020" : "ITU_R_709_2",
             audioTracks: audioOpts,
             subtitleTracks: subOpts,
             activeAudioTrackIndex: activeAudOptIdx,

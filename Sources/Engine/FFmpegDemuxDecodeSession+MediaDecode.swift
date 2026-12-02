@@ -15,11 +15,12 @@ import Libswscale
 extension FFmpegDemuxDecodeSession {
     func openVideoCodec(codecPar: UnsafeMutablePointer<AVCodecParameters>) -> Bool {
         guard let codec = avcodec_find_decoder(codecPar.pointee.codec_id),
-              var ctx = avcodec_alloc_context3(codec) else {
+              let ctx = avcodec_alloc_context3(codec) else {
             return false
         }
         guard avcodec_parameters_to_context(ctx, codecPar) >= 0 else {
-            avcodec_free_context(&ctx)
+            var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
+            avcodec_free_context(&freeCtx)
             return false
         }
         ctx.pointee.thread_count = 0
@@ -42,7 +43,8 @@ extension FFmpegDemuxDecodeSession {
             }
         }
         guard avcodec_open2(ctx, codec, nil) >= 0 else {
-            avcodec_free_context(&ctx)
+            var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
+            avcodec_free_context(&freeCtx)
             return false
         }
         self.videoCodecCtx = ctx
@@ -56,12 +58,13 @@ extension FFmpegDemuxDecodeSession {
               let st = streamsPtr[Int(streamIndex)],
               let par = st.pointee.codecpar,
               let codec = avcodec_find_decoder(par.pointee.codec_id),
-              var ctx = avcodec_alloc_context3(codec) else {
+              let ctx = avcodec_alloc_context3(codec) else {
             return false
         }
         guard avcodec_parameters_to_context(ctx, par) >= 0,
               avcodec_open2(ctx, codec, nil) >= 0 else {
-            avcodec_free_context(&ctx)
+            var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
+            avcodec_free_context(&freeCtx)
             return false
         }
         self.audioCodecCtx = ctx
@@ -101,12 +104,13 @@ extension FFmpegDemuxDecodeSession {
               let st = streamsPtr[Int(streamIndex)],
               let par = st.pointee.codecpar,
               let codec = avcodec_find_decoder(par.pointee.codec_id),
-              var ctx = avcodec_alloc_context3(codec) else {
+              let ctx = avcodec_alloc_context3(codec) else {
             return
         }
         guard avcodec_parameters_to_context(ctx, par) >= 0,
               avcodec_open2(ctx, codec, nil) >= 0 else {
-            avcodec_free_context(&ctx)
+            var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
+            avcodec_free_context(&freeCtx)
             return
         }
         subtitleCodecCtx = ctx
