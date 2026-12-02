@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.25"
+    static let releaseTag = "0.1.0-beta.26"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,16 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.26",
+            date: "2026-12-02",
+            highlights: [
+                "修复 60/96/120fps 与手动「低清超分」反而关闭 MetalFX HDR 且将画布限制在 1600px 的负优化：正常温度下高刷全程启用 2240×1260 贴合手机物理屏的硬件 MetalFX HDR 重建，温热时守住 1920×1080 MetalFX，并强化无光晕线性 CAS 细节恢复，显著改善补帧变糊问题",
+                "收紧 120fps 远程 ANE 队列上限至 18 帧 (`recommendedRemoteANEQueueCap`)，消除 q=29 / -273ms 音画滞后积累与连环 late 丢帧",
+                "热关闭补帧时立即调用 `shutdown()` 与 `releaseScalerResources()` 释放 ANE 会话、缓冲池与 MetalFX 显存，阻止在途批次覆盖 `远程硬解直通` 状态",
+                "原链探测为 MKV/不支持格式时明确标注「原画直链（MKV 不支持）」并沉底排序，夸克 4K/2K/1080P+/1080P/720P/流畅 全档位清晰自由可选"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.25",
             date: "2026-12-02",

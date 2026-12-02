@@ -347,19 +347,15 @@ final class MetalVideoEnhancer {
               thermalState != .serious, thermalState != .critical else {
             return nil
         }
+        _ = outputFPS
         let fpsCapLong: Int
         let fpsCapShort: Int
-        if outputFPS > 65.0 {
-            // 96fps/120fps 高刷下与 ANE 共享带宽：仅低温 (.nominal) 时开启 1080p MetalFX，升温自动让路给 0.5ms 轻量化片段 CAS，防止内存/热节流反拖累 ANE
-            guard thermalState == .nominal else {
-                return nil
-            }
-            fpsCapLong = 1920
-            fpsCapShort = 1080
-        } else if thermalState == .fair {
+        if thermalState == .fair {
+            // 温热时统一守住 1080p MetalFX 重建，避免高刷下退回 720p 软放大变糊
             fpsCapLong = 1920
             fpsCapShort = 1080
         } else {
+            // 正常温度全档位（含 48/60/96/120fps）均启用 2240×1260 贴合手机物理屏重建
             fpsCapLong = 2240
             fpsCapShort = 1260
         }
@@ -390,16 +386,16 @@ final class MetalVideoEnhancer {
         return (outW, outH)
     }
 
-    /// 针对光流降采样帧的轻量无光晕纹理恢复参数（零黑边、仅轻微补偿下采样细节）
+    /// 针对光流降采样帧的轻量无光晕纹理恢复参数（零黑边、增强下采样细节重建）
     nonisolated static func opticalFlowDownsampleRestoreParameters() -> VideoEnhancementParameters {
         VideoEnhancementParameters(
             denoiseStrength: 0,
             denoiseThreshold: 0.028,
-            casStrength: 0.38,
+            casStrength: 0.52,
             lineDarken: 0.0,
-            clarityStrength: 0.10,
+            clarityStrength: 0.14,
             wantsSpatialUpscale: false,
-            deblurStrength: 0.30,
+            deblurStrength: 0.42,
             noiseDeadzone: 0.018
         )
     }
@@ -1176,7 +1172,7 @@ final class MetalVideoEnhancer {
 
         if !isPassthroughDraw,
            (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
-           params.wantsSpatialUpscale,
+           (params.wantsSpatialUpscale || autoOpticalFlowUpscale),
            upscaleBudget.allowSpatialUpscale,
            let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
            let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
@@ -1873,6 +1869,16 @@ final class MetalVideoEnhancer {
                 return
             }
         }
+        spatialScaler = nil
+#endif
+        isUsingHardwareMetalFX = false
+    }
+
+    func releaseScalerResources() {
+        scalerSignature = ""
+        scalerInputTexture = nil
+        scalerOutputTexture = nil
+#if canImport(MetalFX) && !targetEnvironment(simulator)
         spatialScaler = nil
 #endif
         isUsingHardwareMetalFX = false

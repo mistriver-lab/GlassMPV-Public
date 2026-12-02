@@ -255,6 +255,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var lastEnqueuedPTS: Double = 0
     var maxQueuedFrames = 24
     var prebufferFrameTarget = 6
+    var remoteInterpolationActiveFlag: Bool = false
 
     weak var displayContainer: SampleBufferDisplayContainerView?
     weak var displayLayer: AVSampleBufferDisplayLayer?
@@ -1124,6 +1125,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         lastDisplayTickHostTime = 0
         displayContainer?.updateProMotionLink(isActive: false, range: .default)
         displayContainer?.setMetalOverlayActive(false)
+        metalEnhancerStorage?.releaseScalerResources()
         updatePlaybackActivity(isActive: false)
         remoteWatchdogHolder.task?.cancel()
         remoteWatchdogHolder.task = nil
@@ -1132,9 +1134,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         remoteTimeControlObserver?.invalidate()
         remoteTimeControlObserver = nil
         remoteVideoOutput = nil
+        bufferLock.lock()
+        remoteInterpolationActiveFlag = false
+        bufferLock.unlock()
         if let worker = remoteFlowWorker {
             remoteFlowWorker = nil
-            worker.reset()
+            worker.shutdown()
         }
         lastRemoteSamplePTS = -1
         lastRemoteClockPTS = -1
@@ -2275,8 +2280,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             if allowMetalBuffer,
                (activeCompareMode != .original || wantsHighFPSMetalPassthrough),
                let container = displayContainer {
-                let allowMetalCapRaise = (videoEnhancementPreset == .lowResSuperRes && upscaleBudget.allowSpatialUpscale)
-                    || (videoEnhancementPreset == .off && (isDownsampledOpticalFlow || (isInterpolationEnabled && origLong > 1920)))
+                let allowMetalCapRaise = isDownsampledOpticalFlow
+                    || (isInterpolationEnabled && origLong > 1920)
+                    || (videoEnhancementPreset == .lowResSuperRes && upscaleBudget.allowSpatialUpscale)
                 let metalCap = SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(
                     outputFPS: liveOutputFPS,
                     allowSpatialUpscale: allowMetalCapRaise

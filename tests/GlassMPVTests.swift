@@ -1064,4 +1064,24 @@ final class GlassMPVTests: XCTestCase {
         hud.networkBytesPerSecond = 0
         XCTAssertFalse(hud.performanceSummary.contains("↓"))
     }
+
+    @MainActor
+    func testUnplayableVariantOrderingAndBadgeFormatting() {
+        XCTAssertEqual(PlayerCoordinator.shortUnplayableVariantBadge(from: "原画直链实测为 MKV/WebM 容器，iOS 原生解码不支持"), "MKV 不支持")
+        XCTAssertEqual(PlayerCoordinator.shortUnplayableVariantBadge(from: "AVI/RIFF 非原生封装"), "AVI 不支持")
+        XCTAssertEqual(PlayerCoordinator.shortUnplayableVariantBadge(from: "HTML/JSON 错误响应"), "链接失效")
+
+        let coordinator = PlayerCoordinator()
+        let vOrig = StreamVariantOption(id: "quark-original", label: "原画直链", url: URL(string: "https://a.test/orig.mkv")!, headers: [:], isHLS: false)
+        let v4k = StreamVariantOption(id: "quark-4k", label: "夸克 4K", url: URL(string: "https://a.test/4k.mp4")!, headers: [:], isHLS: false)
+        let v2k = StreamVariantOption(id: "quark-2k", label: "夸克 2K", url: URL(string: "https://a.test/2k.mp4")!, headers: [:], isHLS: false)
+        let v1080 = StreamVariantOption(id: "quark-super", label: "夸克 1080P+", url: URL(string: "https://a.test/1080p.mp4")!, headers: [:], isHLS: false)
+        let v720 = StreamVariantOption(id: "quark-normal", label: "夸克 720P", url: URL(string: "https://a.test/720p.mp4")!, headers: [:], isHLS: false)
+
+        coordinator.currentStreamVariants = [vOrig, v4k, v2k, v1080, v720]
+        coordinator.unplayableVariantReasons = ["quark-original": "MKV 不支持"]
+
+        let ordered = coordinator.orderedStreamVariantsForPicker
+        XCTAssertEqual(ordered.map(\.id), ["quark-4k", "quark-2k", "quark-super", "quark-normal", "quark-original"])
+    }
 }

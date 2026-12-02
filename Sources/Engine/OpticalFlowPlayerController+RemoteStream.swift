@@ -166,6 +166,9 @@ extension OpticalFlowPlayerController {
             }
         }
 
+        bufferLock.lock()
+        remoteInterpolationActiveFlag = enableInterpolation
+        bufferLock.unlock()
         if enableInterpolation {
             let queueLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
                 targetFPS: targetFPS.effectiveTargetFPS(sourceFPS: 24.0)
@@ -429,12 +432,20 @@ extension OpticalFlowPlayerController {
             return false
         }
         bufferLock.lock()
+        guard remoteInterpolationActiveFlag else {
+            bufferLock.unlock()
+            return
+        }
+        let targetFPSForCap = Double(maxQueuedFrames) * 2.0
         let queueCap = hasFlowWarped
             ? RemoteOpticalFlowBudgetPlanner.recommendedFlowQueueCap(
-                targetFPS: Double(maxQueuedFrames) * 2.0,
+                targetFPS: targetFPSForCap,
                 maxQueued: maxQueuedFrames
             )
-            : maxQueuedFrames
+            : RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: targetFPSForCap,
+                maxQueued: maxQueuedFrames
+            )
         for item in frames {
             if remoteFrameQueue.count >= queueCap {
                 remoteFrameQueue.removeFirst()
@@ -447,7 +458,7 @@ extension OpticalFlowPlayerController {
         bufferLock.unlock()
 
         Task { @MainActor [weak self] in
-            guard let self, self.isTokenValid(token) else { return }
+            guard let self, self.isTokenValid(token), self.isInterpolationEnabled else { return }
             if interpolatedDelta > 0 {
                 self.rawInterpolatedFrameCount += interpolatedDelta
                 self.rawAverageInterpolationMs = avgMs
@@ -665,21 +676,35 @@ extension OpticalFlowPlayerController {
     func setRemoteInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS) {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         if !enabled {
+            bufferLock.lock()
+            remoteInterpolationActiveFlag = false
+            bufferLock.unlock()
             isInterpolationEnabled = false
             enableSpatial2xUpscale = false
+            let previousWorker = remoteFlowWorker
             remoteFlowWorker = nil
+            previousWorker?.shutdown()
             clearBufferedFrames()
+            remoteCadenceGuard.reset()
+            remoteClockGuard.reset()
+            lastRemoteSamplePTS = -1
+            lastRemoteClockPTS = -1
+            lastRemotePresentedHostTime = 0
             interpolatedFPS = safeSrc
             activeBackendLabel = "远程硬解直通"
             if videoEnhancementPreset == .off {
                 displayContainer?.setMetalOverlayActive(false)
+                metalEnhancerStorage?.releaseScalerResources()
             }
             syncDisplayLinkState()
-            appendLog("[remote][switch] 云端流在线热关闭补帧，无缝切回原画直通")
+            appendLog("[remote][switch] 云端流在线热关闭补帧，已释放光流会话并切回原画直通")
             return
         }
 
         isInterpolationEnabled = true
+        bufferLock.lock()
+        remoteInterpolationActiveFlag = true
+        bufferLock.unlock()
         requestedTargetFPS = targetFPS
         effectiveTargetFPS = targetFPS
         enableSpatial2xUpscale = false

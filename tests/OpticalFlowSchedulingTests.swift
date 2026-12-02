@@ -878,4 +878,12 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             XCTAssertEqual(controller.droppedFrameCount, 0)
         }
     }
+
+    func testRemoteANEQueueCapAndHotDisableBounds() {
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 48.0, maxQueued: 24), 12)
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 60.0, maxQueued: 30), 12)
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 96.0, maxQueued: 48), 15)
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 120.0, maxQueued: 60), 18)
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 120.0, maxQueued: 14), 14)
+    }
 }

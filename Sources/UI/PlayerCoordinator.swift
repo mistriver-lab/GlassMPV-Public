@@ -126,6 +126,7 @@ final class PlayerCoordinator: ObservableObject {
     @Published var qualityCompareMode: VideoEnhancementCompareMode = .off
     @Published var activeMediaRequest: PlaybackMediaRequest?
     @Published var currentStreamVariants: [StreamVariantOption] = []
+    @Published var unplayableVariantReasons: [String: String] = [:]
     @Published var resumeToastText: String?
     @Published var streamNoticeText: String?
     @Published var isResolvingHistoryResume: Bool = false
@@ -212,6 +213,39 @@ final class PlayerCoordinator: ObservableObject {
         if uiAuditLogs.count > 500 {
             uiAuditLogs.removeFirst(uiAuditLogs.count - 500)
         }
+    }
+
+    var orderedStreamVariantsForPicker: [StreamVariantOption] {
+        let playable = currentStreamVariants.filter { unplayableVariantReasons[$0.id] == nil }
+        let unplayable = currentStreamVariants.filter { unplayableVariantReasons[$0.id] != nil }
+        return playable + unplayable
+    }
+
+    func isCurrentStreamVariant(_ variant: StreamVariantOption) -> Bool {
+        if variant.url == currentURL {
+            return true
+        }
+        if let currentReq = activeMediaRequest {
+            return currentReq.sourceLabel == variant.label && currentStreamVariants.contains(where: { $0.id == variant.id })
+        }
+        return false
+    }
+
+    nonisolated static func shortUnplayableVariantBadge(from reason: String) -> String {
+        let upper = reason.uppercased()
+        if upper.contains("MKV") || upper.contains("WEBM") {
+            return "MKV 不支持"
+        }
+        if upper.contains("AVI") || upper.contains("RIFF") {
+            return "AVI 不支持"
+        }
+        if upper.contains("FLV") {
+            return "FLV 不支持"
+        }
+        if upper.contains("HTML") || upper.contains("JSON") {
+            return "链接失效"
+        }
+        return "格式不支持"
     }
 
     var activeVideoWidth: Int {
@@ -340,6 +374,7 @@ final class PlayerCoordinator: ObservableObject {
         isStreamFallbackInFlight = false
         activeMediaRequest = nil
         currentStreamVariants = []
+        unplayableVariantReasons = [:]
         autoFallbackAttemptedURLs.removeAll()
         autoFallbackAttemptedVariantIDs.removeAll()
 
@@ -585,6 +620,7 @@ final class PlayerCoordinator: ObservableObject {
         autoFallbackAttemptedVariantIDs.removeAll()
         activeMediaRequest = request
         currentStreamVariants = request.alternatives
+        unplayableVariantReasons = [:]
         activePlaylist = request.playlist
         activePlaylistIndex = request.playlistIndex
         activeDirectorySubtitles = request.directorySubtitles
@@ -613,6 +649,7 @@ final class PlayerCoordinator: ObservableObject {
         if variant.id == "quark-original" {
             autoFallbackAttemptedURLs.removeAll()
             autoFallbackAttemptedVariantIDs.removeAll()
+            unplayableVariantReasons.removeValue(forKey: variant.id)
         }
         streamSwitchGeneration &+= 1
         let switchGen = streamSwitchGeneration
@@ -811,6 +848,7 @@ final class PlayerCoordinator: ObservableObject {
         activeHistoryEntryID = nil
         activeMediaRequest = nil
         currentStreamVariants = []
+        unplayableVariantReasons = [:]
         activePlaylist = []
         activePlaylistIndex = nil
         activeDirectorySubtitles = []
@@ -1708,6 +1746,7 @@ final class PlayerCoordinator: ObservableObject {
                 self.autoFallbackAttemptedURLs.insert(current)
                 if let currentID = self.currentStreamVariants.first(where: { $0.url == current })?.id {
                     self.autoFallbackAttemptedVariantIDs.insert(currentID)
+                    self.unplayableVariantReasons[currentID] = Self.shortUnplayableVariantBadge(from: reason)
                 }
             }
             let candidates = self.currentStreamVariants.filter {

@@ -33,11 +33,18 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
 
         let budget60 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 60.0, thermalState: .nominal)
         XCTAssertTrue(budget60.allowSpatialUpscale)
-        XCTAssertEqual(budget60.maxLongSide, 1920)
-        XCTAssertEqual(budget60.maxShortSide, 1080)
+        XCTAssertEqual(budget60.maxLongSide, 2240)
+        XCTAssertEqual(budget60.maxShortSide, 1260)
 
         let budget120 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .nominal)
-        XCTAssertFalse(budget120.allowSpatialUpscale)
+        XCTAssertTrue(budget120.allowSpatialUpscale)
+        XCTAssertEqual(budget120.maxLongSide, 2240)
+        XCTAssertEqual(budget120.maxShortSide, 1260)
+
+        let budget120Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .fair)
+        XCTAssertTrue(budget120Fair.allowSpatialUpscale)
+        XCTAssertEqual(budget120Fair.maxLongSide, 1920)
+        XCTAssertEqual(budget120Fair.maxShortSide, 1080)
 
         let budgetSerious = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 24.0, thermalState: .serious)
         XCTAssertFalse(budgetSerious.allowSpatialUpscale)
@@ -2214,10 +2221,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertEqual(fx120Nominal.width, 1920)
-        XCTAssertEqual(fx120Nominal.height, 1080)
+        XCTAssertEqual(fx120Nominal.width, 2240)
+        XCTAssertEqual(fx120Nominal.height, 1260)
 
-        XCTAssertNil(
+        let fx120Fair = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
                 inputHeight: 720,
@@ -2227,6 +2234,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
+        XCTAssertEqual(fx120Fair.width, 1920)
+        XCTAssertEqual(fx120Fair.height, 1080)
 
         XCTAssertNil(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(

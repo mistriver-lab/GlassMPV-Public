@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.26] - 2026-12-02
+
+### 高刷 MetalFX HDR 清晰度修复、120fps 队列滞后收敛、热关补帧内存释放与多档位清晰度标识
+- **解除高刷与手动「低清超分」画质负优化 (`VideoEnhancementOptions.swift` + `MetalVideoEnhancer.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 解除 `outputFPS > 65.0` 对 `effectiveUpscaleBudget` 与 `recommendedAutoMetalFXDimensions` 的强阻断及 `allowMetalCapRaise` 误落回 `1600px` 画布的问题：正常温度全档位（含 60/96/120fps）均可利用硬件 `MTLFXSpatialScaler(.hdr)` 将 ANE 神经帧重建至贴合手机物理屏的 **`2240×1260`**，温热态保底 `1920×1080`；同时提高线性 CAS / 纹理恢复强度并让所有画质预设兼容降采样光流的 MetalFX 放大。
+- **120fps 队列收敛与热关补帧内存确定性释放 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 新增 `recommendedRemoteANEQueueCap`（`48/60/96/120fps` 分别封顶 `12/12/15/18` 帧），压低音画滞后与晚帧误丢；热关闭补帧时通过 `shutdown()` 与 `releaseScalerResources()` 同步清理 ANE 会话、缓冲池与 MetalFX 显存，并以 `remoteInterpolationActiveFlag` 阻止迟到批次污染直通状态。
+- **不可播原链清晰度标注与档位排序 (`PlayerCoordinator.swift` + `LiquidGlassPlayerView.swift` + `PlayerUnifiedSettingsSheet.swift`)**：
+  - 自动拦截不可播 `原画直链` 时记录可读原因（如 `MKV 不支持`），将 `夸克 4K / 2K / 1080P+ / 1080P / 720P / 流畅` 全档位前置保持自由切换，原链带警示标识沉底保留重试入口。
+
 ## [v0.1.0-beta.25] - 2026-12-02
 
 ### 代理缓存扩容、全链路缓冲网速显示、HDR/120fps 修复与电影感人性化播放界面升级
@@ -474,3 +484,8 @@
       - [Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal) 与 [Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：新增 `yuvToLinearEDRClean`、`bicubicUpscaleHDR` 及片元 `compareMode == 4u` 线性 BT.2020 HDR 无光晕 CAS + `edrSoftKneeF`；真机开启 `.rgba16Float` + `MTLFXSpatialScaler` `.hdr` 模式，解除 `isDrawableEDR` 下自动 MetalFX 禁用，让 ANE 1080p/900p/720p HDR 插帧画面实时超分至屏幕分辨率（如 `2293×1290`）。
       - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)：新增 `resolutionCaps(forTargetFPS:maxInterpolatedFrames:screenMaxLongSide:screenMaxShortSide:)`，按帧率预算梯级探测清晰度（`2×` 尝试 `2240×1260 → 1920×1080 → 1440×810`、`60fps` `1600×900 → 1440×810 → 1280×720`、`96fps` `1440×810 → 1280×720`、`120fps` `1280×720` 配 GPU MetalFX HDR）。
       - [Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)、[Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：新增 `StreamContainerMagicProbe` 在首包 `offset 0`（~50ms）即拦截 MKV/HTML/JSON/AVI/FLV 等原生不兼容直链容器并触发单次回退，并在切向 `原画直链` 时清理过期 `夸克 4K` 黑名单。
+
+- [x] **代理扩容、实时缓冲网速、HDR/120fps 优化与电影感界面升级 (`v0.1.0-beta.25`)**：
+      - [Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)、[Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)：`ProxyRouteChunkCache.maxCachedChunks` 由 10 扩容至 32（32MB 窗口 / 预取 6 块），消除多路 Range 并发下 LRU 抖动与 4.4× 流量放大；新增 `NetworkSpeedFormatter` 与 `ProxySessionMux` 2.0s 环形带宽采样表（真实上游拉流测速，不受内存命中虚高影响）。
+      - [Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：实时发布 `isRemoteBuffering` / `bufferedDurationSeconds` / `networkBytesPerSecond`；解除 HDR10 EDR 下手动「低清超分」阻断（走线性 BT.2020 EDR `compareMode=4` + MetalFX/Bicubic HDR）并真实上报 `MetalFX HDR` GPU `avgMs`；`pendingInputs` 上限 6→4 搭配 96/120fps `0.160s` 晚帧宽限改善滞后与误丢帧；[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift) 修正停播回主界面后 `Self Check` 首行一致性。
+      - [Sources/UI/CinemaPlayerComponents.swift](Sources/UI/CinemaPlayerComponents.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)、[Sources/Models/PlaybackTelemetry.swift](Sources/Models/PlaybackTelemetry.swift)：新增支持缓冲轨+悬浮时间偏移气泡的 `CinemaScrubBar`、顶栏时间与电量胶囊 `PlayerSystemStatusPill`、实时网速缓冲胶囊 `BufferingSpeedPill`、快捷倍速切换菜单（`0.75×–2.0×`）、雾面中央播控键与微震动触觉反馈。

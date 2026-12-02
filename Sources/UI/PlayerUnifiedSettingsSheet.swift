@@ -126,17 +126,25 @@ struct PlayerUnifiedSettingsSheet: View {
 
         if coordinator.currentStreamVariants.count > 1 {
             Section("片源画质流") {
-                ForEach(coordinator.currentStreamVariants) { variant in
-                    let isCurrent = (variant.url == coordinator.currentURL)
+                ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
+                    let isCurrent = coordinator.isCurrentStreamVariant(variant)
+                    let badReason = coordinator.unplayableVariantReasons[variant.id]
                     Button {
                         coordinator.switchStreamVariant(variant)
                         dismiss()
                     } label: {
                         HStack {
                             Text(variant.label)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(badReason == nil ? .primary : .secondary)
                             Spacer()
-                            if variant.isHLS {
+                            if let badReason {
+                                Text(badReason)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.15), in: Capsule())
+                            } else if variant.isHLS {
                                 Text("HLS")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)

@@ -880,16 +880,20 @@ struct LiquidGlassPlayerView: View {
 
                                 if coordinator.currentStreamVariants.count > 1 {
                                     Menu {
-                                        ForEach(coordinator.currentStreamVariants) { variant in
-                                            let isCurrent = (variant.url == coordinator.currentURL)
+                                        ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
+                                            let isCurrent = coordinator.isCurrentStreamVariant(variant)
+                                            let badReason = coordinator.unplayableVariantReasons[variant.id]
+                                            let menuTitle = badReason.map { "\(variant.label)（\($0)）" } ?? variant.label
                                             Button {
                                                 coordinator.switchStreamVariant(variant)
                                                 scheduleHUDAutoHide()
                                             } label: {
                                                 if isCurrent {
-                                                    Label(variant.label, systemImage: "checkmark")
+                                                    Label(menuTitle, systemImage: "checkmark")
+                                                } else if badReason != nil {
+                                                    Label(menuTitle, systemImage: "exclamationmark.triangle")
                                                 } else {
-                                                    Text(variant.label)
+                                                    Text(menuTitle)
                                                 }
                                             }
                                         }
@@ -1448,7 +1452,7 @@ struct LiquidGlassPlayerView: View {
     }
 
     private func playbackErrorBanner(_ message: String) -> some View {
-        let alternateVariant = coordinator.currentStreamVariants.first { $0.url != coordinator.currentURL }
+        let alternateVariant = coordinator.orderedStreamVariantsForPicker.first { !coordinator.isCurrentStreamVariant($0) }
         let hasCloudRefresh = coordinator.activeMediaRequest?.cloudItem != nil
 
         return VStack(spacing: 12) {

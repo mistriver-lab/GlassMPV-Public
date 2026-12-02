@@ -384,6 +384,7 @@ def test_swift_sources_non_empty_and_balanced():
         "decodeFloat16",
         "shouldForceNormalizeSourceBuffer",
         "recommendedFlowQueueCap",
+        "recommendedRemoteANEQueueCap",
         "MetalPyramidOpticalFlowEngine",
         "OpticalFlowAnomalyEvent",
     ):
@@ -585,6 +586,7 @@ def test_swift_sources_non_empty_and_balanced():
         "reResolveCurrentCloudStream",
         "hydrateCloudFolderContextAfterResume",
         "PlayerOverlayLayoutPolicy",
+        "orderedStreamVariantsForPicker",
         "CinemaScrubBar",
         "PlayerSystemStatusPill",
         "BufferingSpeedPill",
@@ -655,6 +657,8 @@ def test_swift_sources_non_empty_and_balanced():
         "testWatchHistoryCloudFolderAndSubtitlePersistenceAndQuarkParentParsing",
         "testProxyRollingDownloadSpeedAndFormatter",
         "testPlayerBufferingSpeedBannerAndCinemaUIHelpers",
+        "testRemoteANEQueueCapAndHotDisableBounds",
+        "testUnplayableVariantOrderingAndBadgeFormatting",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 

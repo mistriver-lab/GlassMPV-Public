@@ -400,6 +400,12 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         return min(max(24, maxQueued), minSafeFrames)
     }
 
+    static func recommendedRemoteANEQueueCap(targetFPS: Double, maxQueued: Int) -> Int {
+        let clampedFPS = max(48.0, min(120.0, targetFPS.isFinite ? targetFPS : 60.0))
+        let targetCap = max(12, min(18, Int(ceil(clampedFPS * 0.15))))
+        return min(max(12, maxQueued), targetCap)
+    }
+
     static func recommendedMetalFlowPacerLagSeconds(
         sourceFPS: Double,
         averageFlowMs: Double
@@ -556,6 +562,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var generation: UInt64 = 0
     private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
     private var isProcessing = false
+    private var isShutDown = false
     private var wantsReconfigure = false
     private var droppedInputCounter: Int = 0
 
@@ -662,9 +669,45 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.unlock()
     }
 
+    func shutdown() {
+        lock.lock()
+        self.isShutDown = true
+        self.generation &+= 1
+        self.pendingInputs.removeAll(keepingCapacity: false)
+        self.droppedInputCounter = 0
+        self.wantsReconfigure = true
+        let activeProcessing = self.isProcessing
+        lock.unlock()
+        if !activeProcessing {
+            releaseAllResources()
+        }
+    }
+
+    private func readIsShutDown() -> Bool {
+        lock.lock()
+        let closed = isShutDown
+        lock.unlock()
+        return closed
+    }
+
+    private func releaseAllResources() {
+        previousFrame = nil
+        metalFlowEngine?.reset()
+        metalFlowEngine = nil
+#if !targetEnvironment(simulator)
+        candidates.removeAll(keepingCapacity: false)
+        flowCandidates.removeAll(keepingCapacity: false)
+        teardownSession()
+#endif
+    }
+
     func submitFrame(pts: Double, box: RemoteSendablePixelBuffer) {
         var didDropInput = false
         lock.lock()
+        guard !isShutDown else {
+            lock.unlock()
+            return
+        }
         if pendingInputs.count >= 4 {
             pendingInputs.removeFirst()
             droppedInputCounter += 1
@@ -699,7 +742,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     )? {
         lock.lock()
         defer { lock.unlock() }
-        guard !pendingInputs.isEmpty else {
+        guard !isShutDown, !pendingInputs.isEmpty else {
             isProcessing = false
             return nil
         }
@@ -766,6 +809,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             if let updatedTier {
                 workingTargetFPS = updatedTier
             }
+        }
+        if readIsShutDown() {
+            releaseAllResources()
         }
     }
 
