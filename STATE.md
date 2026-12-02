@@ -2,26 +2,21 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `b340361` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `b340361` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.31-b99-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.31 (Build 99)：稳住 60fps VTSR 1080p（取消 0.92 误降档、优先退 VTSR 保 60fps、切档恢复重试、原帧并行缩放）、消除 120fps 队列静默溢出（动态上限最高 40 帧 + qfull 显式计数）、引入解码前瞻消除 125–184ms 音画滞后及 [remote][stage]/[remote][sync] 遥测；CI Run 46826902787 全绿 84/84`
-- **最后活跃时间**：`2026-12-02 14:52:00` | **最近安全快照**：`b340361`（CI Run `46826902787` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `f665fb8` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `f665fb8` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.32-b102-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.32 (Build 102)：对齐补帧 CAMetalLayer 与直通层 HDR10 CAEDRMetadata/暗部锐化亮度（1:1 系统合成器映射）、分离 709Matrix/2020Primaries、修复 120fps 单调前瞻+反压队列溢出(48帧)、跨Seek残留隔离、暂停热切实时重绘、恢复防中断flush、350ms缓冲防抖、8-bit误报与导出前shaderHealth快照；CI Run 46836763853 全绿 86/86`
+- **最后活跃时间**：`2026-12-02 16:02:00` | **最近安全快照**：`f665fb8`（CI Run `46836763853` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + GitHub Actions macOS CI (无本地 Xcode)`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.31 (Build 99)：稳住 60fps VTSR 1080p + 消除 120fps 队列溢出掉帧 + 解码前瞻音画同步；CI Run 46826902787 全绿 84/84`
+`已完成 v0.1.0-beta.32 (Build 102)：修复补帧 HDR10 暗部压暗偏色（CAEDRMetadata.hdr10 + outputEDR=2 线性直交 + 暗部锐化保护）与 120fps 队列丢帧/跨Seek残留等 8 项实机日志问题；CI Run 46836763853 全绿 86/86`
 - 最近交付闭环（更早的历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
-    - **稳住 60fps VTSR 1080p、修复 120fps 队列溢出与解码前瞻音画同步 (`v0.1.0-beta.31`)**：
-      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)：将 `OpticalFlowBudgetGuard` 阈值从 `0.92` 上调至 `0.97`（消除 38.1ms / 41.7ms = 91.4% 误降档），VTSR 连续超预算放宽至 `>100%` 连续 6 对；`canDowngradeResolution` 优先退回 720p（关闭 VTSR）保住 60fps 不直接跌回 2×，切档/重配支持复位重试 VTSR；`async let` 并行执行 4K→1080p 原帧缩放与 ANE 推理，并新增 240 对 `[remote][stage]` 分阶段耗时日志；新增 `recommendedRemoteANEQueueCap(targetFPS:maxQueued:pacerLagSeconds:)`、`recommendedDecodeLookaheadSeconds`、`effectivePacerLagSeconds`。
-      - [Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：ANE 送显队列按实时 lag 与批大小动态扩容（封顶 40 帧），溢出显式计入 `dropQueueOverflowCount` (`qfull`)；开启 `isDecodeLookaheadEnabled` 前瞻取帧并折减 `effectivePacerLagSeconds`（底线 35ms），每 15s 输出 `[remote][sync]` 同步遥测。
-    - **修复 HDR 补帧变暗 & 60fps 接入 Apple 原生 VTSR 1080p AI 超分 (`v0.1.0-beta.30`)**：
-      - [Sources/Engine/SampleBufferDisplayContainerView.swift](Sources/Engine/SampleBufferDisplayContainerView.swift)、[Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：新增 `resolveTargetEDRHeadroom` 打破 `current=1.20x` 反馈死锁主动申请高达 `4.0x` EDR 动态余量；HDR10 PQ 参考白从 `203.0f` 调优为 `125.0f`；去除 `yuvToLinearEDRClean` 前置 `edrSoftKneeF` 消除二次压暗；归零默认 `clarityStrength`。
-      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/RealDeviceDiagnosticSuite.swift](Sources/Engine/RealDeviceDiagnosticSuite.swift)：前置 `CVBufferPropagateAttachments`；24fps→60fps 恢复直落 `1280×720` 消除 810p 切档 2s 卡顿；为 `60fps` 接入 `VTLowLatencySuperResolutionScaler (1.5× -> 1920×1080)` 及 4K 原帧同分缩放，配备 4 对超预算无缝回退 `720p + MetalFX HDR` 护栏，Check #8 新增 `ANE60+VTSR2x` 端到端耗时探针。
-      - [Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：解除 `outputFPS > 65.0` 对 `effectiveUpscaleBudget` 与 `recommendedAutoMetalFXDimensions` 的封锁及 `1600px` 画布倒扣；正常温度 60/96/120fps 全程启用 `MTLFXSpatialScaler(.hdr)` 重建至 `2240×1260`、温热态保底 `1920×1080`，强化线性无光晕 CAS 参数 (`0.52`/`0.42`)，并使全部画质预设兼容降采样光流 MetalFX 重建。
-      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)：新增 `recommendedRemoteANEQueueCap`（封顶 `12/12/15/18` 帧）收敛 `120fps` 队列滞后与 `late` 丢帧；热关闭补帧通过 `shutdown()` + `releaseScalerResources()` 确定性释放 ANE 与 MetalFX 显存，并用 `remoteInterpolationActiveFlag` 阻止迟到批次覆盖直通状态。
-      - [Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)、[Sources/UI/PlayerUnifiedSettingsSheet.swift](Sources/UI/PlayerUnifiedSettingsSheet.swift)：新增 `isLoopbackPortAccepting` TCP 回环探活、`restartListener()`/`refreshListenerIfNeeded()`、`scenePhase == .active` 自动重建及 `-1004` 原地重建重试；为 `switchStreamVariant` 引入 `isAutoFallback` 防止回退死循环，同时把不可播 `原画直链` 标注原因并沉底，保持夸克 4K/2K/1080P+/1080P/720P/流畅 全档位自由切换。
-    - **代理扩容、实时缓冲网速、HDR/120fps 优化与电影感界面升级 (`v0.1.0-beta.25`)**：
+    - **补帧 HDR10 色彩/暗部亮度对齐直通层 + 120fps 队列反压与跨 Seek 状态机修复 (`v0.1.0-beta.32`, Build 102)**：
+      - [Sources/Engine/SampleBufferDisplayContainerView.swift](Sources/Engine/SampleBufferDisplayContainerView.swift)、[Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：为 `CAMetalLayer` 接入 `CAEDRMetadata.hdr10(..., opticalOutputScale: 100.0)` / `hlg` 与 `outputEDR == 2u`（纯线性 `nits/100.0f` 直交系统合成器），彻底对齐 `AVSampleBufferDisplayLayer` 暗部亮度；新增 `colorPrimaries` 独立矩阵分支避免 `Matrix=709 + Primaries=2020` 二次转换；`restoreHDRLinearPerceptualF` 增设 `<4.5 nits` 暗部渐变保护（Ratio 下限提至 `0.86`）并温和化降采样光流 CAS/Deblur。
+      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/OpticalFlowSchedulingAndPacing.swift](Sources/Engine/OpticalFlowSchedulingAndPacing.swift)、[Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/OpticalFlowPlayerController+LocalDecode.swift](Sources/Engine/OpticalFlowPlayerController+LocalDecode.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：前置 `CVBufferPropagateAttachments`（ANEs/Transfer 双处）；单调前瞻游标 + `shouldThrottleLookaheadPull` + 4 参 `recommendedRemoteANEQueueCap`（上限 48 帧）消除 `qfull=106` 与 `-168.7ms` 滞后；跨段单帧陈旧丢弃 + Seek 世代/等待期拒绝旧样本污染消除 `-2052691.8ms` 跳变；支持暂停态热切立即重绘、恢复前预 `flush()` 防 `操作已中断`、`.waitingToPlayAtSpecifiedRate` `350ms` 防抖消除假断流、8-bit `avc1` PQ 准确回填 `8-bit`、`closeToHome` 前保留 `shaderHealthSummary` 诊断快照，并将 `seek` 异步回调内 `bufferLock` 收口至同步助手 `setRemoteSeekPendingSnapshots`。
+    - **稳住 60fps VTSR 1080p、动态 120fps 队列与解码前瞻 (`v0.1.0-beta.31`, Build 99)**：
+      - CI Run `46826902787` (`b340361`) 全绿 84/84，详见 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)。
 
 ---
 
@@ -34,12 +29,12 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.31`（`mistriver-lab/GlassMPV-Public` @ `b340361`，CI Run `46826902787`，总耗时 `7m9s`）iOS 模拟器分模块测试全绿 84/84（`Executed 84 tests, with 0 failures (0 unexpected) in 112.417 (112.852) seconds`，覆盖 `GlassMPVTests` 25/25、`OpticalFlowAlgorithmTests` 21/21、`OpticalFlowSchedulingTests` 14/14、`LocalHTTPStreamProxyTests` 12/12、`CloudMediaAndPersistenceTests` 12/12）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.31-b99-unsigned.ipa`（`4,339,276` bytes，`CFBundleIdentifier=com.glassmpv.player`，`CFBundleShortVersionString=0.1.0`，`CFBundleVersion=99`）；主仓本地 `pytest tests/test_project_integrity.py -v`（`6 passed in 0.43s`）PASS
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.32`（`mistriver-lab/GlassMPV-Public` @ `f665fb8`，CI Run `46836763853`，总耗时 `4m50s`）iOS 模拟器分模块测试全绿 86/86（`Executed 86 tests, with 0 failures (0 unexpected) in 115.820 (116.609) seconds`，覆盖 `GlassMPVTests` 25/25、`OpticalFlowAlgorithmTests` 22/22、`OpticalFlowSchedulingTests` 15/15、`LocalHTTPStreamProxyTests` 12/12、`CloudMediaAndPersistenceTests` 12/12）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.32-b102-unsigned.ipa`（`4,354,684` bytes，`CFBundleIdentifier=com.glassmpv.player`，`CFBundleShortVersionString=0.1.0`，`CFBundleVersion=102`）；主仓本地 `pytest tests/test_project_integrity.py -v`（`6 passed in 0.46s`）PASS
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `pytest 6/6`、远程 macOS `GlassMPVTests 84/84` 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `pytest 6/6`、远程 macOS `GlassMPVTests 86/86` 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.31-b99-unsigned.ipa`（`4,339,276` bytes）。
-  - 最新实机定因日志：`GlassMPV-Log-20261202-124059.txt`。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.32-b102-unsigned.ipa`（`4,354,684` bytes）。
+  - 最新实机定因日志：`GlassMPV-Log-20261202-145723.txt`。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
