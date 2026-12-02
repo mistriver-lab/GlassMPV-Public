@@ -90,4 +90,65 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertEqual(snapshot.1, 320)
         XCTAssertEqual(snapshot.2, 180)
     }
+
+    func testFFmpegAudioPCMCoalescerAndBackpressurePolicy() throws {
+        var coalescer = FFmpegAudioPCMCoalescer()
+        let left40 = [Float](repeating: 0.25, count: 40)
+        let right40 = [Float](repeating: -0.25, count: 40)
+        let basePTS = 10.0
+
+        for idx in 0..<47 {
+            let pts = basePTS + Double(idx) * (40.0 / 48_000.0)
+            let out = coalescer.append(left: left40, right: right40, pts: pts)
+            XCTAssertTrue(out.isEmpty, "第 \(idx) 帧 TrueHD 40 采样尚不足 1920，应继续聚合")
+        }
+        let pts47 = basePTS + 47.0 * (40.0 / 48_000.0)
+        let emitted = coalescer.append(left: left40, right: right40, pts: pts47)
+        XCTAssertEqual(emitted.count, 1)
+        let chunk = try XCTUnwrap(emitted.first)
+        XCTAssertEqual(chunk.frameCount, 1_920)
+        XCTAssertEqual(chunk.startPTS, basePTS, accuracy: 0.0001)
+        XCTAssertEqual(chunk.endPTS, basePTS + 0.040, accuracy: 0.0001)
+
+        _ = coalescer.append(left: left40, right: right40, pts: 12.0)
+        let flushed = try XCTUnwrap(coalescer.flush())
+        XCTAssertEqual(flushed.frameCount, 40)
+        XCTAssertEqual(flushed.startPTS, 12.0, accuracy: 0.0001)
+
+        coalescer.reset()
+        XCTAssertNil(coalescer.flush())
+
+        // 背压策略：音频库存低于 300ms 时绝不因视频超前而睡眠饿死音频
+        XCTAssertFalse(
+            FFmpegBackpressurePolicy.shouldThrottleVideoDecode(
+                videoPTS: 11.0,
+                clockPTS: 10.0,
+                hasActiveAudio: true,
+                queuedAudioSamples: 4_800
+            )
+        )
+        XCTAssertTrue(
+            FFmpegBackpressurePolicy.shouldThrottleVideoDecode(
+                videoPTS: 11.0,
+                clockPTS: 10.0,
+                hasActiveAudio: true,
+                queuedAudioSamples: 20_000
+            )
+        )
+        // 视频未超前 200ms 时，即使音频超过 800ms 也不堵塞视频读包；仅超 1.5s 硬上限才拦截
+        XCTAssertFalse(
+            FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
+                queuedAudioSamples: 40_000,
+                lastVideoPTS: 10.05,
+                clockPTS: 10.0
+            )
+        )
+        XCTAssertTrue(
+            FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
+                queuedAudioSamples: 72_000,
+                lastVideoPTS: 10.05,
+                clockPTS: 10.0
+            )
+        )
+    }
 }

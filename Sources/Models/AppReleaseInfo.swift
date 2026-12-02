@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.39"
+    static let releaseTag = "0.1.0-beta.40"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.40",
+            date: "2026-12-03",
+            highlights: [
+                "根治 4K REMUX TrueHD 7.1 Atmos 音画双卡：新增 `FFmpegAudioPCMCoalescer` 将 40 采样/0.833ms（1,200 帧/秒）微帧聚合为 40ms（25 块/秒）大块异步入队，彻底消除 `audioQueue.sync` 跨线程风暴",
+                "消除音画时钟 ~350–500ms 提前漂移：将音频回调从 `.dataConsumed` 改为 `.dataPlayedBack`（对齐 `chunk.endPTS`），1.0× 正常倍速自动旁路 `AVAudioUnitTimePitch`，并将主时钟改为解码出首帧后按真实 PTS 锚定，消除大文件寻址期间时钟空跑与狂丢帧",
+                "解决单循环音视频互饿与降低 4K 10-bit 内存压力：新增 `FFmpegBackpressurePolicy` 低水位保护，VideoToolbox 硬解限 `thread_count = 2`，并对未激活的多国语言音轨/字幕轨开启 `AVDISCARD_ALL`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.39",
             date: "2026-12-03",

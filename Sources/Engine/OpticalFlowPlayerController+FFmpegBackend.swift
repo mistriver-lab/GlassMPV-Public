@@ -243,7 +243,7 @@ extension OpticalFlowPlayerController {
             if interpActive {
                 shouldSubmitToWorker = true
             } else {
-                let cap = max(8, maxQueuedFrames / 2)
+                let cap = videoWidth >= 3000 ? 6 : 8
                 if remoteFrameQueue.count >= cap {
                     remoteFrameQueue.removeFirst()
                 }
@@ -319,7 +319,7 @@ extension OpticalFlowPlayerController {
             from: &remoteFrameQueue,
             now: pacerNow,
             isInterpolationEnabled: isInterp,
-            maxLateGraceSeconds: 0.120,
+            maxLateGraceSeconds: isInterp ? 0.120 : 0.250,
             gentleCatchupLagSeconds: gentleLag
         )
         bufferLock.unlock()

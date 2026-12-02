@@ -162,7 +162,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var pendingAudioStreamIndex: Int?
         var pendingSubtitleStreamIndex: Int?
         var disableSubtitleStream: Bool = false
-        var queuedAudioBuffers: Int = 0
+        var queuedAudioSamples: Int = 0
+        var audioGeneration: UInt64 = 0
+        var isClockAnchored: Bool = false
         var speed: Double = 1.0
     }
 
@@ -179,6 +181,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioTimePitch: AVAudioUnitTimePitch?
     var audioOutputFormat: AVAudioFormat?
     var isAudioEngineStarted = false
+    var audioCoalescer = FFmpegAudioPCMCoalescer()
+    var swrScratchLeft: [Float] = []
+    var swrScratchRight: [Float] = []
+    var lastDecodedVideoPTS: Double = -1
 
 #if canImport(FFmpegKit)
     static let networkInitOnce: Void = {
@@ -229,7 +235,19 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             f.paused = !autoPlay
             f.speed = self.initialSpeed
         }
-        clockState.reset(pts: self.initialSeekSeconds, isPaused: !autoPlay, rate: self.initialSpeed)
+        clockState.reset(pts: self.initialSeekSeconds, isPaused: true, rate: self.initialSpeed)
+    }
+
+    func anchorClockIfNeeded(at pts: Double) {
+        guard pts.isFinite && pts >= 0 else { return }
+        let anchorInfo: (paused: Bool, rate: Double)? = controlLock.withLock { f in
+            guard !f.isClockAnchored else { return nil }
+            f.isClockAnchored = true
+            return (paused: f.paused, rate: f.speed)
+        }
+        if let anchorInfo {
+            clockState.reset(pts: pts, isPaused: anchorInfo.paused, rate: anchorInfo.rate)
+        }
     }
 
     func start() {
@@ -244,8 +262,13 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func setPaused(_ paused: Bool) {
-        controlLock.withLock { $0.paused = paused }
-        clockState.setPaused(paused)
+        let shouldUpdateClock = controlLock.withLock { f -> Bool in
+            f.paused = paused
+            return paused || f.isClockAnchored
+        }
+        if shouldUpdateClock {
+            clockState.setPaused(paused)
+        }
         audioQueue.async { [weak self] in
             guard let self else { return }
             if paused {
@@ -263,16 +286,20 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         clockState.setRate(clamped)
         audioQueue.async { [weak self] in
             self?.audioTimePitch?.rate = Float(clamped)
+            self?.audioTimePitch?.bypass = abs(clamped - 1.0) < 0.01
         }
     }
 
     func seek(to seconds: Double) {
         let target = max(0, seconds.isFinite ? seconds : 0)
-        controlLock.withLock { f in
+        let speed = controlLock.withLock { f -> Double in
             f.pendingSeekSeconds = target
-            f.queuedAudioBuffers = 0
+            f.queuedAudioSamples = 0
+            f.audioGeneration &+= 1
+            f.isClockAnchored = false
+            return f.speed
         }
-        clockState.reset(pts: target, isPaused: controlLock.withLock { $0.paused }, rate: controlLock.withLock { $0.speed })
+        clockState.reset(pts: target, isPaused: true, rate: speed)
     }
 
     func selectAudioTrack(optionIndex: Int) {
@@ -318,7 +345,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let engine = AVAudioEngine()
         let node = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
-        pitch.rate = Float(controlLock.withLock { $0.speed })
+        let speed = controlLock.withLock { $0.speed }
+        pitch.rate = Float(speed)
+        pitch.bypass = abs(speed - 1.0) < 0.01
         guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false) else {
             return
         }
@@ -347,16 +376,24 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func flushAudioPlayer() {
-        audioQueue.sync {
-            audioPlayerNode?.stop()
-            controlLock.withLock { $0.queuedAudioBuffers = 0 }
-            if isAudioEngineStarted, !controlLock.withLock({ $0.paused }) {
-                audioPlayerNode?.play()
+        controlLock.withLock { f in
+            f.queuedAudioSamples = 0
+            f.audioGeneration &+= 1
+        }
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            self.audioPlayerNode?.stop()
+            if self.isAudioEngineStarted, !self.controlLock.withLock({ $0.paused }) {
+                self.audioPlayerNode?.play()
             }
         }
     }
 
     func stopAudioEngine() {
+        controlLock.withLock { f in
+            f.queuedAudioSamples = 0
+            f.audioGeneration &+= 1
+        }
         audioPlayerNode?.stop()
         audioEngine?.stop()
         audioEngine = nil
@@ -553,7 +590,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             : (vStream.pointee.r_frame_rate.den > 0 && vStream.pointee.r_frame_rate.num > 0 ? rationalToDouble(vStream.pointee.r_frame_rate) : 24.0)
         let safeFPS = (rate.isFinite && rate > 1.0 && rate <= 240.0) ? rate : 24.0
         let durSec = openedCtx.pointee.duration > 0 ? Double(openedCtx.pointee.duration) / Double(AV_TIME_BASE) : 0
-        clockState.reset(pts: initialSeekSeconds, isPaused: initialPaused, rate: initialSpeed, duration: durSec)
+        clockState.reset(pts: initialSeekSeconds, isPaused: true, rate: initialSpeed, duration: durSec)
+        updateStreamDiscardFlags()
 
         let vp = vPar.pointee
         streamColorPrimaries = Int32(vp.color_primaries.rawValue)

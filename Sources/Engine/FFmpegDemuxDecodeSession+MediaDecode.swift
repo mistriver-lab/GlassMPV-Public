@@ -4,6 +4,46 @@ import CoreVideo
 import Foundation
 import os
 
+extension FFmpegDemuxDecodeSession {
+    func scheduleAudioChunk(_ chunk: FFmpegAudioPCMChunk, generation: UInt64) {
+        let frames = chunk.frameCount
+        guard frames > 0 else { return }
+        let valid = controlLock.withLock { f in !f.stopped && f.audioGeneration == generation }
+        guard valid else { return }
+        ensureAudioEngineStarted()
+        guard let fmt = audioOutputFormat,
+              let node = audioPlayerNode,
+              let pcmBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frames)),
+              let chData = pcmBuf.floatChannelData else {
+            controlLock.withLock { f in
+                if f.audioGeneration == generation { f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames) }
+            }
+            return
+        }
+        chunk.left.withUnsafeBufferPointer { srcL in
+            if let base = srcL.baseAddress { chData[0].update(from: base, count: frames) }
+        }
+        chunk.right.withUnsafeBufferPointer { srcR in
+            if let base = srcR.baseAddress { chData[1].update(from: base, count: frames) }
+        }
+        pcmBuf.frameLength = AVAudioFrameCount(frames)
+        node.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            let shouldNudge = self.controlLock.withLock { f -> Bool in
+                guard f.audioGeneration == generation else { return false }
+                f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames)
+                return f.isClockAnchored && !f.paused
+            }
+            if shouldNudge {
+                self.clockState.nudgeTowardAudioPTS(chunk.endPTS)
+            }
+        }
+        if !controlLock.withLock({ $0.paused }) && !node.isPlaying && isAudioEngineStarted {
+            node.play()
+        }
+    }
+}
+
 #if canImport(FFmpegKit)
 import FFmpegKit
 import Libavcodec
@@ -23,13 +63,12 @@ extension FFmpegDemuxDecodeSession {
             avcodec_free_context(&freeCtx)
             return false
         }
-        ctx.pointee.thread_count = 0
-
         var hwRef: UnsafeMutablePointer<AVBufferRef>?
         let hwRet = av_hwdevice_ctx_create(&hwRef, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
         if hwRet >= 0, let hwRef {
             self.hwDeviceCtx = hwRef
             ctx.pointee.hw_device_ctx = av_buffer_ref(hwRef)
+            ctx.pointee.thread_count = 2
             ctx.pointee.get_format = { _, pixFmts in
                 guard let pixFmts else { return AV_PIX_FMT_NONE }
                 var i = 0
@@ -41,6 +80,8 @@ extension FFmpegDemuxDecodeSession {
                 }
                 return pixFmts[0]
             }
+        } else {
+            ctx.pointee.thread_count = 0
         }
         guard avcodec_open2(ctx, codec, nil) >= 0 else {
             var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
@@ -92,9 +133,22 @@ extension FFmpegDemuxDecodeSession {
         guard optionIndex >= 0, optionIndex < audioStreamIndices.count else { return }
         let targetStream = audioStreamIndices[optionIndex]
         guard targetStream != activeAudioStreamIdx else { return }
+        audioCoalescer.reset()
         flushAudioPlayer()
         _ = openAudioCodec(streamIndex: targetStream)
+        updateStreamDiscardFlags()
         onLog?("[ffmpeg][audio] 切换音轨 -> stream #\(targetStream)")
+    }
+
+    func updateStreamDiscardFlags() {
+        guard let ctx = fmtCtx, let streamsPtr = ctx.pointee.streams else { return }
+        let count = Int(ctx.pointee.nb_streams)
+        for i in 0..<count {
+            guard let st = streamsPtr[i] else { continue }
+            let idx = Int32(i)
+            let keep = (idx == videoStreamIdx || idx == activeAudioStreamIdx || idx == activeSubtitleStreamIdx)
+            st.pointee.discard = keep ? AVDISCARD_DEFAULT : AVDISCARD_ALL
+        }
     }
 
     func switchSubtitleStream(toStreamIndex streamIndex: Int32) {
@@ -115,6 +169,7 @@ extension FFmpegDemuxDecodeSession {
         }
         subtitleCodecCtx = ctx
         activeSubtitleStreamIdx = streamIndex
+        updateStreamDiscardFlags()
         onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex)")
     }
 
@@ -123,10 +178,18 @@ extension FFmpegDemuxDecodeSession {
             avcodec_free_context(&subtitleCodecCtx)
         }
         activeSubtitleStreamIdx = -1
+        updateStreamDiscardFlags()
     }
 
     func performSeek(to targetSeconds: Double) {
         guard let ctx = fmtCtx else { return }
+        audioCoalescer.reset()
+        lastDecodedVideoPTS = -1
+        let speed = controlLock.withLock { f -> Double in
+            f.isClockAnchored = false
+            return f.speed
+        }
+        clockState.reset(pts: targetSeconds, isPaused: true, rate: speed)
         let targetTS = Int64(targetSeconds * Double(AV_TIME_BASE))
         let ret = av_seek_frame(ctx, -1, targetTS, AVSEEK_FLAG_BACKWARD)
         if ret >= 0 {
@@ -158,14 +221,21 @@ extension FFmpegDemuxDecodeSession {
 
             if let pixelBuffer = extractOrConvertPixelBuffer(from: frame) {
                 propagateStreamColorAttachmentsIfNeeded(on: pixelBuffer)
+                anchorClockIfNeeded(at: pts)
+                lastDecodedVideoPTS = pts
                 hasReportedFirstFrame = true
                 onVideoFrame?(pts, RemoteSendablePixelBuffer(buffer: pixelBuffer))
 
-                // 背压控制：视频解码超前主时钟 > 0.35s 时短暂让渡，防内存膨胀
                 while !isStopped() && !controlLock.withLock({ $0.paused }) {
                     if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
+                    let queuedAudio = controlLock.withLock { $0.queuedAudioSamples }
                     let clockNow = clockState.currentClockSeconds()
-                    if pts - clockNow <= 0.35 {
+                    if !FFmpegBackpressurePolicy.shouldThrottleVideoDecode(
+                        videoPTS: pts,
+                        clockPTS: clockNow,
+                        hasActiveAudio: hasActiveAudioOutput,
+                        queuedAudioSamples: queuedAudio
+                    ) {
                         break
                     }
                     Thread.sleep(forTimeInterval: 0.005)
@@ -312,46 +382,55 @@ extension FFmpegDemuxDecodeSession {
             }
 
             if let swrCtx {
-                let outFmt: AVAudioFormat? = audioQueue.sync {
-                    self.ensureAudioEngineStarted()
-                    return self.audioOutputFormat
-                }
-                if let outFmt {
-                    let delay = swr_get_delay(swrCtx, Int64(sampleRate))
-                    let outSamples = Int(av_rescale_rnd(delay + Int64(frame.pointee.nb_samples), 48_000, Int64(sampleRate), AV_ROUND_UP))
-                    if outSamples > 0, let pcmBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(outSamples)),
-                       let chData = pcmBuf.floatChannelData {
-                        var outPlanes: [UnsafeMutablePointer<UInt8>?] = [
-                            UnsafeMutableRawPointer(chData[0]).assumingMemoryBound(to: UInt8.self),
-                            UnsafeMutableRawPointer(chData[1]).assumingMemoryBound(to: UInt8.self)
-                        ]
-                        let planeCount = max(1, Int(av_sample_fmt_is_planar(inFmt) != 0 ? chCount : 1))
-                        let inPlanes: [UnsafePointer<UInt8>?] = (0..<min(8, planeCount)).map { idx in
-                            frame.pointee.extended_data.flatMap { UnsafePointer($0[idx]) }
-                        }
-                        let converted = swr_convert(swrCtx, &outPlanes, Int32(outSamples), inPlanes, frame.pointee.nb_samples)
-                        if converted > 0 {
-                            pcmBuf.frameLength = AVAudioFrameCount(converted)
-                            let rawTS = frame.pointee.best_effort_timestamp != ffmpegNoPTS ? frame.pointee.best_effort_timestamp : frame.pointee.pts
-                            let audioPTS = rawTS != ffmpegNoPTS ? max(0, Double(rawTS) * tb) : clockState.currentClockSeconds()
-
-                            while !isStopped() && controlLock.withLock({ $0.queuedAudioBuffers >= 16 }) {
-                                if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
-                                Thread.sleep(forTimeInterval: 0.005)
+                let delay = swr_get_delay(swrCtx, Int64(sampleRate))
+                let outSamples = Int(av_rescale_rnd(delay + Int64(frame.pointee.nb_samples), 48_000, Int64(sampleRate), AV_ROUND_UP))
+                if outSamples > 0 {
+                    if swrScratchLeft.count < outSamples {
+                        swrScratchLeft = [Float](repeating: 0, count: outSamples)
+                        swrScratchRight = [Float](repeating: 0, count: outSamples)
+                    }
+                    let converted: Int32 = swrScratchLeft.withUnsafeMutableBufferPointer { lBuf in
+                        swrScratchRight.withUnsafeMutableBufferPointer { rBuf in
+                            var outPlanes: [UnsafeMutablePointer<UInt8>?] = [
+                                UnsafeMutableRawPointer(lBuf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                                UnsafeMutableRawPointer(rBuf.baseAddress)?.assumingMemoryBound(to: UInt8.self)
+                            ]
+                            let planeCount = max(1, Int(av_sample_fmt_is_planar(inFmt) != 0 ? chCount : 1))
+                            let inPlanes: [UnsafePointer<UInt8>?] = (0..<min(8, planeCount)).map { idx in
+                                frame.pointee.extended_data.flatMap { UnsafePointer($0[idx]) }
                             }
-                            audioQueue.sync {
-                                guard let node = self.audioPlayerNode, !self.isStopped() else { return }
-                                self.controlLock.withLock { $0.queuedAudioBuffers += 1 }
-                                node.scheduleBuffer(pcmBuf, completionCallbackType: .dataConsumed) { [weak self] _ in
-                                    guard let self else { return }
-                                    self.controlLock.withLock { f in
-                                        f.queuedAudioBuffers = max(0, f.queuedAudioBuffers - 1)
-                                    }
-                                    self.clockState.nudgeTowardAudioPTS(audioPTS)
+                            return swr_convert(swrCtx, &outPlanes, Int32(outSamples), inPlanes, frame.pointee.nb_samples)
+                        }
+                    }
+                    if converted > 0 {
+                        let rawTS = frame.pointee.best_effort_timestamp != ffmpegNoPTS ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+                        let audioPTS = rawTS != ffmpegNoPTS ? max(0, Double(rawTS) * tb) : clockState.currentClockSeconds()
+                        let chunks = swrScratchLeft.withUnsafeBufferPointer { lBuf in
+                            swrScratchRight.withUnsafeBufferPointer { rBuf in
+                                guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return [FFmpegAudioPCMChunk]() }
+                                return audioCoalescer.append(left: lBase, right: rBase, count: Int(converted), pts: audioPTS)
+                            }
+                        }
+                        for chunk in chunks {
+                            anchorClockIfNeeded(at: chunk.startPTS)
+                            while !isStopped() {
+                                if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
+                                let queued = controlLock.withLock { $0.queuedAudioSamples }
+                                if !FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
+                                    queuedAudioSamples: queued,
+                                    lastVideoPTS: lastDecodedVideoPTS,
+                                    clockPTS: clockState.currentClockSeconds()
+                                ) {
+                                    break
                                 }
-                                if !self.controlLock.withLock({ $0.paused }) && !node.isPlaying && self.isAudioEngineStarted {
-                                    node.play()
-                                }
+                                Thread.sleep(forTimeInterval: 0.004)
+                            }
+                            let gen = controlLock.withLock { f -> UInt64 in
+                                f.queuedAudioSamples += chunk.frameCount
+                                return f.audioGeneration
+                            }
+                            audioQueue.async { [weak self] in
+                                self?.scheduleAudioChunk(chunk, generation: gen)
                             }
                         }
                     }

@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.40] - 2026-12-03
+
+### 根治 FFmpegKit 4K TrueHD Atmos 音画卡顿、时钟超前丢帧与 10-bit 显存膨胀
+- **40ms PCM 聚合 + 纯异步 `.dataPlayedBack` 音频管线 (`FFmpegAudioCoalescer.swift` + `FFmpegDemuxDecodeSession.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift`)**：
+  - 将 Dolby TrueHD 7.1（每帧仅 40 采样 / `0.833ms` / `1,200 帧/秒`）在复用缓冲区中重采样后由 `FFmpegAudioPCMCoalescer` 聚合为 `40ms`（`1920` 采样、`25 块/秒`）`Sendable` PCM 块异步投递给 `AVAudioPlayerNode`，彻底取消 `audioQueue.sync` 跨线程风暴；
+  - 改用 `.dataPlayedBack` 精确在扬声器播完 `chunk.endPTS` 后微调时钟，并在 `1.0×` 倍速下自动旁路 `AVAudioUnitTimePitch`，配合 `anchorClockIfNeeded(at:)` 首帧后锚定，根治起播时钟超前 `-356ms ~ -501ms` 导致狂丢帧的问题；
+  - 用代数 `audioGeneration` 防止 Seek/切音轨后旧回调错扣样本计数。
+- **解封装防互饿与 4K 10-bit 资源治理 (`FFmpegDemuxDecodeSession+MediaDecode.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift`)**：
+  - 新增 `FFmpegBackpressurePolicy` 保证音频低于 300ms 时不阻滞视频解封装、视频未超前 200ms 时不因音频堵塞读包；
+  - 对未选中的多音轨/字幕轨设置 `AVDISCARD_ALL` 避免无谓解复用开销；VideoToolbox 硬解限制 `thread_count = 2` 并收紧直通队列上限至 `6` 帧（4K），降低 485MB+ 内存膨胀与丢帧毛刺。
+
 ## [v0.1.0-beta.39] - 2026-12-03
 
 ### 修复 MKV 原画直链卡死、超分控件显隐卡顿与高刷帧率波动
@@ -676,3 +687,8 @@
 
 - [x] **二期 B 受控 `FFmpegKit 9.0.2` 双核混合架构落地 (`v0.1.0-beta.37`, Build 112)**：
       - CI Run `46878975515` (`1c5a546`) 全绿 95/95，交付 `dist/GlassMPV-0.1.0-beta.37-b112-unsigned.ipa`。
+
+- [x] **修复 MKV 原画直链卡死、超分控件显隐卡顿与高刷帧率波动 (`v0.1.0-beta.39`, Build 116)**：
+      - [Sources/Engine/MP4HEV1StreamPatcher.swift](Sources/Engine/MP4HEV1StreamPatcher.swift)、[Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)、[Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)：修复 `parseTopBoxHeaderResult` 对 MKV EBML 文件头误判等待并吞流死锁，非 MP4 头立即转入 `.passthrough`，FFmpeg 路由显式 `enableMP4HEV1Patch: false` 直通并收敛 `probesize=2MB/rw_timeout=10s`。
+      - [Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)：`drawableCappedUpscaleBudget` 按物理 drawable 封顶（iPhone 1080p 精控至 `2560×1440`），`recommendedMaxInFlightDrawables` 为 HUD 动画/超分留出 Drawable 余量，`playerHUDOverlay` 常驻 `.opacity` 显隐消除重建卡顿。
+      - [Sources/Engine/SampleBufferDisplayContainerView.swift](Sources/Engine/SampleBufferDisplayContainerView.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：`UIUpdateLink` 激活期间自动暂停冗余 `CADisplayLink`，并在 Metal 直绘激活时跳过每帧冗余 `pulseProMotionCommit` 提交。
