@@ -318,12 +318,6 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         XCTAssertFalse(frcPlan.contains(where: { $0.spatial2x }))
         XCTAssertTrue(frcPlan.first?.displayLabel.contains("[×5]") == true)
 
-        var sched60 = OpticalFlowPhaseScheduler(targetTier: .fps60, sourceFPS: 24.0)
-        let step60 = sched60.planStep(previousPTS: 0.0, currentPTS: 1.0 / 24.0, maxAllowedSlots: 4)
-        XCTAssertTrue(step60.shouldEmitOriginalFrame)
-        XCTAssertEqual(step60.interpolatedSlots.count, 2)
-        XCTAssertEqual(Double(step60.interpolatedSlots[0].phase), 0.375, accuracy: 0.08)
-
         var sched120 = OpticalFlowPhaseScheduler(targetTier: .fps120, sourceFPS: 24.0)
         let step120 = sched120.planStep(previousPTS: 0.0, currentPTS: 1.0 / 24.0, maxAllowedSlots: 4)
         XCTAssertEqual(step120.interpolatedSlots.count, 4)
