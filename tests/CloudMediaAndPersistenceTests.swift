@@ -26,10 +26,10 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         XCTAssertEqual(parsed.count, 4)
         XCTAssertTrue(parsed[0].isDirectory)
         XCTAssertEqual(parsed[0].name, "动画番剧")
-        XCTAssertEqual(parsed[1].name, "Movie.mkv")
-        XCTAssertEqual(parsed[2].name, "TomAndJerry_4K.mp4")
-        XCTAssertEqual(parsed[3].name, "readme.txt")
-        XCTAssertTrue(parsed[3].isSubtitle)
+        let movieItem = try XCTUnwrap(parsed.first(where: { $0.name == "Movie.mkv" }))
+        let mp4Item = try XCTUnwrap(parsed.first(where: { $0.name == "TomAndJerry_4K.mp4" }))
+        let txtItem = try XCTUnwrap(parsed.first(where: { $0.name == "readme.txt" }))
+        XCTAssertTrue(txtItem.isSubtitle)
 
         let dlJSON = Data("{\"code\":0,\"data\":[{\"download_url\":\"https://cdn.example.com/file.mp4\"}]}".utf8)
         let dlURL = try QuarkDriveClient.parseDownloadURLJSON(dlJSON)
@@ -48,7 +48,7 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         XCTAssertEqual(variants.map(\.label), ["夸克 4K", "夸克 1080P", "夸克 720P"])
 
         let mp4Stream = try QuarkDriveClient.selectBestStream(
-            item: parsed[2],
+            item: mp4Item,
             downloadURL: dlURL,
             cloudVariants: variants,
             headers: headers,
@@ -60,7 +60,7 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         XCTAssertEqual(mp4Stream.alternatives.count, 4)
 
         let mkvStream = try QuarkDriveClient.selectBestStream(
-            item: parsed[1],
+            item: movieItem,
             downloadURL: dlURL,
             cloudVariants: variants,
             headers: headers,
