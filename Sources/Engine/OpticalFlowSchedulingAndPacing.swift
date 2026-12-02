@@ -109,6 +109,14 @@ enum OpticalFlowFramePacer {
         }
 
         var dropped = 0
+        let extremeStaleCutoff = now - max(0.50, maxLateGraceSeconds * 3.5)
+        while let head = queue.first, head.pts < extremeStaleCutoff {
+            queue.removeFirst()
+            dropped += 1
+        }
+        guard !queue.isEmpty else {
+            return (nil, nil, dropped)
+        }
         let staleCutoff = now - maxLateGraceSeconds
         while queue.count > 1, queue[0].pts < staleCutoff {
             queue.removeFirst()
@@ -217,14 +225,16 @@ struct RemoteClockContinuityGuard: Sendable {
                 if let c = validClock {
                     lastClockPTS = c
                 }
-                if let s = validSample {
+                if sampleNearTarget, let s = validSample {
                     lastSamplePTS = s
+                } else {
+                    lastSamplePTS = -1
                 }
                 let resolvedClock = max(0, validClock ?? seekTargetPTS)
                 postSeekKeyframeGraceUntilPTS = resolvedClock + 1.5
                 return .resetPipelineAndContinue(
                     activeClockPTS: resolvedClock,
-                    shouldSubmitSample: validSample != nil
+                    shouldSubmitSample: sampleNearTarget && validSample != nil
                 )
             }
             return .ignorePendingSeek

@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.32] - 2026-12-02
+
+### 对齐补帧与原画直通 HDR10 色彩亮度，清零 120fps 队列溢出、跨 Seek 异常与假缓冲卡顿
+- **接入 Apple 原生系统级 `CAEDRMetadata` HDR10/HLG 影调映射与色域解耦 (`SampleBufferDisplayContainerView.swift` + `VideoEnhancer.metal` + `MetalVideoEnhancer.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 为 `.rgba16Float` `CAMetalLayer` 动态挂载 `CAEDRMetadata.hdr10(displayInfo:contentInfo:opticalOutputScale: 100.0)` 与 `CAEDRMetadata.hlg`，配合着色器 `outputEDR == 2u` 线性 `100 nits = 1.0` 通道（取消前置/后置 `edrSoftKneeF` 暗部压暗），让补帧路径与 `AVSampleBufferDisplayLayer` 原画直通走同一套 iOS 硬件 HDR10 影调映射；
+  - 分离 `colorPrimariesCode` 与 `colorMatrixCode` 避免 `Matrix=709 + Primaries=2020` 转码流被二次压缩色域，并将 720p 感知域锐化的暗部保护与下限（`0.86x`）调优，同时补齐 `VTFrameProcessor` 分配前及 `VTPixelTransferSession` 缩放前 `CVBufferPropagateAttachments` 传播与首帧真实位深识别。
+- **清零 `120fps` 队列 `qfull` 丢帧、跨 Seek 异常、暂停热切未刷新与假 `bufStalls` (`OpticalFlowPlayerController+RemoteStream.swift` + `RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowSchedulingAndPacing.swift` + `VTOpticalFlowEngine.swift` + `PlayerCoordinator.swift`)**：
+  - `handleRemoteDisplayTick` 改用单调前瞻取帧并引入 `shouldThrottleLookaheadPull` 背压与 4 参数 `recommendedRemoteANEQueueCap`，仅在真正提交新源帧时更新 `remoteDecodeLeadSeconds`；
+  - `OpticalFlowFramePacer` 立即丢弃跨 Seek 陈旧残帧，`RemoteClockContinuityGuard` 在 `isSeekPending` 解锁时过滤过期 `pre-seek` 样本；
+  - 支持暂停态在线热开关补帧即时刷新当前帧、恢复播放预清理 `sampleBufferRenderer`、`350ms` 缓冲等待防抖，并在 `SessionDiagnosticSummary` 中缓存停播前着色器管线状态。
+
 ## [v0.1.0-beta.31] - 2026-12-02
 
 ### 稳住 60fps VTSR 1080p、修复 120fps 队列溢出丢帧与解码前瞻音画同步
@@ -559,3 +570,7 @@
 - [x] **下线撕裂 4K GPU 选项 & Apple 原生 ANE 超分真机基准探针 (`v0.1.0-beta.27`)**：
       - [Sources/UI/PlayerUnifiedSettingsSheet.swift](Sources/UI/PlayerUnifiedSettingsSheet.swift)、[Sources/UI/PlayerDiagnosticAndSettingsSheets.swift](Sources/UI/PlayerDiagnosticAndSettingsSheets.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)：依据 `GlassMPV-Log-20261202-102626.txt`（矢量 `fbBad=86.1%` 撕裂实证），正式从 UI 移除 `4K GPU` 切换入口，并在进入播放器时自动将历史 `.gpu4KNative` 偏好迁回零撕裂 `ANE 神经`。
       - [Sources/Engine/RealDeviceDiagnosticSuite.swift](Sources/Engine/RealDeviceDiagnosticSuite.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[tests/GlassMPVTests.swift](tests/GlassMPVTests.swift)：真机自测扩展至 8 项，新增 `runANENeuralSuperResolutionBenchmark()` 同场实测 `VTLowLatencySuperResolutionScalerConfiguration`（`720p`/`1080p`）、`VTLowLatencyFrameInterpolationConfiguration(spatialScaleFactor: 2)`（`540p`/`720p`/`1080p`）与 `MetalFX HDR`（`720p→1260p`）的真机支持与单帧耗时。
+
+- [x] **稳住 60fps VTSR 1080p、修复 120fps 队列溢出与解码前瞻音画同步 (`v0.1.0-beta.31`)**：
+      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)：将 `OpticalFlowBudgetGuard` 阈值从 `0.92` 上调至 `0.97`（消除 38.1ms / 41.7ms = 91.4% 误降档），VTSR 连续超预算放宽至 `>100%` 连续 6 对；`canDowngradeResolution` 优先退回 720p（关闭 VTSR）保住 60fps 不直接跌回 2×，切档/重配支持复位重试 VTSR；`async let` 并行执行 4K→1080p 原帧缩放与 ANE 推理，并新增 240 对 `[remote][stage]` 分阶段耗时日志；新增 `recommendedRemoteANEQueueCap(targetFPS:maxQueued:pacerLagSeconds:)`、`recommendedDecodeLookaheadSeconds`、`effectivePacerLagSeconds`。
+      - [Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：ANE 送显队列按实时 lag 与批大小动态扩容（封顶 40 帧），溢出显式计入 `dropQueueOverflowCount` (`qfull`)；开启 `isDecodeLookaheadEnabled` 前瞻取帧并折减 `effectivePacerLagSeconds`（底线 35ms），每 15s 输出 `[remote][sync]` 同步遥测。

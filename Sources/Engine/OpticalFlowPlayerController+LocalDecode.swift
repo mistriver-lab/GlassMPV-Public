@@ -621,7 +621,9 @@ extension OpticalFlowPlayerController {
         if let bpc = extensions?[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int, bpc > 0 {
             bitDepth = "\(bpc)-bit"
         } else if isHDR || isDolbyVision {
-            bitDepth = "10-bit"
+            let lowerCodec = codec.lowercased()
+            let isAVC = (lowerCodec == "avc1" || lowerCodec == "avc3" || lowerCodec == "h264")
+            bitDepth = isAVC ? "--" : "10-bit"
         } else {
             bitDepth = "--"
         }

@@ -24,6 +24,7 @@ private struct MetalEnhanceUniforms {
     var detailPhase: Float
     var rawIsVideoRange: UInt32
     var rawTransferMode: UInt32
+    var colorPrimaries: UInt32
 }
 
 private struct MetalDisplayVertexUniforms {
@@ -50,6 +51,7 @@ private struct MetalFlowWarpUniforms {
     var transferMode: UInt32
     var outputEDR: UInt32
     var edrHeadroom: Float
+    var colorPrimaries: UInt32
 }
 
 private struct MetalFlowSplatUniforms {
@@ -412,39 +414,39 @@ final class MetalVideoEnhancer {
         VideoEnhancementParameters(
             denoiseStrength: 0,
             denoiseThreshold: 0.028,
-            casStrength: 0.52,
+            casStrength: 0.44,
             lineDarken: 0.0,
             clarityStrength: 0.0,
             wantsSpatialUpscale: false,
-            deblurStrength: 0.42,
+            deblurStrength: 0.30,
             noiseDeadzone: 0.018
         )
     }
 
-    /// 针对光流降采样帧三档纹理恢复参数：clarity 归零彻底消除高刷压暗，720p/810p/1080p 分档优化锐度重建
+    /// 针对光流降采样帧三档纹理恢复参数：clarity 归零彻底消除高刷压暗，720p/810p/1080p 温和恢复防黑边
     nonisolated static func opticalFlowDownsampleRestoreParameters(inputWidth: Int) -> VideoEnhancementParameters {
         if inputWidth <= 1360 {
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
                 denoiseThreshold: 0.024,
-                casStrength: 0.72,
+                casStrength: 0.56,
                 lineDarken: 0.0,
                 clarityStrength: 0.0,
                 wantsSpatialUpscale: false,
-                deblurStrength: 0.56,
-                noiseDeadzone: 0.014
+                deblurStrength: 0.42,
+                noiseDeadzone: 0.015
             )
         }
         if inputWidth <= 1520 {
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
                 denoiseThreshold: 0.026,
-                casStrength: 0.64,
+                casStrength: 0.50,
                 lineDarken: 0.0,
                 clarityStrength: 0.0,
                 wantsSpatialUpscale: false,
-                deblurStrength: 0.48,
-                noiseDeadzone: 0.015
+                deblurStrength: 0.36,
+                noiseDeadzone: 0.016
             )
         }
         return opticalFlowDownsampleRestoreParameters()
@@ -494,7 +496,8 @@ final class MetalVideoEnhancer {
         compareMode: VideoEnhancementCompareMode = .off,
         outputFPS: Double = 120.0,
         thermalState: ProcessInfo.ThermalState = .nominal,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        useSystemToneMapEDR: Bool = false
     ) -> MetalDirectRenderResult {
         guard let textureCache else {
             return .unavailable
@@ -523,7 +526,8 @@ final class MetalVideoEnhancer {
             compareMode: compareMode,
             outputFPS: outputFPS,
             thermalState: thermalState,
-            edrHeadroom: edrHeadroom
+            edrHeadroom: edrHeadroom,
+            useSystemToneMapEDR: useSystemToneMapEDR
         )
     }
 
@@ -542,7 +546,8 @@ final class MetalVideoEnhancer {
         compareMode: VideoEnhancementCompareMode = .off,
         outputFPS: Double = 120.0,
         thermalState: ProcessInfo.ThermalState = .nominal,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        useSystemToneMapEDR: Bool = false
     ) -> MetalDirectRenderResult {
         renderFlowWarpedTexturesToLayerStatus(
             prevBuffer: prevBuffer,
@@ -562,7 +567,8 @@ final class MetalVideoEnhancer {
             compareMode: compareMode,
             outputFPS: outputFPS,
             thermalState: thermalState,
-            edrHeadroom: edrHeadroom
+            edrHeadroom: edrHeadroom,
+            useSystemToneMapEDR: useSystemToneMapEDR
         )
     }
 
@@ -691,7 +697,8 @@ final class MetalVideoEnhancer {
         compareMode: VideoEnhancementCompareMode,
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        useSystemToneMapEDR: Bool = false
     ) -> MetalDirectRenderResult {
         _ = outputFPS
         _ = thermalState
@@ -765,6 +772,11 @@ final class MetalVideoEnhancer {
             : VideoEnhancementPlanner.parameters(for: .off, strength: strength)
         let texelW = 1.0 / Float(max(1, midFlowVis.width))
         let texelH = 1.0 / Float(max(1, midFlowVis.height))
+        let transferMode = Self.transferModeCode(on: currBuffer)
+        let colorPrimaries = Self.colorPrimariesCode(on: currBuffer)
+        let resolvedOutputEDR: UInt32 = isDrawableEDR
+            ? ((useSystemToneMapEDR && (transferMode == 1 || transferMode == 2)) ? 2 : 1)
+            : 0
         var warpUniforms = MetalFlowWarpUniforms(
             phase: max(0.0, min(1.0, phase)),
             flowScaleX: scaleX,
@@ -781,9 +793,10 @@ final class MetalVideoEnhancer {
             compareMode: compareMode.uniformValue,
             splitX: 0.5,
             isSceneCut: isSceneCut ? 1 : 0,
-            transferMode: Self.transferModeCode(on: currBuffer),
-            outputEDR: isDrawableEDR ? 1 : 0,
-            edrHeadroom: max(1.0, min(edrHeadroom, 8.0))
+            transferMode: transferMode,
+            outputEDR: resolvedOutputEDR,
+            edrHeadroom: max(1.0, min(edrHeadroom, 8.0)),
+            colorPrimaries: colorPrimaries
         )
 
         let scaleVec = Self.aspectVertexScale(
@@ -913,7 +926,8 @@ final class MetalVideoEnhancer {
             isSceneCut: isSceneCut ? 1 : 0,
             transferMode: Self.transferModeCode(on: currBuffer),
             outputEDR: 0,
-            edrHeadroom: 1.0
+            edrHeadroom: 1.0,
+            colorPrimaries: Self.colorPrimariesCode(on: currBuffer)
         )
         var vertexUniforms = MetalDisplayVertexUniforms(scaleX: 1.0, scaleY: 1.0)
 
@@ -1021,7 +1035,8 @@ final class MetalVideoEnhancer {
             isSceneCut: isSceneCut ? 1 : 0,
             transferMode: Self.transferModeCode(on: currBuffer),
             outputEDR: 1,
-            edrHeadroom: max(1.0, min(edrHeadroom, 8.0))
+            edrHeadroom: max(1.0, min(edrHeadroom, 8.0)),
+            colorPrimaries: Self.colorPrimariesCode(on: currBuffer)
         )
         var vertexUniforms = MetalDisplayVertexUniforms(scaleX: 1.0, scaleY: 1.0)
 
@@ -1099,6 +1114,7 @@ final class MetalVideoEnhancer {
         allowPassthrough: Bool = false,
         autoOpticalFlowUpscale: Bool = false,
         edrHeadroom: Float = 1.0,
+        useSystemToneMapEDR: Bool = false,
         detailPrevRawBuffer: CVPixelBuffer? = nil,
         detailCurrRawBuffer: CVPixelBuffer? = nil,
         detailPhase: Float = 1.0
@@ -1115,6 +1131,7 @@ final class MetalVideoEnhancer {
             allowPassthrough: allowPassthrough,
             autoOpticalFlowUpscale: autoOpticalFlowUpscale,
             edrHeadroom: edrHeadroom,
+            useSystemToneMapEDR: useSystemToneMapEDR,
             detailPrevRawBuffer: detailPrevRawBuffer,
             detailCurrRawBuffer: detailCurrRawBuffer,
             detailPhase: detailPhase
@@ -1134,6 +1151,7 @@ final class MetalVideoEnhancer {
         allowPassthrough: Bool = false,
         autoOpticalFlowUpscale: Bool = false,
         edrHeadroom: Float = 1.0,
+        useSystemToneMapEDR: Bool = false,
         detailPrevRawBuffer: CVPixelBuffer? = nil,
         detailCurrRawBuffer: CVPixelBuffer? = nil,
         detailPhase: Float = 1.0
@@ -1194,8 +1212,11 @@ final class MetalVideoEnhancer {
         let params = VideoEnhancementPlanner.parameters(for: preset, strength: strength)
         let isVideoRange: UInt32 = yuvFormats?.isVideoRange ?? 1
         let colorMatrix: UInt32 = Self.colorMatrixCode(on: sourceBuffer)
+        let colorPrimaries: UInt32 = Self.colorPrimariesCode(on: sourceBuffer)
         let transferMode: UInt32 = Self.transferModeCode(on: sourceBuffer)
-        let resolvedOutputEDR: UInt32 = isDrawableEDR ? 1 : 0
+        let resolvedOutputEDR: UInt32 = isDrawableEDR
+            ? ((useSystemToneMapEDR && (transferMode == 1 || transferMode == 2)) ? 2 : 1)
+            : 0
         let clampedHeadroom: Float = max(1.0, min(edrHeadroom, 8.0))
         let effectiveCompareUniform: UInt32 = useHighFPSNeutralCubic ? 3 : (isPassthroughDraw ? 2 : compareMode.uniformValue)
         var uniforms = makeUniforms(
@@ -1205,7 +1226,8 @@ final class MetalVideoEnhancer {
             compareUniform: effectiveCompareUniform,
             transferMode: transferMode,
             outputEDR: resolvedOutputEDR,
-            edrHeadroom: clampedHeadroom
+            edrHeadroom: clampedHeadroom,
+            colorPrimaries: colorPrimaries
         )
 
         let scaleVec = Self.aspectVertexScale(
@@ -1255,15 +1277,16 @@ final class MetalVideoEnhancer {
                        let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                        let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
                        let preEncoder = commandBuffer.makeComputeCommandEncoder() {
-                        var preUniforms = makeUniforms(
-                            params: params,
-                            isVideoRange: isVideoRange,
-                            colorMatrix: colorMatrix,
-                            compareUniform: 0,
-                            transferMode: transferMode,
-                            outputEDR: isDrawableEDR ? 1 : 0,
-                            edrHeadroom: clampedHeadroom
-                        )
+                            var preUniforms = makeUniforms(
+                                params: params,
+                                isVideoRange: isVideoRange,
+                                colorMatrix: colorMatrix,
+                                compareUniform: 0,
+                                transferMode: transferMode,
+                                outputEDR: resolvedOutputEDR,
+                                edrHeadroom: clampedHeadroom,
+                                colorPrimaries: colorPrimaries
+                            )
                         preEncoder.setComputePipelineState(prePassPipeline)
                         preEncoder.setTexture(yTex, index: 0)
                         preEncoder.setTexture(uvTex, index: 1)
@@ -1314,7 +1337,7 @@ final class MetalVideoEnhancer {
                         uniforms.transferMode = 0
                         if isDrawableEDR {
                             uniforms.compareMode = 4
-                            uniforms.outputEDR = 1
+                            uniforms.outputEDR = resolvedOutputEDR
                             uniforms.edrHeadroom = clampedHeadroom
                         }
                         let prefix = isDrawableEDR
@@ -1360,8 +1383,9 @@ final class MetalVideoEnhancer {
                                 colorMatrix: colorMatrix,
                                 compareUniform: 0,
                                 transferMode: transferMode,
-                                outputEDR: isDrawableEDR ? 1 : 0,
-                                edrHeadroom: clampedHeadroom
+                                outputEDR: resolvedOutputEDR,
+                                edrHeadroom: clampedHeadroom,
+                                colorPrimaries: colorPrimaries
                             )
                             preEncoder.setComputePipelineState(prePassPipeline)
                             preEncoder.setTexture(yTex, index: 0)
@@ -1390,8 +1414,9 @@ final class MetalVideoEnhancer {
                             colorMatrix: colorMatrix,
                             compareUniform: isDrawableEDR ? 4 : 0,
                             transferMode: 0,
-                            outputEDR: isDrawableEDR ? 1 : 0,
-                            edrHeadroom: clampedHeadroom
+                            outputEDR: resolvedOutputEDR,
+                            edrHeadroom: clampedHeadroom,
+                            colorPrimaries: colorPrimaries
                         )
                         nextLabel = isDrawableEDR
                             ? "原画高刷·MetalFX HDR \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
@@ -1411,7 +1436,8 @@ final class MetalVideoEnhancer {
                 compareUniform: 0,
                 transferMode: transferMode,
                 outputEDR: resolvedOutputEDR,
-                edrHeadroom: clampedHeadroom
+                edrHeadroom: clampedHeadroom,
+                colorPrimaries: colorPrimaries
             )
         }
 
@@ -1668,7 +1694,8 @@ final class MetalVideoEnhancer {
         detailInjectStrength: Float = 0,
         detailPhase: Float = 1.0,
         rawIsVideoRange: UInt32 = 1,
-        rawTransferMode: UInt32 = 0
+        rawTransferMode: UInt32 = 0,
+        colorPrimaries: UInt32 = 0
     ) -> MetalEnhanceUniforms {
         MetalEnhanceUniforms(
             deblurStrength: params.deblurStrength,
@@ -1686,7 +1713,8 @@ final class MetalVideoEnhancer {
             detailInjectStrength: detailInjectStrength,
             detailPhase: detailPhase,
             rawIsVideoRange: rawIsVideoRange,
-            rawTransferMode: rawTransferMode
+            rawTransferMode: rawTransferMode,
+            colorPrimaries: colorPrimaries
         )
     }
 
@@ -2047,6 +2075,24 @@ final class MetalVideoEnhancer {
         return 0
     }
 
+    nonisolated static func colorPrimariesCode(on pixelBuffer: CVPixelBuffer) -> UInt32 {
+        if let primaries = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String {
+            if primaries.contains("2020") {
+                return 2
+            }
+            if primaries.contains("P3") {
+                return 1
+            }
+            if primaries.contains("709") || primaries.contains("601") || primaries.contains("SMPTE_C") {
+                return 0
+            }
+        }
+        if colorMatrixCode(on: pixelBuffer) == 2 || transferModeCode(on: pixelBuffer) != 0 {
+            return 2
+        }
+        return 0
+    }
+
     nonisolated static func transferModeCode(on pixelBuffer: CVPixelBuffer) -> UInt32 {
         guard let transfer = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String else {
             return 0
@@ -2075,7 +2121,8 @@ final class MetalVideoEnhancer {
         outWidth: Int,
         outHeight: Int,
         edrHeadroom: Float = 4.0,
-        enableRestore: Bool = true
+        enableRestore: Bool = true,
+        useSystemToneMapEDR: Bool = false
     ) -> [Float]? {
         guard let device,
               let commandQueue,
@@ -2112,7 +2159,9 @@ final class MetalVideoEnhancer {
         }
 
         let colorMatrix = Self.colorMatrixCode(on: sourceBuffer)
+        let colorPrimaries = Self.colorPrimariesCode(on: sourceBuffer)
         let transferMode = Self.transferModeCode(on: sourceBuffer)
+        let resolvedOutputEDR: UInt32 = (useSystemToneMapEDR && (transferMode == 1 || transferMode == 2)) ? 2 : 1
         let clampedHeadroom = max(1.0, min(edrHeadroom, 8.0))
         let restoreParams = enableRestore
             ? Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
@@ -2134,8 +2183,9 @@ final class MetalVideoEnhancer {
                 colorMatrix: colorMatrix,
                 compareUniform: 0,
                 transferMode: transferMode,
-                outputEDR: 1,
-                edrHeadroom: clampedHeadroom
+                outputEDR: resolvedOutputEDR,
+                edrHeadroom: clampedHeadroom,
+                colorPrimaries: colorPrimaries
             )
             preEnc.setComputePipelineState(yuvToLinearEDRPipeline)
             preEnc.setTexture(yTex, index: 0)
@@ -2160,8 +2210,9 @@ final class MetalVideoEnhancer {
             colorMatrix: colorMatrix,
             compareUniform: 4,
             transferMode: 0,
-            outputEDR: 1,
-            edrHeadroom: clampedHeadroom
+            outputEDR: resolvedOutputEDR,
+            edrHeadroom: clampedHeadroom,
+            colorPrimaries: colorPrimaries
         )
         var vertU = MetalDisplayVertexUniforms(scaleX: 1.0, scaleY: 1.0)
         let rpd = MTLRenderPassDescriptor()
@@ -2249,6 +2300,7 @@ final class MetalVideoEnhancer {
         }
 
         let colorMatrix = Self.colorMatrixCode(on: sourceBuffer)
+        let colorPrimaries = Self.colorPrimariesCode(on: sourceBuffer)
         let transferMode = Self.transferModeCode(on: sourceBuffer)
         let clampedHeadroom = max(1.0, min(edrHeadroom, 8.0))
         let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: 1280)
@@ -2261,7 +2313,8 @@ final class MetalVideoEnhancer {
                 compareUniform: 0,
                 transferMode: transferMode,
                 outputEDR: 1,
-                edrHeadroom: clampedHeadroom
+                edrHeadroom: clampedHeadroom,
+                colorPrimaries: colorPrimaries
             )
             preEnc.setComputePipelineState(yuvToLinearEDRPipeline)
             preEnc.setTexture(yTex, index: 0)

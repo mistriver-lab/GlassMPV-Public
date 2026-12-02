@@ -1047,4 +1047,102 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         )
         XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.vtsrOverloadStreakLimit, 6)
     }
+
+    func testLookaheadMonotonicPullBackpressureAndCrossSeekStaleDrop() {
+        // 1. 验证 4 参数 queueCap 覆盖 lag + decodeLead，配合 shouldThrottleLookaheadPull 实现零 qfull 驱逐
+        let cap120 = RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+            targetFPS: 120.0,
+            maxQueued: 60,
+            pacerLagSeconds: 0.120,
+            decodeLeadSeconds: 0.088
+        )
+        XCTAssertGreaterThanOrEqual(cap120, 29)
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.shouldThrottleLookaheadPull(
+                queuedFrames: cap120 - 5,
+                queueCap: cap120,
+                batchSize: 5
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldThrottleLookaheadPull(
+                queuedFrames: 12,
+                queueCap: cap120,
+                batchSize: 5
+            )
+        )
+
+        var simQueue: [(pts: Double, buffer: Int)] = []
+        var nextSourceIdx = 0
+        let sourceInterval = 1.0 / 24.0
+        let pacerLag = 0.120
+        let decodeLead = 0.088
+        let effLag = RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+            pacerLagSeconds: pacerLag,
+            decodeLeadSeconds: decodeLead
+        )
+        var headEvictions = 0
+        for tick in 0..<600 {
+            let clockPTS = Double(tick) / 120.0
+            let throttled = RemoteOpticalFlowBudgetPlanner.shouldThrottleLookaheadPull(
+                queuedFrames: simQueue.count,
+                queueCap: cap120,
+                batchSize: 5
+            )
+            let targetSourcePTS = clockPTS + decodeLead
+            while !throttled, Double(nextSourceIdx) * sourceInterval <= targetSourcePTS + 0.0001 {
+                let basePTS = Double(nextSourceIdx) * sourceInterval
+                for sub in 0..<5 {
+                    if simQueue.count >= cap120 {
+                        simQueue.removeFirst()
+                        headEvictions += 1
+                    }
+                    simQueue.append((pts: basePTS + Double(sub) * (sourceInterval / 5.0), buffer: sub))
+                }
+                nextSourceIdx += 1
+            }
+            let pacerNow = max(0.0, clockPTS - effLag)
+            _ = OpticalFlowFramePacer.dequeueNextFrame(
+                from: &simQueue,
+                now: pacerNow,
+                isInterpolationEnabled: true,
+                maxLateGraceSeconds: 0.160
+            )
+        }
+        XCTAssertEqual(headEvictions, 0, "前瞻拉帧背压 + 动态 queueCap 必须彻底消除 120fps qfull 驱逐")
+
+        // 2. 验证跨 Seek 单元素陈旧帧（3344.9s vs 5397.6s）必须被立即丢弃而不送显算出 -2052691ms
+        var crossSeekQueue: [(pts: Double, buffer: Int)] = [(3344.9, 99)]
+        let crossSeekResult = OpticalFlowFramePacer.dequeueNextFrame(
+            from: &crossSeekQueue,
+            now: 5397.6,
+            isInterpolationEnabled: true,
+            maxLateGraceSeconds: 0.160
+        )
+        XCTAssertNil(crossSeekResult.frame)
+        XCTAssertEqual(crossSeekResult.droppedCount, 1)
+        XCTAssertTrue(crossSeekQueue.isEmpty)
+
+        // 3. 验证 Seek 后时钟已到达 5397.6s 但解出残帧仍为 3342.8s 时，不污染 lastSamplePTS 且后续正常提交新帧无二次重置
+        var guardState = RemoteClockContinuityGuard()
+        guardState.beginSeek(targetPTS: 5397.6)
+        let staleSampleOnArrival = guardState.evaluateTick(
+            mediaClock: 5397.62,
+            pulledSamplePTS: 3342.8,
+            isActivelyPlaying: true
+        )
+        XCTAssertEqual(
+            staleSampleOnArrival,
+            .resetPipelineAndContinue(activeClockPTS: 5397.62, shouldSubmitSample: false)
+        )
+        let freshSampleTick = guardState.evaluateTick(
+            mediaClock: 5397.66,
+            pulledSamplePTS: 5397.65,
+            isActivelyPlaying: true
+        )
+        XCTAssertEqual(
+            freshSampleTick,
+            .normal(activeClockPTS: 5397.66, shouldSubmitSample: true)
+        )
+    }
 }

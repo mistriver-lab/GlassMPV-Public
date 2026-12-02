@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.31"
+    static let releaseTag = "0.1.0-beta.32"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.32",
+            date: "2026-12-02",
+            highlights: [
+                "彻底对齐补帧与原画直通的 HDR10/HLG 色彩与暗部亮度：为 `CAMetalLayer (.rgba16Float)` 接入与 `AVSampleBufferDisplayLayer` 同源的系统级 `CAEDRMetadata.hdr10(opticalOutputScale: 100.0)` / `.hlg` 影调映射，取消手工 `edrSoftKneeF` 暗场滚降；同时解耦 `colorPrimaries` 与 `YCbCrMatrix`，修复 `Matrix=709 + Primaries=2020` 云盘转码流的色域二次压缩与暗部锐化压黑",
+                "补齐光流全链路色彩附件前置传播 (`CVBufferPropagateAttachments`) 与真实位深识别（不再将 8-bit `avc1` HDR 转码流误标为 `10-bit`）",
+                "清零 `120fps` 队列溢出掉帧 (`qfull`)、跨 Seek `-2052691ms` 假报警与伪缓冲卡顿：实现单调前瞻取帧与 `shouldThrottleLookaheadPull` 背压、跨段陈旧残帧丢弃、暂停态热切补帧即时同帧刷新、恢复播放渲染器预清理与 `350ms` 缓冲防抖"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.31",
             date: "2026-12-02",

@@ -126,6 +126,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var remoteCadenceGuard = RemoteDisplayCadenceGuard()
     @MainActor var remoteClockGuard = RemoteClockContinuityGuard()
     @MainActor var remoteSeekGeneration: UInt64 = 0
+    @MainActor var lastRemoteRawSourceBuffer: CVPixelBuffer?
+    @MainActor var remoteBufferingDebounceTask: Task<Void, Never>?
     var remoteStatusObserver: NSKeyValueObservation?
     var remoteTimeControlObserver: NSKeyValueObservation?
     var onRemoteCookieRefresh: (@Sendable (String) -> Void)?
@@ -261,6 +263,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var lastEnqueuedPTS: Double = 0
     var maxQueuedFrames = 24
     var remoteQueueLagSnapshotSeconds: Double = 0.110
+    var remoteDecodeLeadSnapshotSeconds: Double = 0
+    var remoteActiveClockSnapshotPTS: Double = -1
+    var remoteIsSeekPendingSnapshot: Bool = false
     var prebufferFrameTarget = 6
     var remoteInterpolationActiveFlag: Bool = false
 
@@ -863,6 +868,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
         guard audioPlayer != nil else { return }
         if isPaused {
+            if let renderer = displayLayer?.sampleBufferRenderer,
+               renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                renderer.flush()
+                if let tb = displayTimebase {
+                    CMTimebaseSetTime(tb, time: .zero)
+                    CMTimebaseSetRate(tb, rate: 1.0)
+                }
+            }
             isPaused = false
             syncDisplayLinkState()
             startActiveClockIfNeeded()
@@ -915,6 +928,10 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             remoteClockGuard.beginSeek(targetPTS: clamped)
             lastRemoteSamplePTS = -1
             lastRemoteClockPTS = -1
+            lastRemoteRawSourceBuffer = nil
+            remoteDecodeLeadSeconds = 0
+            rawLatestAVDeltaMs = nil
+            latestAVDeltaMs = nil
             lastRemotePresentedHostTime = 0
             remoteCadenceGuard.reset()
             didLogFirstRemoteFrame = false
@@ -922,6 +939,11 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             presentedTimestamps.removeAll()
             rawActualOutputFPS = 0
             clearBufferedFrames()
+            bufferLock.lock()
+            remoteDecodeLeadSnapshotSeconds = 0
+            remoteActiveClockSnapshotPTS = -1
+            remoteIsSeekPendingSnapshot = true
+            bufferLock.unlock()
             remoteFlowWorker?.reset()
             displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
 
@@ -929,6 +951,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 syntheticClock.pause()
                 syntheticClock.seek(to: clamped)
                 remoteClockGuard.completeSeek()
+                bufferLock.lock()
+                remoteIsSeekPendingSnapshot = false
+                bufferLock.unlock()
             } else if let audioPlayer {
                 audioPlayer.rate = 0
                 let targetCM = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -942,8 +967,17 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                             self.remoteClockGuard.completeSeek()
                             self.lastRemoteSamplePTS = -1
                             self.lastRemoteClockPTS = -1
+                            self.lastRemoteRawSourceBuffer = nil
+                            self.remoteDecodeLeadSeconds = 0
+                            self.rawLatestAVDeltaMs = nil
+                            self.latestAVDeltaMs = nil
                             self.lastRemotePresentedHostTime = 0
                             self.clearBufferedFrames()
+                            self.bufferLock.lock()
+                            self.remoteDecodeLeadSnapshotSeconds = 0
+                            self.remoteActiveClockSnapshotPTS = -1
+                            self.remoteIsSeekPendingSnapshot = false
+                            self.bufferLock.unlock()
                             self.remoteCadenceGuard.reset()
                             self.remoteFlowWorker?.reset()
                             self.flushPublishedTelemetryIfNeeded(force: true)
@@ -952,6 +986,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 }
             } else {
                 remoteClockGuard.completeSeek()
+                bufferLock.lock()
+                remoteIsSeekPendingSnapshot = false
+                bufferLock.unlock()
             }
 
             isLoadingPipeline = false
@@ -1137,8 +1174,11 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         lastDisplayTickHostTime = 0
         displayContainer?.updateProMotionLink(isActive: false, range: .default)
         displayContainer?.setMetalOverlayActive(false)
+        _ = displayContainer?.configureMetalEDR(isHDRContent: false, isEDREnabled: false)
         metalEnhancerStorage?.releaseScalerResources()
         updatePlaybackActivity(isActive: false)
+        remoteBufferingDebounceTask?.cancel()
+        remoteBufferingDebounceTask = nil
         remoteWatchdogHolder.task?.cancel()
         remoteWatchdogHolder.task = nil
         remoteStatusObserver?.invalidate()
@@ -1148,6 +1188,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         remoteVideoOutput = nil
         bufferLock.lock()
         remoteInterpolationActiveFlag = false
+        remoteDecodeLeadSnapshotSeconds = 0
+        remoteActiveClockSnapshotPTS = -1
+        remoteIsSeekPendingSnapshot = false
         bufferLock.unlock()
         if let worker = remoteFlowWorker {
             remoteFlowWorker = nil
@@ -1155,6 +1198,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
         lastRemoteSamplePTS = -1
         lastRemoteClockPTS = -1
+        lastRemoteRawSourceBuffer = nil
+        remoteDecodeLeadSeconds = 0
         remotePacerLagSeconds = 0.110
         lastRemotePresentedHostTime = 0
         remoteCadenceGuard.reset()
@@ -2071,7 +2116,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 hasQualityEnhancement: videoEnhancementPreset != .off
             )
             container.updateMetalMaxLongSide(metalCap)
-            let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
+            let edrConfig = resolveMetalEDRConfig(for: currBuffer)
+            let edrHeadroom = container.configureMetalEDR(
+                isHDRContent: isHDRContent,
+                isEDREnabled: isEDREnabled,
+                transferMode: edrConfig.transferMode,
+                masteringDisplayColorVolume: edrConfig.mdcv,
+                contentLightLevelInfo: edrConfig.clli
+            )
             let status = metalEnhancer.renderFlowWarpedToLayerStatus(
                 prevBuffer: prevBuffer,
                 currBuffer: currBuffer,
@@ -2088,7 +2140,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 compareMode: activeCompareMode,
                 outputFPS: liveOutputFPS,
                 thermalState: ProcessInfo.processInfo.thermalState,
-                edrHeadroom: edrHeadroom
+                edrHeadroom: edrHeadroom,
+                useSystemToneMapEDR: container.hasSystemEDRMetadata
             )
             switch status {
             case .rendered:
@@ -2167,7 +2220,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 hasQualityEnhancement: videoEnhancementPreset != .off
             )
             container.updateMetalMaxLongSide(metalCap)
-            let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
+            let edrConfig = resolveMetalEDRConfig(for: currBuffer)
+            let edrHeadroom = container.configureMetalEDR(
+                isHDRContent: isHDRContent,
+                isEDREnabled: isEDREnabled,
+                transferMode: edrConfig.transferMode,
+                masteringDisplayColorVolume: edrConfig.mdcv,
+                contentLightLevelInfo: edrConfig.clli
+            )
+            updateActiveRenderFormatTelemetry(for: currBuffer, edrActive: container.isMetalEDRActive)
             let status = metalEnhancer.renderFlowWarpedToLayerStatus(
                 prevBuffer: prevBuffer,
                 currBuffer: currBuffer,
@@ -2182,7 +2243,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 compareMode: activeCompareMode,
                 outputFPS: liveOutputFPS,
                 thermalState: ProcessInfo.processInfo.thermalState,
-                edrHeadroom: edrHeadroom
+                edrHeadroom: edrHeadroom,
+                useSystemToneMapEDR: container.hasSystemEDRMetadata
             )
             switch status {
             case .rendered:
@@ -2202,6 +2264,30 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
 
         presentFrame(currBuffer, ptsSeconds: ptsSeconds, on: layer)
+    }
+
+    @MainActor
+    private func resolveMetalEDRConfig(for buffer: CVPixelBuffer) -> (transferMode: UInt32, mdcv: Data?, clli: Data?) {
+        var transferMode = MetalVideoEnhancer.transferModeCode(on: buffer)
+        let fallback = readColorFallbackMetadata()
+        if transferMode == 0 && isHDRContent {
+            if let tf = fallback.transferFunction as String? {
+                let lower = tf.lowercased()
+                if lower.contains("hlg") || lower.contains("b67") || lower.contains("2100") {
+                    transferMode = 2
+                } else if lower.contains("2084") || lower.contains("pq") {
+                    transferMode = 1
+                }
+            }
+            if transferMode == 0 {
+                transferMode = 1
+            }
+        }
+        let mdcv = (CVBufferCopyAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey, nil) as? Data)
+            ?? (fallback.masteringDisplayColorVolume as Data?)
+        let clli = (CVBufferCopyAttachment(buffer, kCVImageBufferContentLightLevelInfoKey, nil) as? Data)
+            ?? (fallback.contentLightLevelInfo as Data?)
+        return (transferMode, mdcv, clli)
     }
 
     @MainActor
@@ -2308,7 +2394,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     allowSpatialUpscale: allowMetalCapRaise
                 )
                 container.updateMetalMaxLongSide(metalCap)
-                let edrHeadroom = container.configureMetalEDR(isHDRContent: isHDRContent, isEDREnabled: isEDREnabled)
+                let edrConfig = resolveMetalEDRConfig(for: buffer)
+                let edrHeadroom = container.configureMetalEDR(
+                    isHDRContent: isHDRContent,
+                    isEDREnabled: isEDREnabled,
+                    transferMode: edrConfig.transferMode,
+                    masteringDisplayColorVolume: edrConfig.mdcv,
+                    contentLightLevelInfo: edrConfig.clli
+                )
+                updateActiveRenderFormatTelemetry(for: buffer, edrActive: container.isMetalEDRActive)
                 let renderStatus = enhancer.renderToLayerStatus(
                     buffer,
                     on: container.metalLayer,
@@ -2321,6 +2415,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     allowPassthrough: wantsHighFPSMetalPassthrough,
                     autoOpticalFlowUpscale: isDownsampledOpticalFlow,
                     edrHeadroom: edrHeadroom,
+                    useSystemToneMapEDR: container.hasSystemEDRMetadata,
                     detailPrevRawBuffer: detailPrevRaw,
                     detailCurrRawBuffer: detailCurrRaw,
                     detailPhase: detailPhase
@@ -2555,9 +2650,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         guard !alreadyChecked else { return }
 
         let info = Self.inspectPixelBufferColorInfo(buffer)
+        let fmtStr = Self.fourCCString(CVPixelBufferGetPixelFormatType(buffer))
+        let primaries = (CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) as? String) ?? "none"
+        let matrix = (CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) as? String) ?? "none"
+        let hasMDCV = CVBufferCopyAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey, nil) != nil
+        let hasCLLI = CVBufferCopyAttachment(buffer, kCVImageBufferContentLightLevelInfoKey, nil) != nil
         Task { @MainActor [weak self] in
             guard let self, self.isTokenValid(token) else { return }
-            if self.bitDepthLabel == "--", let depth = info.bitDepth {
+            self.appendLog("[ane][color] 首帧色彩管线: fmt=\(fmtStr), primaries=\(primaries), transfer=\(info.transferName ?? "none"), matrix=\(matrix), mdcv=\(hasMDCV), clli=\(hasCLLI)")
+            if let depth = info.bitDepth, (depth == "8-bit" || depth == "10-bit" || self.bitDepthLabel == "--") {
                 self.bitDepthLabel = depth
             }
             if info.isHDR && !self.isHDRContent {
@@ -3266,6 +3367,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                         allocErrorMessage = "CVPixelBufferPoolCreatePixelBuffer 失败 (\(poolStatus))"
                         break
                     }
+                    CVBufferPropagateAttachments(workingBuffer, destBuf)
                     let slotPTS = CMTime(seconds: slot.pts, preferredTimescale: 600)
                     guard let destFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: slotPTS) else {
                         allocErrorMessage = "VTFrameProcessorFrame(destFrame) 初始化返回 nil"
@@ -3569,6 +3671,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
               let normalized = normalizedOpt else {
             return buffer
         }
+        CVBufferPropagateAttachments(buffer, normalized)
         let status = VTPixelTransferSessionTransferImage(transferSession, from: buffer, to: normalized)
         if status == noErr {
             CVBufferPropagateAttachments(buffer, normalized)
@@ -3641,6 +3744,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
               let destBuffer = scaledBuffer else {
             return sourceBuffer
         }
+        CVBufferPropagateAttachments(sourceBuffer, destBuffer)
         let status = VTPixelTransferSessionTransferImage(transferSession, from: sourceBuffer, to: destBuffer)
         if status == noErr {
             CVBufferPropagateAttachments(sourceBuffer, destBuffer)

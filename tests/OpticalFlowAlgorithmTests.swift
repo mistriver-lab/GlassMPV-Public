@@ -2523,4 +2523,178 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             XCTAssertGreaterThan(rcasGrad / Float(max(1, count)), (baseGrad / Float(max(1, count))) * 1.12)
         }
     }
+
+    func testSystemHDR10EDRMetadataAndPrimariesSeparation() async throws {
+        await MainActor.run {
+            let container = SampleBufferDisplayContainerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+            _ = container.configureMetalEDR(
+                isHDRContent: true,
+                isEDREnabled: true,
+                transferMode: 1,
+                overrideHeadroom: 4.0
+            )
+            XCTAssertTrue(container.isMetalEDRActive)
+            XCTAssertTrue(container.hasSystemEDRMetadata)
+            XCTAssertNotNil(container.metalLayer.edrMetadata)
+
+            _ = container.configureMetalEDR(
+                isHDRContent: true,
+                isEDREnabled: true,
+                transferMode: 2,
+                overrideHeadroom: 4.0
+            )
+            XCTAssertTrue(container.isMetalEDRActive)
+            XCTAssertTrue(container.hasSystemEDRMetadata)
+            XCTAssertNotNil(container.metalLayer.edrMetadata)
+
+            _ = container.configureMetalEDR(
+                isHDRContent: false,
+                isEDREnabled: true,
+                transferMode: 0,
+                overrideHeadroom: 1.0
+            )
+            XCTAssertFalse(container.isMetalEDRActive)
+            XCTAssertFalse(container.hasSystemEDRMetadata)
+            XCTAssertNil(container.metalLayer.edrMetadata)
+        }
+
+        // 验证 Matrix=709 + Primaries=2020 的云盘转码流不会被误判为 BT.709 原色
+        var mixedPB: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                64,
+                64,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ] as CFDictionary,
+                &mixedPB
+            ),
+            kCVReturnSuccess
+        )
+        let mixedBuf = try XCTUnwrap(mixedPB)
+        CVBufferSetAttachment(mixedBuf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(mixedBuf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(mixedBuf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        XCTAssertEqual(MetalVideoEnhancer.colorPrimariesCode(on: mixedBuf), 2)
+        XCTAssertEqual(MetalVideoEnhancer.colorMatrixCode(on: mixedBuf), 0)
+        XCTAssertEqual(MetalVideoEnhancer.transferModeCode(on: mixedBuf), 1)
+
+        // 验证无 bpc 扩展的 avc1 PQ 流不会被误标为 10-bit
+        var avcDesc: CMVideoFormatDescription?
+        let avcExts: [String: Any] = [
+            kCMFormatDescriptionExtension_ColorPrimaries as String: kCVImageBufferColorPrimaries_ITU_R_2020 as String,
+            kCMFormatDescriptionExtension_TransferFunction as String: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String,
+            kCMFormatDescriptionExtension_YCbCrMatrix as String: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String
+        ]
+        XCTAssertEqual(
+            CMVideoFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                codecType: kCMVideoCodecType_H264,
+                width: 3840,
+                height: 2160,
+                extensions: avcExts as CFDictionary,
+                formatDescriptionOut: &avcDesc
+            ),
+            noErr
+        )
+        let avcMetrics = OpticalFlowPlayerController.extractTrackMetrics(
+            from: avcDesc,
+            naturalSize: CGSize(width: 3840, height: 2160)
+        )
+        XCTAssertTrue(avcMetrics.isHDR)
+        XCTAssertEqual(avcMetrics.bitDepth, "--")
+
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+
+        // 验证系统级 CAEDRMetadata 线性刻度 (outputEDR == 2): 100 nits -> ~1.0, 1000 nits -> ~10.0（不被 4.0 soft-knee 截断）
+        let inW = 128
+        let inH = 64
+        let outW = 256
+        let outH = 128
+        var pqPB: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                inW,
+                inH,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ] as CFDictionary,
+                &pqPB
+            ),
+            kCVReturnSuccess
+        )
+        let pqBuf = try XCTUnwrap(pqPB)
+        CVBufferSetAttachment(pqBuf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(pqBuf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(pqBuf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        CVPixelBufferLockBaseAddress(pqBuf, [])
+        if let yBase = CVPixelBufferGetBaseAddressOfPlane(pqBuf, 0) {
+            let yBPR = CVPixelBufferGetBytesPerRowOfPlane(pqBuf, 0)
+            for y in 0..<inH {
+                let row = yBase.advanced(by: y * yBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<inW {
+                    if x < inW / 3 {
+                        row[x] = UInt16(64 << 6)      // ~0 nits
+                    } else if x < (inW * 2) / 3 {
+                        row[x] = UInt16(509 << 6)     // ~100 nits
+                    } else {
+                        row[x] = UInt16(723 << 6)     // ~1000 nits
+                    }
+                }
+            }
+        }
+        if let uvBase = CVPixelBufferGetBaseAddressOfPlane(pqBuf, 1) {
+            let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(pqBuf, 1)
+            let uvW = CVPixelBufferGetWidthOfPlane(pqBuf, 1)
+            let uvH = CVPixelBufferGetHeightOfPlane(pqBuf, 1)
+            let neutral = UInt16(512 << 6)
+            for y in 0..<uvH {
+                let row = uvBase.advanced(by: y * uvBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<uvW {
+                    row[x * 2] = neutral
+                    row[x * 2 + 1] = neutral
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pqBuf, [])
+
+        let pqBox = RemoteSendablePixelBuffer(buffer: pqBuf)
+        let floats: [Float] = try await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            return try XCTUnwrap(
+                enhancer.renderHDRUpscaleOffscreenForTesting(
+                    sourceBuffer: pqBox.buffer,
+                    outWidth: outW,
+                    outHeight: outH,
+                    edrHeadroom: 4.0,
+                    enableRestore: true,
+                    useSystemToneMapEDR: true
+                )
+            )
+        }
+        func sampleBand(_ xRange: Range<Int>) -> Float {
+            var sum: Float = 0
+            var cnt = 0
+            for y in 16..<(outH - 16) {
+                for x in xRange {
+                    let i = (y * outW + x) * 4
+                    sum += (floats[i] + floats[i + 1] + floats[i + 2]) / 3.0
+                    cnt += 1
+                }
+            }
+            return sum / Float(max(1, cnt))
+        }
+        let blackMean = sampleBand(12..<(outW / 3 - 12))
+        let refWhiteMean = sampleBand((outW / 3 + 12)..<((outW * 2) / 3 - 12))
+        let peakMean = sampleBand(((outW * 2) / 3 + 12)..<(outW - 12))
+        XCTAssertLessThanOrEqual(blackMean, 0.02)
+        XCTAssertEqual(refWhiteMean, 1.0, accuracy: 0.15)
+        XCTAssertGreaterThan(peakMean, 8.0, "CAEDRMetadata 模式下 1000 nits 线性值应保持在 ~10.0 而非被 4.0 soft-knee 截断")
+    }
 }

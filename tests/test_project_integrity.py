@@ -680,6 +680,8 @@ def test_swift_sources_non_empty_and_balanced():
         "testRemoteANEQueueCapAndHotDisableBounds",
         "testUnplayableVariantOrderingAndBadgeFormatting",
         "testHighFPSQueueCapLookaheadAndVTSRFirstDowngrade",
+        "testSystemHDR10EDRMetadataAndPrimariesSeparation",
+        "testLookaheadMonotonicPullBackpressureAndCrossSeekStaleDrop",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 

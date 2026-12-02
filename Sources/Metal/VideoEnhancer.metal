@@ -20,6 +20,7 @@ struct EnhanceUniforms {
     float detailPhase;
     uint rawIsVideoRange;
     uint rawTransferMode;
+    uint colorPrimaries;
 };
 
 struct DisplayVertexUniforms {
@@ -46,6 +47,7 @@ struct FlowWarpUniforms {
     uint transferMode;
     uint outputEDR;
     float edrHeadroom;
+    uint colorPrimaries;
 };
 
 struct FlowSplatUniforms {
@@ -132,6 +134,18 @@ static inline float3 hlgToLinearEDRF(float3 rgbHLG, float headroom) {
     return select(float3(0.0f), clamp(scaled, 0.0f, peak), isfinite(scaled));
 }
 
+static inline float3 hlgInverseOETF12F(float3 rgbHLG) {
+    float3 e = clamp(rgbHLG, 0.0f, 1.0f);
+    float a = 0.17883277f;
+    float b = 0.28466892f;
+    float c = 0.55991073f;
+    float3 lo = (e * e) / 3.0f;
+    float3 hi = (exp(clamp((e - c) / a, -12.0f, 12.0f)) + b) / 12.0f;
+    float3 scene = select(hi, lo, e <= float3(0.5f));
+    float3 scaled = scene * 12.0f;
+    return select(float3(0.0f), clamp(scaled, 0.0f, 12.0f), isfinite(scaled));
+}
+
 static inline float3 srgbToLinearF(float3 c) {
     float3 x = clamp(c, 0.0f, 1.0f);
     float3 lo = x / 12.92f;
@@ -147,6 +161,24 @@ static inline float3 bt709ToBT2020LinearF(float3 c) {
     out.g = 0.0690973f * c.r + 0.9195404f * c.g + 0.0113623f * c.b;
     out.b = 0.0163914f * c.r + 0.0880133f * c.g + 0.8955953f * c.b;
     return select(float3(0.0f), max(out, 0.0f), isfinite(out));
+}
+
+static inline float3 p3ToBT2020LinearF(float3 c) {
+    float3 out;
+    out.r =  0.7538330f * c.r + 0.1985974f * c.g + 0.0475696f * c.b;
+    out.g =  0.0457438f * c.r + 0.9417772f * c.g + 0.0124790f * c.b;
+    out.b = -0.0012103f * c.r + 0.0176017f * c.g + 0.9836086f * c.b;
+    return select(float3(0.0f), max(out, 0.0f), isfinite(out));
+}
+
+static inline float3 toBT2020LinearF(float3 c, uint colorPrimaries) {
+    if (colorPrimaries == 2u) {
+        return select(float3(0.0f), max(c, 0.0f), isfinite(c));
+    }
+    if (colorPrimaries == 1u) {
+        return p3ToBT2020LinearF(c);
+    }
+    return bt709ToBT2020LinearF(c);
 }
 
 static inline float3 bt2020ToBT709LinearF(float3 c) {
@@ -187,6 +219,7 @@ static inline half3 toneMapPQToSDR709H(half3 rgbPQ, uint colorMatrix) {
 static inline half4 finalizeColorOutputH(
     half3 rgb,
     uint colorMatrix,
+    uint colorPrimaries,
     uint transferMode,
     uint outputEDR,
     float edrHeadroom
@@ -194,16 +227,28 @@ static inline half4 finalizeColorOutputH(
     if (outputEDR != 0u) {
         float3 lin2020;
         if (transferMode == 1u) {
-            float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
-            lin2020 = (colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
-            lin2020 = edrSoftKneeF(lin2020, edrHeadroom);
+            if (outputEDR == 2u) {
+                float3 lin = pqToLinearNitsF(float3(rgb)) / 100.0f;
+                lin2020 = toBT2020LinearF(lin, colorPrimaries);
+                lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 100.0f), isfinite(lin2020));
+            } else {
+                float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
+                lin2020 = toBT2020LinearF(lin, colorPrimaries);
+                lin2020 = edrSoftKneeF(lin2020, edrHeadroom);
+            }
         } else if (transferMode == 2u) {
-            float3 lin = hlgToLinearEDRF(float3(rgb), edrHeadroom);
-            lin2020 = (colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
-            lin2020 = edrSoftKneeF(lin2020, edrHeadroom);
+            if (outputEDR == 2u) {
+                float3 lin = hlgInverseOETF12F(float3(rgb));
+                lin2020 = toBT2020LinearF(lin, colorPrimaries);
+                lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 12.0f), isfinite(lin2020));
+            } else {
+                float3 lin = hlgToLinearEDRF(float3(rgb), edrHeadroom);
+                lin2020 = toBT2020LinearF(lin, colorPrimaries);
+                lin2020 = edrSoftKneeF(lin2020, edrHeadroom);
+            }
         } else {
             float3 lin = srgbToLinearF(float3(rgb));
-            lin2020 = (colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+            lin2020 = toBT2020LinearF(lin, colorPrimaries);
             lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 1.0f), isfinite(lin2020));
         }
         return half4(half3(lin2020), half(1.0h));
@@ -226,7 +271,7 @@ static inline half4 finalizeColorOutputH(
 }
 
 static inline half4 finalizeEnhanceRGBH(half3 rgb, constant EnhanceUniforms& u) {
-    return finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, u.outputEDR, u.edrHeadroom);
+    return finalizeColorOutputH(rgb, u.colorMatrix, u.colorPrimaries, u.transferMode, u.outputEDR, u.edrHeadroom);
 }
 
 static inline float linearToPerceptualLumaF(float lin) {
@@ -314,9 +359,12 @@ static inline float3 restoreHDRLinearPerceptualF(
 
         pWork = clamp(pWork + extraPerceptualDelta, 0.0f, 0.96f);
         float targetLum = perceptualToLinearLumaF(pWork);
-        float darkFade = smoothstep(0.0005f, 0.0045f, lumC);
-        float ratio = mix(1.0f, clamp(targetLum / max(lumC, 1e-5f), 0.62f, 1.60f), darkFade);
+        float darkFade = smoothstep(0.004f, 0.045f, lumC);
+        float ratio = mix(1.0f, clamp(targetLum / max(lumC, 1e-5f), 0.86f, 1.55f), darkFade);
         safeCenter *= ratio;
+    }
+    if (u.outputEDR == 2u) {
+        return select(float3(0.0f), clamp(safeCenter, 0.0f, 100.0f), isfinite(safeCenter));
     }
     return edrSoftKneeF(safeCenter, u.edrHeadroom);
 }
@@ -380,7 +428,7 @@ static inline float computeStatic4KHighFreqDeltaF(
 }
 
 static inline half4 finalizeFlowWarpRGBH(half3 rgb, constant FlowWarpUniforms& u) {
-    return finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, u.outputEDR, u.edrHeadroom);
+    return finalizeColorOutputH(rgb, u.colorMatrix, u.colorPrimaries, u.transferMode, u.outputEDR, u.edrHeadroom);
 }
 
 static inline float sampleMitchellWeightH(float x) {
@@ -1341,7 +1389,7 @@ kernel void yuvToBGRAClean(
     float2 normCoord = (float2(gid) + 0.5f) / float2(float(outColor.get_width()), float(outColor.get_height()));
     half2 uvRaw = inUV.sample(chromaSampler, normCoord).rg;
     half3 rgb = yuvSampleToRGBH(yUnit, uvRaw, u.isVideoRange, u.colorMatrix);
-    outColor.write(finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, 0u, 1.0f), gid);
+    outColor.write(finalizeColorOutputH(rgb, u.colorMatrix, u.colorPrimaries, u.transferMode, 0u, 1.0f), gid);
 }
 
 kernel void yuvToLinearEDRClean(
@@ -1362,16 +1410,22 @@ kernel void yuvToLinearEDRClean(
     // 消除 MetalFX HDR 前置 edrSoftKneeF 二次压暗：前序仅做线性 BT.2020 转换，唯一的柔和护顶保留在末级输出 Pass
     float3 lin2020;
     if (u.transferMode == 1u) {
-        float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
-        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
-        lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 16.0f), isfinite(lin2020));
+        if (u.outputEDR == 2u) {
+            float3 lin = pqToLinearNitsF(float3(rgb)) / 100.0f;
+            lin2020 = toBT2020LinearF(lin, u.colorPrimaries);
+            lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 100.0f), isfinite(lin2020));
+        } else {
+            float3 lin = pqToLinearNitsF(float3(rgb)) / 125.0f;
+            lin2020 = toBT2020LinearF(lin, u.colorPrimaries);
+            lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 16.0f), isfinite(lin2020));
+        }
     } else if (u.transferMode == 2u) {
-        float3 lin = hlgToLinearEDRF(float3(rgb), u.edrHeadroom);
-        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+        float3 lin = (u.outputEDR == 2u) ? hlgInverseOETF12F(float3(rgb)) : hlgToLinearEDRF(float3(rgb), u.edrHeadroom);
+        lin2020 = toBT2020LinearF(lin, u.colorPrimaries);
         lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 16.0f), isfinite(lin2020));
     } else {
         float3 lin = srgbToLinearF(float3(rgb));
-        lin2020 = (u.colorMatrix == 2u) ? lin : bt709ToBT2020LinearF(lin);
+        lin2020 = toBT2020LinearF(lin, u.colorPrimaries);
         lin2020 = select(float3(0.0f), clamp(lin2020, 0.0f, 1.0f), isfinite(lin2020));
     }
     outColor.write(half4(half3(lin2020), half(1.0h)), gid);
@@ -1459,6 +1513,6 @@ kernel void bicubicUpscaleHDR(
         }
     }
     float3 outRGB = max(accum / max(weightSum, 0.0001f), 0.0f);
-    outRGB = select(float3(0.0f), min(outRGB, float3(16.0f)), isfinite(outRGB));
+    outRGB = select(float3(0.0f), min(outRGB, float3(100.0f)), isfinite(outRGB));
     outColor.write(float4(outRGB, 1.0f), gid);
 }

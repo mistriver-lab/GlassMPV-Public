@@ -309,6 +309,7 @@ struct SessionDiagnosticSummary: Equatable, Sendable {
     let is4KGated: Bool
     let telemetrySummary: [String]
     let mediaFilename: String
+    var shaderHealthSummary: String = ""
 }
 
 /// 补帧是否真正生效的客观判定结果

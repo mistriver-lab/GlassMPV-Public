@@ -1388,6 +1388,13 @@ final class PlayerCoordinator: ObservableObject {
             summary = buildCurrentSessionSummary()
         }
 
+        let activeShaderHealth: String
+        if currentURL == nil, let cached = lastSessionSummary, !cached.shaderHealthSummary.isEmpty {
+            activeShaderHealth = cached.shaderHealthSummary
+        } else {
+            activeShaderHealth = opticalFlowController.shaderHealthSummary
+        }
+
         var report = DiagnosticLogExporter.buildReport(
             version: AppReleaseInfo.displayVersion,
             deviceInfo: deviceInfo,
@@ -1402,7 +1409,7 @@ final class PlayerCoordinator: ObservableObject {
             uiAuditLogs: uiAuditLogs,
             selfCheck: selfCheckReport,
             hardwareSelfTest: latestHardwareSelfTestReport?.formattedText ?? "",
-            proxyTelemetry: "\(opticalFlowController.shaderHealthSummary) | proxy: \(LocalHTTPStreamProxy.shared.proxyDiagnosticSummary())",
+            proxyTelemetry: "\(activeShaderHealth) | proxy: \(LocalHTTPStreamProxy.shared.proxyDiagnosticSummary())",
             opticalLogs: opticalFlowController.diagnosticLogs
         )
 
@@ -1441,7 +1448,8 @@ final class PlayerCoordinator: ObservableObject {
             decoderSummary: "\(metrics.codec) / \(metrics.decoderBadge)",
             is4KGated: isSuperResolutionDisabledBy4K,
             telemetrySummary: telemetrySummary,
-            mediaFilename: currentURL?.lastPathComponent ?? ""
+            mediaFilename: currentURL?.lastPathComponent ?? "",
+            shaderHealthSummary: opticalFlowController.shaderHealthSummary
         )
     }
 
@@ -1486,13 +1494,19 @@ final class PlayerCoordinator: ObservableObject {
             }
             return "\(verdict.shortLabel) (\(verdict.detailText))"
         }()
+        let reportedShaderHealth: String = {
+            if currentURL == nil, let cached = lastSessionSummary, !cached.shaderHealthSummary.isEmpty {
+                return cached.shaderHealthSummary
+            }
+            return opticalFlowController.shaderHealthSummary
+        }()
         var lines = [
             "=== GlassMPV 运行状态摘要 ===",
             "版本: \(AppReleaseInfo.displayVersion) | 模式: \(interpolationMode.rawValue) | 4K超分门控: \(gateStatus) | 补帧判定: \(headerVerdictText)",
             "1. 屏幕 ProMotion 上限: \(maxScreenFPS) Hz \(maxScreenFPS >= 120 ? "(PASS)" : "(非120Hz)")",
             "2. 本地/相册导入沙盒通道: \(importCheck)",
             "3. ANE 光流与硬解直通核: \(opticalStatus)",
-            "4. 着色器与渲染管线: \(opticalFlowController.shaderHealthSummary)",
+            "4. 着色器与渲染管线: \(reportedShaderHealth)",
             "5. 本地代理遥测: \(LocalHTTPStreamProxy.shared.proxyDiagnosticSummary())",
             "6. 黑匣子采样: 共 \(runtimeTimeline.count) 条（最近判定=\(runtimeTimeline.last?.verdictLabel ?? "无")）"
         ]

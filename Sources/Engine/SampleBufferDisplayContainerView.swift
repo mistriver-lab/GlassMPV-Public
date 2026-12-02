@@ -16,6 +16,10 @@ final class SampleBufferDisplayContainerView: UIView {
     @MainActor private(set) var videoTransform: CGAffineTransform = .identity
     @MainActor private(set) var isMetalOverlayActive: Bool = false
     @MainActor private(set) var isMetalEDRActive: Bool = false
+    @MainActor private(set) var hasSystemEDRMetadata: Bool = false
+    @MainActor private var edrTransferMode: UInt32 = 0
+    @MainActor private var edrMDCV: Data?
+    @MainActor private var edrCLLI: Data?
     @MainActor private var metalMaxLongSide: CGFloat = 2560.0
     @MainActor private var hasPerformedLayoutOnce: Bool = false
     @MainActor private var lastLayoutBounds: CGRect = .zero
@@ -147,25 +151,66 @@ final class SampleBufferDisplayContainerView: UIView {
 
     @MainActor
     @discardableResult
-    func configureMetalEDR(isHDRContent: Bool, isEDREnabled: Bool, overrideHeadroom: Float? = nil) -> Float {
+    func configureMetalEDR(
+        isHDRContent: Bool,
+        isEDREnabled: Bool,
+        transferMode: UInt32 = 1,
+        masteringDisplayColorVolume: Data? = nil,
+        contentLightLevelInfo: Data? = nil,
+        overrideHeadroom: Float? = nil
+    ) -> Float {
         let potential = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.potentialEDRHeadroom ?? 1.0)
         let current = overrideHeadroom.map(CGFloat.init) ?? (window?.windowScene?.screen.currentEDRHeadroom ?? 1.0)
         let shouldEnableEDR = isHDRContent && isEDREnabled && potential > 1.05
-        if shouldEnableEDR != isMetalEDRActive {
+        let resolvedTransferMode: UInt32 = shouldEnableEDR ? transferMode : 0
+        let needsMetadataUpdate = shouldEnableEDR != isMetalEDRActive
+            || resolvedTransferMode != edrTransferMode
+            || masteringDisplayColorVolume != edrMDCV
+            || contentLightLevelInfo != edrCLLI
+        if needsMetadataUpdate {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if shouldEnableEDR {
-                metalLayer.pixelFormat = .rgba16Float
-                metalLayer.wantsExtendedDynamicRangeContent = true
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
-                    ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+                if !isMetalEDRActive {
+                    metalLayer.pixelFormat = .rgba16Float
+                    metalLayer.wantsExtendedDynamicRangeContent = true
+                    metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
+                        ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+                }
+                if resolvedTransferMode == 1 {
+                    if masteringDisplayColorVolume != nil || contentLightLevelInfo != nil {
+                        metalLayer.edrMetadata = CAEDRMetadata.hdr10(
+                            displayInfo: masteringDisplayColorVolume,
+                            contentInfo: contentLightLevelInfo,
+                            opticalOutputScale: 100.0
+                        )
+                    } else {
+                        metalLayer.edrMetadata = CAEDRMetadata.hdr10(
+                            minLuminance: 0.0001,
+                            maxLuminance: 1000.0,
+                            opticalOutputScale: 100.0
+                        )
+                    }
+                    hasSystemEDRMetadata = true
+                } else if resolvedTransferMode == 2 {
+                    metalLayer.edrMetadata = CAEDRMetadata.hlg
+                    hasSystemEDRMetadata = true
+                } else {
+                    metalLayer.edrMetadata = nil
+                    hasSystemEDRMetadata = false
+                }
             } else {
+                metalLayer.edrMetadata = nil
                 metalLayer.pixelFormat = .bgra8Unorm
                 metalLayer.wantsExtendedDynamicRangeContent = false
                 metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+                hasSystemEDRMetadata = false
             }
             CATransaction.commit()
             isMetalEDRActive = shouldEnableEDR
+            edrTransferMode = resolvedTransferMode
+            edrMDCV = masteringDisplayColorVolume
+            edrCLLI = contentLightLevelInfo
         }
         if overrideHeadroom != nil {
             return shouldEnableEDR ? Float(max(1.0, min(potential, 8.0))) : 1.0

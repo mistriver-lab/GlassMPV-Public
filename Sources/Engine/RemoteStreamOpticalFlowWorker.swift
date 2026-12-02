@@ -434,6 +434,34 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         return min(upper, max(base, required))
     }
 
+    static func recommendedRemoteANEQueueCap(
+        targetFPS: Double,
+        maxQueued: Int,
+        pacerLagSeconds: Double,
+        decodeLeadSeconds: Double
+    ) -> Int {
+        let base = recommendedRemoteANEQueueCap(targetFPS: targetFPS, maxQueued: maxQueued)
+        let fps = max(24.0, min(120.0, targetFPS.isFinite ? targetFPS : 60.0))
+        let lag = max(0.0, min(0.30, pacerLagSeconds.isFinite ? pacerLagSeconds : 0.11))
+        let lead = max(0.0, min(0.20, decodeLeadSeconds.isFinite ? decodeLeadSeconds : 0.0))
+        let effLag = effectivePacerLagSeconds(pacerLagSeconds: lag, decodeLeadSeconds: lead)
+        let totalSpan = max(lag, effLag + lead) + 0.055
+        let batch = Int(ceil(fps / 24.0))
+        let required = Int(ceil(totalSpan * fps)) + batch + 2
+        let upper = min(48, max(12, maxQueued))
+        return min(upper, max(base, required))
+    }
+
+    static func shouldThrottleLookaheadPull(
+        queuedFrames: Int,
+        queueCap: Int,
+        batchSize: Int
+    ) -> Bool {
+        guard queuedFrames > 0 else { return false }
+        let watermark = max(10, queueCap - max(1, batchSize))
+        return queuedFrames >= watermark
+    }
+
     static let isDecodeLookaheadEnabled = true
 
     static func recommendedDecodeLookaheadSeconds(pacerLagSeconds: Double) -> Double {
@@ -1140,8 +1168,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                         var destOpt: CVPixelBuffer?
                         let st = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, destPool, &destOpt)
                         guard st == kCVReturnSuccess,
-                              let destBuf = destOpt,
-                              let destFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(seconds: slot.pts, preferredTimescale: 600)) else {
+                              let destBuf = destOpt else {
+                            allocOK = false
+                            break
+                        }
+                        CVBufferPropagateAttachments(currBuffer, destBuf)
+                        guard let destFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(seconds: slot.pts, preferredTimescale: 600)) else {
                             allocOK = false
                             break
                         }
