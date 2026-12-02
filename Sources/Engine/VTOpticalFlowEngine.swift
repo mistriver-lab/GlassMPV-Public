@@ -121,6 +121,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var remoteDecodeLeadSeconds: Double = 0
     @MainActor var remoteLookaheadHits: Int = 0
     @MainActor var remoteLookaheadMisses: Int = 0
+    @MainActor var remoteConsecutiveLookaheadMissTicks: Int = 0
+    @MainActor var remoteDisplayTickCount: Int = 0
+    @MainActor var remoteDisplayTickAccumMs: Double = 0
     @MainActor var lastLookaheadLogHost: CFTimeInterval = 0
     @MainActor var lastRemotePresentedHostTime: CFTimeInterval = 0
     @MainActor var remoteCadenceGuard = RemoteDisplayCadenceGuard()
@@ -596,6 +599,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         enableSpatial2xUpscale = allowedSpatial
         errorMessage = nil
         resetRawTelemetryCounters()
+        remoteLookaheadHits = 0
+        remoteLookaheadMisses = 0
+        remoteConsecutiveLookaheadMissTicks = 0
+        remoteDisplayTickCount = 0
+        remoteDisplayTickAccumMs = 0
+        lastLookaheadLogHost = 0
         droppedFrames = 0
         interpolatedFrameCount = 0
         failedInterpolationCount = 0
@@ -944,6 +953,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             rawLatestAVDeltaMs = nil
             latestAVDeltaMs = nil
             lastRemotePresentedHostTime = 0
+            remoteConsecutiveLookaheadMissTicks = 0
+            remoteDisplayTickCount = 0
+            remoteDisplayTickAccumMs = 0
             remoteCadenceGuard.reset()
             didLogFirstRemoteFrame = false
             isRemoteOutputStalled = false
@@ -977,6 +989,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                             self.rawLatestAVDeltaMs = nil
                             self.latestAVDeltaMs = nil
                             self.lastRemotePresentedHostTime = 0
+                            self.remoteConsecutiveLookaheadMissTicks = 0
+                            self.remoteDisplayTickCount = 0
+                            self.remoteDisplayTickAccumMs = 0
                             self.clearBufferedFrames()
                             self.setRemoteSeekPendingSnapshots(isPending: false, resetClockAndLead: true)
                             self.remoteCadenceGuard.reset()
@@ -1200,6 +1215,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         lastRemoteRawSourceBuffer = nil
         remoteDecodeLeadSeconds = 0
         remotePacerLagSeconds = 0.110
+        remoteLookaheadHits = 0
+        remoteLookaheadMisses = 0
+        remoteConsecutiveLookaheadMissTicks = 0
+        remoteDisplayTickCount = 0
+        remoteDisplayTickAccumMs = 0
+        lastLookaheadLogHost = 0
         lastRemotePresentedHostTime = 0
         remoteCadenceGuard.reset()
         remoteClockGuard.reset()

@@ -134,6 +134,12 @@ enum StreamContainerMagicProbe: Sendable {
         case .unknown: return "未知封装"
         }
     }
+
+    static func shouldSkipOriginalStreamFallback(fileName: String) -> Bool {
+        let lower = fileName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let blockedExtensions = [".mkv", ".webm", ".avi", ".flv", ".wmv", ".rmvb"]
+        return blockedExtensions.contains { lower.hasSuffix($0) }
+    }
 }
 
 /// 纯原生基于 Network.framework (NWListener) 的本地 HTTP Range / HLS 反向代理。

@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.35] - 2026-12-02
+
+### 修复 Seek 后有声定格、打通云端 `spatial2x` 与补齐高刷/MKV 诊断护栏
+- **修复 Seek / 缓冲恢复后 `lookahead` 永不回退导致 13~25 秒“有声定格” (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+RemoteStream.swift` + `VTOpticalFlowEngine.swift`)**：
+  - `RemoteOpticalFlowBudgetPlanner.shouldFallbackFromLookaheadToCurrentTime` 在重置首帧未吐出或连续 8 tick 未命中前瞻缓冲时，自动回退拉取当前 `queryTime` 视频帧，消除首帧播过后兜底永久失活的锁死问题。
+- **真正打通云端流 `spatial2x` 2× 空间超分 (`RemoteStreamOpticalFlowWorker.swift` + `RemoteStreamOpticalFlowWorker+Sessions.swift` + `OpticalFlowPlayerController+RemoteStream.swift` + `PlayerCoordinator.swift`)**：
+  - `buildRemoteCandidatePlan` 支持在 `2×` 非 4K 条件下前置 `spatial2x: true` 候选；会话激活走 `VTLowLatencyFrameInterpolationConfiguration(spatialScaleFactor: 2)` 与 2× 目标池并并行 2× 缩放原帧，硬件不支持时通过 `onSpatial2xChange` 回写 UI 状态，消除 `spatial2x=ON` 假生效；热切补帧时同步透传 `vtSpatial2x`。
+- **补齐高刷 DisplayLink 遥测与 MKV 切流提示修正 (`OpticalFlowPlayerController+RemoteStream.swift` + `LocalHTTPStreamProxy.swift` + `PlayerCoordinator.swift`)**：
+  - `[remote][sync]` 新增 `tickHz` 与 `tickMs` 实测数据定位 `120fps` 掉 VSync 瓶颈；
+  - 非原生容器提示改称「当前视频流」，并在文件名已明确为 `.mkv`/`.webm`/`.avi` 等时跳过对 `quark-original` 的无效回退探测。
+
 ## [v0.1.0-beta.34] - 2026-12-02
 
 ### 聚焦 2× / 60fps / 120fps 三档定向抗发热降频与防连环降级

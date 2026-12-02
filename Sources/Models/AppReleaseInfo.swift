@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.34"
+    static let releaseTag = "0.1.0-beta.35"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.35",
+            date: "2026-12-02",
+            highlights: [
+                "修复云端流 Seek / 缓冲恢复后 `lookahead` 永久锁死导致的 13~25 秒“有声定格”缺陷：重置首帧标记或连续 8 tick 未命中前瞻缓冲时自动回退拉取当前播放点帧（`shouldFallbackFromLookaheadToCurrentTime`）",
+                "打通云端流 `2×` 档位非 4K 片源的 ANE `spatial2x` 空间超分（`spatialScaleFactor: 2` + 原帧并行 2× 缩放对齐 + 硬件不可用自动回写状态），彻底消除面板 `spatial2x=ON` 假生效与无效重配",
+                "补齐 `[remote][sync]` 显示时钟实测频率与主线程耗时遥测（`tickHz` / `tickMs`），定位高刷掉 VSync 瓶颈；同步修正非原生封装切流报错文案并跳过对 `.mkv/.webm` 文件的无效原画直链兜底"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.34",
             date: "2026-12-02",

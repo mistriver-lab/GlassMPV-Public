@@ -1593,7 +1593,11 @@ final class PlayerCoordinator: ObservableObject {
         recordUISwitch("setInterpolation \(previousMode.rawValue) -> \(mode.rawValue) (paused=\(wasPaused), t=\(String(format: "%.2f", resumeTime))s)")
         if currentURL != nil {
             if opticalFlowController.canHotToggleInterpolation {
-                opticalFlowController.setRemoteInterpolationEnabled(mode == .vtOpticalFlow, targetFPS: opticalFlowTargetFPS)
+                opticalFlowController.setRemoteInterpolationEnabled(
+                    mode == .vtOpticalFlow,
+                    targetFPS: opticalFlowTargetFPS,
+                    spatial2x: mode == .vtOpticalFlow && vtSpatial2x
+                )
                 opticalFlowController.setSpeed(speed)
             } else {
                 startPlayback(seekTo: resumeTime, autoPlay: !wasPaused)
@@ -1782,10 +1786,13 @@ final class PlayerCoordinator: ObservableObject {
                     self.unplayableVariantReasons[currentID] = Self.shortUnplayableVariantBadge(from: reason)
                 }
             }
+            let activeTitle = self.activeMediaRequest?.displayTitle ?? self.opticalFlowController.displayTitle
+            let skipOriginalFallback = StreamContainerMagicProbe.shouldSkipOriginalStreamFallback(fileName: activeTitle)
             let candidates = self.currentStreamVariants.filter {
                 $0.url != self.currentURL
                     && !self.autoFallbackAttemptedURLs.contains($0.url)
                     && !self.autoFallbackAttemptedVariantIDs.contains($0.id)
+                    && !(skipOriginalFallback && $0.id == "quark-original")
             }
             if let fallback = candidates.first(where: { !$0.isHLS && $0.id != "quark-original" })
                 ?? candidates.first(where: \.isHLS)
@@ -1796,7 +1803,17 @@ final class PlayerCoordinator: ObservableObject {
                 self.opticalFlowController.stop()
                 self.switchStreamVariant(fallback, isAutoFallback: true)
             } else {
-                self.opticalFlowController.recordExternalError("\(reason)。请点击底部「画质流」切换为「夸克 4K / 1080P」，或长按列表中的「缓存到本地离线精播」。")
+                let hasUntriedTranscode = self.currentStreamVariants.contains {
+                    $0.id != "quark-original"
+                        && $0.url != self.currentURL
+                        && !self.autoFallbackAttemptedURLs.contains($0.url)
+                        && !self.autoFallbackAttemptedVariantIDs.contains($0.id)
+                }
+                if hasUntriedTranscode {
+                    self.opticalFlowController.recordExternalError("\(reason)。请点击底部「画质流」切换为「夸克 4K / 1080P」，或长按列表中的「缓存到本地离线精播」。")
+                } else {
+                    self.opticalFlowController.recordExternalError("\(reason)。当前云端所有可用画质流均非 iOS 原生支持封装（MP4/HLS），暂无法直接在线解码播放。")
+                }
             }
         }
         opticalFlowController.onRemoteStreamFailed = { [weak self] detail in

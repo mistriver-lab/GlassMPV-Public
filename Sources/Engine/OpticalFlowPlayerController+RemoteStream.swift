@@ -42,7 +42,7 @@ extension OpticalFlowPlayerController {
                             return
                         }
                         self.didTriggerUnsupportedContainerFallback = true
-                        self.onRemoteVideoTrackUnplayable?("原画直链实测为 \(containerLabel)，iOS 原生解码不支持")
+                        self.onRemoteVideoTrackUnplayable?("当前视频流实测为 \(containerLabel)，iOS 原生解码不支持")
                     }
                 }
             )
@@ -194,6 +194,9 @@ extension OpticalFlowPlayerController {
             remoteDecodeLeadSeconds = 0
             remoteLookaheadHits = 0
             remoteLookaheadMisses = 0
+            remoteConsecutiveLookaheadMissTicks = 0
+            remoteDisplayTickCount = 0
+            remoteDisplayTickAccumMs = 0
             lastLookaheadLogHost = 0
             bufferLock.lock()
             remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
@@ -353,6 +356,7 @@ extension OpticalFlowPlayerController {
         RemoteStreamOpticalFlowWorker(
             targetFPS: targetFPS,
             sourceFPS: sourceFPS,
+            spatial2x: enableSpatial2xUpscale,
             enginePreference: interpolationEnginePreference,
             onTargetDowngrade: { [weak self] lowerTier, reason in
                 Task { @MainActor [weak self] in
@@ -371,6 +375,12 @@ extension OpticalFlowPlayerController {
                     )
                     self.syncDisplayLinkState()
                     self.appendLog("[remote][perf] \(reason)")
+                }
+            },
+            onSpatial2xChange: { [weak self] active in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isTokenValid(token), self.enableSpatial2xUpscale != active else { return }
+                    self.enableSpatial2xUpscale = active
                 }
             },
             onAnomaly: { [weak self] event in
@@ -552,6 +562,10 @@ extension OpticalFlowPlayerController {
     func handleRemoteDisplayTick(on layer: AVSampleBufferDisplayLayer) {
         guard !isPaused, let output = remoteVideoOutput, let player = audioPlayer else { return }
         let hostTime = CACurrentMediaTime()
+        defer {
+            remoteDisplayTickCount += 1
+            remoteDisplayTickAccumMs += max(0, (CACurrentMediaTime() - hostTime) * 1000.0)
+        }
         let hostItemTime = output.itemTime(forHostTime: hostTime)
         let currentItemTime = player.currentTime()
         let queryTime = hostItemTime.isValid ? hostItemTime : currentItemTime
@@ -592,20 +606,29 @@ extension OpticalFlowPlayerController {
                     if let pb = output.copyPixelBuffer(forItemTime: lookaheadTime, itemTimeForDisplay: &displayItemTime) {
                         pulledBuffer = pb
                         remoteLookaheadHits += 1
+                        remoteConsecutiveLookaheadMissTicks = 0
                         let resolved = displayItemTime.isValid ? displayItemTime.seconds : lookaheadTime.seconds
                         if resolved.isFinite {
                             samplePTS = resolved
                         }
+                    } else {
+                        remoteConsecutiveLookaheadMissTicks += 1
                     }
-                } else if rawPresentedFrameCount == 0 && remoteLookaheadHits == 0,
-                          queryTime.isValid && output.hasNewPixelBuffer(forItemTime: queryTime) {
-                    var displayItemTime = CMTime.invalid
-                    if let pb = output.copyPixelBuffer(forItemTime: queryTime, itemTimeForDisplay: &displayItemTime) {
-                        pulledBuffer = pb
-                        remoteLookaheadMisses += 1
-                        let resolved = displayItemTime.isValid ? displayItemTime.seconds : queryTime.seconds
-                        if resolved.isFinite {
-                            samplePTS = resolved
+                } else {
+                    remoteConsecutiveLookaheadMissTicks += 1
+                    let shouldFallback = RemoteOpticalFlowBudgetPlanner.shouldFallbackFromLookaheadToCurrentTime(
+                        presentedCount: rawPresentedFrameCount, lookaheadHits: remoteLookaheadHits,
+                        didLogFirstFrameAfterReset: didLogFirstRemoteFrame, consecutiveLookaheadMissTicks: remoteConsecutiveLookaheadMissTicks
+                    )
+                    if shouldFallback, queryTime.isValid, output.hasNewPixelBuffer(forItemTime: queryTime) {
+                        var displayItemTime = CMTime.invalid
+                        if let pb = output.copyPixelBuffer(forItemTime: queryTime, itemTimeForDisplay: &displayItemTime) {
+                            pulledBuffer = pb
+                            remoteLookaheadMisses += 1
+                            let resolved = displayItemTime.isValid ? displayItemTime.seconds : queryTime.seconds
+                            if resolved.isFinite {
+                                samplePTS = resolved
+                            }
                         }
                     }
                 }
@@ -680,6 +703,7 @@ extension OpticalFlowPlayerController {
             remoteDecodeLeadSeconds = 0
             rawLatestAVDeltaMs = nil
             latestAVDeltaMs = nil
+            remoteConsecutiveLookaheadMissTicks = 0
             lastRemoteSamplePTS = (shouldSubmitSample && pulledBuffer != nil) ? samplePTS : -1
             appendLog("[remote][seek] 检测到播放时钟跳变，已重置光流管线 (clock=\(String(format: "%.2f", resolvedClockPTS))s)")
             if shouldSubmitSample, let pb = pulledBuffer, let worker = remoteFlowWorker {
@@ -736,16 +760,19 @@ extension OpticalFlowPlayerController {
             if lastLookaheadLogHost <= 0 {
                 lastLookaheadLogHost = hostTime
             } else if hostTime - lastLookaheadLogHost >= 15.0 {
+                let elapsed = max(0.001, hostTime - lastLookaheadLogHost)
+                let tickHz = Double(remoteDisplayTickCount) / elapsed
+                let avgTickMs = remoteDisplayTickCount > 0 ? (remoteDisplayTickAccumMs / Double(remoteDisplayTickCount)) : 0
                 appendLog(String(
-                    format: "[remote][sync] lookahead hit=%d miss=%d lead=%.0fms lag=%.0fms effLag=%.0fms",
-                    remoteLookaheadHits,
-                    remoteLookaheadMisses,
-                    remoteDecodeLeadSeconds * 1000.0,
-                    remotePacerLagSeconds * 1000.0,
-                    effectiveLag * 1000.0
+                    format: "[remote][sync] lookahead hit=%d miss=%d lead=%.0fms lag=%.0fms effLag=%.0fms tickHz=%.1f tickMs=%.2f",
+                    remoteLookaheadHits, remoteLookaheadMisses,
+                    remoteDecodeLeadSeconds * 1000.0, remotePacerLagSeconds * 1000.0,
+                    effectiveLag * 1000.0, tickHz, avgTickMs
                 ))
                 remoteLookaheadHits = 0
                 remoteLookaheadMisses = 0
+                remoteDisplayTickCount = 0
+                remoteDisplayTickAccumMs = 0
                 lastLookaheadLogHost = hostTime
             }
         }
@@ -824,7 +851,7 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
-    func setRemoteInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS) {
+    func setRemoteInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS, spatial2x: Bool = false) {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         if !enabled {
             bufferLock.lock()
@@ -886,7 +913,8 @@ extension OpticalFlowPlayerController {
         bufferLock.unlock()
         requestedTargetFPS = targetFPS
         effectiveTargetFPS = targetFPS
-        enableSpatial2xUpscale = false
+        let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)
+        enableSpatial2xUpscale = spatial2x && targetFPS.allowsSpatial2x && !is4K
         let resolvedFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
         interpolatedFPS = resolvedFPS
         let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedFPS)
@@ -899,6 +927,9 @@ extension OpticalFlowPlayerController {
         remoteDecodeLeadSeconds = 0
         rawLatestAVDeltaMs = nil
         latestAVDeltaMs = nil
+        remoteConsecutiveLookaheadMissTicks = 0
+        remoteDisplayTickCount = 0
+        remoteDisplayTickAccumMs = 0
         clearBufferedFrames()
         lastRemoteSamplePTS = -1
         lastRemoteClockPTS = -1
@@ -950,9 +981,10 @@ extension OpticalFlowPlayerController {
             remoteFlowWorker?.reconfigure(
                 targetFPS: targetFPS,
                 sourceFPS: safeSrc,
+                spatial2x: allowedSpatial,
                 enginePreference: interpolationEnginePreference
             )
-            appendLog("[remote][switch] 云端流在线切换目标档位: \(targetFPS.shortBadge) (内核=\(interpolationEnginePreference.shortBadge))")
+            appendLog("[remote][switch] 云端流在线切换目标档位: \(targetFPS.shortBadge) (内核=\(interpolationEnginePreference.shortBadge), spatial2x=\(allowedSpatial))")
             return
         }
 
