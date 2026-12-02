@@ -1104,8 +1104,10 @@ final class GlassMPVTests: XCTestCase {
         XCTAssertTrue(coordinator.isCurrentStreamVariant(v4k))
         XCTAssertFalse(coordinator.isCurrentStreamVariant(vOrig))
 
-        // 自动回退切中 quark-original 时不得清除已尝试标识；只有用户主动切换才会清理
+        // 自动回退切中 quark-original 时不得清除已尝试标识；切换到 4K 后由用户主动点选原画才会清理
         coordinator.switchStreamVariant(vOrig, isAutoFallback: true)
+        XCTAssertEqual(coordinator.unplayableVariantReasons["quark-original"], "MKV 不支持")
+        coordinator.switchStreamVariant(v4k, isAutoFallback: false)
         XCTAssertEqual(coordinator.unplayableVariantReasons["quark-original"], "MKV 不支持")
         coordinator.switchStreamVariant(vOrig, isAutoFallback: false)
         XCTAssertNil(coordinator.unplayableVariantReasons["quark-original"])

@@ -190,7 +190,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferGetWidth(splitYUV), 128)
         XCTAssertEqual(CVPixelBufferGetHeight(splitYUV), 72)
 
-        let highFPSDowngraded = enhancer.process(
+        let highFPSUpscaled = enhancer.process(
             yuvBuffer,
             preset: .lowResSuperRes,
             strength: .standard,
@@ -199,8 +199,20 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             outputFPS: 120.0,
             thermalState: .nominal
         )
-        XCTAssertEqual(CVPixelBufferGetWidth(highFPSDowngraded), 128)
-        XCTAssertEqual(CVPixelBufferGetHeight(highFPSDowngraded), 72)
+        XCTAssertEqual(CVPixelBufferGetWidth(highFPSUpscaled), 256)
+        XCTAssertEqual(CVPixelBufferGetHeight(highFPSUpscaled), 144)
+
+        let seriousThermalDowngraded = enhancer.process(
+            yuvBuffer,
+            preset: .lowResSuperRes,
+            strength: .standard,
+            isHDRContent: false,
+            isDolbyVision: false,
+            outputFPS: 120.0,
+            thermalState: .serious
+        )
+        XCTAssertEqual(CVPixelBufferGetWidth(seriousThermalDowngraded), 128)
+        XCTAssertEqual(CVPixelBufferGetHeight(seriousThermalDowngraded), 72)
     }
     @MainActor
     func testMetalDirectRendererAspectMathAndZeroWaitMetrics() throws {
