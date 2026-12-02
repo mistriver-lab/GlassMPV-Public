@@ -939,4 +939,26 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         XCTAssertEqual(proxy.currentDownloadBytesPerSecond(now: t0 + 5.0), 0, accuracy: 0.01)
         proxy.resetDownloadSpeedWindow()
     }
+
+    func testLocalHTTPStreamProxyLoopbackProbeAndRestartRecovery() throws {
+        let proxy = LocalHTTPStreamProxy.shared
+        let firstPort = try proxy.ensureStarted()
+        XCTAssertGreaterThan(firstPort, 0)
+        XCTAssertTrue(
+            LocalHTTPStreamProxy.isLoopbackPortAccepting(firstPort),
+            "存活的本地代理端口必须通过 Darwin 回环探活"
+        )
+
+        proxy.restartListener()
+        XCTAssertFalse(
+            LocalHTTPStreamProxy.isLoopbackPortAccepting(0),
+            "无效端口 0 探活必须返回 false"
+        )
+        let recoveredPort = try proxy.ensureStarted()
+        XCTAssertGreaterThan(recoveredPort, 0)
+        XCTAssertTrue(
+            LocalHTTPStreamProxy.isLoopbackPortAccepting(recoveredPort),
+            "restartListener 后再次 ensureStarted 必须重建可用监听端口"
+        )
+    }
 }

@@ -420,6 +420,10 @@ struct LiquidGlassPlayerView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background && coordinator.currentURL != nil {
                 coordinator.saveWatchProgressNow(forceThumbnail: true)
+            } else if newPhase == .active {
+                Task.detached(priority: .utility) {
+                    LocalHTTPStreamProxy.shared.refreshListenerIfNeeded()
+                }
             }
         }
         .alert("打开网络视频流", isPresented: $showURLPrompt) {

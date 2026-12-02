@@ -11,6 +11,8 @@
   - 新增 `recommendedRemoteANEQueueCap`（`48/60/96/120fps` 分别封顶 `12/12/15/18` 帧），压低音画滞后与晚帧误丢；热关闭补帧时通过 `shutdown()` 与 `releaseScalerResources()` 同步清理 ANE 会话、缓冲池与 MetalFX 显存，并以 `remoteInterpolationActiveFlag` 阻止迟到批次污染直通状态。
 - **不可播原链清晰度标注与档位排序 (`PlayerCoordinator.swift` + `LiquidGlassPlayerView.swift` + `PlayerUnifiedSettingsSheet.swift`)**：
   - 自动拦截不可播 `原画直链` 时记录可读原因（如 `MKV 不支持`），将 `夸克 4K / 2K / 1080P+ / 1080P / 720P / 流畅` 全档位前置保持自由切换，原链带警示标识沉底保留重试入口。
+- **本地代理后台端口自愈与防回退循环 (`LocalHTTPStreamProxy.swift` + `PlayerCoordinator.swift`)**：
+  - 新增 `isLoopbackPortAccepting` TCP 回环探活与 `restartListener()`/`refreshListenerIfNeeded()`：当从微信等后台切回前台且旧 `127.0.0.1` 监听端口被系统回收时，自动重建代理端口并原地重试当前画质，彻底消除 `-1004` 全档位无法播放及 `isAutoFallback` 重清黑名单引起的循环切流。
 
 ## [v0.1.0-beta.25] - 2026-12-02
 

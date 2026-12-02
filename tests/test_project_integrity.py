@@ -338,6 +338,8 @@ def test_swift_sources_non_empty_and_balanced():
         "buildHLSSegmentRetryURL",
         "proxyDiagnosticSummary",
         "StreamContainerMagicProbe",
+        "isLoopbackPortAccepting",
+        "restartListener",
     ):
         assert sym in proxy_all_src, f"Missing {sym} in LocalHTTPStreamProxy modules"
 
@@ -652,6 +654,7 @@ def test_swift_sources_non_empty_and_balanced():
         "testInterpolationEnginePreferencePersistenceAndCoordinatorSwitch",
         "testFP16HDRMetalFXAndLinearCASPreservesEDRHeadroom",
         "testStreamContainerMagicProbeDetectsMKVHTMLAndMP4",
+        "testLocalHTTPStreamProxyLoopbackProbeAndRestartRecovery",
         "testCinematicSubtitleStyleMigrationAndBilingualLayout",
         "testSubtitleSmartMatchingChinesePriorityAndSingleMovieFolder",
         "testWatchHistoryCloudFolderAndSubtitlePersistenceAndQuarkParentParsing",

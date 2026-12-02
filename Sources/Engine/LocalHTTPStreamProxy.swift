@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 
@@ -270,14 +271,71 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         )
     }
 
+    static func isLoopbackPortAccepting(_ port: UInt16) -> Bool {
+        guard port > 0 else { return false }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+        var tv = timeval(tv_sec: 0, tv_usec: 150_000)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
+    }
+
+    func restartListener() {
+        lock.lock()
+        let oldListener = listener
+        listener = nil
+        listeningPort = 0
+        lock.unlock()
+        oldListener?.cancel()
+    }
+
+    func refreshListenerIfNeeded() {
+        lock.lock()
+        let existingListener = listener
+        let existingPort = listeningPort
+        lock.unlock()
+        guard existingListener != nil || existingPort > 0 else { return }
+        if let existingListener,
+           existingPort > 0,
+           existingListener.state == .ready,
+           Self.isLoopbackPortAccepting(existingPort) {
+            return
+        }
+        restartListener()
+        _ = try? ensureStarted()
+    }
+
     func ensureStarted() throws -> UInt16 {
         lock.lock()
-        if listener != nil, listeningPort > 0 {
-            let port = listeningPort
-            lock.unlock()
-            return port
-        }
+        let existingListener = listener
+        let existingPort = listeningPort
         lock.unlock()
+        if let existingListener,
+           existingPort > 0,
+           existingListener.state == .ready,
+           Self.isLoopbackPortAccepting(existingPort) {
+            return existingPort
+        }
+        if existingListener != nil || existingPort > 0 {
+            restartListener()
+        }
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
@@ -298,17 +356,33 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             case .ready:
                 let port = newListener.port?.rawValue ?? 0
                 self.lock.lock()
-                self.listeningPort = port
+                if self.listener === newListener {
+                    self.listeningPort = port
+                }
                 let shouldSignal = !startResult.didSignal
                 startResult.didSignal = true
                 self.lock.unlock()
                 if shouldSignal {
                     readySemaphore.signal()
                 }
+            case .waiting:
+                self.lock.lock()
+                let isCurrent = (self.listener === newListener)
+                let hadPort = (self.listeningPort > 0)
+                if isCurrent && hadPort {
+                    self.listener = nil
+                    self.listeningPort = 0
+                }
+                self.lock.unlock()
+                if isCurrent && hadPort {
+                    newListener.cancel()
+                }
             case .failed(let err):
                 self.lock.lock()
-                self.listener = nil
-                self.listeningPort = 0
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.listeningPort = 0
+                }
                 let shouldSignal = !startResult.didSignal
                 startResult.error = err
                 startResult.didSignal = true
@@ -318,8 +392,10 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
                 }
             case .cancelled:
                 self.lock.lock()
-                self.listener = nil
-                self.listeningPort = 0
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.listeningPort = 0
+                }
                 self.lock.unlock()
             default:
                 break

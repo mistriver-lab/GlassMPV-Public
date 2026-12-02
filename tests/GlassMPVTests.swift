@@ -1083,5 +1083,32 @@ final class GlassMPVTests: XCTestCase {
 
         let ordered = coordinator.orderedStreamVariantsForPicker
         XCTAssertEqual(ordered.map(\.id), ["quark-4k", "quark-2k", "quark-super", "quark-normal", "quark-original"])
+
+        coordinator.activeMediaRequest = PlaybackMediaRequest(
+            url: v4k.url,
+            headers: [:],
+            displayTitle: "Test",
+            sourceLabel: "夸克 4K",
+            isHLS: false,
+            alternatives: coordinator.currentStreamVariants,
+            accountID: nil,
+            cloudItem: nil,
+            subtitleCandidates: [],
+            playlist: [],
+            playlistIndex: nil,
+            directorySubtitles: [],
+            folderKey: nil,
+            cloudParentFolderKey: nil
+        )
+        coordinator.currentURL = v4k.url
+        XCTAssertTrue(coordinator.isCurrentStreamVariant(v4k))
+        XCTAssertFalse(coordinator.isCurrentStreamVariant(vOrig))
+
+        // 自动回退切中 quark-original 时不得清除已尝试标识；只有用户主动切换才会清理
+        coordinator.switchStreamVariant(vOrig, isAutoFallback: true)
+        XCTAssertEqual(coordinator.unplayableVariantReasons["quark-original"], "MKV 不支持")
+        coordinator.switchStreamVariant(vOrig, isAutoFallback: false)
+        XCTAssertNil(coordinator.unplayableVariantReasons["quark-original"])
+        coordinator.opticalFlowController.stop()
     }
 }

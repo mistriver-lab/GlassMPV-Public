@@ -154,6 +154,7 @@ final class PlayerCoordinator: ObservableObject {
     private var cloudContextGeneration: UInt64 = 0
     private var streamSwitchGeneration: UInt64 = 0
     private var isStreamFallbackInFlight: Bool = false
+    private var didRetryLocalProxyAfter1004: Bool = false
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -372,6 +373,7 @@ final class PlayerCoordinator: ObservableObject {
         cloudContextGeneration &+= 1
         streamSwitchGeneration &+= 1
         isStreamFallbackInFlight = false
+        didRetryLocalProxyAfter1004 = false
         activeMediaRequest = nil
         currentStreamVariants = []
         unplayableVariantReasons = [:]
@@ -616,6 +618,7 @@ final class PlayerCoordinator: ObservableObject {
         cloudContextGeneration &+= 1
         streamSwitchGeneration &+= 1
         isStreamFallbackInFlight = false
+        didRetryLocalProxyAfter1004 = false
         autoFallbackAttemptedURLs.removeAll()
         autoFallbackAttemptedVariantIDs.removeAll()
         activeMediaRequest = request
@@ -639,14 +642,17 @@ final class PlayerCoordinator: ObservableObject {
         }
     }
 
-    func switchStreamVariant(_ variant: StreamVariantOption) {
+    func switchStreamVariant(_ variant: StreamVariantOption, isAutoFallback: Bool = false) {
         guard let currentReq = activeMediaRequest,
               (variant.url != currentURL || opticalFlowController.errorMessage != nil) else {
             isStreamFallbackInFlight = false
             return
         }
-        // 用户或自动切流进入新清晰度前，不保留陈旧的临时黑名单，确保原画不可播时始终优先回退最高清晰度 (如夸克 4K)
-        if variant.id == "quark-original" {
+        if !isAutoFallback {
+            didRetryLocalProxyAfter1004 = false
+        }
+        // 仅在用户主动切换（或重试原画）时重置自动回退黑名单，防止自动降档命中原画时循环重入
+        if !isAutoFallback && variant.id == "quark-original" {
             autoFallbackAttemptedURLs.removeAll()
             autoFallbackAttemptedVariantIDs.removeAll()
             unplayableVariantReasons.removeValue(forKey: variant.id)
@@ -842,6 +848,7 @@ final class PlayerCoordinator: ObservableObject {
         cloudContextGeneration &+= 1
         streamSwitchGeneration &+= 1
         isStreamFallbackInFlight = false
+        didRetryLocalProxyAfter1004 = false
         subtitleManager.resetForNewMedia()
         opticalFlowController.stop()
         currentURL = nil
@@ -1761,7 +1768,7 @@ final class PlayerCoordinator: ObservableObject {
                 self.opticalFlowController.appendLog("[remote][fallback] \(reason)，自动切流 -> \(fallback.label)")
                 self.showStreamNotice("已自动切换至 \(fallback.label)")
                 self.opticalFlowController.stop()
-                self.switchStreamVariant(fallback)
+                self.switchStreamVariant(fallback, isAutoFallback: true)
             } else {
                 self.opticalFlowController.recordExternalError("\(reason)。请点击底部「画质流」切换为「夸克 4K / 1080P」，或长按列表中的「缓存到本地离线精播」。")
             }
@@ -1769,6 +1776,19 @@ final class PlayerCoordinator: ObservableObject {
         opticalFlowController.onRemoteStreamFailed = { [weak self] detail in
             guard let self else { return false }
             if self.isStreamFallbackInFlight {
+                return true
+            }
+            if detail.contains("-1004"),
+               !self.didRetryLocalProxyAfter1004,
+               let activeURL = self.currentURL,
+               !activeURL.isFileURL {
+                self.didRetryLocalProxyAfter1004 = true
+                let resumeTime = self.activeCurrentTime > 0 ? self.activeCurrentTime : self.pendingSeekSeconds
+                self.opticalFlowController.appendLog("[remote][proxy-heal] 检测到本地代理端口连接失败(-1004)，已重建 127.0.0.1 监听端口并原档重试")
+                self.showStreamNotice("本地代理已重连，正在恢复当前画质")
+                LocalHTTPStreamProxy.shared.restartListener()
+                self.opticalFlowController.stop()
+                self.startPlayback(seekTo: resumeTime, autoPlay: true)
                 return true
             }
             let failedVariant = self.currentStreamVariants.first { $0.url == self.currentURL }
@@ -1797,7 +1817,7 @@ final class PlayerCoordinator: ObservableObject {
                 self.opticalFlowController.appendLog("[remote][fallback] 主流加载失败（\(detail)），自动切流 -> \(fallback.label)")
                 self.showStreamNotice("主流超时/失败，已自动切换至 \(fallback.label)")
                 self.opticalFlowController.stop()
-                self.switchStreamVariant(fallback)
+                self.switchStreamVariant(fallback, isAutoFallback: true)
                 return true
             }
             return false
