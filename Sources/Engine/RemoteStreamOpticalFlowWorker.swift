@@ -8,6 +8,12 @@ struct RemoteSendablePixelBuffer: @unchecked Sendable {
     let buffer: CVPixelBuffer
 }
 
+struct RemoteScaleJob: @unchecked Sendable {
+    let source: CVPixelBuffer
+    let pool: CVPixelBufferPool
+    let session: VTPixelTransferSession
+}
+
 enum RemoteOpticalFlowPayload: @unchecked Sendable {
     case pixelBuffer(CVPixelBuffer)
     case detailAssistedPixelBuffer(
@@ -414,6 +420,48 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         return min(max(12, maxQueued), targetCap)
     }
 
+    static func recommendedRemoteANEQueueCap(
+        targetFPS: Double,
+        maxQueued: Int,
+        pacerLagSeconds: Double
+    ) -> Int {
+        let base = recommendedRemoteANEQueueCap(targetFPS: targetFPS, maxQueued: maxQueued)
+        let fps = max(24.0, min(120.0, targetFPS.isFinite ? targetFPS : 60.0))
+        let lag = max(0.0, min(0.30, pacerLagSeconds.isFinite ? pacerLagSeconds : 0.11))
+        let batch = Int(ceil(fps / 24.0))
+        let required = Int(ceil((lag + 0.05) * fps)) + batch + 1
+        let upper = min(40, max(12, maxQueued))
+        return min(upper, max(base, required))
+    }
+
+    static let isDecodeLookaheadEnabled = true
+
+    static func recommendedDecodeLookaheadSeconds(pacerLagSeconds: Double) -> Double {
+        guard pacerLagSeconds.isFinite else { return 0 }
+        return max(0, min(0.18, pacerLagSeconds - 0.030))
+    }
+
+    static func effectivePacerLagSeconds(pacerLagSeconds: Double, decodeLeadSeconds: Double) -> Double {
+        let safeLag = pacerLagSeconds.isFinite ? pacerLagSeconds : 0.11
+        let safeLead = decodeLeadSeconds.isFinite ? decodeLeadSeconds : 0
+        let lead = max(0, min(safeLead, safeLag)) * 0.9
+        return max(0.035, safeLag - lead)
+    }
+
+    static func canDowngradeResolution(
+        usedVTSR: Bool,
+        candidateIndex: Int,
+        candidateCount: Int
+    ) -> Bool {
+        usedVTSR || (candidateIndex + 1) < candidateCount
+    }
+
+    static let vtsrOverloadStreakLimit = 6
+
+    static func isVTSRPairOverBudget(elapsedMs: Double, sourceIntervalMs: Double) -> Bool {
+        elapsedMs > max(4.0, sourceIntervalMs)
+    }
+
     static func recommendedMetalFlowPacerLagSeconds(
         sourceFPS: Double,
         averageFlowMs: Double
@@ -617,7 +665,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var phaseScheduler: OpticalFlowPhaseScheduler
     private var budgetGuard = OpticalFlowBudgetGuard(
         windowSize: 12,
-        overloadRatioThreshold: 0.92,
+        overloadRatioThreshold: 0.97,
         consecutiveOverloadWindowsRequired: 2,
         maxConsecutiveCatchUpSkips: 5,
         cooldownPairs: 30
@@ -625,6 +673,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var warmupPairsRemaining: Int = 8
     private var totalInterpolationMs: Double = 0
     private var batchCount: Int = 0
+    private var vtsrRetryRequested: Bool = false
+    private var stagePrepMs: Double = 0
+    private var stageANEMs: Double = 0
+    private var stageSRMs: Double = 0
+    private var stageTotalMs: Double = 0
+    private var stagePairs: Int = 0
     private var metalFlowEngine: MetalPyramidOpticalFlowEngine?
     private var metalFlowFailedForSession: Bool = false
     private var consecutiveLowLatencyErrors: Int = 0
@@ -704,8 +758,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.pendingInputs.removeAll(keepingCapacity: true)
         self.droppedInputCounter = 0
         self.wantsReconfigure = true
+        self.vtsrRetryRequested = true
         self.warmupPairsRemaining = 8
         lock.unlock()
+    }
+
+    private func consumeVTSRRetryRequest() -> Bool {
+        lock.lock()
+        let requested = vtsrRetryRequested
+        vtsrRetryRequested = false
+        lock.unlock()
+        return requested
     }
 
     func reset() {
@@ -827,6 +890,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 warmupPairsRemaining = 8
                 totalInterpolationMs = 0
                 batchCount = 0
+                stagePrepMs = 0
+                stageANEMs = 0
+                stageSRMs = 0
+                stageTotalMs = 0
+                stagePairs = 0
                 metalFlowFailedForSession = false
                 metalFlowEngine?.reset()
                 consecutiveLowLatencyErrors = 0
@@ -837,6 +905,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 candidates.removeAll(keepingCapacity: true)
                 candidatePlanSignature = ""
                 vtsrOverloadStreak = 0
+                if consumeVTSRRetryRequest() {
+                    vtsrDisabledForSession = false
+                }
                 flowCandidateIndex = 0
                 flowCandidates.removeAll(keepingCapacity: true)
                 flowPlanSignature = ""
@@ -1086,8 +1157,33 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                            interpolationPhase: phases,
                            destinationFrames: destFrames
                        ) {
+                        let tAfterPrep = CACurrentMediaTime()
+                        let wantsVTSR = RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+                            targetFPS: targetFPS,
+                            sourceWidth: srcW,
+                            sourceHeight: srcH,
+                            candidateWidth: activeCandidate.width,
+                            candidateHeight: activeCandidate.height,
+                            vtsrDisabledForSession: vtsrDisabledForSession
+                        ) && ensureVTSRSession(
+                            inWidth: activeCandidate.width,
+                            inHeight: activeCandidate.height,
+                            sourcePixelFormat: activePixelFormat
+                        )
                         do {
+                            let origJob: RemoteScaleJob?
+                            if wantsVTSR,
+                               step.shouldEmitOriginalFrame,
+                               let origPool = orig1080Pool,
+                               let origXfer = orig1080TransferSession {
+                                origJob = RemoteScaleJob(source: currBuffer, pool: origPool, session: origXfer)
+                            } else {
+                                origJob = nil
+                            }
+                            async let origScaledBox: RemoteSendablePixelBuffer? = Self.performScale(origJob)
                             _ = try await processor.process(parameters: params)
+                            let origBox = await origScaledBox
+                            let tAfterANE = CACurrentMediaTime()
                             consecutiveLowLatencyErrors = 0
                             guard readGeneration() == jobGeneration else { return nil }
 
@@ -1096,19 +1192,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             var resolvedOutBuffers: [CVPixelBuffer] = destBuffers
                             var orig1080Buffer: CVPixelBuffer?
 
-                            if RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
-                                targetFPS: targetFPS,
-                                sourceWidth: srcW,
-                                sourceHeight: srcH,
-                                candidateWidth: activeCandidate.width,
-                                candidateHeight: activeCandidate.height,
-                                vtsrDisabledForSession: vtsrDisabledForSession
-                            ),
-                               ensureVTSRSession(
-                                   inWidth: activeCandidate.width,
-                                   inHeight: activeCandidate.height,
-                                   sourcePixelFormat: activePixelFormat
-                               ),
+                            if wantsVTSR,
                                let srProc = vtsrProcessor,
                                let srPool = vtsrDestPool {
                                 var upgraded: [CVPixelBuffer] = []
@@ -1143,7 +1227,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     usedVTSR = true
                                     resolvedOutBuffers = upgraded
                                     if step.shouldEmitOriginalFrame || resolvedOutBuffers.isEmpty {
-                                        orig1080Buffer = prepareScaledBuffer(
+                                        orig1080Buffer = origBox?.buffer ?? prepareScaledBuffer(
                                             currBuffer,
                                             pool: orig1080Pool,
                                             transferSession: orig1080TransferSession
@@ -1154,12 +1238,41 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     teardownVTSRSession()
                                 }
                             }
+                            let tAfterSR = CACurrentMediaTime()
 
                             guard readGeneration() == jobGeneration else { return nil }
-                            let elapsedMs = (CACurrentMediaTime() - pairStartHost) * 1000.0
+                            let elapsedMs = (tAfterSR - pairStartHost) * 1000.0
                             totalInterpolationMs += elapsedMs
                             batchCount += 1
                             let avgMs = totalInterpolationMs / Double(max(1, batchCount))
+                            let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
+
+                            stagePrepMs += max(0, (tAfterPrep - pairStartHost) * 1000.0)
+                            stageANEMs += max(0, (tAfterANE - tAfterPrep) * 1000.0)
+                            stageSRMs += max(0, (tAfterSR - tAfterANE) * 1000.0)
+                            stageTotalMs += elapsedMs
+                            stagePairs += 1
+                            if stagePairs >= 240 {
+                                let denom = Double(stagePairs)
+                                let vtsrState = usedVTSR ? "ON(\(vtsrOutWidth)x\(vtsrOutHeight))" : "OFF"
+                                onLog?(String(
+                                    format: "[remote][stage] pairs=%d prep=%.1fms ane+orig=%.1fms vtsr=%.1fms total=%.1fms budget=%.1fms vtsr=%@ cand=%dx%d",
+                                    stagePairs,
+                                    stagePrepMs / denom,
+                                    stageANEMs / denom,
+                                    stageSRMs / denom,
+                                    stageTotalMs / denom,
+                                    sourceIntervalMs,
+                                    vtsrState,
+                                    activeCandidate.width,
+                                    activeCandidate.height
+                                ))
+                                stagePrepMs = 0
+                                stageANEMs = 0
+                                stageSRMs = 0
+                                stageTotalMs = 0
+                                stagePairs = 0
+                            }
 
                             var outFrames: [RemoteOpticalFlowOutputFrame] = []
                             outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
@@ -1199,11 +1312,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 return nil
                             }
 
-                            let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
                             if usedVTSR {
-                                if elapsedMs > sourceIntervalMs * 0.94 {
+                                if RemoteOpticalFlowBudgetPlanner.isVTSRPairOverBudget(
+                                    elapsedMs: elapsedMs,
+                                    sourceIntervalMs: sourceIntervalMs
+                                ) {
                                     vtsrOverloadStreak += 1
-                                    if vtsrOverloadStreak >= 4 {
+                                    if vtsrOverloadStreak >= RemoteOpticalFlowBudgetPlanner.vtsrOverloadStreakLimit {
                                         vtsrDisabledForSession = true
                                         vtsrOverloadStreak = 0
                                         teardownVTSRSession()
@@ -1217,7 +1332,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     vtsrOverloadStreak = 0
                                 }
                             }
-                            let canDowngradeRes = (candidateIndex + 1) < candidates.count
+                            let canDowngradeRes = RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
+                                usedVTSR: usedVTSR,
+                                candidateIndex: candidateIndex,
+                                candidateCount: candidates.count
+                            )
                             let canDowngradeFPS = targetFPS.nextLowerTier != nil
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs,
@@ -1235,7 +1354,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             case .keep:
                                 return nil
                             case .downgradeResolution:
-                                if candidateIndex + 1 < candidates.count {
+                                if usedVTSR {
+                                    vtsrDisabledForSession = true
+                                    vtsrOverloadStreak = 0
+                                    teardownVTSRSession()
+                                    totalInterpolationMs = 0
+                                    batchCount = 0
+                                    onLog?("[remote][perf] 60fps+VTSR 联合耗时持续超预算 (均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，先关闭 VTSR 保持 60fps（720p + MetalFX HDR）")
+                                    return nil
+                                } else if candidateIndex + 1 < candidates.count {
                                     let prevLabel = activeCandidate.displayLabel
                                     candidateIndex += 1
                                     let nextLabel = candidates[candidateIndex].displayLabel
@@ -1591,6 +1718,18 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             pool: sourceNormPool,
             transferSession: sourceTransferSession
         )
+    }
+
+    private static func performScale(_ job: RemoteScaleJob?) -> RemoteSendablePixelBuffer? {
+        guard let job else { return nil }
+        var outOpt: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, job.pool, &outOpt)
+        guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+        CVBufferPropagateAttachments(job.source, outBuf)
+        let xferStatus = VTPixelTransferSessionTransferImage(job.session, from: job.source, to: outBuf)
+        guard xferStatus == noErr else { return nil }
+        CVBufferPropagateAttachments(job.source, outBuf)
+        return RemoteSendablePixelBuffer(buffer: outBuf)
     }
 
     private func prepareScaledBuffer(

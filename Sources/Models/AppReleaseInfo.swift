@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.30"
+    static let releaseTag = "0.1.0-beta.31"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.31",
+            date: "2026-12-02",
+            highlights: [
+                "稳住 `60fps` 原生 AI 超分 `VTSR (720p→1080p)`：取消 `0.92` 误降档（上调至 `0.97`）并放宽 VTSR 联合超预算判定（>100% 连续 6 对）；若真超预算先关 VTSR 退回 `720p + MetalFX HDR` 保住 60fps 再考虑降档，并支持切档/重配恢复重试与 4K→1080p 原帧并行缩放",
+                "消除 `120fps` 队列静默溢出丢帧：按目标帧率与 `pacerLagSeconds` 动态扩容 ANE 送显队列上限（最高 40 帧），溢出现显式计入 `qfull` 遥测而不再无声掉帧至 105fps",
+                "引入解码前瞻 (`isDecodeLookaheadEnabled`) 消除 125–184ms 音画滞后：按 lag 动态前瞻取帧并实时折减 `effectivePacerLagSeconds`，同时新增 `[remote][stage]` 分阶段耗时与 `[remote][sync]` 同步遥测日志"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.30",
             date: "2026-12-02",

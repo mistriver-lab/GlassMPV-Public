@@ -927,4 +927,124 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 120.0, maxQueued: 60), 18)
         XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(targetFPS: 120.0, maxQueued: 14), 14)
     }
+
+    func testHighFPSQueueCapLookaheadAndVTSRFirstDowngrade() {
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: 120.0,
+                maxQueued: 60,
+                pacerLagSeconds: 0.117
+            ),
+            27
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: 48.0,
+                maxQueued: 24,
+                pacerLagSeconds: 0.127
+            ),
+            12
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: 60.0,
+                maxQueued: 30,
+                pacerLagSeconds: 0.131
+            ),
+            15
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: 120.0,
+                maxQueued: 60,
+                pacerLagSeconds: 0.30
+            ),
+            40
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: 120.0,
+                maxQueued: 14,
+                pacerLagSeconds: 0.117
+            ),
+            14
+        )
+
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: 0.127),
+            0.097,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: 0.02),
+            0.0,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: 0.30),
+            0.18,
+            accuracy: 1e-9
+        )
+
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+                pacerLagSeconds: 0.127,
+                decodeLeadSeconds: 0.0
+            ),
+            0.127,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+                pacerLagSeconds: 0.127,
+                decodeLeadSeconds: 0.097
+            ),
+            0.127 - 0.0873,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+                pacerLagSeconds: 0.127,
+                decodeLeadSeconds: 0.50
+            ),
+            0.035,
+            accuracy: 1e-9
+        )
+
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
+                usedVTSR: true,
+                candidateIndex: 0,
+                candidateCount: 1
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
+                usedVTSR: false,
+                candidateIndex: 0,
+                candidateCount: 1
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
+                usedVTSR: false,
+                candidateIndex: 0,
+                candidateCount: 2
+            )
+        )
+
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.isVTSRPairOverBudget(
+                elapsedMs: 38.1,
+                sourceIntervalMs: 41.7
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.isVTSRPairOverBudget(
+                elapsedMs: 42.0,
+                sourceIntervalMs: 41.7
+            )
+        )
+        XCTAssertEqual(RemoteOpticalFlowBudgetPlanner.vtsrOverloadStreakLimit, 6)
+    }
 }

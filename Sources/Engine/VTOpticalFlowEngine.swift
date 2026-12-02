@@ -76,6 +76,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @Published @MainActor var dropLateCount: Int64 = 0
     @Published @MainActor var dropBusyCount: Int64 = 0
     @Published @MainActor var dropInputOverflowCount: Int64 = 0
+    @Published @MainActor var dropQueueOverflowCount: Int64 = 0
     @Published @MainActor var activePixelFormatLabel: String = "--"
     @Published @MainActor var activeColorPipelineLabel: String = "BT.709 SDR"
     @Published @MainActor var displayTitle: String = ""
@@ -104,6 +105,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var rawDropLateCount: Int64 = 0
     @MainActor var rawDropBusyCount: Int64 = 0
     @MainActor var rawDropInputOverflowCount: Int64 = 0
+    @MainActor var rawDropQueueOverflowCount: Int64 = 0
     @MainActor var lastTelemetryPublishTimestamp: CFTimeInterval = 0
     @MainActor var lastMemorySampleTimestamp: CFTimeInterval = 0
     var lastRawPresentedBuffer: CVPixelBuffer?
@@ -116,6 +118,10 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var lastRemoteSamplePTS: Double = -1
     @MainActor var lastRemoteClockPTS: Double = -1
     @MainActor var remotePacerLagSeconds: Double = 0.110
+    @MainActor var remoteDecodeLeadSeconds: Double = 0
+    @MainActor var remoteLookaheadHits: Int = 0
+    @MainActor var remoteLookaheadMisses: Int = 0
+    @MainActor var lastLookaheadLogHost: CFTimeInterval = 0
     @MainActor var lastRemotePresentedHostTime: CFTimeInterval = 0
     @MainActor var remoteCadenceGuard = RemoteDisplayCadenceGuard()
     @MainActor var remoteClockGuard = RemoteClockContinuityGuard()
@@ -254,6 +260,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var isReaderEOF: Bool = false
     var lastEnqueuedPTS: Double = 0
     var maxQueuedFrames = 24
+    var remoteQueueLagSnapshotSeconds: Double = 0.110
     var prebufferFrameTarget = 6
     var remoteInterpolationActiveFlag: Bool = false
 
@@ -469,6 +476,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         if dropInputOverflowCount != rawDropInputOverflowCount {
             dropInputOverflowCount = rawDropInputOverflowCount
         }
+        if dropQueueOverflowCount != rawDropQueueOverflowCount {
+            dropQueueOverflowCount = rawDropQueueOverflowCount
+        }
     }
 
     @MainActor
@@ -491,6 +501,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         rawDropLateCount = 0
         rawDropBusyCount = 0
         rawDropInputOverflowCount = 0
+        rawDropQueueOverflowCount = 0
         lastTelemetryPublishTimestamp = 0
         publishedQueueDepth = 0
         isRemoteOutputStalled = false
@@ -1112,6 +1123,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         dropLateCount = 0
         dropBusyCount = 0
         dropInputOverflowCount = 0
+        dropQueueOverflowCount = 0
         activePixelFormatLabel = "--"
         activeColorPipelineLabel = "BT.709 SDR"
         lastInterpolationError = nil

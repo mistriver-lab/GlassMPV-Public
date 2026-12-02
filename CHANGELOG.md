@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.31] - 2026-12-02
+
+### 稳住 60fps VTSR 1080p、修复 120fps 队列溢出丢帧与解码前瞻音画同步
+- **稳住 `60fps` VTSR 1080p 补帧 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - 将 `OpticalFlowBudgetGuard` 阈值从 `0.92` 上调至 `0.97`（消除 38.1ms / 41.7ms = 91.4% 误降档），VTSR 连续超预算判定放宽至 `>100%` 连续 6 对；
+  - `canDowngradeResolution` 优先将退回 720p（关闭 VTSR）视为降分辨率，保住 `60fps` 不再直接跌回 `2×`，并支持切档/重配时复位重试 VTSR；同时用 `async let` 并行执行 4K→1080p 原帧缩放与 ANE 推理，新增 `[remote][stage]` 240 对分阶段耗时日志。
+- **修复 `120fps` 队列静默溢出丢帧 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+RemoteStream.swift` + `VTOpticalFlowEngine.swift` + `PlayerCoordinator.swift`)**：
+  - 新增 `recommendedRemoteANEQueueCap(targetFPS:maxQueued:pacerLagSeconds:)`，按实际 lag 与批大小动态扩容队列上限（封顶 40 帧），消除 18 帧封顶导致的 105–116fps 静默掉帧；新增 `dropQueueOverflowCount` (`qfull`) 显式统计队列溢出。
+- **解码前瞻音画同步 (`OpticalFlowPlayerController+RemoteStream.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：
+  - 开启 `isDecodeLookaheadEnabled`，按 `recommendedDecodeLookaheadSeconds` 提前向 `AVPlayerItemVideoOutput` 取帧并折减 `effectivePacerLagSeconds`（底线 35ms），消除 125–184ms 音画滞后；每 15s 输出 `[remote][sync]` 前瞻命中与 lag 遥测。
+
 ## [v0.1.0-beta.30] - 2026-12-02
 
 ### 修复全档位 HDR 补帧越开越暗 & 60fps 接入 Apple 原生 VTSR 1080p AI 超分
