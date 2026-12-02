@@ -2,6 +2,14 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.27] - 2026-12-02
+
+### 下线撕裂 4K GPU 选项 & 新增 Apple 原生 ANE 神经超分真机基准探针
+- **下线撕裂 4K GPU UI 并自动迁移 (`PlayerUnifiedSettingsSheet.swift` + `PlayerDiagnosticAndSettingsSheets.swift` + `LiquidGlassPlayerView.swift`)**：
+  - 依据真机日志 `GlassMPV-Log-20261202-102626.txt`（矢量前后向不一致达 `86.1%`），从播放设置面板移除 `4K GPU` 切换入口，并在进入播放器时将旧 `.gpu4KNative` 偏好自动迁回零撕裂 `ANE 神经`。
+- **第 8 项真机神经超分与时空联合基准探针 (`RealDeviceDiagnosticSuite.swift`)**：
+  - 新增 `runANENeuralSuperResolutionBenchmark()`：实测本机对 Apple 原生 ML 视频超分 `VTLowLatencySuperResolutionScalerConfiguration`（`720p` / `1080p`）、时空联合 2× 超分插帧 `VTLowLatencyFrameInterpolationConfiguration(spatialScaleFactor: 2)`（`540p` / `720p` / `1080p`）及 `MetalFX HDR`（`720p→1260p`）的支持状态与真实单帧/每对毫秒耗时。
+
 ## [v0.1.0-beta.26] - 2026-12-02
 
 ### 高刷 MetalFX HDR 清晰度修复、120fps 队列滞后收敛、热关补帧内存释放与多档位清晰度标识
@@ -491,3 +499,12 @@
       - [Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)、[Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)：`ProxyRouteChunkCache.maxCachedChunks` 由 10 扩容至 32（32MB 窗口 / 预取 6 块），消除多路 Range 并发下 LRU 抖动与 4.4× 流量放大；新增 `NetworkSpeedFormatter` 与 `ProxySessionMux` 2.0s 环形带宽采样表（真实上游拉流测速，不受内存命中虚高影响）。
       - [Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：实时发布 `isRemoteBuffering` / `bufferedDurationSeconds` / `networkBytesPerSecond`；解除 HDR10 EDR 下手动「低清超分」阻断（走线性 BT.2020 EDR `compareMode=4` + MetalFX/Bicubic HDR）并真实上报 `MetalFX HDR` GPU `avgMs`；`pendingInputs` 上限 6→4 搭配 96/120fps `0.160s` 晚帧宽限改善滞后与误丢帧；[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift) 修正停播回主界面后 `Self Check` 首行一致性。
       - [Sources/UI/CinemaPlayerComponents.swift](Sources/UI/CinemaPlayerComponents.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)、[Sources/Models/PlaybackTelemetry.swift](Sources/Models/PlaybackTelemetry.swift)：新增支持缓冲轨+悬浮时间偏移气泡的 `CinemaScrubBar`、顶栏时间与电量胶囊 `PlayerSystemStatusPill`、实时网速缓冲胶囊 `BufferingSpeedPill`、快捷倍速切换菜单（`0.75×–2.0×`）、雾面中央播控键与微震动触觉反馈。
+
+- [x] **影院融入字幕 + 历史云盘字幕找回 + 高刷 ANE 卡顿与切流死锁根治 (`v0.1.0-beta.24`)**：
+      - [Sources/Models/SubtitleModels.swift](Sources/Models/SubtitleModels.swift)、[Sources/Engine/SubtitleManager.swift](Sources/Engine/SubtitleManager.swift)、[Sources/UI/PlayerLibraryAndSubtitleSheets.swift](Sources/UI/PlayerLibraryAndSubtitleSheets.swift)：新增 `CinematicSubtitleBlock`（默认无框柔白影院黑体、8 向微柔边细描边 + 双层环境阴影、双语主大次小分层 `SubtitleTextLayout`、4 套影院预设、设置页渐变预览卡及 `v1→v2` 自动迁移）与 `SubtitleTrackMatcher`（按片名词干与剧集号+中英双语权重优选）。
+      - [Sources/Models/WatchHistoryStore.swift](Sources/Models/WatchHistoryStore.swift)、[Sources/Engine/MediaSourceClients.swift](Sources/Engine/MediaSourceClients.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：`WatchHistoryEntry` 持久化 `cloudParentFolderKey`/`folderKey`/`cachedSubtitleCandidates`/`selectedSubtitleTrackID`，并新增 `hydrateCloudFolderContextAfterResume` 对新旧历史续播异步反查原云盘文件夹（夸克 `pdir_fid`/`get_path`、Emby `fetchItemDetail`、WebDAV 父目录），秒级找回同目录外挂字幕与选集列表。
+      - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[Sources/UI/OrientationController.swift](Sources/UI/OrientationController.swift)：依据实机日志 `GlassMPV-Log-20261201-210605.txt` 锚定 A17 Pro ANE 档位（2×≤1080p、24fps→60/96/120fps 锁 720p）并按 `(W×H, exp)` 复用会话消除 6.4s `q=0` 卡顿；高刷升温时 MetalFX 自动让路给 0.5ms 轻量化片元 CAS；增加 `isStreamFallbackInFlight` 单飞护栏消灭双切 `夸克 4K` 卡死；`requestGeometryUpdate(..., errorHandler: nil)` 根除 Swift 6 后台超时断言崩溃。
+
+- [x] **HDR MetalFX 超分 + 自适应清晰度阶梯 + 50ms 原画魔数嗅探 (`v0.1.0-beta.23`)**：
+      - [Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal) 与 [Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：`yuvToLinearEDRClean`、`bicubicUpscaleHDR`、`.rgba16Float` `MTLFXSpatialScaler(.hdr)` 与线性域无光晕 CAS (`compareMode=4`)。
+      - [Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift) 与 [Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)：`StreamContainerMagicProbe` 首包 50ms 拦截 MKV/HTML 等非原生封装秒切 `夸克 4K`。

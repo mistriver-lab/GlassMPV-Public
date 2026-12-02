@@ -39,17 +39,9 @@ struct EnhancementControlSheet: View {
                     .padding(.vertical, 4)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Picker("补帧内核引擎", selection: Binding(
-                            get: { coordinator.interpolationEnginePreference },
-                            set: { coordinator.setInterpolationEnginePreference($0) }
-                        )) {
-                            ForEach(InterpolationEnginePreference.allCases) { engine in
-                                Text(engine.shortBadge).tag(engine)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        LabeledContent("补帧内核", value: InterpolationEnginePreference.aneNeural.shortBadge)
 
-                        Text(coordinator.interpolationEnginePreference.detailDescription)
+                        Text("统一由 Apple ANE 神经网络插帧 + 硬件超分驱动（零撕裂优先；已下线易撕裂的 4K 粗网格 GPU 光流）。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -214,7 +206,7 @@ struct DiagnosticLogSheet: View {
                     } label: {
                         HStack {
                             Label(
-                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 7 项硬件自测..." : "一键运行真机 7 项硬件自测",
+                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 8 项硬件自测..." : "一键运行真机 8 项硬件自测",
                                 systemImage: "cpu"
                             )
                             if coordinator.isRunningHardwareSelfTest {

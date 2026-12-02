@@ -1,9 +1,16 @@
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 import Metal
 import QuartzCore
 import UIKit
+#if !targetEnvironment(simulator)
+import VideoToolbox
+#endif
+#if canImport(MetalFX) && !targetEnvironment(simulator)
+import MetalFX
+#endif
 
 struct DiagnosticCheckItem: Identifiable, Equatable, Sendable {
     let id: String
@@ -331,7 +338,7 @@ enum FlowDiagnosticSnapshotBuilder {
     }
 }
 
-/// 真机/模拟器 6 项确定性硬件与着色器闭环自测套件
+/// 真机/模拟器 8 项确定性硬件与着色器闭环自测套件
 enum RealDeviceDiagnosticSuite: Sendable {
     static func runAllChecks() async -> RealDeviceDiagnosticReport {
         var items: [DiagnosticCheckItem] = []
@@ -356,6 +363,9 @@ enum RealDeviceDiagnosticSuite: Sendable {
 
         // 7. 局部闪光灯与边缘零变形护栏 GPU 实测
         items.append(await runLocalFlashAndEdgeGuardCheck())
+
+        // 8. Apple 原生 ANE 神经超分 (VTLowLatencySuperResolution) 与时空联合 2× 基准探针
+        items.append(await runANENeuralSuperResolutionBenchmark())
 
         return RealDeviceDiagnosticReport(generatedAt: Date(), items: items)
     }
@@ -863,4 +873,265 @@ enum RealDeviceDiagnosticSuite: Sendable {
         }
         return buf
     }
+
+    private static func runANENeuralSuperResolutionBenchmark() async -> DiagnosticCheckItem {
+        let start = CACurrentMediaTime()
+#if !targetEnvironment(simulator)
+        let vtSRSupported = VTLowLatencySuperResolutionScalerConfiguration.isSupported
+        let maxDimsText: String = {
+            if let maxDims = VTLowLatencySuperResolutionScalerConfiguration.maximumDimensions {
+                return "\(maxDims.width)x\(maxDims.height)"
+            }
+            return "nil"
+        }()
+
+        let vt720Text = await benchmarkLowLatencySuperRes(width: 1280, height: 720)
+        let vt1080Text = await benchmarkLowLatencySuperRes(width: 1920, height: 1080)
+
+        let j540Text = await benchmarkJointSpatialTemporal2x(width: 960, height: 540)
+        let j720Text = await benchmarkJointSpatialTemporal2x(width: 1280, height: 720)
+        let j1080Text = await benchmarkJointSpatialTemporal2x(width: 1920, height: 1080)
+
+        let mfxText = benchmarkMetalFXHDRBaseline(inWidth: 1280, inHeight: 720, outWidth: 2240, outHeight: 1260)
+
+        let detail = "VTSR(sup=\(vtSRSupported ? "Y" : "N"),max=\(maxDimsText),720p=\(vt720Text),1080p=\(vt1080Text)) | Joint2x(540p=\(j540Text),720p=\(j720Text),1080p=\(j1080Text)) | MetalFXHDR(720->1260p=\(mfxText))"
+        return DiagnosticCheckItem(
+            id: "ane-neural-sr-bench",
+            name: "8. ANE 神经超分与时空联合基准",
+            passed: true,
+            elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+            detail: detail
+        )
+#else
+        return DiagnosticCheckItem(
+            id: "ane-neural-sr-bench",
+            name: "8. ANE 神经超分与时空联合基准",
+            passed: true,
+            elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+            detail: "Simulator 跳过真机 ANE 基准（需真机执行）"
+        )
+#endif
+    }
+
+#if !targetEnvironment(simulator)
+    private static func allocatePixelBufferMatching(
+        attributes: [String: Any],
+        width: Int,
+        height: Int
+    ) -> CVPixelBuffer? {
+        var attrs: [String: Any] = [:]
+        for (k, v) in attributes {
+            attrs[k] = v
+        }
+        attrs[kCVPixelBufferWidthKey as String] = width
+        attrs[kCVPixelBufferHeightKey as String] = height
+
+        let fmtKey = kCVPixelBufferPixelFormatTypeKey as String
+        var supportedFormats: [OSType] = []
+        if let list = attrs[fmtKey] as? [NSNumber] {
+            supportedFormats = list.map(\.uint32Value)
+        } else if let single = attrs[fmtKey] as? NSNumber {
+            supportedFormats = [single.uint32Value]
+        }
+        let preferred: [OSType] = [
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelFormatType_32BGRA
+        ]
+        if let chosen = preferred.first(where: { supportedFormats.contains($0) }) ?? supportedFormats.first {
+            attrs[fmtKey] = NSNumber(value: chosen)
+        } else {
+            attrs[fmtKey] = NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        }
+        if attrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
+            attrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
+        }
+        if attrs[kCVPixelBufferMetalCompatibilityKey as String] == nil {
+            attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
+        }
+
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            (attrs[fmtKey] as? NSNumber)?.uint32Value ?? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            attrs as CFDictionary,
+            &pb
+        )
+        guard status == kCVReturnSuccess else { return nil }
+        return pb
+    }
+
+    private static func benchmarkLowLatencySuperRes(width: Int, height: Int) async -> String {
+        guard VTLowLatencySuperResolutionScalerConfiguration.isSupported else {
+            return "unsupported"
+        }
+        let scales = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(
+            frameWidth: width,
+            frameHeight: height
+        )
+        guard !scales.isEmpty else {
+            return "scales=[]"
+        }
+        let chosenScale = scales.first(where: { abs($0 - 2.0) < 0.05 }) ?? scales.last ?? 2.0
+        let cfgOpt: VTLowLatencySuperResolutionScalerConfiguration? = VTLowLatencySuperResolutionScalerConfiguration(
+            frameWidth: width,
+            frameHeight: height,
+            scaleFactor: chosenScale
+        )
+        guard let cfg = cfgOpt else {
+            return "cfgNil"
+        }
+        let outW = Int((Double(width) * Double(chosenScale)).rounded())
+        let outH = Int((Double(height) * Double(chosenScale)).rounded())
+        guard let srcBuf = allocatePixelBufferMatching(attributes: cfg.sourcePixelBufferAttributes, width: width, height: height),
+              let dstBuf = allocatePixelBufferMatching(attributes: cfg.destinationPixelBufferAttributes, width: outW, height: outH),
+              let srcFrame = VTFrameProcessorFrame(buffer: srcBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
+              let dstFrame = VTFrameProcessorFrame(buffer: dstBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)) else {
+            return "bufFail(\(width)x\(height))"
+        }
+        let processor = VTFrameProcessor()
+        do {
+            try processor.startSession(configuration: cfg)
+        } catch {
+            processor.endSession()
+            let nsErr = error as NSError
+            return "sessErr(\(nsErr.code))"
+        }
+        defer { processor.endSession() }
+
+        let paramsOpt: VTLowLatencySuperResolutionScalerParameters? = VTLowLatencySuperResolutionScalerParameters(
+            sourceFrame: srcFrame,
+            destinationFrame: dstFrame
+        )
+        guard let params = paramsOpt else {
+            return "paramsNil"
+        }
+
+        do {
+            _ = try await processor.process(parameters: params)
+            var totalMs = 0.0
+            for _ in 0..<3 {
+                let t0 = CACurrentMediaTime()
+                _ = try await processor.process(parameters: params)
+                totalMs += (CACurrentMediaTime() - t0) * 1000.0
+            }
+            let scaleLabel = String(format: "%.2gx", Double(chosenScale))
+            return String(format: "%@:%.1fms", scaleLabel, totalMs / 3.0)
+        } catch {
+            let nsErr = error as NSError
+            return "procErr(\(nsErr.code))"
+        }
+    }
+
+    private static func benchmarkJointSpatialTemporal2x(width: Int, height: Int) async -> String {
+        guard VTLowLatencyFrameInterpolationConfiguration.isSupported,
+              let cfg = VTLowLatencyFrameInterpolationConfiguration(
+                  frameWidth: width,
+                  frameHeight: height,
+                  spatialScaleFactor: 2
+              ) else {
+            return "unsupported"
+        }
+        let outW = width * 2
+        let outH = height * 2
+        guard let prevBuf = allocatePixelBufferMatching(attributes: cfg.sourcePixelBufferAttributes, width: width, height: height),
+              let currBuf = allocatePixelBufferMatching(attributes: cfg.sourcePixelBufferAttributes, width: width, height: height),
+              let dstBuf = allocatePixelBufferMatching(attributes: cfg.destinationPixelBufferAttributes, width: outW, height: outH),
+              let prevFrame = VTFrameProcessorFrame(buffer: prevBuf, presentationTimeStamp: CMTime(value: 0, timescale: 600)),
+              let currFrame = VTFrameProcessorFrame(buffer: currBuf, presentationTimeStamp: CMTime(value: 25, timescale: 600)),
+              let dstFrame = VTFrameProcessorFrame(buffer: dstBuf, presentationTimeStamp: CMTime(value: 12, timescale: 600)) else {
+            return "bufFail"
+        }
+        let processor = VTFrameProcessor()
+        do {
+            try processor.startSession(configuration: cfg)
+        } catch {
+            processor.endSession()
+            let nsErr = error as NSError
+            return "sessErr(\(nsErr.code))"
+        }
+        defer { processor.endSession() }
+
+        guard let params = VTLowLatencyFrameInterpolationParameters(
+            sourceFrame: currFrame,
+            previousFrame: prevFrame,
+            interpolationPhase: [0.5],
+            destinationFrames: [dstFrame]
+        ) else {
+            return "paramsNil"
+        }
+
+        do {
+            _ = try await processor.process(parameters: params)
+            var totalMs = 0.0
+            for _ in 0..<3 {
+                let t0 = CACurrentMediaTime()
+                _ = try await processor.process(parameters: params)
+                totalMs += (CACurrentMediaTime() - t0) * 1000.0
+            }
+            return String(format: "%.1fms", totalMs / 3.0)
+        } catch {
+            let nsErr = error as NSError
+            return "procErr(\(nsErr.code))"
+        }
+    }
+
+    private static func benchmarkMetalFXHDRBaseline(
+        inWidth: Int,
+        inHeight: Int,
+        outWidth: Int,
+        outHeight: Int
+    ) -> String {
+#if canImport(MetalFX)
+        guard let dev = MTLCreateSystemDefaultDevice(),
+              let queue = dev.makeCommandQueue(),
+              MTLFXSpatialScalerDescriptor.supportsDevice(dev) else {
+            return "unsupported"
+        }
+        let inDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: inWidth, height: inHeight, mipmapped: false)
+        inDesc.usage = [.shaderRead, .shaderWrite]
+        inDesc.storageMode = .private
+        let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: outWidth, height: outHeight, mipmapped: false)
+        outDesc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        outDesc.storageMode = .private
+        let fxDesc = MTLFXSpatialScalerDescriptor()
+        fxDesc.colorTextureFormat = .rgba16Float
+        fxDesc.outputTextureFormat = .rgba16Float
+        fxDesc.inputWidth = inWidth
+        fxDesc.inputHeight = inHeight
+        fxDesc.outputWidth = outWidth
+        fxDesc.outputHeight = outHeight
+        fxDesc.colorProcessingMode = .hdr
+
+        guard let inTex = dev.makeTexture(descriptor: inDesc),
+              let outTex = dev.makeTexture(descriptor: outDesc),
+              let scaler = fxDesc.makeSpatialScaler(device: dev) else {
+            return "allocFail"
+        }
+        scaler.colorTexture = inTex
+        scaler.outputTexture = outTex
+
+        if let warmCB = queue.makeCommandBuffer() {
+            scaler.encode(commandBuffer: warmCB)
+            warmCB.commit()
+            warmCB.waitUntilCompleted()
+        }
+        var totalMs = 0.0
+        for _ in 0..<3 {
+            let t0 = CACurrentMediaTime()
+            if let cb = queue.makeCommandBuffer() {
+                scaler.encode(commandBuffer: cb)
+                cb.commit()
+                cb.waitUntilCompleted()
+            }
+            totalMs += (CACurrentMediaTime() - t0) * 1000.0
+        }
+        return String(format: "%.2fms", totalMs / 3.0)
+#else
+        return "noMetalFX"
+#endif
+    }
+#endif
 }

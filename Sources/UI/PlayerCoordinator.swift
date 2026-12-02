@@ -1503,7 +1503,7 @@ final class PlayerCoordinator: ObservableObject {
             }
         }
         if let hwReport = latestHardwareSelfTestReport {
-            lines.append("[真机6项硬件自测] \(hwReport.passedCount)/\(hwReport.items.count) PASS")
+            lines.append("[真机\(hwReport.items.count)项硬件自测] \(hwReport.passedCount)/\(hwReport.items.count) PASS")
         }
         selfCheckReport = lines.joined(separator: "\n")
     }

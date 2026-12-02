@@ -687,6 +687,12 @@ def test_swift_sources_non_empty_and_balanced():
     assert "UIDocumentPickerViewController" in doc_picker_src
     assert "asCopy: true" in doc_picker_src
 
+    diag_suite = ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift"
+    assert diag_suite.is_file(), f"Missing {diag_suite}"
+    diag_suite_src = diag_suite.read_text(encoding="utf-8")
+    assert "VTLowLatencySuperResolutionScalerConfiguration" in diag_suite_src
+    assert "runANENeuralSuperResolutionBenchmark" in diag_suite_src
+
     telemetry_path = ROOT / "Sources" / "Models" / "PlaybackTelemetry.swift"
     assert telemetry_path.is_file(), f"Missing {telemetry_path}"
     telemetry_src = telemetry_path.read_text(encoding="utf-8")

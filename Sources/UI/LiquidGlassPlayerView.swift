@@ -353,6 +353,9 @@ struct LiquidGlassPlayerView: View {
         }
         .onAppear {
             showStatsHUD = preferencesStore.showDeveloperHUD
+            if coordinator.interpolationEnginePreference == .gpu4KNative {
+                coordinator.setInterpolationEnginePreference(.aneNeural)
+            }
         }
         .onChange(of: preferencesStore.showDeveloperHUD) { _, val in
             showStatsHUD = val

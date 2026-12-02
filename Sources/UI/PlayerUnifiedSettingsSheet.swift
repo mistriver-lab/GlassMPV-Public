@@ -82,17 +82,10 @@ struct PlayerUnifiedSettingsSheet: View {
                 .listRowBackground(Color.black.opacity(0.35))
 
             VStack(alignment: .leading, spacing: 6) {
-                Picker("补帧内核引擎", selection: Binding(
-                    get: { coordinator.interpolationEnginePreference },
-                    set: { coordinator.setInterpolationEnginePreference($0) }
-                )) {
-                    ForEach(InterpolationEnginePreference.allCases) { engine in
-                        Text(engine.shortBadge).tag(engine)
-                    }
-                }
-                .pickerStyle(.segmented)
+                LabeledContent("补帧内核", value: InterpolationEnginePreference.aneNeural.shortBadge)
+                    .font(.subheadline)
 
-                Text(coordinator.interpolationEnginePreference.detailDescription)
+                Text("统一由 Apple ANE 神经网络插帧 + 硬件超分驱动，兼顾零撕裂鲁棒性与流畅能效（已下线易撕裂的 4K 粗网格 GPU 光流）。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

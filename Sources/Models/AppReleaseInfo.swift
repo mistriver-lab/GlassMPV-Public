@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.26"
+    static let releaseTag = "0.1.0-beta.27"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.27",
+            date: "2026-12-02",
+            highlights: [
+                "从设置界面正式下线已实证在复杂镜头剧烈撕裂（fbBad 高达 86.1%）的「4K GPU」选项，老用户启动播放自动回迁至零撕裂 `ANE 神经` 内核",
+                "真机硬件自测套件升级至 8 项 (`RealDeviceDiagnosticSuite.runANENeuralSuperResolutionBenchmark`)：新增对 Apple iOS 26 原生 AI 视频超分 `VTLowLatencySuperResolutionScalerConfiguration` 与 2× 时空联合推理 `spatialScaleFactor: 2` 及 `MetalFX HDR` 基准的真机实测探针，为彻底解决补帧变糊采集实机硬指标"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.26",
             date: "2026-12-02",
