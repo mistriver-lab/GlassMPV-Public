@@ -36,7 +36,9 @@
 			<array>
 				<string>com.glassmpv.srt</string>
 				<string>com.glassmpv.ass</string>
+				<string>com.glassmpv.subtitle</string>
 				<string>public.vtt</string>
+				<string>public.xml</string>
 				<string>public.plain-text</string>
 			</array>
 		</dict>
@@ -85,13 +87,39 @@
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
-				<array>
-					<string>ass</string>
-					<string>ssa</string>
-				</array>
+					<array>
+						<string>ass</string>
+						<string>ssa</string>
+					</array>
+				</dict>
 			</dict>
-		</dict>
-	</array>
+			<dict>
+				<key>UTTypeConformsTo</key>
+				<array>
+					<string>public.data</string>
+				</array>
+				<key>UTTypeDescription</key>
+				<string>Extended Subtitle File</string>
+				<key>UTTypeIdentifier</key>
+				<string>com.glassmpv.subtitle</string>
+				<key>UTTypeTagSpecification</key>
+				<dict>
+					<key>public.filename-extension</key>
+					<array>
+						<string>sub</string>
+						<string>sup</string>
+						<string>idx</string>
+						<string>smi</string>
+						<string>sami</string>
+						<string>lrc</string>
+						<string>sbv</string>
+						<string>ttml</string>
+						<string>dfxp</string>
+						<string>mpl</string>
+					</array>
+				</dict>
+			</dict>
+		</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

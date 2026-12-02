@@ -251,7 +251,10 @@ final class SampleBufferDisplayContainerView: UIView {
     }
 
     nonisolated static func recommendedMetalMaxLongSide(outputFPS: Double, allowSpatialUpscale: Bool) -> CGFloat {
-        (outputFPS > 65.0 && !allowSpatialUpscale) ? 1600.0 : 2560.0
+        if allowSpatialUpscale {
+            return outputFPS > 65.0 ? 2560.0 : 3840.0
+        }
+        return outputFPS > 65.0 ? 1920.0 : 2560.0
     }
 
     /// 原画 GPU 光流变形绘制分辨率封顶：1440×810 等非 4K 转码流在不开启超分时按原分辨（至少 1280px）绘制，避免膨胀为 2560×1440 三重缓冲占用显存

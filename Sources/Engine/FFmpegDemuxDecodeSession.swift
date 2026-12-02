@@ -168,7 +168,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
     var onVideoFrame: (@Sendable (_ pts: Double, _ box: RemoteSendablePixelBuffer) -> Void)?
-    var onSubtitleLines: (@Sendable (_ lines: [String], _ expiresAt: Double) -> Void)?
+    var onSubtitleLines: (@Sendable (_ lines: [String], _ startTime: Double, _ expiresAt: Double) -> Void)?
+    var onSubtitleBitmap: (@Sendable (_ bitmap: FFmpegSubtitleBitmapFrame?) -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onLog: (@Sendable (String) -> Void)?
     var onEndOfStream: (@Sendable () -> Void)?
@@ -513,13 +514,14 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
                 let optIdx = audioOpts.count
                 audioOpts.append(AudioTrackOption(id: optIdx, displayName: label, languageCode: lang))
                 audioStreamIndices.append(Int32(i))
-            } else if par.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE, isTextSubtitleCodec(par.pointee.codec_id) {
+            } else if par.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE, isSupportedSubtitleCodec(par.pointee.codec_id) {
+                let isBitmap = isBitmapSubtitleCodec(par.pointee.codec_id)
                 let subLabel = title?.isEmpty == false ? title! : "内封字幕 \(subOpts.count + 1) (\(lang))"
                 subOpts.append(
                     SubtitleTrackOption(
                         id: "ffmpeg-sub:\(i)",
                         displayName: subLabel,
-                        detail: "FFmpeg 内封 · \(lang)",
+                        detail: isBitmap ? "FFmpeg 内封图形(PGS/VobSub) · \(lang)" : "FFmpeg 内封 · \(lang)",
                         source: .embedded(optionIndex: i, languageCode: lang, displayName: subLabel)
                     )
                 )

@@ -77,11 +77,14 @@ enum PlaybackBackendRouter: Sendable {
     }
 
     static func recommendedBackend(for url: URL, fileExtension: String? = nil) -> PlaybackBackendKind {
-        let ext = (fileExtension ?? url.pathExtension)
+        var ext = (fileExtension ?? url.pathExtension)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        if ext.hasPrefix(".") {
+            ext.removeFirst()
+        }
         switch ext {
-        case "mkv", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
+        case "mkv", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts", "mpg", "mpeg":
             return .ffmpegKSPlayer
         default:
             return .nativeAVFoundation

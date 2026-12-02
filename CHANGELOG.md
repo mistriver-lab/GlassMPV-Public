@@ -2,6 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.38] - 2026-12-02
+
+### 夸克原画直链直通 FFmpegKit、去除发热/稳帧自动降档、4K 强效超分与 PGS/多格式字幕全家桶
+- **夸克原画直链默认直通 (`MediaSourceClients.swift` + `PlaybackBackendProtocol.swift` + `VTOpticalFlowEngine.swift` + `PlayerDiagnosticAndSettingsSheets.swift`)**：
+  - `.mkv/.webm/.avi/.flv/.ts/.rmvb` 不再强切高压缩“夸克 4K/1080P 转码 MP4”，默认直连 `原画直链` 并直起 `FFmpegKit` 硬解与多音轨/原盘字幕，保留“夸克 4K/1080P”在切换栏，并在画质与增强设置新增一键「切换至 FFmpeg 内核重播」。
+- **全面移除发热自动降档与擅自稳帧降 FPS (`OpticalFlowPlanningAndBudget.swift` + `VTOpticalFlowEngine.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：
+  - 彻底移除开机/运行中温控与低电量自动限档、过热降分辨率及 `120fps` 自动稳帧跌回 `60fps`/`2×`，用户所选档位全权保持、卡顿时自行切换。
+- **4K MetalFX + Anime4K 满血画质强化 (`VideoEnhancementOptions.swift` + `MetalVideoEnhancer.swift` + `Anime4KSuperRes.metal` + `MetalVideoEnhancer+Anime4K.swift` + `SampleBufferDisplayContainerView.swift`)**：
+  - 取消 `.fair/.serious/.critical` 对 MetalFX 与 Anime4K 的限缩；MetalFX 上限放开至 `3840×2160`（120fps `2560×1440`），`Anime4K` 在 `<=65fps` 全程满血 3-Pass `ThinLines` 细线重建（增强收细与描边压实）且支持 `MetalFX` 4K 画布放大。
+- **全格式与蓝光 PGS 字幕彻底修补 (`SubtitleExtraFormatParsers.swift` + `SubtitleModels.swift` + `SubtitleManager.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift` + `PlayerLibraryAndSubtitleSheets.swift` + `Info.plist`)**：
+  - 剔除 ASS `\\p1` 矢量绘图代码防止几何坐标乱码；改用活跃队列消除 MKV 双语/多行覆盖闪烁并修复 `-16` 回溯漏字；
+  - 支持 FFmpegKit 蓝光 PGS / VobSub / DVB 图形字幕 (`SUBTITLE_BITMAP`) RGBA 解码与同比例画布叠加；
+  - 扩充至 16 种字幕格式（`srt/ass/ssa/vtt/sub/idx/sup/smi/sami/lrc/txt/sbv/ttml/dfxp/xml/mpl`）并支持同目录带语言后缀智能扫盘匹配。
+
 ## [v0.1.0-beta.37] - 2026-12-02
 
 ### 二期 B 混合解封装/解码底座：`kingslay/FFmpegKit 9.0.2` 受控集成与 MKV / 多音轨 / 内封字幕全贯通
@@ -636,3 +650,8 @@
 - [x] **稳住 60fps VTSR 1080p、修复 120fps 队列溢出与解码前瞻音画同步 (`v0.1.0-beta.31`)**：
       - [Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)：将 `OpticalFlowBudgetGuard` 阈值从 `0.92` 上调至 `0.97`（消除 38.1ms / 41.7ms = 91.4% 误降档），VTSR 连续超预算放宽至 `>100%` 连续 6 对；`canDowngradeResolution` 优先退回 720p（关闭 VTSR）保住 60fps 不直接跌回 2×，切档/重配支持复位重试 VTSR；`async let` 并行执行 4K→1080p 原帧缩放与 ANE 推理，并新增 240 对 `[remote][stage]` 分阶段耗时日志；新增 `recommendedRemoteANEQueueCap(targetFPS:maxQueued:pacerLagSeconds:)`、`recommendedDecodeLookaheadSeconds`、`effectivePacerLagSeconds`。
       - [Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift](Sources/Engine/OpticalFlowPlayerController+RemoteStream.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)：ANE 送显队列按实时 lag 与批大小动态扩容（封顶 40 帧），溢出显式计入 `dropQueueOverflowCount` (`qfull`)；开启 `isDecodeLookaheadEnabled` 前瞻取帧并折减 `effectivePacerLagSeconds`（底线 35ms），每 15s 输出 `[remote][sync]` 同步遥测。
+
+- [x] **二期 B 受控 `FFmpegKit 9.0.2` 双核混合架构落地 (`v0.1.0-beta.37`, Build 112)**：
+      - [project.yml](project.yml)、[.github/workflows/build-ios.yml](.github/workflows/build-ios.yml)、[Sources/Engine/PlaybackBackendProtocol.swift](Sources/Engine/PlaybackBackendProtocol.swift)：在 `.agents/rules/GEMINI.md` 受控规则下接入 `kingslay/FFmpegKit 9.0.2`（`Libavformat` / `Libavcodec` / `Libavutil` / `Libswresample` / `Libswscale`），CI 新增 SPM 依赖缓存与解析步骤；MP4/MOV/HLS 保持零开销 `AVFoundation` 直通，MKV/WebM/AVI/FLV/TS 及非原生魔数流自动路由或热切换至 FFmpeg 内核。
+      - [Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：实现 `AV_HWDEVICE_TYPE_VIDEOTOOLBOX` 硬解优先 + `sws_scale` 软解回退、HDR10/HLG 色彩元信息透传、`swr_alloc_set_opts2` 音频重采样 + `AVAudioEngine`/`AVAudioUnitTimePitch` 变速漂移校正时钟、精确 Seek、多音轨热切换与在播在线热开关补帧，像素帧直连 ANE 光流与 Metal Anime4K/EDR 管线。
+      - [Sources/Engine/SubtitleManager.swift](Sources/Engine/SubtitleManager.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[tests/FFmpegBackendIntegrationTests.swift](tests/FFmpegBackendIntegrationTests.swift)：接入 MKV 内封 ASS/SSA/SRT/WebVTT 字幕解码与轨切换、原生流失败自动热升级至 FFmpeg 内核（`upgradeCurrentStreamToFFmpeg`）及真值解码集成 XCTest 校验。

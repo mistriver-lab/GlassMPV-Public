@@ -90,7 +90,7 @@ kernel void anime4KThinLines(
     }
 
     float2 dir = float2(float(gCenter.b), float(gCenter.a)) / max(1e-4f, float(gradMag));
-    float2 stepUV = dir * inv * 1.15f;
+    float2 stepUV = dir * inv * 1.25f;
 
     half4 cPos = inColor.sample(s, uv + stepUV);
     half4 cNeg = inColor.sample(s, uv - stepUV);
@@ -100,7 +100,7 @@ kernel void anime4KThinLines(
     half4 target = (gPos >= gNeg) ? cPos : cNeg;
     half lCenter = gCenter.r;
     half lTarget = a4kLuma(target.rgb);
-    half pushWeight = clamp((gradMag - deadzone) * half(1.6h) * half(u.thinStrength), half(0.0h), half(0.55h));
+    half pushWeight = clamp((gradMag - deadzone) * half(2.2h) * half(u.thinStrength), half(0.0h), half(0.68h));
     // 仅当邻域沿梯度方向更亮（描边外侧）时向亮色推进收细黑线，不把亮区拉黑
     half3 result = (lTarget > lCenter) ? mix(cCenter.rgb, target.rgb, pushWeight) : cCenter.rgb;
     if (u.isHDR == 0u) {
@@ -149,11 +149,11 @@ kernel void anime4KRefineAndDarken(
     if (gradMag > deadzone) {
         // 沿边缘切线方向温和抗锯齿
         float2 tangent = float2(-float(gCenter.a), float(gCenter.b)) / max(1e-4f, float(gradMag));
-        float2 tStep = tangent * inv * 0.85f;
+        float2 tStep = tangent * inv * 0.95f;
         half3 tPos = inColor.sample(s, uv + tStep).rgb;
         half3 tNeg = inColor.sample(s, uv - tStep).rgb;
         half3 tangentAvg = (tPos + tNeg) * half(0.5h);
-        half aaMix = clamp(half(0.22h) * half(u.strength), half(0.0h), half(0.32h));
+        half aaMix = clamp(half(0.28h) * half(u.strength), half(0.0h), half(0.38h));
         work = mix(work, tangentAvg, aaMix);
     }
 
@@ -165,15 +165,15 @@ kernel void anime4KRefineAndDarken(
     half3 minCross = min(work, min(min(cN, cS), min(cW, cE)));
     half3 maxCross = max(work, max(max(cN, cS), max(cW, cE)));
     half3 avgCross = (cN + cS + cW + cE) * half(0.25h);
-    half edgeGate = smoothstep(deadzone, deadzone + half(0.08h), gradMag);
-    half sharpGain = half(0.36h * u.strength) * edgeGate;
+    half edgeGate = smoothstep(deadzone, deadzone + half(0.07h), gradMag);
+    half sharpGain = half(0.62h * u.strength) * edgeGate;
     work = clamp(work + (work - avgCross) * sharpGain, minCross, maxCross);
 
     // 真实深色描边压实（仅锁定真实低亮度边界线，不发灰不偏色）
-    if (gradMag > deadzone && luma < half(0.48h) && luma > half(0.005h) && u.darkenStrength > 0.001f) {
-        half darkGate = clamp((half(0.48h) - luma) * half(2.0h), half(0.0h), half(1.0h));
-        half lineBoost = clamp(gradMag * half(u.darkenStrength) * darkGate * half(0.42h), half(0.0h), half(0.38h));
-        half scale = max(half(0.55h), half(1.0h) - lineBoost);
+    if (gradMag > deadzone && luma < half(0.52h) && luma > half(0.005h) && u.darkenStrength > 0.001f) {
+        half darkGate = clamp((half(0.52h) - luma) * half(2.0h), half(0.0h), half(1.0h));
+        half lineBoost = clamp(gradMag * half(u.darkenStrength) * darkGate * half(0.54h), half(0.0h), half(0.48h));
+        half scale = max(half(0.45h), half(1.0h) - lineBoost);
         work *= scale;
     }
 

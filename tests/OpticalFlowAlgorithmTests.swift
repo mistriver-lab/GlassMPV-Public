@@ -29,28 +29,28 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
 
         let budget24 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 24.0, thermalState: .nominal)
         XCTAssertTrue(budget24.allowSpatialUpscale)
-        XCTAssertEqual(budget24.maxLongSide, 2560)
+        XCTAssertEqual(budget24.maxLongSide, 3840)
 
         let budget60 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 60.0, thermalState: .nominal)
         XCTAssertTrue(budget60.allowSpatialUpscale)
-        XCTAssertEqual(budget60.maxLongSide, 2240)
-        XCTAssertEqual(budget60.maxShortSide, 1260)
+        XCTAssertEqual(budget60.maxLongSide, 3840)
+        XCTAssertEqual(budget60.maxShortSide, 2160)
 
         let budget60Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 60.0, thermalState: .fair)
         XCTAssertTrue(budget60Fair.allowSpatialUpscale)
-        XCTAssertEqual(budget60Fair.maxLongSide, 1920)
-        XCTAssertEqual(budget60Fair.maxShortSide, 1080)
+        XCTAssertEqual(budget60Fair.maxLongSide, 3840)
+        XCTAssertEqual(budget60Fair.maxShortSide, 2160)
 
         let budget120 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .nominal)
         XCTAssertTrue(budget120.allowSpatialUpscale)
-        XCTAssertEqual(budget120.maxLongSide, 1920)
-        XCTAssertEqual(budget120.maxShortSide, 1080)
+        XCTAssertEqual(budget120.maxLongSide, 2560)
+        XCTAssertEqual(budget120.maxShortSide, 1440)
 
         let budget120Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .fair)
-        XCTAssertFalse(budget120Fair.allowSpatialUpscale)
+        XCTAssertTrue(budget120Fair.allowSpatialUpscale)
 
         let budgetSerious = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 24.0, thermalState: .serious)
-        XCTAssertFalse(budgetSerious.allowSpatialUpscale)
+        XCTAssertTrue(budgetSerious.allowSpatialUpscale)
 
         let superParams = VideoEnhancementPlanner.parameters(for: .lowResSuperRes, strength: .standard)
         XCTAssertTrue(superParams.wantsSpatialUpscale)

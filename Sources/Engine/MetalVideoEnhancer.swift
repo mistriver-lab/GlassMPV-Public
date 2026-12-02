@@ -366,25 +366,21 @@ final class MetalVideoEnhancer {
         inputWidth: Int = 1280,
         inputHeight: Int = 720
     ) -> Bool {
+        _ = thermalState
+        _ = outputFPS
         guard preset == .off,
               allowPassthrough,
-              isDownsampledOpticalFlow,
-              thermalState != .serious,
-              thermalState != .critical else {
+              isDownsampledOpticalFlow else {
             return false
         }
-        // 1080p 及以上光流输出（如 2× 1080p 或 60fps+VTSR 1080p）已达清晰基线，原画模式直走单 Pass EDR 直绘，消除多余 GPU 发热
+        // 1080p 及以上光流输出（如 2× 1080p 或 60fps+VTSR 1080p）已达清晰基线，原画模式直走单 Pass EDR 直绘
         if min(inputWidth, inputHeight) >= 1000 {
-            return false
-        }
-        // 温热 (.fair) 时对 >65fps (120fps) 关闭 MetalFX 多 Pass 与重型感知域锐化，根除 GPU 降频导致的三缓冲 busy 丢帧
-        if thermalState == .fair && outputFPS > 65.0 {
             return false
         }
         return true
     }
 
-    /// 根据输入分辨率、屏幕 Drawable 物理像素、输出帧率与热状态，规划贴合手机物理屏的 MetalFX 超分目标尺寸
+    /// 根据输入分辨率、屏幕 Drawable 物理像素与输出帧率规划 MetalFX 超分目标尺寸（已取消发热限制）
     nonisolated static func recommendedAutoMetalFXDimensions(
         inputWidth: Int,
         inputHeight: Int,
@@ -393,28 +389,12 @@ final class MetalVideoEnhancer {
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
     ) -> (width: Int, height: Int)? {
-        guard inputWidth >= 64, inputHeight >= 64,
-              thermalState != .serious, thermalState != .critical else {
+        _ = thermalState
+        guard inputWidth >= 64, inputHeight >= 64 else {
             return nil
         }
-        if thermalState == .fair && outputFPS > 65.0 {
-            return nil
-        }
-        let fpsCapLong: Int
-        let fpsCapShort: Int
-        if thermalState == .fair {
-            // 温热时 <=65fps 守住 1080p MetalFX 重建
-            fpsCapLong = 1920
-            fpsCapShort = 1080
-        } else if outputFPS <= 65.0 {
-            // 60fps 档位拥有 16.67ms 宽裕 GPU 预算：正常温度放开至 2560×1440 按物理屏幕尺寸跑满高清 MetalFX HDR
-            fpsCapLong = 2560
-            fpsCapShort = 1440
-        } else {
-            // 120fps 仅 8.33ms 帧预算，收敛至 1920×1080 降低 MetalFX HDR 显存带宽与渲染耗时，防止主线程掉 VSync 引起 avDelta 滞后
-            fpsCapLong = 1920
-            fpsCapShort = 1080
-        }
+        let fpsCapLong: Int = outputFPS <= 65.0 ? 3840 : 2560
+        let fpsCapShort: Int = outputFPS <= 65.0 ? 2160 : 1440
 
         let drawLong = max(drawableWidth, drawableHeight)
         let drawShort = min(drawableWidth, drawableHeight)
@@ -491,16 +471,17 @@ final class MetalVideoEnhancer {
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
     ) -> VideoEnhancementParameters {
-        if outputFPS > 100.0 || thermalState == .fair {
+        _ = thermalState
+        if outputFPS > 100.0 {
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
-                denoiseThreshold: 0.028,
-                casStrength: inputWidth <= 1360 ? 0.38 : 0.32,
+                denoiseThreshold: 0.024,
+                casStrength: inputWidth <= 1360 ? 0.48 : 0.40,
                 lineDarken: 0.0,
                 clarityStrength: 0.0,
                 wantsSpatialUpscale: false,
-                deblurStrength: 0.0,
-                noiseDeadzone: 0.018
+                deblurStrength: 0.16,
+                noiseDeadzone: 0.016
             )
         }
         return opticalFlowDownsampleRestoreParameters(inputWidth: inputWidth)

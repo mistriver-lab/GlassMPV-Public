@@ -277,15 +277,10 @@ enum OpticalFlowResolutionPlanner: Sendable {
         thermalState: ProcessInfo.ThermalState,
         isLowPowerMode: Bool
     ) -> (tier: OpticalFlowTargetFPS, reason: String)? {
-        if thermalState == .critical, targetTierRank(active) > targetTierRank(.x2) {
-            return (.x2, "严重过热")
-        }
-        if thermalState == .serious, targetTierRank(active) > targetTierRank(.x2) {
-            return (.x2, "过热保护")
-        }
-        if isLowPowerMode, targetTierRank(active) > targetTierRank(.fps60) {
-            return (.fps60, "低电量60Hz上限")
-        }
+        // 已取消发热与低电量自动降档限帧：保持用户手动选择的帧率档位，卡顿时由用户自主切换
+        _ = active
+        _ = thermalState
+        _ = isLowPowerMode
         return nil
     }
 

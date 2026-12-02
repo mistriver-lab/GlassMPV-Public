@@ -64,8 +64,23 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
             headers: headers,
             preferTranscode: false
         )
-        XCTAssertEqual(mkvStream.qualityLabel, "夸克 4K")
-        XCTAssertTrue(mkvStream.isHLS)
+        if PlaybackBackendRouter.isFFmpegKitAvailable {
+            XCTAssertEqual(mkvStream.qualityLabel, "原画直链")
+            XCTAssertFalse(mkvStream.isHLS)
+        } else {
+            XCTAssertEqual(mkvStream.qualityLabel, "夸克 4K")
+            XCTAssertTrue(mkvStream.isHLS)
+        }
+
+        let mkvTranscodeStream = try QuarkDriveClient.selectBestStream(
+            item: parsed[1],
+            downloadURL: dlURL,
+            cloudVariants: variants,
+            headers: headers,
+            preferTranscode: true
+        )
+        XCTAssertEqual(mkvTranscodeStream.qualityLabel, "夸克 4K")
+        XCTAssertTrue(mkvTranscodeStream.isHLS)
     }
     func testEmbyClientParsersAndStreamBuilders() throws {
         let baseURL = try XCTUnwrap(EmbyClient.normalizedBaseURL("http://192.168.1.20:8096/emby/"))

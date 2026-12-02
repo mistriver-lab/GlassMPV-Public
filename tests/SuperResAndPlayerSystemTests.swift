@@ -30,7 +30,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .nominal,
                 isInterpolationEnabled: true
             ),
-            .fast
+            .full
         )
         XCTAssertEqual(
             VideoEnhancementPlanner.recommendedAnime4KTier(
@@ -39,7 +39,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .nominal,
                 isInterpolationEnabled: true
             ),
-            .fast
+            .full
         )
         XCTAssertEqual(
             VideoEnhancementPlanner.recommendedAnime4KTier(
@@ -48,7 +48,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .fair,
                 isInterpolationEnabled: true
             ),
-            .fast
+            .full
         )
         XCTAssertEqual(
             VideoEnhancementPlanner.recommendedAnime4KTier(
@@ -57,7 +57,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .fair,
                 isInterpolationEnabled: true
             ),
-            .lite
+            .full
         )
         XCTAssertEqual(
             VideoEnhancementPlanner.recommendedAnime4KTier(
@@ -66,7 +66,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .nominal,
                 isInterpolationEnabled: true
             ),
-            .lite
+            .fast
         )
         XCTAssertEqual(
             VideoEnhancementPlanner.recommendedAnime4KTier(
@@ -75,8 +75,40 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
                 thermalState: .serious,
                 isInterpolationEnabled: false
             ),
-            .lite
+            .full
         )
+    }
+
+    func testExtendedSubtitleFormatsAndASSVectorDrawingFilter() {
+        XCTAssertTrue(CloudMediaItem.supportedSubtitleExtensions.contains("sup"))
+        XCTAssertTrue(CloudMediaItem.supportedSubtitleExtensions.contains("sub"))
+        XCTAssertTrue(CloudMediaItem.supportedSubtitleExtensions.contains("smi"))
+        XCTAssertTrue(CloudMediaItem.supportedSubtitleExtensions.contains("lrc"))
+
+        let assWithDrawing = """
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:01.00,0:00:04.00,Sign,,0,0,0,,{\\p1}m 0 0 l 1920 0 1920 1080 0 1080{\\p0}
+        Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\pos(960,900)}没牙仔\\NToothless
+        """
+        let assCues = SubtitleParser.parse(text: assWithDrawing, fileExtension: "ass")
+        XCTAssertEqual(assCues.count, 1)
+        XCTAssertEqual(assCues[0].text, "没牙仔\nToothless")
+
+        let microDVD = "{24}{72}第一句|第二句"
+        let subCues = SubtitleParser.parse(text: microDVD, fileExtension: "sub")
+        XCTAssertEqual(subCues.count, 1)
+        XCTAssertEqual(subCues[0].text, "第一句\n第二句")
+
+        let lrc = "[00:02.00]龙之秘境\n[00:05.50]Hidden World"
+        let lrcCues = SubtitleParser.parse(text: lrc, fileExtension: "lrc")
+        XCTAssertEqual(lrcCues.count, 2)
+        XCTAssertEqual(lrcCues[0].text, "龙之秘境")
+
+        let smi = "<SAMI><BODY><SYNC Start=1000><P>欢迎来到博克岛</P><SYNC Start=3500><P>&nbsp;</P></BODY></SAMI>"
+        let smiCues = SubtitleParser.parse(text: smi, fileExtension: "smi")
+        XCTAssertEqual(smiCues.count, 1)
+        XCTAssertEqual(smiCues[0].text, "欢迎来到博克岛")
     }
 
     func testExternalPlaybackLinkParserSchemesAndSubtitles() throws {

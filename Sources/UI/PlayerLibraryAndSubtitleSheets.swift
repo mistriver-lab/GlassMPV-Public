@@ -412,19 +412,37 @@ struct SubtitleOverlayView: View {
                     rawLines,
                     bilingualHierarchy: subtitleManager.style.bilingualHierarchy
                 )
-                VStack {
-                    Spacer()
-                    if !styledLines.isEmpty {
-                        CinematicSubtitleBlock(lines: styledLines, style: subtitleManager.style)
-                            .equatable()
-                            .frame(maxWidth: maxLineWidth)
-                            .transition(.opacity)
+                let bitmap = subtitleManager.displayBitmap(at: optical.currentTime)
+                ZStack(alignment: .bottom) {
+                    if let bitmap, let uiImage = bitmap.makeUIImage() {
+                        let cw = max(1, CGFloat(bitmap.canvasWidth))
+                        let ch = max(1, CGFloat(bitmap.canvasHeight))
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(
+                                width: geo.size.width * CGFloat(bitmap.width) / cw,
+                                height: geo.size.height * CGFloat(bitmap.height) / ch
+                            )
+                            .position(
+                                x: geo.size.width * (CGFloat(bitmap.x) + CGFloat(bitmap.width) * 0.5) / cw,
+                                y: geo.size.height * (CGFloat(bitmap.y) + CGFloat(bitmap.height) * 0.5) / ch
+                            )
                     }
+                    VStack {
+                        Spacer()
+                        if !styledLines.isEmpty {
+                            CinematicSubtitleBlock(lines: styledLines, style: subtitleManager.style)
+                                .equatable()
+                                .frame(maxWidth: maxLineWidth)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, subtitleManager.style.bottomPadding + bottomInset)
+                    .animation(.easeOut(duration: 0.10), value: styledLines)
+                    .animation(.easeOut(duration: 0.22), value: bottomInset)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.bottom, subtitleManager.style.bottomPadding + bottomInset)
-                .animation(.easeOut(duration: 0.10), value: styledLines)
-                .animation(.easeOut(duration: 0.22), value: bottomInset)
             }
         }
     }
@@ -465,7 +483,7 @@ struct SubtitleSettingsSections: View {
 
             if subtitleManager.availableTracks.isEmpty {
                 if !subtitleManager.isScanningCloudDirectory {
-                    Text("未发现内嵌或同目录字幕，可点击下方按钮导入本地 .srt / .ass / .vtt 字幕")
+                    Text("未发现内嵌或同目录字幕，可点击下方按钮导入外挂字幕（支持 SRT/ASS/SSA/VTT/SUB/SUP/SMI/LRC/SBV/TXT 等）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -517,7 +535,7 @@ struct SubtitleSettingsSections: View {
                     coordinator.presentSubtitleFilePicker()
                 }
             } label: {
-                Label("导入外挂字幕 (.srt / .ass / .vtt)", systemImage: "doc.badge.plus")
+                Label("导入外挂字幕 (SRT/ASS/SUB/SUP/VTT/SMI/LRC...)", systemImage: "doc.badge.plus")
                     .foregroundStyle(.cyan)
             }
         }

@@ -146,7 +146,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var didNotifyFFmpegFirstFrame: Bool = false
     var ffmpegSession: FFmpegDemuxDecodeSession?
     var ffmpegSubtitleTrackHandler: (@MainActor ([SubtitleTrackOption]) -> Void)?
-    var ffmpegLiveSubtitleHandler: (@MainActor ([String], Double) -> Void)?
+    var ffmpegLiveSubtitleHandler: (@MainActor ([String], Double, Double) -> Void)?
+    var ffmpegBitmapSubtitleHandler: (@MainActor (FFmpegSubtitleBitmapFrame?) -> Void)?
     final class RemoteWatchdogHolder: @unchecked Sendable {
         var task: Task<Void, Never>?
     }
@@ -659,7 +660,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
         let forceFFmpeg = forceFFmpegNextLoad; forceFFmpegNextLoad = false
         let token = rotateToken()
-        if forceFFmpeg || (!remoteStream && PlaybackBackendRouter.activeBackend(preferred: PlaybackBackendRouter.recommendedBackend(for: url)) == .ffmpegKSPlayer) {
+        let isCloudTranscodeStream = isHLS || streamLabel.contains("4K") || streamLabel.contains("2K")
+            || streamLabel.contains("1080P") || streamLabel.contains("720P") || streamLabel.contains("流畅")
+        let titleExt = ((displayTitle ?? "") as NSString).pathExtension
+        let resolvedExt = !url.pathExtension.isEmpty ? url.pathExtension : (titleExt.isEmpty ? nil : titleExt)
+        let prefersFFmpeg = PlaybackBackendRouter.activeBackend(preferred: PlaybackBackendRouter.recommendedBackend(for: url, fileExtension: resolvedExt)) == .ffmpegKSPlayer
+        if forceFFmpeg || (!isCloudTranscodeStream && prefersFFmpeg) {
             startFFmpegStreamSession(url: url, httpHeaders: httpHeaders, isHLS: isHLS, targetFPS: targetFPS, startAt: startAt, autoPlay: autoPlay, enableInterpolation: effectiveInterpolation, token: token)
             return
         }
@@ -1271,8 +1277,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func updatePlaybackActivity(isActive: Bool) {
-        let needsLatencyCritical = (effectiveTargetFPS == .fps120
-            && ProcessInfo.processInfo.thermalState == .nominal)
+        let needsLatencyCritical = (effectiveTargetFPS == .fps120)
         if isActive {
             if playbackActivityHolder.token != nil && activeActivityIncludesLatencyCritical == needsLatencyCritical {
                 return
@@ -1567,17 +1572,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     ) async {
         do {
             let safeSourceFPS = (sourceFPS.isFinite && sourceFPS > 1.0) ? sourceFPS : 24.0
-            let initialThermal = ProcessInfo.processInfo.thermalState
-            let initialLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-            var startingTier = targetFPS
-            if let cap = OpticalFlowResolutionPlanner.effectivePowerThermalCap(
-                active: targetFPS,
-                thermalState: initialThermal,
-                isLowPowerMode: initialLowPower
-            ) {
-                startingTier = cap.tier
-                logAsync("[ane][power] \(cap.reason)，初始目标帧率限档为 \(cap.tier.shortBadge)")
-            }
+            let startingTier = targetFPS
             var resolvedTier = startingTier
             var candidates: [OpticalFlowCandidate] = []
             var activatedOpt: ActivatedOpticalFlowSession?
@@ -2418,7 +2413,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                let container = displayContainer {
                 let allowMetalCapRaise = isDownsampledOpticalFlow
                     || (isInterpolationEnabled && origLong > 1920)
-                    || (videoEnhancementPreset == .lowResSuperRes && upscaleBudget.allowSpatialUpscale)
+                    || ((videoEnhancementPreset == .lowResSuperRes || videoEnhancementPreset == .animeLineArt) && upscaleBudget.allowSpatialUpscale)
                 let metalCap = SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(
                     outputFPS: liveOutputFPS,
                     allowSpatialUpscale: allowMetalCapRaise
@@ -3155,19 +3150,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         token: UUID
     ) {
         let is4K = SuperResolutionPolicy.isAlready4K(width: state.sourceWidth, height: state.sourceHeight)
-        var effectiveRequestedTarget = target
-        let currentThermal = ProcessInfo.processInfo.thermalState
-        let currentLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        state.lastObservedThermalState = currentThermal
-        state.lastObservedLowPowerMode = currentLowPower
-        if let cap = OpticalFlowResolutionPlanner.effectivePowerThermalCap(
-            active: target,
-            thermalState: currentThermal,
-            isLowPowerMode: currentLowPower
-        ) {
-            effectiveRequestedTarget = cap.tier
-            logAsync("[ane][power] \(cap.reason)，切档目标从 \(target.shortBadge) 限档为 \(cap.tier.shortBadge)")
-        }
+        let effectiveRequestedTarget = target
         let allowedSpatial = requestedSpatial2x && effectiveRequestedTarget.allowsSpatial2x && !is4K
         state.requestedTargetFPS = target
         state.requestedSpatial2x = allowedSpatial
@@ -3281,33 +3264,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             }
         }
 
-        let currentThermal = ProcessInfo.processInfo.thermalState
-        let currentLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        if currentThermal != state.lastObservedThermalState || currentLowPower != state.lastObservedLowPowerMode {
-            state.lastObservedThermalState = currentThermal
-            state.lastObservedLowPowerMode = currentLowPower
-            if let cap = OpticalFlowResolutionPlanner.effectivePowerThermalCap(
-                active: state.activeTargetFPS,
-                thermalState: currentThermal,
-                isLowPowerMode: currentLowPower
-            ) {
-                logAsync("[ane][power] \(cap.reason)，主动将目标帧率限档至 \(cap.tier.shortBadge)")
-                _ = downgradeTargetFPS(
-                    to: cap.tier,
-                    state: state,
-                    token: token,
-                    reason: cap.reason
-                )
-            }
-            if currentThermal == .critical && canDowngradeResolution(in: state) {
-                _ = downgradeResolutionIfPossible(
-                    state: state,
-                    token: token,
-                    reason: "严重过热降分辨率"
-                )
-            }
-        }
-
         let preNormalizeCandidate = state.activeCandidate
         let preNormalizePixelFormat = state.pixelFormat
         let workingBuffer = normalizeSourceBufferIfNeeded(
@@ -3353,7 +3309,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     sourceIntervalMs: deltaMs,
                     skippedForCatchUp: true,
                     canDowngradeResolution: canDowngradeResolution(in: state),
-                    canDowngradeTargetFPS: canDowngradeTargetFPS(in: state)
+                    canDowngradeTargetFPS: false
                 )
                 switch action {
                 case .keep:

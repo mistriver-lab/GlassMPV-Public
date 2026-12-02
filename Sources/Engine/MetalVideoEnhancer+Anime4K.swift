@@ -158,10 +158,10 @@ extension MetalVideoEnhancer {
 
         let m = strength.multiplier
         var uniforms = MetalAnime4KUniforms(
-            strength: min(1.5, max(0.3, 0.90 * m)),
-            thinStrength: tier == .full ? min(1.4, max(0.2, 0.72 * m)) : 0.0,
-            darkenStrength: min(1.3, max(0.15, 0.65 * m)),
-            noiseDeadzone: isHDR ? 0.015 : 0.020,
+            strength: min(1.65, max(0.45, 1.08 * m)),
+            thinStrength: tier == .full ? min(1.55, max(0.35, 0.92 * m)) : 0.0,
+            darkenStrength: min(1.45, max(0.25, 0.82 * m)),
+            noiseDeadzone: isHDR ? 0.013 : 0.016,
             isHDR: isHDR ? 1 : 0,
             clampLimit: isHDR ? 16.0 : 1.0,
             compareMode: compareMode == .split ? 1 : 0,

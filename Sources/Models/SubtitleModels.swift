@@ -453,13 +453,28 @@ enum SubtitleParser: Sendable {
             cues = parseWebVTT(text)
         case "ass", "ssa":
             cues = parseASS(text)
+        case "sub":
+            cues = SubtitleExtraFormatParsers.parseSub(text)
+        case "smi", "sami":
+            cues = SubtitleExtraFormatParsers.parseSMI(text)
+        case "lrc":
+            cues = SubtitleExtraFormatParsers.parseLRC(text)
+        case "sbv":
+            cues = SubtitleExtraFormatParsers.parseSBV(text)
+        case "ttml", "dfxp", "xml":
+            cues = SubtitleExtraFormatParsers.parseTTML(text)
         default:
             if text.lstripWhitespace().hasPrefix("WEBVTT") {
                 cues = parseWebVTT(text)
             } else if text.contains("[Events]") && text.contains("Dialogue:") {
                 cues = parseASS(text)
-            } else {
+            } else if text.localizedCaseInsensitiveContains("<SYNC") {
+                cues = SubtitleExtraFormatParsers.parseSMI(text)
+            } else if text.contains("-->") {
                 cues = parseSRT(text)
+            } else {
+                let subTry = SubtitleExtraFormatParsers.parseSub(text)
+                cues = subTry.isEmpty ? SubtitleExtraFormatParsers.parseLRC(text) : subTry
             }
         }
         return cues.sorted {
@@ -486,12 +501,9 @@ enum SubtitleParser: Sendable {
         }
 
         let upperBound = min(cues.count, low)
-        var startIdx = max(0, upperBound - 16)
-        while startIdx > 0 && cues[startIdx].endTime >= queryTime {
-            startIdx -= 1
-        }
+        let lookbackIdx = max(0, upperBound - 128)
         var active: [SubtitleCue] = []
-        for idx in startIdx..<upperBound {
+        for idx in lookbackIdx..<upperBound {
             let cue = cues[idx]
             if cue.startTime <= queryTime && queryTime <= cue.endTime {
                 active.append(cue)
@@ -705,7 +717,7 @@ enum SubtitleParser: Sendable {
     }
 
     static func cleanFormattedText(_ text: String) -> String {
-        var result = text
+        var result = SubtitleExtraFormatParsers.stripASSVectorDrawings(text)
         // 移除 ASS 覆盖标签 {\pos(...)} 等与 VTT/HTML 标签 <i>, <c.color>
         result = result.replacingOccurrences(
             of: "\\{[^}]*\\}",

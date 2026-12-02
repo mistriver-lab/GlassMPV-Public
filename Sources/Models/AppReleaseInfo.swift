@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.37"
+    static let releaseTag = "0.1.0-beta.38"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.38",
+            date: "2026-12-02",
+            highlights: [
+                "彻底打通夸克原画直链：支持 `.mkv/.webm/.avi/.flv/.ts` 默认优先直连原始高码率文件并直进 `FFmpegKit` 硬解与多音轨（不再被迫观看模糊转码流），并在增强面板新增「切换至 FFmpeg 内核重播」手切入口",
+                "取消全部发热/低电量自动降档与 120fps 自动稳帧降档，完全交由用户自主控制帧率与超分；大幅强化 `Anime4K`（<=65fps 全程满血 3-Pass 细线重建 + MetalFX 4K 画布放大）与 `MetalFX / VTSR` 超分清晰度（最高解锁至 3840×2160）",
+                "全面修补字幕系统：新增蓝光 PGS / DVD VobSub 图形字幕解码叠加、修复 ASS `\\p1` 矢量绘图代码漏屏与双语重叠行闪烁，外挂/云盘支持扩至 16 种格式（SRT/ASS/SSA/VTT/SUB/IDX/SUP/SMI/SAMI/LRC/SBV/TXT/TTML/DFXP/XML/MPL）及同目录智能带语言后缀匹配"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.37",
             date: "2026-12-02",

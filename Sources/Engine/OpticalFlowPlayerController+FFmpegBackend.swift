@@ -153,10 +153,17 @@ extension OpticalFlowPlayerController {
             self.handleFFmpegDecodedVideoFrame(pts: pts, box: box, token: token)
         }
 
-        session.onSubtitleLines = { [weak self] lines, expiresAt in
+        session.onSubtitleLines = { [weak self] lines, startTime, expiresAt in
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token) else { return }
-                self.ffmpegLiveSubtitleHandler?(lines, expiresAt)
+                self.ffmpegLiveSubtitleHandler?(lines, startTime, expiresAt)
+            }
+        }
+
+        session.onSubtitleBitmap = { [weak self] bitmap in
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token) else { return }
+                self.ffmpegBitmapSubtitleHandler?(bitmap)
             }
         }
 

@@ -540,8 +540,8 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         vtsrDisabledForSession: Bool,
         thermalState: ProcessInfo.ThermalState = .nominal
     ) -> Bool {
-        !vtsrDisabledForSession
-            && thermalState == .nominal
+        _ = thermalState
+        return !vtsrDisabledForSession
             && targetFPS == .fps60
             && max(sourceWidth, sourceHeight) >= 1920
             && candidateWidth <= 1280
@@ -1172,7 +1172,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     }
 
                     let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
-                    let canDowngradeFPS = targetFPS.nextLowerTier != nil
+                    let canDowngradeFPS = false
                     let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                         skippedInputs: skippedInputs,
                         processMs: flowResult.elapsedMs,
@@ -1476,7 +1476,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 candidateIndex: candidateIndex,
                                 candidateCount: candidates.count
                             )
-                            let canDowngradeFPS = targetFPS.nextLowerTier != nil
+                            let canDowngradeFPS = false
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs,
                                 processMs: elapsedMs,

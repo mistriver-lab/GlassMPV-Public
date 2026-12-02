@@ -120,6 +120,27 @@ extension PlayerCoordinator {
         nowPlayingManager.clear()
     }
 
+    func bindSubtitleEngineHandlers() {
+        opticalFlowController.onRemoteAssetReady = { [weak self] asset, item in
+            self?.subtitleManager.inspectRemoteAsset(asset, playerItem: item)
+        }
+        opticalFlowController.onLocalAssetReady = { [weak self] asset, url in
+            self?.subtitleManager.inspectLocalAsset(asset, url: url)
+        }
+        opticalFlowController.ffmpegSubtitleTrackHandler = { [weak self] in
+            self?.subtitleManager.attachFFmpegEmbeddedTracks($0)
+        }
+        opticalFlowController.ffmpegLiveSubtitleHandler = { [weak self] in
+            self?.subtitleManager.updateFFmpegEmbeddedLines($0, startTime: $1, expiresAt: $2)
+        }
+        opticalFlowController.ffmpegBitmapSubtitleHandler = { [weak self] in
+            self?.subtitleManager.updateFFmpegSubtitleBitmap($0)
+        }
+        subtitleManager.ffmpegSubtitleSelectionHandler = { [weak self] in
+            self?.opticalFlowController.selectFFmpegSubtitleTrack(streamIndex: $0)
+        }
+    }
+
     func handleIncomingURL(_ url: URL) {
         guard let action = ExternalPlaybackLinkParser.parse(url) else {
             return

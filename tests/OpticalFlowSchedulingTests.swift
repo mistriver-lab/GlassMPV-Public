@@ -492,16 +492,14 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         XCTAssertEqual(rangePassthrough.maximum, 60)
         XCTAssertEqual(rangePassthrough.preferred, 60)
 
-        XCTAssertEqual(
-            OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps120, thermalState: .nominal, isLowPowerMode: true)?.tier,
-            .fps60
+        XCTAssertNil(
+            OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps120, thermalState: .nominal, isLowPowerMode: true)
         )
         XCTAssertNil(
             OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps60, thermalState: .nominal, isLowPowerMode: true)
         )
-        XCTAssertEqual(
-            OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps60, thermalState: .critical, isLowPowerMode: false)?.tier,
-            .x2
+        XCTAssertNil(
+            OpticalFlowResolutionPlanner.effectivePowerThermalCap(active: .fps60, thermalState: .critical, isLowPowerMode: false)
         )
 
         XCTAssertNil(OpticalFlowResolutionPlanner.thermalMaxTargetTier(for: .nominal))
@@ -647,7 +645,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
                 targetFPS: .fps60,
                 sourceWidth: 3840,
@@ -657,9 +655,9 @@ final class OpticalFlowSchedulingTests: XCTestCase {
                 vtsrDisabledForSession: false,
                 thermalState: .fair
             ),
-            "温热 (.fair) 应主动禁用 VTSR 1080p 超分以稳住 60fps 720p，杜绝 62.6ms 超时连坐跌回 2×"
+            "已取消温控禁用 VTSR，60fps 下即使温热也应持续开启 VTSR 超分"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
                 targetFPS: .fps60,
                 sourceWidth: 3840,

@@ -46,8 +46,9 @@ final class SubtitleManager: ObservableObject {
     @Published var isScanningCloudDirectory: Bool = false
     @Published var statusMessage: String?
     @Published private(set) var embeddedLiveLines: [String] = []
-    private(set) var ffmpegLiveLines: [String] = []
-    private var ffmpegLiveExpiresAt: Double = 0
+    @Published private(set) var ffmpegActiveBitmap: FFmpegSubtitleBitmapFrame?
+    private var ffmpegLiveCues: [(id: Int, start: Double, expiresAt: Double, lines: [String])] = []
+    private var ffmpegLiveCueSeq: Int = 0
     var ffmpegSubtitleSelectionHandler: ((Int?) -> Void)?
 
     private(set) var loadedCues: [SubtitleCue] = []
@@ -108,8 +109,8 @@ final class SubtitleManager: ObservableObject {
         lastLoadedSubtitleRawData = nil
         lastLoadedSubtitleExtension = ""
         embeddedLiveLines.removeAll()
-        ffmpegLiveLines.removeAll()
-        ffmpegLiveExpiresAt = 0
+        ffmpegLiveCues.removeAll()
+        ffmpegActiveBitmap = nil
         isLoadingTrack = false
         isScanningCloudDirectory = false
         statusMessage = nil
@@ -132,9 +133,24 @@ final class SubtitleManager: ObservableObject {
         }
     }
 
-    func updateFFmpegEmbeddedLines(_ lines: [String], expiresAt: Double) {
-        ffmpegLiveLines = lines
-        ffmpegLiveExpiresAt = expiresAt
+    func updateFFmpegEmbeddedLines(_ lines: [String], startTime: Double, expiresAt: Double) {
+        if lines.isEmpty {
+            ffmpegLiveCues.removeAll()
+            return
+        }
+        let nowPTS = startTime
+        ffmpegLiveCues.removeAll { $0.expiresAt + 0.5 < nowPTS }
+        if !ffmpegLiveCues.contains(where: { $0.lines == lines && abs($0.start - startTime) < 0.05 }) {
+            ffmpegLiveCueSeq &+= 1
+            ffmpegLiveCues.append((id: ffmpegLiveCueSeq, start: startTime, expiresAt: expiresAt, lines: lines))
+            if ffmpegLiveCues.count > 16 {
+                ffmpegLiveCues.removeFirst(ffmpegLiveCues.count - 16)
+            }
+        }
+    }
+
+    func updateFFmpegSubtitleBitmap(_ bitmap: FFmpegSubtitleBitmapFrame?) {
+        ffmpegActiveBitmap = bitmap
     }
 
     func attachCloudCandidates(
@@ -183,13 +199,25 @@ final class SubtitleManager: ObservableObject {
     func discoverLocalSidecarSubtitles(for videoURL: URL) {
         guard videoURL.isFileURL else { return }
         let videoStem = videoURL.deletingPathExtension().lastPathComponent
+        let videoStemLower = videoStem.lowercased()
         let dirURL = videoURL.deletingLastPathComponent()
-        let exts = ["srt", "ass", "ssa", "vtt"]
+        let supported = CloudMediaItem.supportedSubtitleExtensions
         var found: [SubtitleTrackOption] = []
 
-        for ext in exts {
-            let candidateURL = dirURL.appendingPathComponent(videoStem).appendingPathExtension(ext)
-            if FileManager.default.fileExists(atPath: candidateURL.path) {
+        if let items = try? FileManager.default.contentsOfDirectory(
+            at: dirURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for candidateURL in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+                let ext = candidateURL.pathExtension.lowercased()
+                guard supported.contains(ext) else { continue }
+                let subStemLower = candidateURL.deletingPathExtension().lastPathComponent.lowercased()
+                guard subStemLower == videoStemLower
+                    || subStemLower.hasPrefix(videoStemLower)
+                    || (videoStemLower.count >= 6 && subStemLower.contains(String(videoStemLower.prefix(min(12, videoStemLower.count))))) else {
+                    continue
+                }
                 let trackID = "local:\(candidateURL.path)"
                 if !availableTracks.contains(where: { $0.id == trackID }) {
                     found.append(
@@ -327,8 +355,8 @@ final class SubtitleManager: ObservableObject {
             selectedTrackID = nil
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
-            ffmpegLiveLines.removeAll()
-            ffmpegLiveExpiresAt = 0
+            ffmpegLiveCues.removeAll()
+            ffmpegActiveBitmap = nil
             ffmpegSubtitleSelectionHandler?(nil)
             detachLegibleOutput()
             if let item = activePlayerItem, let group = activeLegibleGroup {
@@ -344,8 +372,8 @@ final class SubtitleManager: ObservableObject {
         case .embedded(let optionIndex, _, _):
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
-            ffmpegLiveLines.removeAll()
-            ffmpegLiveExpiresAt = 0
+            ffmpegLiveCues.removeAll()
+            ffmpegActiveBitmap = nil
             if track.id.hasPrefix("ffmpeg-sub:") {
                 detachLegibleOutput()
                 ffmpegSubtitleSelectionHandler?(optionIndex)
@@ -376,7 +404,8 @@ final class SubtitleManager: ObservableObject {
 
         case .externalLocal(let url, let name):
             ffmpegSubtitleSelectionHandler?(nil)
-            ffmpegLiveLines.removeAll()
+            ffmpegLiveCues.removeAll()
+            ffmpegActiveBitmap = nil
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -408,7 +437,8 @@ final class SubtitleManager: ObservableObject {
 
         case .externalCloud(let candidate):
             ffmpegSubtitleSelectionHandler?(nil)
-            ffmpegLiveLines.removeAll()
+            ffmpegLiveCues.removeAll()
+            ffmpegActiveBitmap = nil
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -466,7 +496,14 @@ final class SubtitleManager: ObservableObject {
         guard isEnabled, selectedTrackID != nil else { return [] }
         let rawLines: [String]
         if let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:") {
-            rawLines = mediaTime <= ffmpegLiveExpiresAt ? ffmpegLiveLines : []
+            let query = mediaTime + (style.timeOffsetSeconds.isFinite ? style.timeOffsetSeconds : 0)
+            var merged: [String] = []
+            for cue in ffmpegLiveCues where (cue.start - 0.15) <= query && query <= cue.expiresAt {
+                for l in cue.lines where !merged.contains(l) {
+                    merged.append(l)
+                }
+            }
+            rawLines = merged
         } else if let activeTrack, case .embedded = activeTrack.source, activePlayerItem != nil {
             rawLines = embeddedLiveLines
         } else {
@@ -475,12 +512,28 @@ final class SubtitleManager: ObservableObject {
                 at: mediaTime,
                 offset: style.timeOffsetSeconds
             )
-            rawLines = cues.map(\.text)
+            var deduped: [String] = []
+            for text in cues.map(\.text) where !deduped.contains(text) {
+                deduped.append(text)
+            }
+            rawLines = deduped
         }
         if style.convertTraditionalToSimplified {
             return rawLines.map { SubtitleTextConverter.toSimplifiedChinese($0) }
         }
         return rawLines
+    }
+
+    func displayBitmap(at mediaTime: Double) -> FFmpegSubtitleBitmapFrame? {
+        guard isEnabled, let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:"),
+              let bitmap = ffmpegActiveBitmap else {
+            return nil
+        }
+        let query = mediaTime + (style.timeOffsetSeconds.isFinite ? style.timeOffsetSeconds : 0)
+        guard (bitmap.startTime - 0.15) <= query && query <= bitmap.expiresAt else {
+            return nil
+        }
+        return bitmap
     }
 
     private func attachLegibleOutputIfNeeded(to item: AVPlayerItem) {
@@ -573,68 +626,5 @@ final class SubtitleManager: ObservableObject {
             )
         }
         return result
-    }
-
-    private nonisolated static func extractCuesFromLocalAsset(url: URL, optionIndex: Int) async -> [SubtitleCue] {
-        let asset = AVURLAsset(url: url)
-        let subtitleTracks = (try? await asset.loadTracks(withMediaType: .subtitle)) ?? []
-        let textTracks = (try? await asset.loadTracks(withMediaType: .text)) ?? []
-        let tracks = subtitleTracks + textTracks
-        guard !tracks.isEmpty else { return [] }
-        let safeIndex = min(max(0, optionIndex), tracks.count - 1)
-        let targetTrack = tracks[safeIndex]
-
-        guard let reader = try? AVAssetReader(asset: asset) else { return [] }
-        let output = AVAssetReaderTrackOutput(track: targetTrack, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return [] }
-        reader.add(output)
-        guard reader.startReading() else { return [] }
-
-        var cues: [SubtitleCue] = []
-        var nextID = 0
-        while reader.status == .reading {
-            guard let sample = output.copyNextSampleBuffer() else { break }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-            let dur = CMSampleBufferGetDuration(sample)
-            guard pts.isValid, pts.seconds.isFinite else { continue }
-            let start = max(0, pts.seconds)
-            let durationSec = (dur.isValid && dur.seconds.isFinite && dur.seconds > 0.05) ? dur.seconds : 3.0
-            if let text = extractReadableText(from: sample), !text.isEmpty {
-                cues.append(SubtitleCue(id: nextID, startTime: start, endTime: start + durationSec, text: text))
-                nextID += 1
-            }
-        }
-        return cues
-    }
-
-    private nonisolated static func extractReadableText(from sample: CMSampleBuffer) -> String? {
-        guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
-        let length = CMBlockBufferGetDataLength(block)
-        guard length > 2, length < 64 * 1024 else { return nil }
-        var data = Data(count: length)
-        let status = data.withUnsafeMutableBytes { raw -> OSStatus in
-            guard let addr = raw.baseAddress else { return -1 }
-            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: addr)
-        }
-        guard status == kCMBlockBufferNoErr else { return nil }
-
-        // tx3g/3GPP timed text 前 2 字节为大端 UTF-8 长度
-        let bytes = [UInt8](data)
-        if bytes.count >= 2 {
-            let declaredLen = (Int(bytes[0]) << 8) | Int(bytes[1])
-            if declaredLen > 0 && declaredLen <= bytes.count - 2 {
-                let slice = Data(bytes[2..<(2 + declaredLen)])
-                if let text = String(data: slice, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !text.isEmpty {
-                    return text
-                }
-            }
-        }
-        if let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters.union(.whitespacesAndNewlines)),
-           !text.isEmpty {
-            return text
-        }
-        return nil
     }
 }

@@ -692,8 +692,9 @@ enum QuarkDriveClient: Sendable {
         }
         allOptions.append(contentsOf: cloudVariants)
 
-        let supportsNativeDirect = CloudMediaItem.nativeAVFoundationExtensions.contains(item.fileExtension)
-        if supportsNativeDirect && !preferTranscode, let downloadURL {
+        let supportsDirectPlayback = CloudMediaItem.nativeAVFoundationExtensions.contains(item.fileExtension)
+            || PlaybackBackendRouter.isFFmpegKitAvailable
+        if supportsDirectPlayback && !preferTranscode, let downloadURL {
             return ResolvedPlaybackStream(
                 url: downloadURL,
                 headers: headers,

@@ -135,7 +135,8 @@ extension FFmpegDemuxDecodeSession {
             if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
             flushAudioPlayer()
         }
-        onSubtitleLines?([], 0)
+        onSubtitleLines?([], 0, 0)
+        onSubtitleBitmap?(nil)
     }
 
     func processVideoPacket(_ pkt: UnsafeMutablePointer<AVPacket>, frame: UnsafeMutablePointer<AVFrame>) {
@@ -375,13 +376,22 @@ extension FFmpegDemuxDecodeSession {
             ? Double(pkt.pointee.pts) * tb
             : clockState.currentClockSeconds()
         let startOffset = Double(sub.start_display_time) / 1000.0
+        let pktDur = pkt.pointee.duration > 0 ? max(0.5, Double(pkt.pointee.duration) * tb) : 4.5
         let endOffset = sub.end_display_time > sub.start_display_time
             ? Double(sub.end_display_time) / 1000.0
-            : 4.5
-        let expiresAt = max(0, basePTS + startOffset + endOffset)
+            : pktDur
+        let startTime = max(0, basePTS + startOffset)
+        let expiresAt = max(startTime + 0.35, basePTS + startOffset + endOffset)
+
+        let count = Int(sub.num_rects)
+        if count == 0 {
+            if isBitmapSubtitleCodec(sCtx.pointee.codec_id) {
+                onSubtitleBitmap?(nil)
+            }
+            return
+        }
 
         var lines: [String] = []
-        let count = Int(sub.num_rects)
         for idx in 0..<count {
             guard let rect = sub.rects?[idx]?.pointee else { continue }
             if rect.type == SUBTITLE_ASS, let assPtr = rect.ass {
@@ -395,11 +405,67 @@ extension FFmpegDemuxDecodeSession {
                 if !cleaned.isEmpty {
                     lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
                 }
+            } else if rect.type == SUBTITLE_BITMAP,
+                      let bitmapFrame = extractBitmapSubtitleFrame(
+                          rect: rect,
+                          canvasWidth: Int(sCtx.pointee.width),
+                          canvasHeight: Int(sCtx.pointee.height),
+                          startTime: startTime,
+                          expiresAt: expiresAt
+                      ) {
+                onSubtitleBitmap?(bitmapFrame)
             }
         }
         if !lines.isEmpty {
-            onSubtitleLines?(lines, expiresAt)
+            onSubtitleLines?(lines, startTime, expiresAt)
         }
+    }
+
+    func extractBitmapSubtitleFrame(
+        rect: AVSubtitleRect,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        startTime: Double,
+        expiresAt: Double
+    ) -> FFmpegSubtitleBitmapFrame? {
+        let rw = Int(rect.w)
+        let rh = Int(rect.h)
+        let stride = Int(rect.linesize.0)
+        guard rw > 0, rh > 0, rw <= 4096, rh <= 4096, stride >= rw,
+              let pxBase = rect.data.0,
+              let palBase = rect.data.1 else {
+            return nil
+        }
+        let palPtr = UnsafeRawPointer(palBase).assumingMemoryBound(to: UInt32.self)
+        let maxColors = max(1, Int(rect.nb_colors))
+        var rgba = Data(count: rw * rh * 4)
+        rgba.withUnsafeMutableBytes { dstRaw in
+            guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for row in 0..<rh {
+                let srcRow = pxBase.advanced(by: row * stride)
+                let dstRow = dst.advanced(by: row * rw * 4)
+                for col in 0..<rw {
+                    let palIdx = min(Int(srcRow[col]), maxColors - 1)
+                    let argb = palPtr[palIdx]
+                    let off = col * 4
+                    dstRow[off] = UInt8((argb >> 16) & 0xFF)
+                    dstRow[off + 1] = UInt8((argb >> 8) & 0xFF)
+                    dstRow[off + 2] = UInt8(argb & 0xFF)
+                    dstRow[off + 3] = UInt8((argb >> 24) & 0xFF)
+                }
+            }
+        }
+        return FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba,
+            width: rw,
+            height: rh,
+            x: Int(rect.x),
+            y: Int(rect.y),
+            canvasWidth: max(canvasWidth, Int(rect.x) + rw),
+            canvasHeight: max(canvasHeight, Int(rect.y) + rh),
+            startTime: startTime,
+            expiresAt: expiresAt
+        )
     }
 
     func extractDialogueTextFromFFmpegASS(_ raw: String) -> String {
@@ -433,7 +499,19 @@ extension FFmpegDemuxDecodeSession {
         }
     }
 
-    func isTextSubtitleCodec(_ codecID: AVCodecID) -> Bool {
+    func isBitmapSubtitleCodec(_ codecID: AVCodecID) -> Bool {
+        switch codecID {
+        case AV_CODEC_ID_HDMV_PGS_SUBTITLE, AV_CODEC_ID_DVD_SUBTITLE, AV_CODEC_ID_DVB_SUBTITLE:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func isSupportedSubtitleCodec(_ codecID: AVCodecID) -> Bool {
+        if isBitmapSubtitleCodec(codecID) {
+            return true
+        }
         switch codecID {
         case AV_CODEC_ID_ASS, AV_CODEC_ID_SSA, AV_CODEC_ID_SUBRIP, AV_CODEC_ID_TEXT, AV_CODEC_ID_WEBVTT, AV_CODEC_ID_MOV_TEXT, AV_CODEC_ID_SRT:
             return true

@@ -92,7 +92,8 @@ struct CloudMediaItem: Identifiable, Hashable, Sendable {
     ]
 
     static let supportedSubtitleExtensions: Set<String> = [
-        "srt", "ass", "ssa", "vtt"
+        "srt", "ass", "ssa", "vtt", "sub", "idx", "sup",
+        "smi", "sami", "lrc", "txt", "sbv", "ttml", "dfxp", "xml", "mpl"
     ]
 
     static let nativeAVFoundationExtensions: Set<String> = [

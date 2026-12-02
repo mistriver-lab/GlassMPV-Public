@@ -43,9 +43,9 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         case .old4KRestore:
             return "专治标称 4K 但高压缩发糊老片：多尺度纯亮度去糊 + 防光晕 CAS 锐化 + 去灰提透。"
         case .animeLineArt:
-            return "纯 Metal 多 Pass Anime4K（原画满血细线重建、2×/60fps 持续 Fast 协同、120fps/高温自动 Lite 稳帧）。"
+            return "纯 Metal 多 Pass Anime4K（原画 / 2× / 60fps 全程满血 3-Pass 细线重建 + MetalFX 空间放大；120fps 保持 2-Pass 高刷协同，不因发热降档）。"
         case .lowResSuperRes:
-            return "针对 480p/720p/1080p 真人/电影片源：MetalFX 感知重建 + 多尺度锐度收尾（高刷/高温自动切省电直锐）。"
+            return "针对 480p~4K 真人/电影片源：最高 4K MetalFX 感知重建 + 多尺度去糊微对比度锐化（已取消发热自动降档）。"
         }
     }
 }
@@ -154,67 +154,56 @@ enum VideoEnhancementPlanner: Sendable {
         case .old4KRestore:
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
-                denoiseThreshold: 0.032,
-                casStrength: min(1.0, max(0, 0.88 * m)),
-                lineDarken: min(0.18, max(0, 0.08 * m)),
-                clarityStrength: min(0.45, max(0, 0.24 * m)),
+                denoiseThreshold: 0.028,
+                casStrength: min(1.0, max(0, 0.92 * m)),
+                lineDarken: min(0.22, max(0, 0.10 * m)),
+                clarityStrength: min(0.52, max(0, 0.28 * m)),
                 wantsSpatialUpscale: false,
-                deblurStrength: min(1.35, max(0, 0.72 * m)),
-                noiseDeadzone: 0.012
+                deblurStrength: min(1.45, max(0, 0.85 * m)),
+                noiseDeadzone: 0.011
             )
         case .animeLineArt:
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
-                denoiseThreshold: 0.045,
-                casStrength: min(1.0, max(0, 0.92 * m)),
-                lineDarken: min(0.75, max(0, 0.45 * m)),
-                clarityStrength: min(0.38, max(0, 0.18 * m)),
-                wantsSpatialUpscale: false,
-                deblurStrength: min(1.15, max(0, 0.58 * m)),
-                noiseDeadzone: 0.020
+                denoiseThreshold: 0.036,
+                casStrength: min(1.0, max(0, 0.95 * m)),
+                lineDarken: min(0.85, max(0, 0.55 * m)),
+                clarityStrength: min(0.45, max(0, 0.22 * m)),
+                wantsSpatialUpscale: true,
+                deblurStrength: min(1.30, max(0, 0.72 * m)),
+                noiseDeadzone: 0.016
             )
         case .lowResSuperRes:
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
-                denoiseThreshold: 0.036,
-                casStrength: min(1.0, max(0, 0.85 * m)),
-                lineDarken: min(0.22, max(0, 0.10 * m)),
-                clarityStrength: min(0.35, max(0, 0.18 * m)),
+                denoiseThreshold: 0.030,
+                casStrength: min(1.0, max(0, 0.96 * m)),
+                lineDarken: min(0.26, max(0, 0.12 * m)),
+                clarityStrength: min(0.48, max(0, 0.28 * m)),
                 wantsSpatialUpscale: true,
-                deblurStrength: min(1.15, max(0, 0.60 * m)),
-                noiseDeadzone: 0.014
+                deblurStrength: min(1.45, max(0, 0.88 * m)),
+                noiseDeadzone: 0.012
             )
         }
     }
 
-    /// 按热状态规划 MetalFX 空间超分输出上限：仅严重过热时关闭，温热态 120fps 主动停用超分以防 GPU 降频丢帧，60fps 温热保底 1080p
+    /// 规划 MetalFX 空间超分输出上限：已取消发热降档，由用户自主控制帧率与画质
     static func effectiveUpscaleBudget(
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
     ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
-        if thermalState == .serious || thermalState == .critical {
-            return (allowSpatialUpscale: false, maxLongSide: 0, maxShortSide: 0)
-        }
-        if thermalState == .fair {
-            if outputFPS > 65.0 {
-                return (allowSpatialUpscale: false, maxLongSide: 0, maxShortSide: 0)
-            }
-            return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
-        }
+        _ = thermalState
         if outputFPS > 65.0 {
-            return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
+            return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
         }
-        if outputFPS > 35.0 {
-            return (allowSpatialUpscale: true, maxLongSide: 2240, maxShortSide: 1260)
-        }
-        return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
+        return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
     }
 
     static func recommendedUpscaleDimensions(
         inputWidth: Int,
         inputHeight: Int,
-        maxLongSide: Int = 2560,
-        maxShortSide: Int = 1440
+        maxLongSide: Int = 3840,
+        maxShortSide: Int = 2160
     ) -> (width: Int, height: Int)? {
         guard inputWidth >= 64, inputHeight >= 64 else { return nil }
         if max(inputWidth, inputHeight) >= maxLongSide || min(inputWidth, inputHeight) >= maxShortSide {
@@ -228,7 +217,7 @@ enum VideoEnhancementPlanner: Sendable {
             2.0,
             min(Double(capW) / Double(inputWidth), Double(capH) / Double(inputHeight))
         )
-        guard targetScale >= 1.15 else { return nil }
+        guard targetScale >= 1.08 else { return nil }
 
         let rawW = Int(floor(Double(inputWidth) * targetScale))
         let rawH = Int(floor(Double(inputHeight) * targetScale))
@@ -248,16 +237,9 @@ enum VideoEnhancementPlanner: Sendable {
         thermalState: ProcessInfo.ThermalState,
         isInterpolationEnabled: Bool
     ) -> Anime4KQualityTier {
+        _ = thermalState
+        _ = isInterpolationEnabled
         guard preset == .animeLineArt else { return .off }
-        if thermalState == .serious || thermalState == .critical || outputFPS > 65.0 {
-            return .lite
-        }
-        if thermalState == .fair {
-            return outputFPS > 50.0 ? .lite : .fast
-        }
-        if !isInterpolationEnabled || outputFPS <= 32.0 {
-            return .full
-        }
-        return .fast
+        return outputFPS > 65.0 ? .fast : .full
     }
 }

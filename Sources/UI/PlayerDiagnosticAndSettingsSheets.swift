@@ -32,7 +32,7 @@ struct EnhancementControlSheet: View {
                             compact: false
                         )
 
-                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz），并随低电量模式自动封顶 60Hz；播放中点选卡片立即原地热切换，无需重建音频。")
+                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz）；已关闭发热自动降档，播放中点选卡片立即原地热切换，无需重建音频。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -49,6 +49,16 @@ struct EnhancementControlSheet: View {
 
                     if optical.activeBackendLabel != "--" {
                         LabeledContent("运行后端", value: "\(optical.activeBackendLabel) (\(String(format: "%.1f", optical.actualOutputFPS)) fps)")
+                    }
+                    if coordinator.currentURL != nil, !optical.isFFmpegStream, PlaybackBackendRouter.isFFmpegKitAvailable {
+                        Button {
+                            dismiss()
+                            optical.upgradeCurrentStreamToFFmpeg(reason: "用户手动切换至 FFmpeg 解封装内核")
+                        } label: {
+                            Label("切换至 FFmpeg 内核重播当前视频（多音轨 / 内封 ASS·PGS 字幕）", systemImage: "film.stack")
+                                .font(.caption)
+                                .foregroundStyle(.cyan)
+                        }
                     }
 
                     if let gatedReason = coordinator.superResolutionDisabledReason {
