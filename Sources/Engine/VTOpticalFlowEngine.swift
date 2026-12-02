@@ -912,6 +912,17 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
+    private func setRemoteSeekPendingSnapshots(isPending: Bool, resetClockAndLead: Bool = false) {
+        bufferLock.lock()
+        if resetClockAndLead {
+            remoteDecodeLeadSnapshotSeconds = 0
+            remoteActiveClockSnapshotPTS = -1
+        }
+        remoteIsSeekPendingSnapshot = isPending
+        bufferLock.unlock()
+    }
+
+    @MainActor
     func seek(to seconds: Double) {
         guard let url = currentURL else { return }
         let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
@@ -939,11 +950,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             presentedTimestamps.removeAll()
             rawActualOutputFPS = 0
             clearBufferedFrames()
-            bufferLock.lock()
-            remoteDecodeLeadSnapshotSeconds = 0
-            remoteActiveClockSnapshotPTS = -1
-            remoteIsSeekPendingSnapshot = true
-            bufferLock.unlock()
+            setRemoteSeekPendingSnapshots(isPending: true, resetClockAndLead: true)
             remoteFlowWorker?.reset()
             displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
 
@@ -951,9 +958,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 syntheticClock.pause()
                 syntheticClock.seek(to: clamped)
                 remoteClockGuard.completeSeek()
-                bufferLock.lock()
-                remoteIsSeekPendingSnapshot = false
-                bufferLock.unlock()
+                setRemoteSeekPendingSnapshots(isPending: false)
             } else if let audioPlayer {
                 audioPlayer.rate = 0
                 let targetCM = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -973,11 +978,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                             self.latestAVDeltaMs = nil
                             self.lastRemotePresentedHostTime = 0
                             self.clearBufferedFrames()
-                            self.bufferLock.lock()
-                            self.remoteDecodeLeadSnapshotSeconds = 0
-                            self.remoteActiveClockSnapshotPTS = -1
-                            self.remoteIsSeekPendingSnapshot = false
-                            self.bufferLock.unlock()
+                            self.setRemoteSeekPendingSnapshots(isPending: false, resetClockAndLead: true)
                             self.remoteCadenceGuard.reset()
                             self.remoteFlowWorker?.reset()
                             self.flushPublishedTelemetryIfNeeded(force: true)
@@ -986,9 +987,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 }
             } else {
                 remoteClockGuard.completeSeek()
-                bufferLock.lock()
-                remoteIsSeekPendingSnapshot = false
-                bufferLock.unlock()
+                setRemoteSeekPendingSnapshots(isPending: false)
             }
 
             isLoadingPipeline = false
