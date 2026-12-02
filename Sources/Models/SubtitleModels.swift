@@ -704,7 +704,7 @@ enum SubtitleParser: Sendable {
         text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
     }
 
-    private static func cleanFormattedText(_ text: String) -> String {
+    static func cleanFormattedText(_ text: String) -> String {
         var result = text
         // 移除 ASS 覆盖标签 {\pos(...)} 等与 VTT/HTML 标签 <i>, <c.color>
         result = result.replacingOccurrences(

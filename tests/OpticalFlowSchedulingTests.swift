@@ -908,7 +908,10 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         let mp4URL = URL(string: "https://example.com/movie.mp4")!
         XCTAssertEqual(PlaybackBackendRouter.recommendedBackend(for: mkvURL), .ffmpegKSPlayer)
         XCTAssertEqual(PlaybackBackendRouter.recommendedBackend(for: mp4URL), .nativeAVFoundation)
-        XCTAssertEqual(PlaybackBackendRouter.activeBackend(preferred: .ffmpegKSPlayer), .nativeAVFoundation)
+        XCTAssertEqual(
+            PlaybackBackendRouter.activeBackend(preferred: .ffmpegKSPlayer),
+            PlaybackBackendRouter.isFFmpegKitAvailable ? .ffmpegKSPlayer : .nativeAVFoundation
+        )
         XCTAssertTrue(PlaybackBackendCapabilities.nativeAVFoundation.supportsHardwareOpticalFlow)
         XCTAssertTrue(PlaybackBackendCapabilities.nativeAVFoundation.supportsTrueEDR)
 

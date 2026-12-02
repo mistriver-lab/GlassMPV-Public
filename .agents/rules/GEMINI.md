@@ -6,7 +6,7 @@ trigger: always_on
 本工作区（`ipa开发`，对应 iOS App Target `GlassMPV`、私有主线 `mistriver-lab/GlassMPV` 与公开 CI 镜像 `mistriver-lab/GlassMPV-Public`）专用于纯原生 VideoToolbox ANE 硬件光流播放器与无签 IPA 云端持续交付。
 
 ## 1. 工程身份与环境边界
-- **目标平台与编译约束**：`iOS 26.0+`、`SWIFT_VERSION: "6.0"`、纯系统原生框架（`AVFoundation` / `VideoToolbox` / `CoreMedia` / `CoreVideo` / `SwiftUI`，无第三方 Swift Package / MPVKit 依赖），工程文件由 `XcodeGen` (`project.yml`) 动态生成，云端构建与模拟器 `XCTest` 在 GitHub Actions (`macos-latest`) 执行。
+- **目标平台与编译约束**：`iOS 26.0+`、`SWIFT_VERSION: "6.0"`、双核混合架构——系统原生管线（`AVFoundation` / `VideoToolbox` / `CoreMedia` / `CoreVideo` / `SwiftUI` / `Metal`）叠加二期 B 唯一受控外部 SPM 解封装/音频解码底座（`kingslay/FFmpegKit 9.0.2`，严禁引入 `MPVUI` 或其它未经批准的第三方包），工程文件由 `XcodeGen` (`project.yml`) 动态生成，云端构建与模拟器 `XCTest` 在 GitHub Actions (`macos-latest`) 执行。
 - **不改核心 Target 标识**：保持 `project.yml` Target `GlassMPV`、Bundle ID `com.glassmpv.player` 与 GitHub 仓库关联不变，确保无缝覆盖安装。
 
 ## 2. 硬性防复发门禁（源自 `docs/LESSONS_LEARNED.md`）

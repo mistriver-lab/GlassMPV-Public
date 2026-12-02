@@ -44,6 +44,21 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: .spm-cache
+          key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ffmpegkit-
+
+      - name: Resolve SPM dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project GlassMPV.xcodeproj \
+            -scheme GlassMPV \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache"
+
       - name: Run iOS Simulator XCTest self-test
         run: |
           SIM_ID=$(python3 - <<'PY'
@@ -70,6 +85,7 @@ jobs:
             -project GlassMPV.xcodeproj \
             -scheme GlassMPV \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
@@ -97,6 +113,7 @@ jobs:
             -scheme GlassMPV \
             -configuration Release \
             -destination "generic/platform=iOS" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
             MARKETING_VERSION="$SHORT_VER" \
             CURRENT_PROJECT_VERSION="$BUILD_NUM" \
             CODE_SIGNING_ALLOWED=NO \
@@ -111,6 +128,9 @@ jobs:
           cp -R build/Release-iphoneos/GlassMPV.app Payload/
           if otool -L Payload/GlassMPV.app/GlassMPV | grep -qE '@rpath|@executable_path/Frameworks'; then
             echo "Keeping dynamic frameworks required by binary"
+            if otool -L Payload/GlassMPV.app/GlassMPV | grep -q Libavformat; then
+              test -d Payload/GlassMPV.app/Frameworks/Libavformat.framework
+            fi
           else
             rm -rf Payload/GlassMPV.app/Frameworks
           fi

@@ -177,6 +177,9 @@ final class PlayerCoordinator: ObservableObject {
         opticalFlowController.onLocalAssetReady = { [weak self] asset, url in
             self?.subtitleManager.inspectLocalAsset(asset, url: url)
         }
+        opticalFlowController.ffmpegSubtitleTrackHandler = { [weak self] in self?.subtitleManager.attachFFmpegEmbeddedTracks($0) }
+        opticalFlowController.ffmpegLiveSubtitleHandler = { [weak self] in self?.subtitleManager.updateFFmpegEmbeddedLines($0, expiresAt: $1) }
+        subtitleManager.ffmpegSubtitleSelectionHandler = { [weak self] in self?.opticalFlowController.selectFFmpegSubtitleTrack(streamIndex: $0) }
         opticalFlowController.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             if !self.isLooping && self.hasNextEpisode {
@@ -1764,6 +1767,9 @@ final class PlayerCoordinator: ObservableObject {
         opticalFlowController.onLocalAssetReady = { [weak self] asset, url in
             self?.subtitleManager.inspectLocalAsset(asset, url: url)
         }
+        opticalFlowController.ffmpegSubtitleTrackHandler = { [weak self] in self?.subtitleManager.attachFFmpegEmbeddedTracks($0) }
+        opticalFlowController.ffmpegLiveSubtitleHandler = { [weak self] in self?.subtitleManager.updateFFmpegEmbeddedLines($0, expiresAt: $1) }
+        subtitleManager.ffmpegSubtitleSelectionHandler = { [weak self] in self?.opticalFlowController.selectFFmpegSubtitleTrack(streamIndex: $0) }
         opticalFlowController.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             if !self.isLooping && self.hasNextEpisode {
@@ -1807,6 +1813,10 @@ final class PlayerCoordinator: ObservableObject {
                 self.opticalFlowController.stop()
                 self.switchStreamVariant(fallback, isAutoFallback: true)
             } else {
+                if PlaybackBackendRouter.isFFmpegKitAvailable {
+                    self.opticalFlowController.upgradeCurrentStreamToFFmpeg(reason: reason)
+                    return
+                }
                 let hasUntriedTranscode = self.currentStreamVariants.contains {
                     $0.id != "quark-original"
                         && $0.url != self.currentURL

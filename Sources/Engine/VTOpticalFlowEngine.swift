@@ -141,6 +141,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var onPlaybackFinished: (@MainActor () -> Void)?
     var didLogFirstRemoteFrame: Bool = false
     var didTriggerUnsupportedContainerFallback: Bool = false
+    var isFFmpegStream: Bool = false
+    var forceFFmpegNextLoad: Bool = false
+    var didNotifyFFmpegFirstFrame: Bool = false
+    var ffmpegSession: FFmpegDemuxDecodeSession?
+    var ffmpegSubtitleTrackHandler: (@MainActor ([SubtitleTrackOption]) -> Void)?
+    var ffmpegLiveSubtitleHandler: (@MainActor ([String], Double) -> Void)?
     final class RemoteWatchdogHolder: @unchecked Sendable {
         var task: Task<Void, Never>?
     }
@@ -166,15 +172,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return created
     }
 
-    @MainActor
-    var backendKind: PlaybackBackendKind {
-        .nativeAVFoundation
-    }
-
-    @MainActor
-    var capabilities: PlaybackBackendCapabilities {
-        .nativeAVFoundation
-    }
+    @MainActor var backendKind: PlaybackBackendKind { isFFmpegStream ? .ffmpegKSPlayer : .nativeAVFoundation }
+    @MainActor var capabilities: PlaybackBackendCapabilities { isFFmpegStream ? .ffmpegNativeHybrid : .nativeAVFoundation }
 
     @MainActor
     var sourceWidth: Int { videoWidth }
@@ -658,7 +657,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             range: initialCARange
         )
 
+        let forceFFmpeg = forceFFmpegNextLoad; forceFFmpegNextLoad = false
         let token = rotateToken()
+        if forceFFmpeg || (!remoteStream && PlaybackBackendRouter.activeBackend(preferred: PlaybackBackendRouter.recommendedBackend(for: url)) == .ffmpegKSPlayer) {
+            startFFmpegStreamSession(url: url, httpHeaders: httpHeaders, isHLS: isHLS, targetFPS: targetFPS, startAt: startAt, autoPlay: autoPlay, enableInterpolation: effectiveInterpolation, token: token)
+            return
+        }
         if remoteStream {
             startRemoteStreamSession(
                 url: url,
@@ -861,6 +865,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func togglePlayPause() {
+        if isFFmpegStream { toggleFFmpegPlayPause(); return }
         if usesSyntheticClock {
             if isPaused {
                 isPaused = false
@@ -897,6 +902,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func pause() {
+        if isFFmpegStream { pauseFFmpeg(); return }
         if usesSyntheticClock {
             syntheticClock.pause()
             currentTime = syntheticClock.currentTime()
@@ -910,6 +916,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func setSpeed(_ speed: Double) {
+        if isFFmpegStream { setFFmpegSpeed(speed); return }
         playbackSpeed = Float(speed)
         if usesSyntheticClock {
             syntheticClock.setRate(speed)
@@ -933,6 +940,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func seek(to seconds: Double) {
+        if isFFmpegStream { seekFFmpeg(to: seconds); return }
         guard let url = currentURL else { return }
         let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
         isPipelineReadyToPlay = false
@@ -1082,6 +1090,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
 
     @MainActor
     func selectAudioTrack(at index: Int) {
+        if isFFmpegStream { selectFFmpegAudioTrack(at: index); return }
         guard let group = activeAudibleGroup,
               index >= 0, index < group.options.count,
               let item = audioPlayer?.currentItem else {
@@ -1210,6 +1219,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             remoteFlowWorker = nil
             worker.shutdown()
         }
+        stopFFmpegSession()
         lastRemoteSamplePTS = -1
         lastRemoteClockPTS = -1
         lastRemoteRawSourceBuffer = nil
@@ -1994,6 +2004,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             displayContainer?.pulseProMotionCommit()
         }
 
+        if isFFmpegStream { handleFFmpegDisplayTick(on: layer); return }
         if isRemoteStream {
             handleRemoteDisplayTick(on: layer)
             return

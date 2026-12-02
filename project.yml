@@ -5,6 +5,11 @@ options:
     iOS: "26.0"
   createIntermediateGroups: true
 
+packages:
+  FFmpegKit:
+    url: https://github.com/kingslay/FFmpegKit.git
+    exactVersion: 9.0.2
+
 targets:
   GlassMPV:
     type: application
@@ -14,6 +19,9 @@ targets:
         excludes:
           - Info.plist
       - path: Resources/Assets.xcassets
+    dependencies:
+      - package: FFmpegKit
+        product: FFmpegKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.player

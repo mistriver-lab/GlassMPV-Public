@@ -31,10 +31,13 @@ def test_project_yml_and_github_workflow_valid():
     project_cfg = yaml.safe_load((ROOT / "project.yml").read_text(encoding="utf-8"))
     assert project_cfg["name"] == "GlassMPV"
     assert project_cfg["options"]["deploymentTarget"]["iOS"] == "26.0"
-    assert "packages" not in project_cfg, "MPVUI Swift package should be removed"
+    packages = project_cfg.get("packages", {})
+    assert set(packages.keys()) == {"FFmpegKit"}, f"Only FFmpegKit SPM is permitted in Phase 2B, got {set(packages.keys())}"
+    assert "kingslay/FFmpegKit" in packages["FFmpegKit"]["url"]
 
     target_cfg = project_cfg["targets"]["GlassMPV"]
-    assert "dependencies" not in target_cfg
+    deps = target_cfg.get("dependencies", [])
+    assert deps == [{"package": "FFmpegKit", "product": "FFmpegKit"}], f"Unexpected GlassMPV dependencies: {deps}"
     assert "resources" not in target_cfg
     assert "info" not in target_cfg
     assert target_cfg["settings"]["base"]["SWIFT_VERSION"] == "6.0"

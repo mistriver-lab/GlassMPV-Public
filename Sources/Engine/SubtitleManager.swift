@@ -46,6 +46,9 @@ final class SubtitleManager: ObservableObject {
     @Published var isScanningCloudDirectory: Bool = false
     @Published var statusMessage: String?
     @Published private(set) var embeddedLiveLines: [String] = []
+    private(set) var ffmpegLiveLines: [String] = []
+    private var ffmpegLiveExpiresAt: Double = 0
+    var ffmpegSubtitleSelectionHandler: ((Int?) -> Void)?
 
     private(set) var loadedCues: [SubtitleCue] = []
     private var lastLoadedSubtitleRawData: Data?
@@ -105,9 +108,33 @@ final class SubtitleManager: ObservableObject {
         lastLoadedSubtitleRawData = nil
         lastLoadedSubtitleExtension = ""
         embeddedLiveLines.removeAll()
+        ffmpegLiveLines.removeAll()
+        ffmpegLiveExpiresAt = 0
         isLoadingTrack = false
         isScanningCloudDirectory = false
         statusMessage = nil
+    }
+
+    func attachFFmpegEmbeddedTracks(_ tracks: [SubtitleTrackOption]) {
+        guard !tracks.isEmpty else { return }
+        for opt in tracks where !availableTracks.contains(where: { $0.id == opt.id }) {
+            availableTracks.append(opt)
+        }
+        guard selectedTrackID == nil else { return }
+        let preferred = tracks.first(where: {
+            $0.displayName.localizedCaseInsensitiveContains("chi")
+                || $0.displayName.localizedCaseInsensitiveContains("zho")
+                || $0.displayName.contains("中")
+                || $0.displayName.contains("简")
+        }) ?? tracks.first
+        if let preferred {
+            selectTrack(preferred)
+        }
+    }
+
+    func updateFFmpegEmbeddedLines(_ lines: [String], expiresAt: Double) {
+        ffmpegLiveLines = lines
+        ffmpegLiveExpiresAt = expiresAt
     }
 
     func attachCloudCandidates(
@@ -300,6 +327,9 @@ final class SubtitleManager: ObservableObject {
             selectedTrackID = nil
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
+            ffmpegLiveLines.removeAll()
+            ffmpegLiveExpiresAt = 0
+            ffmpegSubtitleSelectionHandler?(nil)
             detachLegibleOutput()
             if let item = activePlayerItem, let group = activeLegibleGroup {
                 item.select(nil, in: group)
@@ -314,6 +344,15 @@ final class SubtitleManager: ObservableObject {
         case .embedded(let optionIndex, _, _):
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
+            ffmpegLiveLines.removeAll()
+            ffmpegLiveExpiresAt = 0
+            if track.id.hasPrefix("ffmpeg-sub:") {
+                detachLegibleOutput()
+                ffmpegSubtitleSelectionHandler?(optionIndex)
+                statusMessage = "已启用 FFmpeg 内封字幕：\(track.displayName)"
+                return
+            }
+            ffmpegSubtitleSelectionHandler?(nil)
             if let item = activePlayerItem, let group = activeLegibleGroup,
                optionIndex >= 0, optionIndex < group.options.count {
                 attachLegibleOutputIfNeeded(to: item)
@@ -336,6 +375,8 @@ final class SubtitleManager: ObservableObject {
             }
 
         case .externalLocal(let url, let name):
+            ffmpegSubtitleSelectionHandler?(nil)
+            ffmpegLiveLines.removeAll()
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -366,6 +407,8 @@ final class SubtitleManager: ObservableObject {
             }
 
         case .externalCloud(let candidate):
+            ffmpegSubtitleSelectionHandler?(nil)
+            ffmpegLiveLines.removeAll()
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -422,7 +465,9 @@ final class SubtitleManager: ObservableObject {
     func displayLines(at mediaTime: Double) -> [String] {
         guard isEnabled, selectedTrackID != nil else { return [] }
         let rawLines: [String]
-        if let activeTrack, case .embedded = activeTrack.source, activePlayerItem != nil {
+        if let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:") {
+            rawLines = mediaTime <= ffmpegLiveExpiresAt ? ffmpegLiveLines : []
+        } else if let activeTrack, case .embedded = activeTrack.source, activePlayerItem != nil {
             rawLines = embeddedLiveLines
         } else {
             let cues = SubtitleParser.activeCues(

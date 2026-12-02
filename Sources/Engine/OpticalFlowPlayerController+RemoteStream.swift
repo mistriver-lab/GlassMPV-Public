@@ -842,16 +842,14 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     var canHotToggleInterpolation: Bool {
-        isRemoteStream
-            && currentURL != nil
-            && isPipelineReadyToPlay
-            && errorMessage == nil
-            && audioPlayer != nil
-            && remoteVideoOutput != nil
+        guard currentURL != nil, isPipelineReadyToPlay, errorMessage == nil else { return false }
+        if isFFmpegStream { return ffmpegSession != nil }
+        return isRemoteStream && audioPlayer != nil && remoteVideoOutput != nil
     }
 
     @MainActor
     func setRemoteInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS, spatial2x: Bool = false) {
+        if isFFmpegStream { setFFmpegInterpolationEnabled(enabled, targetFPS: targetFPS, spatial2x: spatial2x); return }
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         if !enabled {
             bufferLock.lock()
@@ -953,6 +951,7 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func updateTargetConfiguration(targetFPS: OpticalFlowTargetFPS, spatial2x: Bool) {
+        if isFFmpegStream { updateFFmpegTargetConfiguration(targetFPS: targetFPS, spatial2x: spatial2x); return }
         requestedTargetFPS = targetFPS
         effectiveTargetFPS = targetFPS
         let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)

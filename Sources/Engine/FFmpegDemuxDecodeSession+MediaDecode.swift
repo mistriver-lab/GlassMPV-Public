@@ -1,0 +1,471 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import os
+
+#if canImport(FFmpegKit)
+import FFmpegKit
+import Libavcodec
+import Libavformat
+import Libavutil
+import Libswresample
+import Libswscale
+
+extension FFmpegDemuxDecodeSession {
+    func openVideoCodec(codecPar: UnsafeMutablePointer<AVCodecParameters>) -> Bool {
+        guard let codec = avcodec_find_decoder(codecPar.pointee.codec_id),
+              var ctx = avcodec_alloc_context3(codec) else {
+            return false
+        }
+        guard avcodec_parameters_to_context(ctx, codecPar) >= 0 else {
+            avcodec_free_context(&ctx)
+            return false
+        }
+        ctx.pointee.thread_count = 0
+
+        var hwRef: UnsafeMutablePointer<AVBufferRef>?
+        let hwRet = av_hwdevice_ctx_create(&hwRef, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
+        if hwRet >= 0, let hwRef {
+            self.hwDeviceCtx = hwRef
+            ctx.pointee.hw_device_ctx = av_buffer_ref(hwRef)
+            ctx.pointee.get_format = { _, pixFmts in
+                guard let pixFmts else { return AV_PIX_FMT_NONE }
+                var i = 0
+                while pixFmts[i] != AV_PIX_FMT_NONE {
+                    if pixFmts[i] == AV_PIX_FMT_VIDEOTOOLBOX {
+                        return AV_PIX_FMT_VIDEOTOOLBOX
+                    }
+                    i += 1
+                }
+                return pixFmts[0]
+            }
+        }
+        guard avcodec_open2(ctx, codec, nil) >= 0 else {
+            avcodec_free_context(&ctx)
+            return false
+        }
+        self.videoCodecCtx = ctx
+        onLog?("[ffmpeg][vdec] 视频解码器就绪 (\(hwRef != nil ? "VideoToolbox硬解优先" : "软解")): \(avcodec_get_name(codecPar.pointee.codec_id).map { String(cString: $0) } ?? "unknown")")
+        return true
+    }
+
+    func openAudioCodec(streamIndex: Int32) -> Bool {
+        closeAudioCodec()
+        guard let streamsPtr = fmtCtx?.pointee.streams,
+              let st = streamsPtr[Int(streamIndex)],
+              let par = st.pointee.codecpar,
+              let codec = avcodec_find_decoder(par.pointee.codec_id),
+              var ctx = avcodec_alloc_context3(codec) else {
+            return false
+        }
+        guard avcodec_parameters_to_context(ctx, par) >= 0,
+              avcodec_open2(ctx, codec, nil) >= 0 else {
+            avcodec_free_context(&ctx)
+            return false
+        }
+        self.audioCodecCtx = ctx
+        self.activeAudioStreamIdx = streamIndex
+        self.hasActiveAudioOutput = true
+        return true
+    }
+
+    func closeAudioCodec() {
+        if swrCtx != nil {
+            swr_free(&swrCtx)
+            swrCtx = nil
+        }
+        swrInSampleRate = 0
+        swrInChannels = 0
+        swrInFormat = AV_SAMPLE_FMT_NONE
+        if audioCodecCtx != nil {
+            avcodec_free_context(&audioCodecCtx)
+        }
+        activeAudioStreamIdx = -1
+        hasActiveAudioOutput = false
+    }
+
+    func switchAudioStream(toOptionIndex optionIndex: Int) {
+        guard optionIndex >= 0, optionIndex < audioStreamIndices.count else { return }
+        let targetStream = audioStreamIndices[optionIndex]
+        guard targetStream != activeAudioStreamIdx else { return }
+        flushAudioPlayer()
+        _ = openAudioCodec(streamIndex: targetStream)
+        onLog?("[ffmpeg][audio] 切换音轨 -> stream #\(targetStream)")
+    }
+
+    func switchSubtitleStream(toStreamIndex streamIndex: Int32) {
+        closeSubtitleCodec()
+        guard subtitleStreamIndices.contains(streamIndex),
+              let streamsPtr = fmtCtx?.pointee.streams,
+              let st = streamsPtr[Int(streamIndex)],
+              let par = st.pointee.codecpar,
+              let codec = avcodec_find_decoder(par.pointee.codec_id),
+              var ctx = avcodec_alloc_context3(codec) else {
+            return
+        }
+        guard avcodec_parameters_to_context(ctx, par) >= 0,
+              avcodec_open2(ctx, codec, nil) >= 0 else {
+            avcodec_free_context(&ctx)
+            return
+        }
+        subtitleCodecCtx = ctx
+        activeSubtitleStreamIdx = streamIndex
+        onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex)")
+    }
+
+    func closeSubtitleCodec() {
+        if subtitleCodecCtx != nil {
+            avcodec_free_context(&subtitleCodecCtx)
+        }
+        activeSubtitleStreamIdx = -1
+    }
+
+    func performSeek(to targetSeconds: Double) {
+        guard let ctx = fmtCtx else { return }
+        let targetTS = Int64(targetSeconds * Double(AV_TIME_BASE))
+        let ret = av_seek_frame(ctx, -1, targetTS, AVSEEK_FLAG_BACKWARD)
+        if ret >= 0 {
+            if let vCtx = videoCodecCtx { avcodec_flush_buffers(vCtx) }
+            if let aCtx = audioCodecCtx { avcodec_flush_buffers(aCtx) }
+            if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
+            flushAudioPlayer()
+        }
+        onSubtitleLines?([], 0)
+    }
+
+    func processVideoPacket(_ pkt: UnsafeMutablePointer<AVPacket>, frame: UnsafeMutablePointer<AVFrame>) {
+        guard let vCtx = videoCodecCtx,
+              let streamsPtr = fmtCtx?.pointee.streams,
+              let vStream = streamsPtr[Int(videoStreamIdx)] else { return }
+        let sendRet = avcodec_send_packet(vCtx, pkt)
+        guard sendRet >= 0 else { return }
+        let tb = rationalToDouble(vStream.pointee.time_base)
+        while !isStopped() {
+            let recvRet = avcodec_receive_frame(vCtx, frame)
+            if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
+                break
+            }
+            let rawTS = frame.pointee.best_effort_timestamp != ffmpegNoPTS
+                ? frame.pointee.best_effort_timestamp
+                : frame.pointee.pts
+            let pts = rawTS != ffmpegNoPTS ? max(0, Double(rawTS) * tb) : clockState.currentClockSeconds()
+
+            if let pixelBuffer = extractOrConvertPixelBuffer(from: frame) {
+                propagateStreamColorAttachmentsIfNeeded(on: pixelBuffer)
+                hasReportedFirstFrame = true
+                onVideoFrame?(pts, RemoteSendablePixelBuffer(buffer: pixelBuffer))
+
+                // 背压控制：视频解码超前主时钟 > 0.35s 时短暂让渡，防内存膨胀
+                while !isStopped() && !controlLock.withLock({ $0.paused }) {
+                    if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
+                    let clockNow = clockState.currentClockSeconds()
+                    if pts - clockNow <= 0.35 {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+            }
+            av_frame_unref(frame)
+        }
+    }
+
+    func extractOrConvertPixelBuffer(from frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
+        if frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue,
+           let rawPixPtr = frame.pointee.data.3 {
+            let pb = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(rawPixPtr)).takeUnretainedValue()
+            return pb
+        }
+        let w = Int(frame.pointee.width)
+        let h = Int(frame.pointee.height)
+        guard w >= 2, h >= 2 else { return nil }
+        let srcFmt = AVPixelFormat(rawValue: frame.pointee.format)
+        if swsCtx == nil || swsWidth != w || swsHeight != h || swsSrcFmt != srcFmt {
+            if swsCtx != nil {
+                sws_freeContext(swsCtx)
+                swsCtx = nil
+            }
+            swsCtx = sws_getContext(
+                Int32(w), Int32(h), srcFmt,
+                Int32(w), Int32(h), AV_PIX_FMT_NV12,
+                Int32(2), /* SWS_BILINEAR */ nil, nil, nil
+            )
+            swsWidth = w
+            swsHeight = h
+            swsSrcFmt = srcFmt
+        }
+        guard let swsCtx, let pb = createNV12Buffer(width: w, height: h) else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0),
+              let uvBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else {
+            return nil
+        }
+        let yStride = Int32(CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
+        let uvStride = Int32(CVPixelBufferGetBytesPerRowOfPlane(pb, 1))
+        let srcPtrs: [UnsafePointer<UInt8>?] = (0..<4).map { idx in
+            frame.pointee.extended_data.flatMap { UnsafePointer($0[idx]) }
+        }
+        let ls = frame.pointee.linesize
+        let srcStrides: [Int32] = [ls.0, ls.1, ls.2, ls.3]
+        var dstPtrs: [UnsafeMutablePointer<UInt8>?] = [
+            yBase.assumingMemoryBound(to: UInt8.self),
+            uvBase.assumingMemoryBound(to: UInt8.self)
+        ]
+        let dstStrides: [Int32] = [yStride, uvStride]
+        let scaled = sws_scale(swsCtx, srcPtrs, srcStrides, 0, Int32(h), &dstPtrs, dstStrides)
+        return scaled > 0 ? pb : nil
+    }
+
+    func createNV12Buffer(width: Int, height: Int) -> CVPixelBuffer? {
+        if swPixelPool == nil || swPixelPoolWidth != width || swPixelPoolHeight != height {
+            swPixelPool = nil
+            let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+            let bufAttrs: [String: Any] = [
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            var pool: CVPixelBufferPool?
+            if CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, bufAttrs as CFDictionary, &pool) == kCVReturnSuccess {
+                swPixelPool = pool
+                swPixelPoolWidth = width
+                swPixelPoolHeight = height
+            }
+        }
+        guard let pool = swPixelPool else { return nil }
+        var out: CVPixelBuffer?
+        let st = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out)
+        return st == kCVReturnSuccess ? out : nil
+    }
+
+    func propagateStreamColorAttachmentsIfNeeded(on buffer: CVPixelBuffer) {
+        if CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) == nil {
+            let primaries: CFString = (streamColorPrimaries == Int32(AVCOL_PRI_BT2020.rawValue))
+                ? kCVImageBufferColorPrimaries_ITU_R_2020
+                : kCVImageBufferColorPrimaries_ITU_R_709_2
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
+        }
+        if CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) == nil {
+            let tf: CFString
+            if streamColorTRC == Int32(AVCOL_TRC_SMPTE2084.rawValue) {
+                tf = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+            } else if streamColorTRC == Int32(AVCOL_TRC_ARIB_STD_B67.rawValue) {
+                tf = kCVImageBufferTransferFunction_ITU_R_2100_HLG
+            } else {
+                tf = kCVImageBufferTransferFunction_ITU_R_709_2
+            }
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, tf, .shouldPropagate)
+        }
+        if CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) == nil {
+            let matrix: CFString = (streamColorSpace == Int32(AVCOL_SPC_BT2020_NCL.rawValue))
+                ? kCVImageBufferYCbCrMatrix_ITU_R_2020
+                : kCVImageBufferYCbCrMatrix_ITU_R_709_2
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, matrix, .shouldPropagate)
+        }
+    }
+
+    func processAudioPacket(_ pkt: UnsafeMutablePointer<AVPacket>, frame: UnsafeMutablePointer<AVFrame>) {
+        guard let aCtx = audioCodecCtx,
+              let streamsPtr = fmtCtx?.pointee.streams,
+              let aStream = streamsPtr[Int(activeAudioStreamIdx)] else { return }
+        guard avcodec_send_packet(aCtx, pkt) >= 0 else { return }
+        let tb = rationalToDouble(aStream.pointee.time_base)
+
+        while !isStopped() {
+            let recvRet = avcodec_receive_frame(aCtx, frame)
+            if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
+                break
+            }
+            let sampleRate = max(8000, frame.pointee.sample_rate > 0 ? frame.pointee.sample_rate : aCtx.pointee.sample_rate)
+            let chCount = max(1, frame.pointee.ch_layout.nb_channels)
+            let inFmt = AVSampleFormat(rawValue: frame.pointee.format)
+            if swrCtx == nil || swrInSampleRate != sampleRate || swrInChannels != chCount || swrInFormat != inFmt {
+                if swrCtx != nil { swr_free(&swrCtx); swrCtx = nil }
+                var outLayout = AVChannelLayout()
+                av_channel_layout_default(&outLayout, 2)
+                var inLayout = frame.pointee.ch_layout
+                if inLayout.nb_channels <= 0 {
+                    av_channel_layout_default(&inLayout, chCount)
+                }
+                var newSwr: OpaquePointer?
+                let st = swr_alloc_set_opts2(
+                    &newSwr,
+                    &outLayout, AV_SAMPLE_FMT_FLTP, 48_000,
+                    &inLayout, inFmt, sampleRate,
+                    0, nil
+                )
+                av_channel_layout_uninit(&outLayout)
+                if st >= 0, let newSwr, swr_init(newSwr) >= 0 {
+                    swrCtx = newSwr
+                    swrInSampleRate = sampleRate
+                    swrInChannels = chCount
+                    swrInFormat = inFmt
+                }
+            }
+
+            if let swrCtx {
+                let outFmt: AVAudioFormat? = audioQueue.sync {
+                    self.ensureAudioEngineStarted()
+                    return self.audioOutputFormat
+                }
+                if let outFmt {
+                    let delay = swr_get_delay(swrCtx, Int64(sampleRate))
+                    let outSamples = Int(av_rescale_rnd(delay + Int64(frame.pointee.nb_samples), 48_000, Int64(sampleRate), AV_ROUND_UP))
+                    if outSamples > 0, let pcmBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(outSamples)),
+                       let chData = pcmBuf.floatChannelData {
+                        var outPlanes: [UnsafeMutablePointer<UInt8>?] = [
+                            UnsafeMutableRawPointer(chData[0]).assumingMemoryBound(to: UInt8.self),
+                            UnsafeMutableRawPointer(chData[1]).assumingMemoryBound(to: UInt8.self)
+                        ]
+                        let planeCount = max(1, Int(av_sample_fmt_is_planar(inFmt) != 0 ? chCount : 1))
+                        let inPlanes: [UnsafePointer<UInt8>?] = (0..<min(8, planeCount)).map { idx in
+                            frame.pointee.extended_data.flatMap { UnsafePointer($0[idx]) }
+                        }
+                        let converted = swr_convert(swrCtx, &outPlanes, Int32(outSamples), inPlanes, frame.pointee.nb_samples)
+                        if converted > 0 {
+                            pcmBuf.frameLength = AVAudioFrameCount(converted)
+                            let rawTS = frame.pointee.best_effort_timestamp != ffmpegNoPTS ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+                            let audioPTS = rawTS != ffmpegNoPTS ? max(0, Double(rawTS) * tb) : clockState.currentClockSeconds()
+
+                            while !isStopped() && controlLock.withLock({ $0.queuedAudioBuffers >= 16 }) {
+                                if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
+                                Thread.sleep(forTimeInterval: 0.005)
+                            }
+                            audioQueue.sync {
+                                guard let node = self.audioPlayerNode, !self.isStopped() else { return }
+                                self.controlLock.withLock { $0.queuedAudioBuffers += 1 }
+                                node.scheduleBuffer(pcmBuf, completionCallbackType: .dataConsumed) { [weak self] _ in
+                                    guard let self else { return }
+                                    self.controlLock.withLock { f in
+                                        f.queuedAudioBuffers = max(0, f.queuedAudioBuffers - 1)
+                                    }
+                                    self.clockState.nudgeTowardAudioPTS(audioPTS)
+                                }
+                                if !self.controlLock.withLock({ $0.paused }) && !node.isPlaying && self.isAudioEngineStarted {
+                                    node.play()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            av_frame_unref(frame)
+        }
+    }
+
+    func processSubtitlePacket(_ pkt: UnsafeMutablePointer<AVPacket>) {
+        guard let sCtx = subtitleCodecCtx,
+              let streamsPtr = fmtCtx?.pointee.streams,
+              let sStream = streamsPtr[Int(activeSubtitleStreamIdx)] else { return }
+        var sub = AVSubtitle()
+        var gotSub: Int32 = 0
+        let ret = avcodec_decode_subtitle2(sCtx, &sub, &gotSub, pkt)
+        guard ret >= 0, gotSub != 0 else { return }
+        defer { avsubtitle_free(&sub) }
+
+        let tb = rationalToDouble(sStream.pointee.time_base)
+        let basePTS = pkt.pointee.pts != ffmpegNoPTS
+            ? Double(pkt.pointee.pts) * tb
+            : clockState.currentClockSeconds()
+        let startOffset = Double(sub.start_display_time) / 1000.0
+        let endOffset = sub.end_display_time > sub.start_display_time
+            ? Double(sub.end_display_time) / 1000.0
+            : 4.5
+        let expiresAt = max(0, basePTS + startOffset + endOffset)
+
+        var lines: [String] = []
+        let count = Int(sub.num_rects)
+        for idx in 0..<count {
+            guard let rect = sub.rects?[idx]?.pointee else { continue }
+            if rect.type == SUBTITLE_ASS, let assPtr = rect.ass {
+                let raw = String(cString: assPtr)
+                let cleaned = extractDialogueTextFromFFmpegASS(raw)
+                if !cleaned.isEmpty {
+                    lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
+                }
+            } else if rect.type == SUBTITLE_TEXT, let txtPtr = rect.text {
+                let cleaned = SubtitleParser.cleanFormattedText(String(cString: txtPtr))
+                if !cleaned.isEmpty {
+                    lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
+                }
+            }
+        }
+        if !lines.isEmpty {
+            onSubtitleLines?(lines, expiresAt)
+        }
+    }
+
+    func extractDialogueTextFromFFmpegASS(_ raw: String) -> String {
+        var work = raw
+        if let range = work.range(of: "Dialogue:", options: [.caseInsensitive]) {
+            work = String(work[range.upperBound...])
+        }
+        // FFmpeg ASS 包格式通常含 8 个前导逗号字段（ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text）
+        var idx = work.startIndex
+        var commaCount = 0
+        while idx < work.endIndex && commaCount < 8 {
+            if work[idx] == "," { commaCount += 1 }
+            idx = work.index(after: idx)
+        }
+        let payload = commaCount >= 8 ? String(work[idx...]) : work
+        let normalized = payload
+            .replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\h", with: " ")
+        return SubtitleParser.cleanFormattedText(normalized)
+    }
+
+    func metadataValue(for key: String, in dict: OpaquePointer?) -> String? {
+        guard let dict else { return nil }
+        return key.withCString { cKey in
+            guard let entry = av_dict_get(dict, cKey, nil, 0),
+                  let valPtr = entry.pointee.value else {
+                return nil
+            }
+            return String(cString: valPtr).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func isTextSubtitleCodec(_ codecID: AVCodecID) -> Bool {
+        switch codecID {
+        case AV_CODEC_ID_ASS, AV_CODEC_ID_SSA, AV_CODEC_ID_SUBRIP, AV_CODEC_ID_TEXT, AV_CODEC_ID_WEBVTT, AV_CODEC_ID_MOV_TEXT, AV_CODEC_ID_SRT:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func selectBestAudioOptionIndex(in ctx: UnsafeMutablePointer<AVFormatContext>) -> Int? {
+        let bestIdx = av_find_best_stream(ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nil, 0)
+        if bestIdx >= 0, let pos = audioStreamIndices.firstIndex(of: bestIdx) {
+            return pos
+        }
+        return nil
+    }
+
+    func teardownResources() {
+        audioQueue.sync {
+            stopAudioEngine()
+        }
+        closeSubtitleCodec()
+        closeAudioCodec()
+        if swsCtx != nil {
+            sws_freeContext(swsCtx)
+            swsCtx = nil
+        }
+        swPixelPool = nil
+        if videoCodecCtx != nil {
+            avcodec_free_context(&videoCodecCtx)
+        }
+        if hwDeviceCtx != nil {
+            av_buffer_unref(&hwDeviceCtx)
+        }
+        if fmtCtx != nil {
+            avformat_close_input(&fmtCtx)
+        }
+    }
+}
+#endif

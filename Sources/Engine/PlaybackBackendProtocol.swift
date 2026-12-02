@@ -19,6 +19,13 @@ struct PlaybackBackendCapabilities: Equatable, Sendable {
         supportsNativeMKVDemux: false,
         supportsDTSAudio: false
     )
+
+    static let ffmpegNativeHybrid = PlaybackBackendCapabilities(
+        supportsHardwareOpticalFlow: true,
+        supportsTrueEDR: true,
+        supportsNativeMKVDemux: true,
+        supportsDTSAudio: true
+    )
 }
 
 /// Normalized color pipeline metadata extracted from the active media track or frame.
@@ -59,14 +66,22 @@ extension PlaybackBackendControlling {
     @MainActor var durationSeconds: Double { duration }
 }
 
-/// Pure-native backend router preserving zero-SPM build compliance until Phase 2B FFmpegKit/KSPlayer opt-in.
+/// Dual-core backend router dispatching native MP4/HLS to AVFoundation and non-native containers (MKV/AVI/DTS) to FFmpegKit + VT/Metal.
 enum PlaybackBackendRouter: Sendable {
+    static var isFFmpegKitAvailable: Bool {
+#if canImport(FFmpegKit)
+        return true
+#else
+        return false
+#endif
+    }
+
     static func recommendedBackend(for url: URL, fileExtension: String? = nil) -> PlaybackBackendKind {
         let ext = (fileExtension ?? url.pathExtension)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         switch ext {
-        case "mkv", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
+        case "mkv", "webm", "avi", "flv", "wmv", "rmvb", "ts", "m2ts":
             return .ffmpegKSPlayer
         default:
             return .nativeAVFoundation
@@ -74,8 +89,11 @@ enum PlaybackBackendRouter: Sendable {
     }
 
     static func activeBackend(preferred: PlaybackBackendKind) -> PlaybackBackendKind {
+#if canImport(FFmpegKit)
+        return preferred
+#else
         _ = preferred
-        // Phase 2A keeps zero third-party SPM dependencies; native AVFoundation + Metal/ANE handles playback.
         return .nativeAVFoundation
+#endif
     }
 }

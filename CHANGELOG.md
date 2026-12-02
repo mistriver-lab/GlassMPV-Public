@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.37] - 2026-12-02
+
+### 二期 B 混合解封装/解码底座：`kingslay/FFmpegKit 9.0.2` 受控集成与 MKV / 多音轨 / 内封字幕全贯通
+- **受控 SPM 依赖与双核路由器 (`project.yml` + `build-ios.yml` + `PlaybackBackendProtocol.swift`)**：
+  - 按受控外部内核规范接入 `kingslay/FFmpegKit 9.0.2`（`Libavformat` / `Libavcodec` / `Libavutil` / `Libswresample` / `Libswscale`），MP4/MOV/HLS 继续直走零开销原生 `AVFoundation`，MKV/WebM/AVI/FLV/TS 等非原生容器自动路由或热切换至 `FFmpegKit` 混合核。
+- **VideoToolbox 优先硬解 + 多音轨 + 音画时钟 (`FFmpegDemuxDecodeSession.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift`)**：
+  - 实现 `AV_HWDEVICE_TYPE_VIDEOTOOLBOX` 零拷贝硬件视频解码（辅以 `sws_scale` 软解回退）、HDR/BT.2020/PQ/HLG 色彩元信息透传、`swr_alloc_set_opts2` 重采样至 `AVAudioEngine` + `AVAudioUnitTimePitch` 变速输出与漂移修正时钟，像素帧直连既有 ANE 光流补帧与 Metal Anime4K / MetalFX / EDR 渲染管线；
+  - 支持多音轨热切换、精确 Seek、暂停/倍率控制、在播在线热开关补帧与原生流失败零感知自动升级至 FFmpeg 内核（`upgradeCurrentStreamToFFmpeg`）。
+- **FFmpeg 内封字幕实时解码 (`SubtitleManager.swift` + `PlayerCoordinator.swift`)**：
+  - 自动发现 MKV/AVI/TS 内封 ASS / SSA / SRT / WebVTT 字幕流，支持在字幕面板实时切换并同步显示。
+
 ## [v0.1.0-beta.36] - 2026-12-02
 
 ### 纯 Metal 多 Pass Anime4K 超分引擎与 Infuse 级 5 项零依赖播放器标配

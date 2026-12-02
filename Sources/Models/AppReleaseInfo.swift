@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.36"
+    static let releaseTag = "0.1.0-beta.37"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.37",
+            date: "2026-12-02",
+            highlights: [
+                "二期 B 架构落地：受控引入 `kingslay/FFmpegKit 9.0.2` SPM 底座，建立原生 `AVFoundation` 优先 + 非原生容器自动无缝接管的混合解码架构",
+                "新增 `FFmpegDemuxDecodeSession` 与 `OpticalFlowPlayerController+FFmpegBackend`：全面打通 MKV / WebM / AVI / FLV / TS / REMUX 解封装、DTS-HD / TrueHD / AC-3 / E-AC-3 / FLAC / Opus 多音轨解码及 `AVAudioEngine` 变速音画时钟，并直喂 VideoToolbox ANE 光流补帧与 Metal Anime4K/EDR 管线",
+                "补齐 MKV / 非原生封装内封文本字幕（ASS / SRT / SSA / WebVTT）实时解码与动态字幕轨切换，原生流失败或遇非原生魔数时零打断自动热升舱至 FFmpeg 内核"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.36",
             date: "2026-12-02",
