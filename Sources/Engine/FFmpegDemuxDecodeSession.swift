@@ -170,8 +170,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     private let url: URL
     private let headers: [String: String]
-    private let initialSeekSeconds: Double
-    private let initialPaused: Bool
+    let initialSeekSeconds: Double
+    let initialPaused: Bool
     private let initialSpeed: Double
 
     let decodeQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.demux", qos: .userInitiated)
