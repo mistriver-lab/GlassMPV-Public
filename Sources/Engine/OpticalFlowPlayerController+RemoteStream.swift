@@ -203,6 +203,10 @@ extension OpticalFlowPlayerController {
             self.remoteFlowWorker = nil
         }
 
+        if startAt > 0.25 {
+            remoteClockGuard.beginSeek(targetPTS: startAt)
+            setRemoteSeekPendingSnapshots(isPending: true, resetClockAndLead: true)
+        }
         self.remoteStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             let status = observedItem.status
             let errText = observedItem.error.map { Self.formatDetailedError($0) }
@@ -270,6 +274,11 @@ extension OpticalFlowPlayerController {
                         let targetCM = CMTime(seconds: startAt, preferredTimescale: 600)
                         let remoteSeekTolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
                         _ = await player.seek(to: targetCM, toleranceBefore: remoteSeekTolerance, toleranceAfter: remoteSeekTolerance)
+                        guard self.isTokenValid(token) else { return }
+                        if self.remoteClockGuard.isSeekPending {
+                            self.remoteClockGuard.completeSeek()
+                            self.setRemoteSeekPendingSnapshots(isPending: false, resetClockAndLead: true)
+                        }
                     }
                     if let worker = self.remoteFlowWorker {
                         let srcRate = self.sourceFPS > 1 ? self.sourceFPS : 24.0
@@ -711,12 +720,14 @@ extension OpticalFlowPlayerController {
                 skippedStaleBurst = true
             }
         }
-        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.160 : 0.120
+        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.115 : 0.120
+        let gentleCatchupLag: Double? = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.045 : nil
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,
             isInterpolationEnabled: true,
-            maxLateGraceSeconds: lateGraceSeconds
+            maxLateGraceSeconds: lateGraceSeconds,
+            gentleCatchupLagSeconds: gentleCatchupLag
         )
         let isQueueEmptyAfterPop = remoteFrameQueue.isEmpty
         bufferLock.unlock()
@@ -935,6 +946,7 @@ extension OpticalFlowPlayerController {
             }
             clearBufferedFrames()
             remoteCadenceGuard.reset()
+            metalEnhancerStorage?.releaseScalerResources()
             remoteFlowWorker?.reconfigure(
                 targetFPS: targetFPS,
                 sourceFPS: safeSrc,

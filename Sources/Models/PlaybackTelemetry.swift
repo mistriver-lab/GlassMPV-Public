@@ -310,6 +310,7 @@ struct SessionDiagnosticSummary: Equatable, Sendable {
     let telemetrySummary: [String]
     let mediaFilename: String
     var shaderHealthSummary: String = ""
+    var opticalStatusSummary: String = ""
 }
 
 /// 补帧是否真正生效的客观判定结果

@@ -2,6 +2,19 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.33] - 2026-12-02
+
+### 120fps 单帧温和泄压稳帧、保住 60fps+VTSR 1080p 与诊断/续播体验打磨
+- **消除 `120fps` `avDelta` 雪崩滞后与成批丢帧 (`OpticalFlowSchedulingAndPacing.swift` + `OpticalFlowPlayerController+RemoteStream.swift` + `MetalVideoEnhancer.swift` + `VideoEnhancementOptions.swift`)**：
+  - 将 `120fps` MetalFX HDR 重建目标从 `2240×1260` 收敛至 `1920×1080`（保持 48/60/96fps 不变），降低 8.33ms 帧周期内的 GPU 带宽占比；
+  - `OpticalFlowFramePacer.dequeueNextFrame` 新增 `gentleCatchupLagSeconds`（96/120fps 设为 `45ms`）并将硬超时从 `160ms` 收紧至 `115ms`，在滞后初露苗头时每拍温和跳过至多 1 帧中间帧，避免滞后滚雪球到 `-200ms` 成批丢帧。
+- **保护健康运行的 `60fps + VTSR 1080p` (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - 新增 `effectiveBudgetGuardSourceIntervalMs` 为 VTSR 档位提供 `+6%` 滑窗容差，防止 `39.3ms < 41.7ms`（稳跑 `60.0fps` 0 丢帧）在 3.3 秒后被 `budgetGuard` 误判关闭。
+- **去重日志、对齐停播快照与消除历史续播误重置 (`VTOpticalFlowEngine.swift` + `PlaybackTelemetry.swift` + `PlayerCoordinator.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 仅在片源加载/停播时重置 `didInspectFirstDecodedColor`，消除切档/Seek 刷屏 `[ane][color]`；
+  - `SessionDiagnosticSummary` 缓存 `opticalStatusSummary`，退回主页导出日志时 `Self Check` 第 3 行与顶部缓存完全一致；
+  - 历史续播（`startAt > 0.25s`）前置 `beginSeek` 抑制 `t=0.0s` 首帧误呈现与二次重置；远程切档前先释放旧 MetalFX 与 ANE 会话帧池，削减跨档峰值内存。
+
 ## [v0.1.0-beta.32] - 2026-12-02
 
 ### 对齐补帧与原画直通 HDR10 色彩亮度，清零 120fps 队列溢出、跨 Seek 异常与假缓冲卡顿

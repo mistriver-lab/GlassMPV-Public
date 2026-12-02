@@ -36,10 +36,15 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(budget60.maxLongSide, 2240)
         XCTAssertEqual(budget60.maxShortSide, 1260)
 
+        let budget96 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 96.0, thermalState: .nominal)
+        XCTAssertTrue(budget96.allowSpatialUpscale)
+        XCTAssertEqual(budget96.maxLongSide, 2240)
+        XCTAssertEqual(budget96.maxShortSide, 1260)
+
         let budget120 = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .nominal)
         XCTAssertTrue(budget120.allowSpatialUpscale)
-        XCTAssertEqual(budget120.maxLongSide, 2240)
-        XCTAssertEqual(budget120.maxShortSide, 1260)
+        XCTAssertEqual(budget120.maxLongSide, 1920)
+        XCTAssertEqual(budget120.maxShortSide, 1080)
 
         let budget120Fair = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .fair)
         XCTAssertTrue(budget120Fair.allowSpatialUpscale)
@@ -2223,6 +2228,19 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(fx48Fair.width, 1920)
         XCTAssertEqual(fx48Fair.height, 1080)
 
+        let fx96Nominal = try XCTUnwrap(
+            MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
+                inputWidth: 1280,
+                inputHeight: 720,
+                drawableWidth: 2560,
+                drawableHeight: 1440,
+                outputFPS: 96.0,
+                thermalState: .nominal
+            )
+        )
+        XCTAssertEqual(fx96Nominal.width, 2240)
+        XCTAssertEqual(fx96Nominal.height, 1260)
+
         let fx120Nominal = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
@@ -2233,8 +2251,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertEqual(fx120Nominal.width, 2240)
-        XCTAssertEqual(fx120Nominal.height, 1260)
+        XCTAssertEqual(fx120Nominal.width, 1920)
+        XCTAssertEqual(fx120Nominal.height, 1080)
 
         let fx120Fair = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
@@ -2696,5 +2714,20 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertLessThanOrEqual(blackMean, 0.02)
         XCTAssertEqual(refWhiteMean, 1.0, accuracy: 0.15)
         XCTAssertGreaterThan(peakMean, 8.0, "CAEDRMetadata 模式下 1000 nits 线性值应保持在 ~10.0 而非被 4.0 soft-knee 截断")
+
+        let cachedSummary = SessionDiagnosticSummary(
+            capturedAt: Date(),
+            engineName: "ANE 光流核",
+            playbackState: "播放中",
+            resolution: "3840×2160",
+            fpsSummary: "23.98 → 120.0 fps",
+            decoderSummary: "avc1 / ANE神经",
+            is4KGated: true,
+            telemetrySummary: [],
+            mediaFilename: "test.mkv",
+            shaderHealthSummary: "metallib=OK",
+            opticalStatusSummary: "真机支持 ANE 光流 | 补帧=5106"
+        )
+        XCTAssertEqual(cachedSummary.opticalStatusSummary, "真机支持 ANE 光流 | 补帧=5106")
     }
 }

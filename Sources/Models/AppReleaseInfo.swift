@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.32"
+    static let releaseTag = "0.1.0-beta.33"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.33",
+            date: "2026-12-02",
+            highlights: [
+                "消除 120fps `avDelta` 雪崩式滞后与成批丢帧 (`drop(late)`)：将 `120fps` MetalFX HDR 目标收敛至 `1920×1080` 降低 FP16 显存带宽占比，并在 `OpticalFlowFramePacer` 新增 45ms 单帧温和泄压机制（`gentleCatchupLagSeconds`），在积压初期平滑消化 1 帧而非拖到 -200ms 后成批爆丢十余帧",
+                "保护 `60fps + VTSR 1080p AI 超分` 不在 `39.3ms < 41.7ms` 满血运行时被误杀关闭 (`effectiveBudgetGuardSourceIntervalMs`)",
+                "工程细节与诊断可观测性收敛：去重 `[ane][color]` 每片只输出 1 次、`Self Check` 第 3 行在退回主页后保留 `last-session` 光流计数、历史续播起播前置 `beginSeek` 抑制 `t=0.0s` 首帧闪现与重复重置，并在切档重配时先释放旧显存池降低峰值内存"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.32",
             date: "2026-12-02",

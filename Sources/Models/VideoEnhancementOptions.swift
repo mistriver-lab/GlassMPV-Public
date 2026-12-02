@@ -182,6 +182,9 @@ enum VideoEnhancementPlanner: Sendable {
         if thermalState == .fair {
             return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
         }
+        if outputFPS > 100.0 {
+            return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
+        }
         if outputFPS > 35.0 {
             return (allowSpatialUpscale: true, maxLongSide: 2240, maxShortSide: 1260)
         }

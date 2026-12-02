@@ -490,6 +490,14 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         elapsedMs > max(4.0, sourceIntervalMs)
     }
 
+    static func effectiveBudgetGuardSourceIntervalMs(
+        sourceIntervalMs: Double,
+        usedVTSR: Bool
+    ) -> Double {
+        let safe = max(4.0, sourceIntervalMs.isFinite ? sourceIntervalMs : 41.7)
+        return usedVTSR ? safe * 1.06 : safe
+    }
+
     static func recommendedMetalFlowPacerLagSeconds(
         sourceFPS: Double,
         averageFlowMs: Double
@@ -788,7 +796,14 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.wantsReconfigure = true
         self.vtsrRetryRequested = true
         self.warmupPairsRemaining = 8
+        let activeProcessing = self.isProcessing
         lock.unlock()
+        if !activeProcessing {
+            previousFrame = nil
+#if !targetEnvironment(simulator)
+            teardownSession()
+#endif
+        }
     }
 
     private func consumeVTSRRetryRequest() -> Bool {
@@ -1377,7 +1392,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             )
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
-                                sourceIntervalMs: sourceIntervalMs,
+                                sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
+                                    sourceIntervalMs: sourceIntervalMs,
+                                    usedVTSR: usedVTSR
+                                ),
                                 skippedForCatchUp: catchUpOverload,
                                 canDowngradeResolution: canDowngradeRes,
                                 canDowngradeTargetFPS: canDowngradeFPS

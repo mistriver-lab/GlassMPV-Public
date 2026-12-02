@@ -1145,4 +1145,117 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             .normal(activeClockPTS: 5397.66, shouldSubmitSample: true)
         )
     }
+
+    func testGentleCatchupDripsSingleFrameAndPrevents200msSnowball() {
+        // 1. 稳定微抖动 (lag <= 30ms) 必须 0 丢帧
+        var jitterQueue: [(pts: Double, buffer: Int)] = (0..<8).map { idx in
+            (pts: 10.0 + Double(idx) / 120.0, buffer: idx)
+        }
+        let jitterPop = OpticalFlowFramePacer.dequeueNextFrame(
+            from: &jitterQueue,
+            now: 10.025,
+            isInterpolationEnabled: true,
+            maxLateGraceSeconds: 0.115,
+            gentleCatchupLagSeconds: 0.045
+        )
+        XCTAssertEqual(jitterPop.droppedCount, 0)
+        XCTAssertEqual(jitterPop.frame, 0)
+
+        // 2. 注入 12 tick (+100ms) VSync 堆积后，单帧温和泄压每拍最多丢 1 帧，且 60 tick 内将 avDelta 拉回安全区不滚雪球
+        var simQueue: [(pts: Double, buffer: Int)] = []
+        var nextPTS = 0.0
+        let interval120 = 1.0 / 120.0
+        // 预填充 22 帧 (~183ms) 模拟短暂 stall 后积压
+        for i in 0..<22 {
+            simQueue.append((pts: nextPTS, buffer: i))
+            nextPTS += interval120
+        }
+
+        var maxDropsInOneTick = 0
+        var lastLagMs = 0.0
+        var seq = 22
+        for tick in 0..<80 {
+            let pacerNow = 0.120 + Double(tick) * interval120
+            simQueue.append((pts: nextPTS, buffer: seq))
+            seq += 1
+            nextPTS += interval120
+
+            let res = OpticalFlowFramePacer.dequeueNextFrame(
+                from: &simQueue,
+                now: pacerNow,
+                isInterpolationEnabled: true,
+                maxLateGraceSeconds: 0.115,
+                gentleCatchupLagSeconds: 0.045
+            )
+            maxDropsInOneTick = max(maxDropsInOneTick, res.droppedCount)
+            if let presentedPTS = res.presentedPTS {
+                lastLagMs = (presentedPTS - pacerNow) * 1000.0
+            }
+        }
+        XCTAssertLessThanOrEqual(maxDropsInOneTick, 1, "温和泄压应每拍最多跳过 1 帧而非攒到 -200ms 雪崩爆丢十余帧")
+        XCTAssertGreaterThanOrEqual(lastLagMs, -55.0, "60–80 tick 内应平滑消化积压滞后")
+        XCTAssertLessThanOrEqual(lastLagMs, 10.0)
+    }
+
+    func testVTSRBudgetGuardToleranceAndInitialResumeSeekGuard() {
+        // 1. 60fps + VTSR 在 40.5ms (<41.7ms) 连续跑满时不误触发降级；真实超预算 43.5ms 连续两窗才退回
+        let vtsrSourceInterval = RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
+            sourceIntervalMs: 41.7,
+            usedVTSR: true
+        )
+        XCTAssertGreaterThan(vtsrSourceInterval, 43.0)
+
+        var healthyGuard = OpticalFlowBudgetGuard(
+            windowSize: 12,
+            overloadRatioThreshold: 0.97,
+            consecutiveOverloadWindowsRequired: 2,
+            maxConsecutiveCatchUpSkips: 5,
+            cooldownPairs: 30
+        )
+        for _ in 0..<24 {
+            let action = healthyGuard.recordPair(
+                processMs: 40.5,
+                sourceIntervalMs: vtsrSourceInterval,
+                skippedForCatchUp: false,
+                canDowngradeResolution: true,
+                canDowngradeTargetFPS: true
+            )
+            XCTAssertEqual(action, .keep, "39.3–40.5ms 跑满 60fps 时绝不应误杀 VTSR")
+        }
+
+        var overloadGuard = OpticalFlowBudgetGuard(
+            windowSize: 12,
+            overloadRatioThreshold: 0.97,
+            consecutiveOverloadWindowsRequired: 2,
+            maxConsecutiveCatchUpSkips: 5,
+            cooldownPairs: 30
+        )
+        var downgraded = false
+        for _ in 0..<24 {
+            let action = overloadGuard.recordPair(
+                processMs: 44.0,
+                sourceIntervalMs: vtsrSourceInterval,
+                skippedForCatchUp: false,
+                canDowngradeResolution: true,
+                canDowngradeTargetFPS: true
+            )
+            if action == .downgradeResolution {
+                downgraded = true
+            }
+        }
+        XCTAssertTrue(downgraded)
+
+        // 2. 验证历史续播启动前置 beginSeek 阻止 t=0.0 帧误呈现并在 completeSeek 后恢复
+        var clockGuard = RemoteClockContinuityGuard()
+        clockGuard.beginSeek(targetPTS: 5421.27)
+        XCTAssertEqual(
+            clockGuard.evaluateTick(mediaClock: 0.0, pulledSamplePTS: 0.0, isActivelyPlaying: true),
+            .ignorePendingSeek
+        )
+        clockGuard.completeSeek()
+        XCTAssertEqual(
+            clockGuard.evaluateTick(mediaClock: 5421.30, pulledSamplePTS: 5421.30, isActivelyPlaying: true),
+            .normal(activeClockPTS: 5421.30, shouldSubmitSample: true)
+        )
+    }
 }

@@ -88,7 +88,8 @@ enum OpticalFlowFramePacer {
         now: Double,
         isInterpolationEnabled: Bool,
         maxLateGraceSeconds: Double = 0.055,
-        earlySnapSeconds: Double = 0.006
+        earlySnapSeconds: Double = 0.006,
+        gentleCatchupLagSeconds: Double? = nil
     ) -> (frame: Frame?, presentedPTS: Double?, droppedCount: Int) {
         guard !queue.isEmpty else {
             return (nil, nil, 0)
@@ -119,6 +120,14 @@ enum OpticalFlowFramePacer {
         }
         let staleCutoff = now - maxLateGraceSeconds
         while queue.count > 1, queue[0].pts < staleCutoff {
+            queue.removeFirst()
+            dropped += 1
+        }
+        if let gentleLag = gentleCatchupLagSeconds,
+           gentleLag > 0,
+           queue.count >= 4,
+           queue[0].pts < now - gentleLag,
+           queue[1].pts <= now + earlySnapSeconds {
             queue.removeFirst()
             dropped += 1
         }

@@ -912,7 +912,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    private func setRemoteSeekPendingSnapshots(isPending: Bool, resetClockAndLead: Bool = false) {
+    func setRemoteSeekPendingSnapshots(isPending: Bool, resetClockAndLead: Bool = false) {
         bufferLock.lock()
         if resetClockAndLead {
             remoteDecodeLeadSnapshotSeconds = 0
@@ -1336,7 +1336,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         remoteFrameQueue.removeAll()
         pendingFirstFrame = nil
         pendingUserSwitch = nil
-        didInspectFirstDecodedColor = false
         isReaderEOF = false
         lastEnqueuedPTS = 0
         bufferLock.unlock()

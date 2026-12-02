@@ -377,10 +377,14 @@ final class MetalVideoEnhancer {
             // 60fps 档位拥有 16.67ms 宽裕 GPU 预算：正常温度放开至 2560×1440 按物理屏幕尺寸跑满高清 MetalFX HDR
             fpsCapLong = 2560
             fpsCapShort = 1440
-        } else {
-            // 96/120fps 高刷档位兼顾功耗与带宽，启用 2240×1260 贴合手机物理屏重建
+        } else if outputFPS <= 100.0 {
+            // 96fps 档位兼顾功耗与带宽，启用 2240×1260 贴合手机物理屏重建
             fpsCapLong = 2240
             fpsCapShort = 1260
+        } else {
+            // 120fps 仅 8.33ms 帧预算，收敛至 1920×1080 降低 MetalFX HDR 显存带宽与渲染耗时，防止主线程掉 VSync 引起 avDelta 滞后
+            fpsCapLong = 1920
+            fpsCapShort = 1080
         }
 
         let drawLong = max(drawableWidth, drawableHeight)

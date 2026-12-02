@@ -1424,6 +1424,10 @@ final class PlayerCoordinator: ObservableObject {
         return report
     }
 
+    private func currentOpticalSelfCheckStatus() -> String {
+        "\(opticalFlowController.capabilityDescription) | 模式=\(interpolationMode.rawValue) | 画质=\(videoEnhancementPreset.rawValue)(\(opticalFlowController.activeQualityPipelineLabel)) | HDR=\(opticalFlowController.hdrLabel)(EDR=\(isEDREnabled ? "ON" : "OFF")) | 目标=\(opticalFlowController.targetSummaryBadge) | 后端=\(opticalFlowController.activeBackendLabel) | 时钟=\(opticalFlowController.clockSourceLabel) | 补帧=\(opticalFlowController.interpolatedFrameCount) | 跳帧追赶=\(opticalFlowController.skippedInterpolationCount) | 失败=\(opticalFlowController.failedInterpolationCount) | 送显=\(opticalFlowController.presentedFrameCount) | 平均耗时=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs))ms | 实测FPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | err=\(opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError ?? "none")"
+    }
+
     func buildCurrentSessionSummary() -> SessionDiagnosticSummary {
         let metrics = hudMetrics
         let resolution = (metrics.width > 0 && metrics.height > 0)
@@ -1449,7 +1453,8 @@ final class PlayerCoordinator: ObservableObject {
             is4KGated: isSuperResolutionDisabledBy4K,
             telemetrySummary: telemetrySummary,
             mediaFilename: currentURL?.lastPathComponent ?? "",
-            shaderHealthSummary: opticalFlowController.shaderHealthSummary
+            shaderHealthSummary: opticalFlowController.shaderHealthSummary,
+            opticalStatusSummary: currentOpticalSelfCheckStatus()
         )
     }
 
@@ -1485,7 +1490,12 @@ final class PlayerCoordinator: ObservableObject {
             }
         }()
 
-        let opticalStatus = "\(opticalFlowController.capabilityDescription) | 模式=\(interpolationMode.rawValue) | 画质=\(videoEnhancementPreset.rawValue)(\(opticalFlowController.activeQualityPipelineLabel)) | HDR=\(opticalFlowController.hdrLabel)(EDR=\(isEDREnabled ? "ON" : "OFF")) | 目标=\(opticalFlowController.targetSummaryBadge) | 后端=\(opticalFlowController.activeBackendLabel) | 时钟=\(opticalFlowController.clockSourceLabel) | 补帧=\(opticalFlowController.interpolatedFrameCount) | 跳帧追赶=\(opticalFlowController.skippedInterpolationCount) | 失败=\(opticalFlowController.failedInterpolationCount) | 送显=\(opticalFlowController.presentedFrameCount) | 平均耗时=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs))ms | 实测FPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | err=\(opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError ?? "none")"
+        let opticalStatus: String = {
+            if currentURL == nil, let cached = lastSessionSummary, !cached.opticalStatusSummary.isEmpty {
+                return "已停播(上次会话) | \(cached.opticalStatusSummary)"
+            }
+            return currentOpticalSelfCheckStatus()
+        }()
 
         let gateStatus = isSuperResolutionDisabledBy4K ? "已触发4K禁超分" : "允许2×空间超分"
         let headerVerdictText: String = {
