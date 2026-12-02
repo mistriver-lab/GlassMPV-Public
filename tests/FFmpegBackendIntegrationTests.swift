@@ -151,4 +151,39 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
             )
         )
     }
+
+    func testBoundedPacketRingBufferAndClockAudioStarvationGuard() throws {
+        var ring = BoundedPacketRingBuffer<Int>(maxCount: 3, maxBytes: 1024)
+        XCTAssertTrue(ring.isEmpty)
+        XCTAssertTrue(ring.push(10, bytes: 400))
+        XCTAssertTrue(ring.push(20, bytes: 400))
+        XCTAssertEqual(ring.count, 2)
+        XCTAssertEqual(ring.totalBytes, 800)
+
+        // 超过 maxBytes (1024) 时拒绝入队且不覆盖前排数据
+        XCTAssertFalse(ring.push(30, bytes: 300))
+        XCTAssertTrue(ring.push(30, bytes: 200))
+        XCTAssertTrue(ring.isFull)
+        XCTAssertFalse(ring.push(40, bytes: 10))
+
+        XCTAssertEqual(ring.pop()?.item, 10)
+        XCTAssertEqual(ring.pop()?.item, 20)
+        XCTAssertEqual(ring.totalBytes, 200)
+        XCTAssertEqual(ring.drainAll(), [30])
+        XCTAssertTrue(ring.isEmpty)
+        XCTAssertEqual(ring.totalBytes, 0)
+
+        let clock = FFmpegClockStateBox()
+        clock.reset(pts: 50.0, isPaused: false, rate: 1.0, duration: 200.0)
+        clock.setAudioStarved(true, atPTS: 50.12)
+        let starved1 = clock.currentClockSeconds()
+        Thread.sleep(forTimeInterval: 0.030)
+        let starved2 = clock.currentClockSeconds()
+        XCTAssertEqual(starved1, 50.12, accuracy: 0.001)
+        XCTAssertEqual(starved2, 50.12, accuracy: 0.001, "音频断流饥饿期间时钟必须冻结，绝不能超前狂飙丢帧")
+
+        clock.setAudioStarved(false)
+        Thread.sleep(forTimeInterval: 0.030)
+        XCTAssertGreaterThan(clock.currentClockSeconds(), 50.135)
+    }
 }

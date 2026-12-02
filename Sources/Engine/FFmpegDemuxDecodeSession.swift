@@ -54,6 +54,7 @@ final class FFmpegInterruptBox: @unchecked Sendable {
 final class FFmpegClockStateBox: @unchecked Sendable {
     struct State {
         var isPaused: Bool = true
+        var isAudioStarved: Bool = false
         var rate: Double = 1.0
         var anchorMediaPTS: Double = 0
         var anchorHostTime: Double = 0
@@ -68,6 +69,7 @@ final class FFmpegClockStateBox: @unchecked Sendable {
             s.anchorMediaPTS = max(0, pts.isFinite ? pts : 0)
             s.anchorHostTime = now
             s.isPaused = isPaused
+            s.isAudioStarved = false
             s.rate = max(0.25, min(3.0, rate))
             if let duration {
                 s.duration = max(0, duration)
@@ -79,7 +81,7 @@ final class FFmpegClockStateBox: @unchecked Sendable {
         let now = CACurrentMediaTime()
         stateLock.withLock { s in
             guard s.isPaused != paused else { return }
-            if paused {
+            if paused && !s.isAudioStarved {
                 let elapsed = max(0, now - s.anchorHostTime) * s.rate
                 s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
             }
@@ -88,11 +90,32 @@ final class FFmpegClockStateBox: @unchecked Sendable {
         }
     }
 
+    func setAudioStarved(_ starved: Bool, atPTS pinnedPTS: Double? = nil) {
+        let now = CACurrentMediaTime()
+        stateLock.withLock { s in
+            if starved {
+                if !s.isAudioStarved {
+                    if let pinnedPTS, pinnedPTS.isFinite, pinnedPTS >= 0 {
+                        s.anchorMediaPTS = pinnedPTS
+                    } else if !s.isPaused {
+                        let elapsed = max(0, now - s.anchorHostTime) * s.rate
+                        s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
+                    }
+                    s.anchorHostTime = now
+                    s.isAudioStarved = true
+                }
+            } else if s.isAudioStarved {
+                s.anchorHostTime = now
+                s.isAudioStarved = false
+            }
+        }
+    }
+
     func setRate(_ newRate: Double) {
         let now = CACurrentMediaTime()
         let clamped = max(0.25, min(3.0, newRate))
         stateLock.withLock { s in
-            if !s.isPaused {
+            if !s.isPaused && !s.isAudioStarved {
                 let elapsed = max(0, now - s.anchorHostTime) * s.rate
                 s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
             }
@@ -105,7 +128,9 @@ final class FFmpegClockStateBox: @unchecked Sendable {
         let now = CACurrentMediaTime()
         stateLock.withLock { s in
             guard !s.isPaused, audioPTS.isFinite else { return }
-            let predicted = s.anchorMediaPTS + max(0, now - s.anchorHostTime) * s.rate
+            let predicted = s.isAudioStarved
+                ? s.anchorMediaPTS
+                : s.anchorMediaPTS + max(0, now - s.anchorHostTime) * s.rate
             let diff = audioPTS - predicted
             if abs(diff) > 0.08 {
                 s.anchorMediaPTS = audioPTS
@@ -121,7 +146,7 @@ final class FFmpegClockStateBox: @unchecked Sendable {
         let now = CACurrentMediaTime()
         return stateLock.withLock { s in
             let raw: Double
-            if s.isPaused {
+            if s.isPaused || s.isAudioStarved {
                 raw = s.anchorMediaPTS
             } else {
                 raw = s.anchorMediaPTS + max(0, now - s.anchorHostTime) * s.rate
@@ -149,7 +174,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     private let initialPaused: Bool
     private let initialSpeed: Double
 
-    let decodeQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.demuxdecode", qos: .userInitiated)
+    let decodeQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.demux", qos: .userInitiated)
+    let videoDecodeQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.vdec", qos: .userInitiated)
+    let audioDecodeQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.adec", qos: .userInteractive)
     let audioQueue = DispatchQueue(label: "com.glassmpv.ffmpeg.audio", qos: .userInteractive)
     let interruptBox = FFmpegInterruptBox()
     let clockState = FFmpegClockStateBox()
@@ -160,16 +187,19 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var paused: Bool = true
         var pendingSeekSeconds: Double?
         var pendingAudioStreamIndex: Int?
+        var pendingAudioCodecSwitchStreamIdx: Int32?
         var pendingSubtitleStreamIndex: Int?
         var disableSubtitleStream: Bool = false
         var queuedAudioSamples: Int = 0
         var audioGeneration: UInt64 = 0
         var isClockAnchored: Bool = false
+        var decodedVideoFrames: Int = 0
         var speed: Double = 1.0
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
     var onVideoFrame: (@Sendable (_ pts: Double, _ box: RemoteSendablePixelBuffer) -> Void)?
+    var canAcceptMoreVideoFrames: (@Sendable () -> Bool)?
     var onSubtitleLines: (@Sendable (_ lines: [String], _ startTime: Double, _ expiresAt: Double) -> Void)?
     var onSubtitleBitmap: (@Sendable (_ bitmap: FFmpegSubtitleBitmapFrame?) -> Void)?
     var onError: (@Sendable (String) -> Void)?
@@ -190,6 +220,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     static let networkInitOnce: Void = {
         avformat_network_init()
     }()
+    let videoPacketQueue = FFmpegPacketQueue(maxCount: 120, maxBytes: 24 * 1024 * 1024)
+    let audioPacketQueue = FFmpegPacketQueue(maxCount: 3_600, maxBytes: 8 * 1024 * 1024)
     var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
     var videoCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var audioCodecCtx: UnsafeMutablePointer<AVCodecContext>?
@@ -254,7 +286,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 #if canImport(FFmpegKit)
         _ = Self.networkInitOnce
         decodeQueue.async { [weak self] in
-            self?.runSession()
+            self?.runDemuxLoop()
         }
 #else
         onError?("当前构建未链接 FFmpegKit，无法启用非原生容器解码")
@@ -335,6 +367,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     func stop() {
         interruptBox.setCancelled(true)
         controlLock.withLock { $0.stopped = true }
+#if canImport(FFmpegKit)
+        videoPacketQueue.close()
+        audioPacketQueue.close()
+#endif
         audioQueue.async { [weak self] in
             self?.stopAudioEngine()
         }
@@ -408,81 +444,15 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         controlLock.withLock { $0.stopped }
     }
 
-    private func runSession() {
-        guard openInputAndDiscoverStreams() else {
-            teardownResources()
-            return
-        }
-        if initialSeekSeconds > 0.25 {
-            performSeek(to: initialSeekSeconds)
-        }
-        if !initialPaused {
-            audioQueue.sync {
-                self.ensureAudioEngineStarted()
-            }
-        }
-
-        guard let pkt = av_packet_alloc(), let frame = av_frame_alloc() else {
-            onError?("FFmpeg 内存分配失败")
-            teardownResources()
-            return
-        }
-        defer {
-            var p: UnsafeMutablePointer<AVPacket>? = pkt
-            var f: UnsafeMutablePointer<AVFrame>? = frame
-            av_packet_free(&p)
-            av_frame_free(&f)
-            teardownResources()
-        }
-
-        while !isStopped() {
-            let flags = controlLock.withLock { $0 }
-            if let seekTarget = flags.pendingSeekSeconds {
-                controlLock.withLock { $0.pendingSeekSeconds = nil }
-                performSeek(to: seekTarget)
-                continue
-            }
-            if let audioIdx = flags.pendingAudioStreamIndex {
-                controlLock.withLock { $0.pendingAudioStreamIndex = nil }
-                switchAudioStream(toOptionIndex: audioIdx)
-            }
-            if flags.disableSubtitleStream {
-                controlLock.withLock { $0.disableSubtitleStream = false }
-                closeSubtitleCodec()
-            } else if let subIdx = flags.pendingSubtitleStreamIndex {
-                controlLock.withLock { $0.pendingSubtitleStreamIndex = nil }
-                switchSubtitleStream(toStreamIndex: Int32(subIdx))
-            }
-
-            if flags.paused && hasReportedFirstFrame {
-                Thread.sleep(forTimeInterval: 0.015)
-                continue
-            }
-
-            guard let ctx = fmtCtx else { break }
-            let readRet = av_read_frame(ctx, pkt)
-            if readRet < 0 {
-                if readRet == ffmpegEOF {
-                    onEndOfStream?()
-                } else if !isStopped() {
-                    onLog?("[ffmpeg][warn] 读取数据包结束/异常 (code=\(readRet))")
-                }
-                break
-            }
-
-            let streamIdx = pkt.pointee.stream_index
-            if streamIdx == videoStreamIdx {
-                processVideoPacket(pkt, frame: frame)
-            } else if streamIdx == activeAudioStreamIdx {
-                processAudioPacket(pkt, frame: frame)
-            } else if streamIdx == activeSubtitleStreamIdx {
-                processSubtitlePacket(pkt)
-            }
-            av_packet_unref(pkt)
-        }
+    func incrementDecodedVideoFrames() {
+        controlLock.withLock { $0.decodedVideoFrames += 1 }
     }
 
-    private func openInputAndDiscoverStreams() -> Bool {
+    func snapshotDecodedVideoFrames() -> Int {
+        controlLock.withLock { $0.decodedVideoFrames }
+    }
+
+    func openInputAndDiscoverStreams() -> Bool {
         var ctx = avformat_alloc_context()
         guard ctx != nil else {
             onError?("无法创建 FFmpeg 解封装上下文")

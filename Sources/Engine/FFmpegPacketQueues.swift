@@ -1,0 +1,168 @@
+import Foundation
+
+/// 跨平台可测的有界数据包环形缓冲（拒绝覆盖/丢包，达到包数或字节上限时由上游解封装阻塞等待）
+struct BoundedPacketRingBuffer<Element> {
+    let maxCount: Int
+    let maxBytes: Int
+
+    private var storage: [(item: Element, bytes: Int)] = []
+    private var head: Int = 0
+    private(set) var totalBytes: Int = 0
+
+    init(maxCount: Int, maxBytes: Int) {
+        self.maxCount = max(1, maxCount)
+        self.maxBytes = max(1024, maxBytes)
+    }
+
+    var count: Int {
+        storage.count - head
+    }
+
+    var isEmpty: Bool {
+        head >= storage.count
+    }
+
+    var isFull: Bool {
+        count >= maxCount || totalBytes >= maxBytes
+    }
+
+    @discardableResult
+    mutating func push(_ item: Element, bytes: Int) -> Bool {
+        let clampedBytes = max(0, bytes)
+        guard !isFull else { return false }
+        storage.append((item: item, bytes: clampedBytes))
+        totalBytes += clampedBytes
+        return true
+    }
+
+    mutating func pop() -> (item: Element, bytes: Int)? {
+        guard head < storage.count else { return nil }
+        let entry = storage[head]
+        head += 1
+        totalBytes = max(0, totalBytes - entry.bytes)
+        if head >= 64 && head * 2 >= storage.count {
+            storage.removeFirst(head)
+            head = 0
+        }
+        return entry
+    }
+
+    mutating func drainAll() -> [Element] {
+        guard head < storage.count else {
+            storage.removeAll(keepingCapacity: true)
+            head = 0
+            totalBytes = 0
+            return []
+        }
+        let items = storage[head...].map(\.item)
+        storage.removeAll(keepingCapacity: true)
+        head = 0
+        totalBytes = 0
+        return items
+    }
+}
+
+#if canImport(FFmpegKit)
+import Libavcodec
+import Libavutil
+
+/// 线程安全压缩 AVPacket 有界队列（NSCondition 阻塞背压 + serial 代数防 Seek 串帧）
+final class FFmpegPacketQueue: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var ring: BoundedPacketRingBuffer<UnsafeMutablePointer<AVPacket>>
+    private var serial: UInt64 = 1
+    private var isEOF: Bool = false
+    private var isClosed: Bool = false
+
+    init(maxCount: Int, maxBytes: Int) {
+        self.ring = BoundedPacketRingBuffer(maxCount: maxCount, maxBytes: maxBytes)
+    }
+
+    deinit {
+        close()
+    }
+
+    func currentSerial() -> UInt64 {
+        condition.lock()
+        let s = serial
+        condition.unlock()
+        return s
+    }
+
+    func snapshotStats() -> (count: Int, bytes: Int) {
+        condition.lock()
+        let stats = (ring.count, ring.totalBytes)
+        condition.unlock()
+        return stats
+    }
+
+    func enqueueClone(of srcPacket: UnsafeMutablePointer<AVPacket>, shouldAbort: () -> Bool) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while ring.isFull && !isClosed && !shouldAbort() {
+            condition.wait(until: Date().addingTimeInterval(0.020))
+        }
+        guard !isClosed && !shouldAbort() else { return false }
+        guard let cloned = av_packet_clone(srcPacket) else { return false }
+        let pktBytes = max(64, Int(srcPacket.pointee.size))
+        guard ring.push(cloned, bytes: pktBytes) else {
+            var tmp: UnsafeMutablePointer<AVPacket>? = cloned
+            av_packet_free(&tmp)
+            return false
+        }
+        condition.signal()
+        return true
+    }
+
+    func dequeueBlocking(shouldAbort: () -> Bool) -> (packet: UnsafeMutablePointer<AVPacket>, serial: UInt64)? {
+        condition.lock()
+        defer { condition.unlock() }
+        while ring.isEmpty && !isEOF && !isClosed && !shouldAbort() {
+            condition.wait(until: Date().addingTimeInterval(0.020))
+        }
+        guard !isClosed && !shouldAbort() else { return nil }
+        guard let entry = ring.pop() else {
+            return nil
+        }
+        condition.signal()
+        return (packet: entry.item, serial: serial)
+    }
+
+    @discardableResult
+    func flush() -> UInt64 {
+        condition.lock()
+        let dropped = ring.drainAll()
+        isEOF = false
+        serial &+= 1
+        let nextSerial = serial
+        condition.broadcast()
+        condition.unlock()
+        for pkt in dropped {
+            var tmp: UnsafeMutablePointer<AVPacket>? = pkt
+            av_packet_free(&tmp)
+        }
+        return nextSerial
+    }
+
+    func markEOF() {
+        condition.lock()
+        isEOF = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func close() {
+        condition.lock()
+        isClosed = true
+        isEOF = true
+        let dropped = ring.drainAll()
+        serial &+= 1
+        condition.broadcast()
+        condition.unlock()
+        for pkt in dropped {
+            var tmp: UnsafeMutablePointer<AVPacket>? = pkt
+            av_packet_free(&tmp)
+        }
+    }
+}
+#endif

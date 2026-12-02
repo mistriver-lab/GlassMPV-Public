@@ -49,6 +49,10 @@ extension OpticalFlowPlayerController {
             sessionHeaders = httpHeaders
         }
 
+        bufferLock.lock()
+        ffmpegVideoWidthSnapshot = 0
+        bufferLock.unlock()
+
         if enableInterpolation {
             let resolvedFPS = targetFPS.effectiveTargetFPS(sourceFPS: 24.0)
             let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedFPS)
@@ -85,6 +89,19 @@ extension OpticalFlowPlayerController {
             autoPlay: autoPlay,
             speed: Double(playbackSpeed)
         )
+        session.canAcceptMoreVideoFrames = { [weak self] in
+            guard let self, self.isTokenValid(token) else { return false }
+            self.bufferLock.lock()
+            let interpActive = self.remoteInterpolationActiveFlag && self.remoteFlowWorker != nil
+            let queueCount = self.remoteFrameQueue.count
+            let widthSnapshot = self.ffmpegVideoWidthSnapshot
+            self.bufferLock.unlock()
+            if interpActive {
+                return true
+            }
+            let targetCap = widthSnapshot >= 3000 ? 8 : 10
+            return queueCount < targetCap
+        }
         self.ffmpegSession = session
 
         session.onLog = { [weak self] msg in
@@ -236,14 +253,16 @@ extension OpticalFlowPlayerController {
         var shouldSubmitToWorker = false
         var shouldNotifyMainFrame = false
 
+        let decodedWidth = CVPixelBufferGetWidth(box.buffer)
         bufferLock.lock()
+        ffmpegVideoWidthSnapshot = decodedWidth
         let seekPending = remoteIsSeekPendingSnapshot
         let interpActive = remoteInterpolationActiveFlag && remoteFlowWorker != nil
         if !seekPending {
             if interpActive {
                 shouldSubmitToWorker = true
             } else {
-                let cap = CVPixelBufferGetWidth(box.buffer) >= 3000 ? 6 : 8
+                let cap = 16
                 if remoteFrameQueue.count >= cap {
                     remoteFrameQueue.removeFirst()
                 }

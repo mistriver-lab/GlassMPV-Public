@@ -27,15 +27,20 @@ extension FFmpegDemuxDecodeSession {
             if let base = srcR.baseAddress { chData[1].update(from: base, count: frames) }
         }
         pcmBuf.frameLength = AVAudioFrameCount(frames)
+        clockState.setAudioStarved(false)
         node.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
-            let shouldNudge = self.controlLock.withLock { f -> Bool in
-                guard f.audioGeneration == generation else { return false }
+            let state = self.controlLock.withLock { f -> (shouldNudge: Bool, isNowStarved: Bool) in
+                guard f.audioGeneration == generation else { return (false, false) }
                 f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames)
-                return f.isClockAnchored && !f.paused
+                let active = f.isClockAnchored && !f.paused
+                return (active, active && f.queuedAudioSamples == 0)
             }
-            if shouldNudge {
+            if state.shouldNudge {
                 self.clockState.nudgeTowardAudioPTS(chunk.endPTS)
+            }
+            if state.isNowStarved {
+                self.clockState.setAudioStarved(true, atPTS: chunk.endPTS)
             }
         }
         if !controlLock.withLock({ $0.paused }) && !node.isPlaying && isAudioEngineStarted {
@@ -94,7 +99,7 @@ extension FFmpegDemuxDecodeSession {
     }
 
     func openAudioCodec(streamIndex: Int32) -> Bool {
-        closeAudioCodec()
+        resetAudioCodecContextOnly()
         guard let streamsPtr = fmtCtx?.pointee.streams,
               let st = streamsPtr[Int(streamIndex)],
               let par = st.pointee.codecpar,
@@ -114,7 +119,7 @@ extension FFmpegDemuxDecodeSession {
         return true
     }
 
-    func closeAudioCodec() {
+    func resetAudioCodecContextOnly() {
         if swrCtx != nil {
             swr_free(&swrCtx)
             swrCtx = nil
@@ -125,6 +130,10 @@ extension FFmpegDemuxDecodeSession {
         if audioCodecCtx != nil {
             avcodec_free_context(&audioCodecCtx)
         }
+    }
+
+    func closeAudioCodec() {
+        resetAudioCodecContextOnly()
         activeAudioStreamIdx = -1
         hasActiveAudioOutput = false
     }
@@ -183,7 +192,6 @@ extension FFmpegDemuxDecodeSession {
 
     func performSeek(to targetSeconds: Double) {
         guard let ctx = fmtCtx else { return }
-        audioCoalescer.reset()
         lastDecodedVideoPTS = -1
         let speed = controlLock.withLock { f -> Double in
             f.isClockAnchored = false
@@ -193,8 +201,8 @@ extension FFmpegDemuxDecodeSession {
         let targetTS = Int64(targetSeconds * Double(AV_TIME_BASE))
         let ret = av_seek_frame(ctx, -1, targetTS, AVSEEK_FLAG_BACKWARD)
         if ret >= 0 {
-            if let vCtx = videoCodecCtx { avcodec_flush_buffers(vCtx) }
-            if let aCtx = audioCodecCtx { avcodec_flush_buffers(aCtx) }
+            _ = videoPacketQueue.flush()
+            _ = audioPacketQueue.flush()
             if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
             flushAudioPlayer()
         }
@@ -202,14 +210,20 @@ extension FFmpegDemuxDecodeSession {
         onSubtitleBitmap?(nil)
     }
 
-    func processVideoPacket(_ pkt: UnsafeMutablePointer<AVPacket>, frame: UnsafeMutablePointer<AVFrame>) {
+    @discardableResult
+    func decodeSingleVideoPacket(
+        _ pkt: UnsafeMutablePointer<AVPacket>,
+        frame: UnsafeMutablePointer<AVFrame>,
+        packetSerial: UInt64
+    ) -> Int {
         guard let vCtx = videoCodecCtx,
               let streamsPtr = fmtCtx?.pointee.streams,
-              let vStream = streamsPtr[Int(videoStreamIdx)] else { return }
+              let vStream = streamsPtr[Int(videoStreamIdx)] else { return 0 }
         let sendRet = avcodec_send_packet(vCtx, pkt)
-        guard sendRet >= 0 else { return }
+        guard sendRet >= 0 else { return 0 }
         let tb = rationalToDouble(vStream.pointee.time_base)
-        while !isStopped() {
+        var emittedFrames = 0
+        while !isStopped() && videoPacketQueue.currentSerial() == packetSerial {
             let recvRet = avcodec_receive_frame(vCtx, frame)
             if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
                 break
@@ -224,25 +238,25 @@ extension FFmpegDemuxDecodeSession {
                 anchorClockIfNeeded(at: pts)
                 lastDecodedVideoPTS = pts
                 hasReportedFirstFrame = true
+                emittedFrames += 1
+                incrementDecodedVideoFrames()
                 onVideoFrame?(pts, RemoteSendablePixelBuffer(buffer: pixelBuffer))
 
-                while !isStopped() && !controlLock.withLock({ $0.paused }) {
-                    if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
-                    let queuedAudio = controlLock.withLock { $0.queuedAudioSamples }
+                // 零驱逐视频背压：下游队列满或超前时钟 > 0.30s 时温和让渡，绝不挤出尚未送显的前排帧
+                while !isStopped()
+                        && videoPacketQueue.currentSerial() == packetSerial
+                        && !controlLock.withLock({ $0.paused }) {
+                    let canQueueMore = canAcceptMoreVideoFrames?() ?? true
                     let clockNow = clockState.currentClockSeconds()
-                    if !FFmpegBackpressurePolicy.shouldThrottleVideoDecode(
-                        videoPTS: pts,
-                        clockPTS: clockNow,
-                        hasActiveAudio: hasActiveAudioOutput,
-                        queuedAudioSamples: queuedAudio
-                    ) {
+                    if canQueueMore && (pts - clockNow <= 0.30) {
                         break
                     }
-                    Thread.sleep(forTimeInterval: 0.005)
+                    Thread.sleep(forTimeInterval: 0.004)
                 }
             }
             av_frame_unref(frame)
         }
+        return emittedFrames
     }
 
     func extractOrConvertPixelBuffer(from frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
@@ -342,14 +356,18 @@ extension FFmpegDemuxDecodeSession {
         }
     }
 
-    func processAudioPacket(_ pkt: UnsafeMutablePointer<AVPacket>, frame: UnsafeMutablePointer<AVFrame>) {
+    func decodeSingleAudioPacket(
+        _ pkt: UnsafeMutablePointer<AVPacket>,
+        frame: UnsafeMutablePointer<AVFrame>,
+        packetSerial: UInt64
+    ) {
         guard let aCtx = audioCodecCtx,
               let streamsPtr = fmtCtx?.pointee.streams,
               let aStream = streamsPtr[Int(activeAudioStreamIdx)] else { return }
         guard avcodec_send_packet(aCtx, pkt) >= 0 else { return }
         let tb = rationalToDouble(aStream.pointee.time_base)
 
-        while !isStopped() {
+        while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
             let recvRet = avcodec_receive_frame(aCtx, frame)
             if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
                 break
@@ -413,18 +431,12 @@ extension FFmpegDemuxDecodeSession {
                         }
                         for chunk in chunks {
                             anchorClockIfNeeded(at: chunk.startPTS)
-                            while !isStopped() {
-                                if controlLock.withLock({ $0.pendingSeekSeconds != nil }) { break }
-                                let queued = controlLock.withLock { $0.queuedAudioSamples }
-                                if !FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
-                                    queuedAudioSamples: queued,
-                                    lastVideoPTS: lastDecodedVideoPTS,
-                                    clockPTS: clockState.currentClockSeconds()
-                                ) {
-                                    break
-                                }
-                                Thread.sleep(forTimeInterval: 0.004)
+                            while !isStopped()
+                                    && audioPacketQueue.currentSerial() == packetSerial
+                                    && controlLock.withLock({ $0.queuedAudioSamples >= FFmpegBackpressurePolicy.audioHighWaterSamples }) {
+                                Thread.sleep(forTimeInterval: 0.005)
                             }
+                            guard !isStopped() && audioPacketQueue.currentSerial() == packetSerial else { break }
                             let gen = controlLock.withLock { f -> UInt64 in
                                 f.queuedAudioSamples += chunk.frameCount
                                 return f.audioGeneration

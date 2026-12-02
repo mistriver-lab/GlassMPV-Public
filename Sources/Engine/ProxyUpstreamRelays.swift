@@ -845,7 +845,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
 final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 1 * 1024 * 1024
     static let maxCachedChunks: Int = 32
-    static let prefetchAheadCount: Int = 6
+    static let prefetchAheadCount: Int = 8
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void

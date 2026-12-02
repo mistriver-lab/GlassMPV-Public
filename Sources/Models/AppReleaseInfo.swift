@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.40"
+    static let releaseTag = "0.1.0-beta.41"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.41",
+            date: "2026-12-03",
+            highlights: [
+                "三线程解耦解封装/解码内核彻底解决 4K HDR 画面定格与音画双卡：新增 `FFmpegPacketQueue` 与独立 `demux` / `videoDecode` / `audioDecode` 三工作线程，分别保留 120 包/24MB 视频与 3,600 包/8MB 音频压缩环形缓冲，HTTP RTT 波动不再拖垮声音与解码",
+                "根治 `q=6` 满队列 14.4fps 与定格 2~4 秒缺陷：重构为 `canAcceptMoreVideoFrames` 零驱逐背压等待（安全兜底提至 16），不再用 `removeFirst()` 提前挤毁即将送显的前排视频帧；新增 `FFmpegClockStateBox.setAudioStarved` 在真实断网耗尽音频时冻结时钟防止 `-966ms` 偏移丢帧",
+                "提升本地代理预取并新增 `[ffmpeg][perf]` 实时压测遥测：将 `ProxyRouteChunkCache.prefetchAheadCount` 从 6MB 提至 8MB，实时监测压缩队列水位、音频缓冲时长与实测解码 FPS"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.40",
             date: "2026-12-03",

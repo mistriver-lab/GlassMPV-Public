@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.41] - 2026-12-03
+
+### Infuse/mpv 级三线程解耦流水线：根治 `q=6` 驱逐定格与 4K TrueHD 网络抖动卡顿
+- **三线程异步解封装/解码架构 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession+Workers.swift` + `FFmpegDemuxDecodeSession.swift`)**：
+  - 将原单线程 `runSession()` 拆分为 `demux`（解封装 + 字幕）-> 有界压缩 `FFmpegPacketQueue`（视频 `120包/24MB`、音频 `3,600包/8MB`）-> 独立 `videoDecodeQueue` 与 `audioDecodeQueue`，彻底隔离 HTTP 波动与编码帧间耗时，每 5s 输出 `[ffmpeg][perf]` 队列水位与解码 FPS 遥测。
+- **零驱逐视频背压 + 音频饥饿时钟冻结 (`FFmpegDemuxDecodeSession+MediaDecode.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift`)**：
+  - 修复 `cap=6` + `removeFirst()` 提前挤毁未播帧导致画面停滞数秒、暴跌至 14.4fps 的问题：解码端改用 `canAcceptMoreVideoFrames` 零驱逐让渡等待（队列保底升至 8~10 帧、兜底 cap=16）；
+  - 当真实网络抖动耗尽音频缓冲（`queuedAudioSamples == 0`）时，通过 `FFmpegClockStateBox.setAudioStarved(true, atPTS:)` 暂停主时钟推进，消除 `-966ms` 超前丢帧雪崩。
+- **代理预取提速 (`ProxyUpstreamRelays.swift`)**：`ProxyRouteChunkCache.prefetchAheadCount` 从 6MB 提升至 8MB。
+
 ## [v0.1.0-beta.40] - 2026-12-03
 
 ### 根治 FFmpegKit 4K TrueHD Atmos 音画卡顿、时钟超前丢帧与 10-bit 显存膨胀
@@ -692,3 +702,6 @@
       - [Sources/Engine/MP4HEV1StreamPatcher.swift](Sources/Engine/MP4HEV1StreamPatcher.swift)、[Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)、[Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)：修复 `parseTopBoxHeaderResult` 对 MKV EBML 文件头误判等待并吞流死锁，非 MP4 头立即转入 `.passthrough`，FFmpeg 路由显式 `enableMP4HEV1Patch: false` 直通并收敛 `probesize=2MB/rw_timeout=10s`。
       - [Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)：`drawableCappedUpscaleBudget` 按物理 drawable 封顶（iPhone 1080p 精控至 `2560×1440`），`recommendedMaxInFlightDrawables` 为 HUD 动画/超分留出 Drawable 余量，`playerHUDOverlay` 常驻 `.opacity` 显隐消除重建卡顿。
       - [Sources/Engine/SampleBufferDisplayContainerView.swift](Sources/Engine/SampleBufferDisplayContainerView.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：`UIUpdateLink` 激活期间自动暂停冗余 `CADisplayLink`，并在 Metal 直绘激活时跳过每帧冗余 `pulseProMotionCommit` 提交。
+
+- [x] **根治 FFmpegKit 4K TrueHD Atmos 音画双卡、时钟超前丢帧与 10-bit 内存膨胀 (`v0.1.0-beta.40`, Build 118)**：
+      - [Sources/Engine/FFmpegAudioCoalescer.swift](Sources/Engine/FFmpegAudioCoalescer.swift)、[Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)：将 40 采样/0.833ms TrueHD 微帧聚合为 40ms（1920 采样）纯异步投递，改用 `.dataPlayedBack`（`endPTS`）修正时钟与 `1.0×` 旁路 `AVAudioUnitTimePitch`、首帧后再锚定主时钟、多闲置流 `AVDISCARD_ALL` 与硬解 `thread_count = 2`。

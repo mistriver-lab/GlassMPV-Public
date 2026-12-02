@@ -271,6 +271,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var remoteIsSeekPendingSnapshot: Bool = false
     var prebufferFrameTarget = 6
     var remoteInterpolationActiveFlag: Bool = false
+    var ffmpegVideoWidthSnapshot: Int = 0
 
     weak var displayContainer: SampleBufferDisplayContainerView?
     weak var displayLayer: AVSampleBufferDisplayLayer?
