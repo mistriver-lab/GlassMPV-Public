@@ -123,7 +123,8 @@ enum OpticalFlowFramePacer {
             queue.removeFirst()
             dropped += 1
         }
-        if let gentleLag = gentleCatchupLagSeconds,
+        if dropped == 0,
+           let gentleLag = gentleCatchupLagSeconds,
            gentleLag > 0,
            queue.count >= 4,
            queue[0].pts < now - gentleLag,

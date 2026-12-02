@@ -1175,7 +1175,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         var lastLagMs = 0.0
         var seq = 22
         for tick in 0..<80 {
-            let pacerNow = 0.120 + Double(tick) * interval120
+            let pacerNow = 0.100 + Double(tick) * interval120
             simQueue.append((pts: nextPTS, buffer: seq))
             seq += 1
             nextPTS += interval120
