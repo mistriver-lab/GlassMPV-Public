@@ -126,8 +126,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor var remoteCadenceGuard = RemoteDisplayCadenceGuard()
     @MainActor var remoteClockGuard = RemoteClockContinuityGuard()
     @MainActor var remoteSeekGeneration: UInt64 = 0
-    @MainActor var lastRemoteRawSourceBuffer: CVPixelBuffer?
-    @MainActor var remoteBufferingDebounceTask: Task<Void, Never>?
+    var lastRemoteRawSourceBuffer: CVPixelBuffer?
+    let remoteBufferingDebounceHolder = RemoteWatchdogHolder()
     var remoteStatusObserver: NSKeyValueObservation?
     var remoteTimeControlObserver: NSKeyValueObservation?
     var onRemoteCookieRefresh: (@Sendable (String) -> Void)?
@@ -1177,8 +1177,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         _ = displayContainer?.configureMetalEDR(isHDRContent: false, isEDREnabled: false)
         metalEnhancerStorage?.releaseScalerResources()
         updatePlaybackActivity(isActive: false)
-        remoteBufferingDebounceTask?.cancel()
-        remoteBufferingDebounceTask = nil
+        remoteBufferingDebounceHolder.task?.cancel()
+        remoteBufferingDebounceHolder.task = nil
         remoteWatchdogHolder.task?.cancel()
         remoteWatchdogHolder.task = nil
         remoteStatusObserver?.invalidate()

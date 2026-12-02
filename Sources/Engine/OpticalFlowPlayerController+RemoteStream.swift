@@ -82,17 +82,17 @@ extension OpticalFlowPlayerController {
                     && !self.isPaused
                     && self.isPipelineReadyToPlay)
                 if !waitingNow {
-                    self.remoteBufferingDebounceTask?.cancel()
-                    self.remoteBufferingDebounceTask = nil
+                    self.remoteBufferingDebounceHolder.task?.cancel()
+                    self.remoteBufferingDebounceHolder.task = nil
                     if self.isRemoteBuffering {
                         self.isRemoteBuffering = false
                     }
                     return
                 }
-                guard self.remoteBufferingDebounceTask == nil, !self.isRemoteBuffering else {
+                guard self.remoteBufferingDebounceHolder.task == nil, !self.isRemoteBuffering else {
                     return
                 }
-                self.remoteBufferingDebounceTask = Task { @MainActor [weak self] in
+                self.remoteBufferingDebounceHolder.task = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(350))
                     guard let self,
                           !Task.isCancelled,
@@ -102,7 +102,7 @@ extension OpticalFlowPlayerController {
                           self.audioPlayer?.timeControlStatus == .waitingToPlayAtSpecifiedRate else {
                         return
                     }
-                    self.remoteBufferingDebounceTask = nil
+                    self.remoteBufferingDebounceHolder.task = nil
                     self.isRemoteBuffering = true
                     self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
                     self.rawBufferStallCount += 1
