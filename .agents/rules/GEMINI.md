@@ -25,3 +25,15 @@ trigger: always_on
 4. **本地与云端双重验证铁律**：
    - 每次提交代码前必须在本地执行 `pytest tests/test_project_integrity.py -v` 并全部通过。
    - 每次代码改动推送后须等待 CI `xcodebuild test`（`GlassMPVTests`）绿灯通过并校验 IPA 产物，且默认自动执行 `gh run download <run_id> -n GlassMPV-unsigned-ipa -D dist` 将最新无签 IPA 下载至本地 `dist/` 目录并向用户输出可点击本地文件路径。
+
+## 5. Token 节流与选模执行规约（任务完成优先）
+- **实机日志零截图直读**：严禁使用 `cua-driver` 截屏微信翻看实机日志，统一执行 `python scripts/read_device_log.py`（或 `--list`）直接生成结构化摘要。
+- **大文件定位与并发精读**：读取 >600 行 Swift 文件前，先运行 `python scripts/swift_outline.py <file> [--filter <kw>]` 或 `git grep -n` 取精确行号，再并发调用窄区间 `read_file`。
+- **单次 CI 收敛监控**：禁止手动高频轮询 `gh run list`/`view --log-failed`，统一执行 `python scripts/ci_watch.py --watch`（单次阻塞监控 + 自动下 IPA + 失败摘要 ≤2.5KB）或 `--summary`。
+- **本地门禁先行**：推送前运行 `python scripts/swift_preflight.py` 与 `python -m pytest tests/test_project_integrity.py tests/test_workflow_gates.py -v`（可配置 `git config core.hooksPath .githooks` 启用自动拦截）。
+- **选模与思考等级路由**：
+  - 查 CI / 下 IPA / 改版本号 / 更新 `STATE.md` 与 `CHANGELOG`：**`Hydrogen (Low/Medium)`**，关闭 Orchestrator；
+  - ≤3 个文件的 Swift 6 修改或修补 CI 编译报错：**`Neon (Medium)` 直出**，关闭 Orchestrator；
+  - ≥4 个文件跨模块迭代：**Orchestrator + `Neon (Medium/High)`**，Plan 必须写死函数签名与 `#if` 边界；
+  - 复杂算法 / 死锁 / 连续 2 轮未解：先用脚本或 `research` (`flash`) 浓缩证据，再单轮点射 `Neon (Extra)` 或 `Carbon (Medium)`（严禁 `Carbon (High)` 翻读源码），定案后立即降档；
+  - 每个 `beta.x` 发布闭环并写入 `STATE.md` 后再换新窗，绝不在任务中途无故打断。

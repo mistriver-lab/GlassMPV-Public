@@ -1,8 +1,10 @@
 """Physical integrity tests for pure-ANE GlassMPV iOS project."""
 
 from pathlib import Path
+import importlib.util
 import plistlib
 import re
+import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +67,11 @@ def test_project_yml_and_github_workflow_valid():
     assert "default.metallib" in steps_text
     assert "CFBundleIcons" in steps_text
     assert "SYMMROOT" not in workflow_raw
+    push_cfg = workflow.get("on", workflow.get(True, {})).get("push", {})
+    paths_ignore = push_cfg.get("paths-ignore", [])
+    assert "STATE.md" in paths_ignore
+    assert "docs/**" in paths_ignore
+    assert workflow.get("concurrency", {}).get("cancel-in-progress") is True
 
 
 def test_version_changelog_and_app_icon():
@@ -742,3 +749,15 @@ def test_lessons_learned_and_research_documented():
     assert "MEMC_RIFE_STD.vpy" in research_src
     assert "MEMC_SVP_LQ.vpy" in research_src
     assert "VTFrameProcessor" in research_src
+
+
+def test_swift_preflight_static_gates():
+    preflight_path = ROOT / "scripts" / "swift_preflight.py"
+    assert preflight_path.is_file(), f"Missing {preflight_path}"
+    spec = importlib.util.spec_from_file_location("swift_preflight", preflight_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["swift_preflight"] = mod
+    spec.loader.exec_module(mod)
+    violations = mod.run_preflight(ROOT)
+    assert violations == [], f"Swift preflight gate failed:\n" + "\n".join(violations)

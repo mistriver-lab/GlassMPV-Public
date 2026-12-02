@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "[GlassMPV pre-push] Running local integrity & Swift 6 preflight gates..."
+if ! python -m pytest tests/test_project_integrity.py tests/test_workflow_gates.py -q; then
+  echo ""
+  echo "[BLOCKED] Local pre-push gate failed. Fix the issues above before pushing to CI."
+  echo "          (Emergency bypass only: git push --no-verify)"
+  exit 1
+fi
+
+echo "[GlassMPV pre-push] Gates passed."

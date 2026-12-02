@@ -3,7 +3,20 @@ name: Build Unsigned iOS IPA
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'STATE.md'
+      - 'CHANGELOG.md'
+      - 'SESSION_HISTORY.md'
+      - 'README.md'
+      - 'docs/**'
+      - '.agents/**'
+      - '.githooks/**'
+      - 'scripts/**'
   workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-ios:
