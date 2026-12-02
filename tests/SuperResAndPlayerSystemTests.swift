@@ -143,6 +143,7 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
         XCTAssertFalse(decoded.convertTraditionalToSimplified)
     }
 
+    @MainActor
     func testMetalVideoEnhancerLoadsAnime4KPipelines() {
         let enhancer = MetalVideoEnhancer()
         if MTLCreateSystemDefaultDevice() != nil {
