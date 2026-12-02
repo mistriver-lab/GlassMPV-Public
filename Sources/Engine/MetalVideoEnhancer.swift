@@ -152,6 +152,7 @@ final class MetalVideoEnhancer {
     private let commandQueue: MTLCommandQueue?
     var textureCache: CVMetalTextureCache?
     private let gpuTimingTracker = MetalGPUTimingTracker()
+    private var hudTransitionUntilHostTime: CFTimeInterval = 0
     private let inFlightCounter = MetalInFlightCounter()
 
     private var enhanceLumaPipeline: MTLComputePipelineState?
@@ -378,6 +379,16 @@ final class MetalVideoEnhancer {
             return false
         }
         return true
+    }
+
+    func markHUDTransitioning(duration: CFTimeInterval = 0.35) {
+        hudTransitionUntilHostTime = max(hudTransitionUntilHostTime, CACurrentMediaTime() + duration)
+    }
+
+    nonisolated static func recommendedMaxInFlightDrawables(outputFPS: Double, isSpatialUpscale: Bool, isHUDTransitioning: Bool) -> Int {
+        if isHUDTransitioning { return 1 }
+        if isSpatialUpscale && outputFPS <= 65.0 { return 1 }
+        return 2
     }
 
     /// 根据输入分辨率、屏幕 Drawable 物理像素与输出帧率规划 MetalFX 超分目标尺寸（已取消发热限制）
@@ -758,7 +769,8 @@ final class MetalVideoEnhancer {
             return .unavailable
         }
 
-        guard inFlightCounter.tryAcquire(maxInFlight: 3) else {
+        let flowMaxInFlight = Self.recommendedMaxInFlightDrawables(outputFPS: outputFPS, isSpatialUpscale: false, isHUDTransitioning: CACurrentMediaTime() < hudTransitionUntilHostTime)
+        guard inFlightCounter.tryAcquire(maxInFlight: flowMaxInFlight) else {
             return .skippedBusy
         }
         var didCommit = false
@@ -1229,7 +1241,9 @@ final class MetalVideoEnhancer {
             releaseScalerResources()
         }
 
-        guard inFlightCounter.tryAcquire(maxInFlight: 3) else {
+        let isSpatialHeavy = !isPassthroughDraw && (preset == .lowResSuperRes || preset == .animeLineArt || autoOpticalFlowUpscale)
+        let maxInFlight = Self.recommendedMaxInFlightDrawables(outputFPS: outputFPS, isSpatialUpscale: isSpatialHeavy, isHUDTransitioning: CACurrentMediaTime() < hudTransitionUntilHostTime)
+        guard inFlightCounter.tryAcquire(maxInFlight: maxInFlight) else {
             return .skippedBusy
         }
         var didCommit = false
@@ -1300,16 +1314,17 @@ final class MetalVideoEnhancer {
                 ? (preset == .off ? "原画直绘" : "原画对比直绘")
                 : "\(preset.rawValue) 直绘")
 
+        let cappedBudget = VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: upscaleBudget, drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height)
         if !isPassthroughDraw,
            (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
            (params.wantsSpatialUpscale || autoOpticalFlowUpscale || (preset == .animeLineArt && animeTier != .lite)),
-           upscaleBudget.allowSpatialUpscale,
+           cappedBudget.allowSpatialUpscale,
            let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
            let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
                inputWidth: srcW,
                inputHeight: srcH,
-               maxLongSide: upscaleBudget.maxLongSide,
-               maxShortSide: upscaleBudget.maxShortSide
+               maxLongSide: cappedBudget.maxLongSide,
+               maxShortSide: cappedBudget.maxShortSide
            ) {
             ensureScalerResources(
                 device: device,

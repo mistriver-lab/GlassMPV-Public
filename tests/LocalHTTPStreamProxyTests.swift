@@ -961,4 +961,17 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
             "restartListener 后再次 ensureStarted 必须重建可用监听端口"
         )
     }
+
+    func testMP4HEV1StreamPatcherNonMP4MKVImmediatePassthrough() {
+        var patcher = MP4HEV1StreamPatcher(startsAtFileOffsetZero: true)
+        let mkvHeader = Data([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81, 0x01])
+        let firstChunk = mkvHeader + Data(repeating: 0xAB, count: 1024)
+        let out1 = patcher.processChunk(firstChunk)
+        XCTAssertEqual(out1, firstChunk, "MKV EBML 首块必须立即原样透传，绝不可滞留缓冲")
+
+        let secondChunk = Data(repeating: 0xCD, count: 2048)
+        let out2 = patcher.processChunk(secondChunk)
+        XCTAssertEqual(out2, secondChunk)
+        XCTAssertTrue(patcher.flush().isEmpty)
+    }
 }

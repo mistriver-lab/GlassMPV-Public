@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.38"
+    static let releaseTag = "0.1.0-beta.39"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.39",
+            date: "2026-12-03",
+            highlights: [
+                "根治云端 MKV 原画直链 0 帧卡死：修复 `MP4HEV1StreamPatcher` 对 MKV EBML 文件头误判等待并吞掉全部字节的缺陷，并对 FFmpeg 路由流默认关闭 MP4 Box 扫描直接极速透传",
+                "解决开启超分后控件开关卡顿与 GPU 过载：将 MetalFX 超分分辨率按屏幕物理 `drawable` 智能封顶（iPhone 1080p 精控至 `2560×1440` 省 56% 填充负载），新增 HUD 显隐/超分背压避让（`recommendedMaxInFlightDrawables` 留出 Drawable 余量）及常驻 `.opacity` HUD 合成层，零销毁重建卡顿",
+                "消除高刷帧率波动：暂停与 `UIUpdateLink` 并发竞争的冗余 `CADisplayLink`，并在 Metal 直绘激活时跳过每帧冗余 `pulseProMotionCommit` 事务提交"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.38",
             date: "2026-12-02",

@@ -106,7 +106,7 @@ struct MP4HEV1StreamPatcher: Sendable {
 
     private mutating func drainProbeMidRange() -> Data {
         guard tail.count >= 8 else { return Data() }
-        if let topHeader = Self.parseTopBoxHeader(in: tail),
+        if case .parsed(let topHeader) = Self.parseTopBoxHeaderResult(in: tail),
            Self.isKnownTopLevelBoxFourCC(topHeader.fourCC) {
             didValidateFirstBox = true
             mode = .boxAware(.readingHeader)
@@ -114,7 +114,7 @@ struct MP4HEV1StreamPatcher: Sendable {
         }
         if let moovRange = tail.range(of: Data("moov".utf8)), moovRange.lowerBound >= 4 {
             let boxStart = moovRange.lowerBound - 4
-            if let moovHeader = Self.parseTopBoxHeader(in: tail, at: boxStart),
+            if case .parsed(let moovHeader) = Self.parseTopBoxHeaderResult(in: tail, at: boxStart),
                moovHeader.fourCC == "moov" {
                 let prefix = Data(tail.prefix(boxStart))
                 tail = Data(tail.suffix(tail.count - boxStart))
@@ -155,8 +155,17 @@ struct MP4HEV1StreamPatcher: Sendable {
             }
             switch boxState {
             case .readingHeader:
-                guard let header = Self.parseTopBoxHeader(in: tail) else {
+                let header: TopBoxHeader
+                switch Self.parseTopBoxHeaderResult(in: tail) {
+                case .needMoreData:
                     return output
+                case .invalid:
+                    output.append(tail)
+                    tail.removeAll(keepingCapacity: false)
+                    mode = .passthrough
+                    return output
+                case .parsed(let parsedHeader):
+                    header = parsedHeader
                 }
                 if !didValidateFirstBox {
                     guard Self.isKnownTopLevelBoxFourCC(header.fourCC) else {
@@ -239,9 +248,15 @@ struct MP4HEV1StreamPatcher: Sendable {
         let fourCC: String
     }
 
-    private static func parseTopBoxHeader(in data: Data, at offset: Int = 0) -> TopBoxHeader? {
+    private enum HeaderParseResult {
+        case needMoreData
+        case parsed(TopBoxHeader)
+        case invalid
+    }
+
+    private static func parseTopBoxHeaderResult(in data: Data, at offset: Int = 0) -> HeaderParseResult {
         let available = data.count - offset
-        guard available >= 8 else { return nil }
+        guard available >= 8 else { return .needMoreData }
         let start = data.startIndex + offset
         let size32 = (UInt32(data[start]) << 24)
             | (UInt32(data[start + 1]) << 16)
@@ -250,22 +265,22 @@ struct MP4HEV1StreamPatcher: Sendable {
         let fourCCBytes = data[(start + 4)..<(start + 8)]
         guard fourCCBytes.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }),
               let fourCC = String(bytes: fourCCBytes, encoding: .ascii) else {
-            return nil
+            return .invalid
         }
         if size32 == 1 {
-            guard available >= 16 else { return nil }
+            guard available >= 16 else { return .needMoreData }
             var size64: UInt64 = 0
             for idx in 8..<16 {
                 size64 = (size64 << 8) | UInt64(data[start + idx])
             }
-            guard size64 >= 16 else { return nil }
-            return TopBoxHeader(headerSize: 16, sizeField: 1, totalBoxSize: size64, fourCC: fourCC)
+            guard size64 >= 16 else { return .invalid }
+            return .parsed(TopBoxHeader(headerSize: 16, sizeField: 1, totalBoxSize: size64, fourCC: fourCC))
         }
         if size32 == 0 {
-            return TopBoxHeader(headerSize: 8, sizeField: 0, totalBoxSize: 0, fourCC: fourCC)
+            return .parsed(TopBoxHeader(headerSize: 8, sizeField: 0, totalBoxSize: 0, fourCC: fourCC))
         }
-        guard size32 >= 8 else { return nil }
-        return TopBoxHeader(headerSize: 8, sizeField: size32, totalBoxSize: UInt64(size32), fourCC: fourCC)
+        guard size32 >= 8 else { return .invalid }
+        return .parsed(TopBoxHeader(headerSize: 8, sizeField: size32, totalBoxSize: UInt64(size32), fourCC: fourCC))
     }
 
     private static func isKnownTopLevelBoxFourCC(_ fourCC: String) -> Bool {

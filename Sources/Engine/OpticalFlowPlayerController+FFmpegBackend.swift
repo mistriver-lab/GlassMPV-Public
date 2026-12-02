@@ -34,6 +34,7 @@ extension OpticalFlowPlayerController {
                 url: url,
                 headers: httpHeaders,
                 isHLS: detectedHLS,
+                enableMP4HEV1Patch: false,
                 onCookieUpdate: onRemoteCookieRefresh,
                 onLog: { [weak self] message in
                     Task { @MainActor [weak self] in

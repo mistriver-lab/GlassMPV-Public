@@ -463,9 +463,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             av_dict_set(&opts, "reconnect", "1", 0)
             av_dict_set(&opts, "reconnect_streamed", "1", 0)
             av_dict_set(&opts, "reconnect_delay_max", "5", 0)
-            av_dict_set(&opts, "rw_timeout", "15000000", 0)
-            av_dict_set(&opts, "probesize", "5000000", 0)
-            av_dict_set(&opts, "analyzeduration", "5000000", 0)
+            av_dict_set(&opts, "rw_timeout", "10000000", 0)
+            av_dict_set(&opts, "probesize", "2000000", 0)
+            av_dict_set(&opts, "analyzeduration", "2000000", 0)
             if !headers.isEmpty {
                 let headerStr = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
                 av_dict_set(&opts, "headers", headerStr, 0)
@@ -475,6 +475,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             }
         }
 
+        onLog?("[ffmpeg] 开始连接解封装: \(url.lastPathComponent)")
         let inputSpec = url.isFileURL ? url.path : url.absoluteString
         let openRet = inputSpec.withCString { cStr in
             avformat_open_input(&ctx, cStr, nil, &opts)

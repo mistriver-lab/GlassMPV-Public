@@ -199,6 +199,19 @@ enum VideoEnhancementPlanner: Sendable {
         return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
     }
 
+    static func drawableCappedUpscaleBudget(
+        upscaleBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int),
+        drawableWidth: Int,
+        drawableHeight: Int
+    ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
+        let drawLong = max(drawableWidth, drawableHeight)
+        let drawShort = min(drawableWidth, drawableHeight)
+        guard drawLong >= 1280 && drawShort >= 720 else { return upscaleBudget }
+        let cappedLong = min(upscaleBudget.maxLongSide, max(2560, drawLong))
+        let cappedShort = min(upscaleBudget.maxShortSide, max(1440, drawShort))
+        return (upscaleBudget.allowSpatialUpscale, cappedLong, cappedShort)
+    }
+
     static func recommendedUpscaleDimensions(
         inputWidth: Int,
         inputHeight: Int,

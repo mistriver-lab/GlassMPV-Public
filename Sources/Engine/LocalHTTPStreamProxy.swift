@@ -154,6 +154,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         let isHLS: Bool
         var fallbackQuery: String? = nil
         var isSubResource: Bool = false
+        let enableMP4HEV1Patch: Bool
         let onCookieUpdate: (@Sendable (String) -> Void)?
         let onLog: (@Sendable (String) -> Void)?
         let onUnsupportedContainer: (@Sendable (String) -> Void)?
@@ -437,6 +438,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         url: URL,
         headers: [String: String],
         isHLS: Bool = false,
+        enableMP4HEV1Patch: Bool = true,
         onCookieUpdate: (@Sendable (String) -> Void)? = nil,
         onLog: (@Sendable (String) -> Void)? = nil,
         onUnsupportedContainer: (@Sendable (String) -> Void)? = nil
@@ -469,6 +471,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
                 upstreamURL: url,
                 headers: headers,
                 isHLS: resolvedIsHLS,
+                enableMP4HEV1Patch: enableMP4HEV1Patch,
                 onCookieUpdate: onCookieUpdate,
                 onLog: onLog,
                 onUnsupportedContainer: onUnsupportedContainer
@@ -530,6 +533,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             isHLS: ext.lowercased() == "m3u8",
             fallbackQuery: fallbackQuery,
             isSubResource: true,
+            enableMP4HEV1Patch: route.enableMP4HEV1Patch,
             onCookieUpdate: route.onCookieUpdate,
             onLog: route.onLog,
             onUnsupportedContainer: nil
@@ -705,7 +709,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
                 totalLength: totalLen,
                 hadRangeHeader: parsed.rangeHeader != nil,
                 upstreamHost: upstreamHost,
-                enableMP4HEV1Patch: true,
+                enableMP4HEV1Patch: matchedRoute.enableMP4HEV1Patch,
                 onLog: { [weak self] important, msg in
                     self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg)
                 },
@@ -741,7 +745,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             rangeHeader: parsed.rangeHeader,
             requestMethod: parsed.method,
             upstreamHost: upstreamHost,
-            enableMP4HEV1Patch: parsed.method != "HEAD",
+            enableMP4HEV1Patch: parsed.method != "HEAD" && matchedRoute.enableMP4HEV1Patch,
             isSubResource: matchedRoute.isSubResource,
             fallbackQuery: matchedRoute.fallbackQuery,
             chunkCache: matchedCache,

@@ -13,6 +13,10 @@ final class SampleBufferDisplayContainerView: UIView {
     @MainActor private var desiredProMotionActive: Bool = false
     @MainActor private var desiredProMotionRange: CAFrameRateRange = .default
     @MainActor var onProMotionTick: (@MainActor () -> Void)?
+    @MainActor var onProMotionLinkStateChanged: (@MainActor () -> Void)?
+    @MainActor var isProMotionLinkActive: Bool {
+        updateLink?.isEnabled == true && window?.windowScene != nil
+    }
     @MainActor private(set) var videoTransform: CGAffineTransform = .identity
     @MainActor private(set) var isMetalOverlayActive: Bool = false
     @MainActor private(set) var isMetalEDRActive: Bool = false
@@ -64,6 +68,7 @@ final class SampleBufferDisplayContainerView: UIView {
             updateLink?.isEnabled = false
             updateLink = nil
         }
+        onProMotionLinkStateChanged?()
     }
 
     override func safeAreaInsetsDidChange() {

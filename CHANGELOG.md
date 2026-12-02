@@ -2,6 +2,19 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.39] - 2026-12-03
+
+### 修复 MKV 原画直链卡死、超分控件显隐卡顿与高刷帧率波动
+- **本地代理 MKV 字节黑洞根治 (`MP4HEV1StreamPatcher.swift` + `LocalHTTPStreamProxy.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift` + `FFmpegDemuxDecodeSession.swift`)**：
+  - 修复 `MP4HEV1StreamPatcher.parseTopBoxHeaderResult` 对 MKV EBML 文件头（`1A 45 DF A3 ...`）误返回 `nil` 导致永久等待并吞掉全流字节的问题，识别非 MP4 头立即永久切换 `.passthrough`；
+  - `ProxyRoute` 新增 `enableMP4HEV1Patch`，FFmpeg 内核流显式传 `false` 彻底零扫描直通，并优化 `probesize`/`analyzeduration` 为 `2MB/2s`、`rw_timeout=10s` 加快大体积 MKV 首帧起播。
+- **超分显存带宽治理与控件显隐零卡顿 (`VideoEnhancementOptions.swift` + `MetalVideoEnhancer.swift` + `LiquidGlassPlayerView.swift`)**：
+  - 新增 `VideoEnhancementPlanner.drawableCappedUpscaleBudget` 按物理 `drawable` 尺寸封顶（iPhone 上 1080p 超分精控至 `2560×1440`，外接 4K 屏仍保留 `3840×2160`）；
+  - 新增 `MetalVideoEnhancer.recommendedMaxInFlightDrawables` 与 `markHUDTransitioning()`，将超分/HUD 动画期间在途帧限为 1~2 帧，为系统 Liquid Glass `.glassEffect` 合成留出 `CAMetalLayer` Drawable 余量防 `nextDrawable()` 阻塞主线程；
+  - 将 `playerHUDOverlay` 改为常驻视图 + `.opacity`/`.allowsHitTesting` 轻量显隐，消除每次开关控件重建十余个毛玻璃视图树的开销。
+- **双时钟消抖 (`SampleBufferDisplayContainerView.swift` + `VTOpticalFlowEngine.swift`)**：
+  - `UIUpdateLink` 激活期间自动挂起 `CADisplayLink` 仅保留单主时钟驱动，且在 Metal 叠加层激活时跳过每帧冗余 `pulseProMotionCommit` 事务提交，稳定 `48fps`/`120fps` 刷新步进（保持无发热自动降档）。
+
 ## [v0.1.0-beta.38] - 2026-12-02
 
 ### 夸克原画直链直通 FFmpegKit、去除发热/稳帧自动降档、4K 强效超分与 PGS/多格式字幕全家桶
@@ -655,3 +668,11 @@
       - [project.yml](project.yml)、[.github/workflows/build-ios.yml](.github/workflows/build-ios.yml)、[Sources/Engine/PlaybackBackendProtocol.swift](Sources/Engine/PlaybackBackendProtocol.swift)：在 `.agents/rules/GEMINI.md` 受控规则下接入 `kingslay/FFmpegKit 9.0.2`（`Libavformat` / `Libavcodec` / `Libavutil` / `Libswresample` / `Libswscale`），CI 新增 SPM 依赖缓存与解析步骤；MP4/MOV/HLS 保持零开销 `AVFoundation` 直通，MKV/WebM/AVI/FLV/TS 及非原生魔数流自动路由或热切换至 FFmpeg 内核。
       - [Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)：实现 `AV_HWDEVICE_TYPE_VIDEOTOOLBOX` 硬解优先 + `sws_scale` 软解回退、HDR10/HLG 色彩元信息透传、`swr_alloc_set_opts2` 音频重采样 + `AVAudioEngine`/`AVAudioUnitTimePitch` 变速漂移校正时钟、精确 Seek、多音轨热切换与在播在线热开关补帧，像素帧直连 ANE 光流与 Metal Anime4K/EDR 管线。
       - [Sources/Engine/SubtitleManager.swift](Sources/Engine/SubtitleManager.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[tests/FFmpegBackendIntegrationTests.swift](tests/FFmpegBackendIntegrationTests.swift)：接入 MKV 内封 ASS/SSA/SRT/WebVTT 字幕解码与轨切换、原生流失败自动热升级至 FFmpeg 内核（`upgradeCurrentStreamToFFmpeg`）及真值解码集成 XCTest 校验。
+
+- [x] **夸克原画直链、去发热降档、4K 超分与 PGS/16 种字幕升级 (`v0.1.0-beta.38`, Build 115)**：
+      - [Sources/Engine/MediaSourceClients.swift](Sources/Engine/MediaSourceClients.swift)、[Sources/Engine/PlaybackBackendProtocol.swift](Sources/Engine/PlaybackBackendProtocol.swift)、[Sources/Engine/VTOpticalFlowEngine.swift](Sources/Engine/VTOpticalFlowEngine.swift)、[Sources/UI/PlayerDiagnosticAndSettingsSheets.swift](Sources/UI/PlayerDiagnosticAndSettingsSheets.swift)：夸克 `.mkv/.webm/.avi/.flv/.ts` 默认直选 `原画直链` 直起 `FFmpegKit` 硬解（不再强转模糊的“夸克 4K/1080P 转码流”），并新增一键「切换至 FFmpeg 内核重播」。
+      - [Sources/Engine/OpticalFlowPlanningAndBudget.swift](Sources/Engine/OpticalFlowPlanningAndBudget.swift)、[Sources/Engine/RemoteStreamOpticalFlowWorker.swift](Sources/Engine/RemoteStreamOpticalFlowWorker.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/SampleBufferDisplayContainerView.swift](Sources/Engine/SampleBufferDisplayContainerView.swift)：全面撤销发热/低电量自动降档与 120fps 自动稳帧降 FPS；`MetalFX` 升维至 3840×2160（120fps 2560×1440），`Anime4K` 在 <=65fps 全程满血 3-Pass 且显著强化细线收缩与边缘压实。
+      - [Sources/Models/SubtitleExtraFormatParsers.swift](Sources/Models/SubtitleExtraFormatParsers.swift)、[Sources/Models/SubtitleModels.swift](Sources/Models/SubtitleModels.swift)、[Sources/Models/MediaSourceModels.swift](Sources/Models/MediaSourceModels.swift)、[Sources/Engine/SubtitleManager.swift](Sources/Engine/SubtitleManager.swift)、[Sources/Engine/SubtitleManager+Extractors.swift](Sources/Engine/SubtitleManager+Extractors.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/UI/PlayerLibraryAndSubtitleSheets.swift](Sources/UI/PlayerLibraryAndSubtitleSheets.swift)、[Sources/Info.plist](Sources/Info.plist)：剔除 ASS `\p1` 矢量绘图代码防止乱码、修复双语/多行覆盖闪烁、打通蓝光 PGS/VobSub 图形字幕 RGBA 渲染、支持 16 种字幕格式与带语言后缀同目录自动匹配。
+
+- [x] **二期 B 受控 `FFmpegKit 9.0.2` 双核混合架构落地 (`v0.1.0-beta.37`, Build 112)**：
+      - CI Run `46878975515` (`1c5a546`) 全绿 95/95，交付 `dist/GlassMPV-0.1.0-beta.37-b112-unsigned.ipa`。

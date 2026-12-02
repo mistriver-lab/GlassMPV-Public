@@ -74,6 +74,22 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(upPortrait.width, 1440)
         XCTAssertEqual(upPortrait.height, 2560)
 
+        let cappedPhone = VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: budget60, drawableWidth: 2796, drawableHeight: 1290)
+        XCTAssertEqual(cappedPhone.maxLongSide, 2796)
+        XCTAssertEqual(cappedPhone.maxShortSide, 1440)
+        let up1080Phone = try XCTUnwrap(VideoEnhancementPlanner.recommendedUpscaleDimensions(inputWidth: 1920, inputHeight: 1080, maxLongSide: cappedPhone.maxLongSide, maxShortSide: cappedPhone.maxShortSide))
+        XCTAssertEqual(up1080Phone.width, 2560)
+        XCTAssertEqual(up1080Phone.height, 1440)
+        let capped4K = VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: budget60, drawableWidth: 3840, drawableHeight: 2160)
+        XCTAssertEqual(capped4K.maxLongSide, 3840)
+        XCTAssertEqual(capped4K.maxShortSide, 2160)
+        XCTAssertEqual(VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: budget60, drawableWidth: 256, drawableHeight: 144).maxLongSide, 3840)
+
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: false, isHUDTransitioning: true), 1)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: false), 1)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: true, isHUDTransitioning: false), 2)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: false, isHUDTransitioning: false), 2)
+
         let coordinator = PlayerCoordinator()
         defer { coordinator.closeToHome() }
         coordinator.setVideoEnhancementPreset(.old4KRestore)

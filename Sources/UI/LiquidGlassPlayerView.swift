@@ -74,7 +74,8 @@ struct LiquidGlassPlayerView: View {
                             return
                         }
                         if showFPSPicker || showQualityPicker {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            optical.notifyHUDTransitioning()
+                            withAnimation(.easeOut(duration: 0.16)) {
                                 showFPSPicker = false
                                 showQualityPicker = false
                             }
@@ -82,7 +83,8 @@ struct LiquidGlassPlayerView: View {
                             scheduleHUDAutoHide()
                             return
                         }
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        optical.notifyHUDTransitioning()
+                        withAnimation(.easeOut(duration: 0.16)) {
                             showHUD.toggle()
                         }
                         if showHUD {
@@ -93,7 +95,8 @@ struct LiquidGlassPlayerView: View {
                     },
                     onTogglePlayPause: {
                         coordinator.togglePlayPause()
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        optical.notifyHUDTransitioning()
+                        withAnimation(.easeOut(duration: 0.16)) {
                             showHUD = true
                         }
                         if coordinator.activePaused {
@@ -311,10 +314,10 @@ struct LiquidGlassPlayerView: View {
                         .transition(.opacity)
                     }
                 } else {
-                    if showHUD {
-                        playerHUDOverlay
-                            .transition(.opacity)
-                    }
+                    playerHUDOverlay
+                        .opacity(showHUD ? 1 : 0)
+                        .allowsHitTesting(showHUD)
+                        .accessibilityHidden(!showHUD)
 
                     skipIntroOverlayCard
                     upNextEpisodeOverlayCard
@@ -519,7 +522,8 @@ struct LiquidGlassPlayerView: View {
                   !showDiagnosticSheet else {
                 return
             }
-            withAnimation(.easeInOut(duration: 0.25)) {
+            optical.notifyHUDTransitioning()
+            withAnimation(.easeOut(duration: 0.16)) {
                 showHUD = false
             }
         }
@@ -719,7 +723,8 @@ struct LiquidGlassPlayerView: View {
                                     .foregroundStyle(optical.isDolbyVisionContent ? .yellow : .secondary)
                                     Spacer()
                                     Button {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        optical.notifyHUDTransitioning()
+                                        withAnimation(.easeOut(duration: 0.16)) {
                                             showQualityPicker = false
                                         }
                                         scheduleHUDAutoHide()
@@ -758,7 +763,8 @@ struct LiquidGlassPlayerView: View {
                                     Spacer()
                                     Button {
                                         fpsAutoCloseTask?.cancel()
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        optical.notifyHUDTransitioning()
+                                        withAnimation(.easeOut(duration: 0.16)) {
                                             showFPSPicker = false
                                         }
                                         scheduleHUDAutoHide()
@@ -832,7 +838,8 @@ struct LiquidGlassPlayerView: View {
                                 let isInterpActive = (coordinator.interpolationMode == .vtOpticalFlow)
                                 Button {
                                     fpsAutoCloseTask?.cancel()
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    optical.notifyHUDTransitioning()
+                                    withAnimation(.easeOut(duration: 0.16)) {
                                         showQualityPicker = false
                                         showFPSPicker.toggle()
                                     }
@@ -860,7 +867,8 @@ struct LiquidGlassPlayerView: View {
                                 let isQualityActive = (coordinator.videoEnhancementPreset != .off)
                                 Button {
                                     fpsAutoCloseTask?.cancel()
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    optical.notifyHUDTransitioning()
+                                    withAnimation(.easeOut(duration: 0.16)) {
                                         showFPSPicker = false
                                         showQualityPicker.toggle()
                                     }

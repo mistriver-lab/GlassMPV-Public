@@ -301,11 +301,19 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         container.onProMotionTick = { [weak self] in
             self?.onDisplayTick()
         }
+        container.onProMotionLinkStateChanged = { [weak self] in
+            self?.syncDisplayLinkState()
+        }
         container.applyVideoTransform(videoTransform)
         container.setAspectFill(isAspectFill)
         container.setEDREnabled(isEDREnabled)
         attach(to: container.displayLayer)
         syncDisplayLinkState()
+    }
+
+    @MainActor
+    func notifyHUDTransitioning(duration: CFTimeInterval = 0.35) {
+        metalEnhancerStorage?.markHUDTransitioning(duration: duration)
     }
 
     @MainActor
@@ -649,14 +657,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             maximum: initialRange.maximum,
             preferred: initialRange.preferred
         )
-        link.preferredFrameRateRange = initialCARange
-        link.isPaused = !autoPlay
-        link.add(to: .main, forMode: .common)
-        self.displayLink = link
         displayContainer?.updateProMotionLink(
             isActive: autoPlay && effectiveInterpolation,
             range: initialCARange
         )
+        link.preferredFrameRateRange = initialCARange
+        link.isPaused = !autoPlay || (displayContainer?.isProMotionLinkActive == true)
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
 
         let forceFFmpeg = forceFFmpegNextLoad; forceFFmpegNextLoad = false
         let token = rotateToken()
@@ -1342,14 +1350,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             maximum: range.maximum,
             preferred: range.preferred
         )
-        if let displayLink {
-            displayLink.isPaused = isPaused
-            displayLink.preferredFrameRateRange = caRange
-        }
         displayContainer?.updateProMotionLink(
             isActive: shouldKeepDisplayLinkActive,
             range: caRange
         )
+        if let displayLink {
+            displayLink.isPaused = isPaused || (displayContainer?.isProMotionLinkActive == true)
+            displayLink.preferredFrameRateRange = caRange
+        }
     }
 
     @MainActor
@@ -1995,7 +2003,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         lastDisplayTickHostTime = hostTick
 
         guard let layer = displayLayer else { return }
-        if isInterpolationEnabled && !isPaused {
+        if isInterpolationEnabled && !isPaused && !(displayContainer?.isMetalOverlayActive ?? false) {
             displayContainer?.pulseProMotionCommit()
         }
 
