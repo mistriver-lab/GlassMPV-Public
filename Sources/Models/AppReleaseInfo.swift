@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.27"
+    static let releaseTag = "0.1.0-beta.28"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.28",
+            date: "2026-12-02",
+            highlights: [
+                "修复 120fps `MetalFX HDR` 清晰度偏糊缺陷 (`VideoEnhancer.metal` + `MetalVideoEnhancer.swift`)：重构 `compareMode == 4` 线性光输出路径，引入无 `pow` 感知域双尺度去模糊 + AMD FSR1 RCAS 抗振铃自适应锐化与 720p 分档增强，消除线性域柔焦膜感且零黑位抬升",
+                "无光流静区 4K 原生高频纹理注入 (`RemoteStreamOpticalFlowWorker.swift` + `MetalVideoEnhancer.swift`)：高刷 ANE 降采样帧零拷贝挂载已解码的原生 4K 前后帧 Y 平面参考，通过 5-tap 严苛静止门限仅向静止/微动区注入真实 4K 高频残差 (`+4K纹理`)，运动区域自动平滑归零，绝对零撕裂、零重影",
+                "真机硬件自测套件升级至 9 项 (`RealDeviceDiagnosticSuite.runHDRRCASAnd4KDetailInjectionCheck`)：新增 10-bit PQ BT.2020 静止 4K 高频恢复增益与运动方块零重影离线 GPU 闭环实测"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.27",
             date: "2026-12-02",

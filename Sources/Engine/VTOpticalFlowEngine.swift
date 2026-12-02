@@ -2218,7 +2218,15 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 
     @MainActor
-    func presentFrame(_ buffer: CVPixelBuffer, ptsSeconds: Double, on layer: AVSampleBufferDisplayLayer, isRefresh: Bool = false) {
+    func presentFrame(
+        _ buffer: CVPixelBuffer,
+        ptsSeconds: Double,
+        on layer: AVSampleBufferDisplayLayer,
+        isRefresh: Bool = false,
+        detailPrevRaw: CVPixelBuffer? = nil,
+        detailCurrRaw: CVPixelBuffer? = nil,
+        detailPhase: Float = 1.0
+    ) {
         if !isRefresh {
             if let last = lastRawPresentedBuffer, last !== buffer {
                 previousDistinctPresentedBuffer = last
@@ -2300,7 +2308,10 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     thermalState: thermalNow,
                     allowPassthrough: wantsHighFPSMetalPassthrough,
                     autoOpticalFlowUpscale: isDownsampledOpticalFlow,
-                    edrHeadroom: edrHeadroom
+                    edrHeadroom: edrHeadroom,
+                    detailPrevRawBuffer: detailPrevRaw,
+                    detailCurrRawBuffer: detailCurrRaw,
+                    detailPhase: detailPhase
                 )
                 switch renderStatus {
                 case .rendered:

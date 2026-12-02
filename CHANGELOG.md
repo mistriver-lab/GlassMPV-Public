@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.28] - 2026-12-02
+
+### 120fps 感知域 HDR RCAS + 无光流静区 4K 原生高频纹理注入
+- **修复 `120fps` MetalFX HDR 线性域柔焦缺陷 (`VideoEnhancer.metal` + `MetalVideoEnhancer.swift`)**：
+  - 将 `compareMode == 4u` 由原先仅 0.55× 强度的线性域轻量 CAS 升级为 `restoreHDRLinearPerceptualF`（快速可逆平方根感知亮度映射 -> 1.65× 广域 + 1.0× 精细双尺度去模糊 -> AMD FSR1 RCAS 抗振铃自适应锐化 -> 轻量清晰度与暗部平滑保护），并为 `<=1360px`（720p）高刷 ANE 输入单独强化恢复参数（`cas=0.72 / deblur=0.62`）。
+- **无光流 4K 静区高频细节注入 (`displayEnhanceBGRAWithDetailFragment` + `RemoteStreamOpticalFlowWorker.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 为 `720p/1080p` 降采样 ANE 高刷输出自动挂载已解码的原片 4K `prevRaw` / `currRaw` Y 平面纹理参考，在 GPU 渲染 Pass 用 5-tap 最大差置信度 `wStatic` 识别静止/微动背景（`wStatic → 1`）并提取原生 4K 高频残差注入画质；高速运动区域 `wStatic → 0` 自动归零，全程不使用光流位移，实现静止纹理准 4K 清晰度与运动区绝对零撕裂、零重影。
+- **第 9 项真机/模拟器 GPU 闭环自测 (`RealDeviceDiagnosticSuite.swift` + `OpticalFlowAlgorithmTests.swift`)**：
+  - 新增 `runHDRRCASAnd4KDetailInjectionCheck()`（`hdr-rcas-4k-detail`），确定性验证 10-bit PQ BT.2020 下静止细条纹梯度恢复（>1.45×）与高速运动物体边缘零重影（`ghostDelta < 0.03`）。
+
 ## [v0.1.0-beta.27] - 2026-12-02
 
 ### 下线撕裂 4K GPU 选项 & 新增 Apple 原生 ANE 神经超分真机基准探针
@@ -508,3 +518,7 @@
 - [x] **HDR MetalFX 超分 + 自适应清晰度阶梯 + 50ms 原画魔数嗅探 (`v0.1.0-beta.23`)**：
       - [Sources/Metal/VideoEnhancer.metal](Sources/Metal/VideoEnhancer.metal) 与 [Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：`yuvToLinearEDRClean`、`bicubicUpscaleHDR`、`.rgba16Float` `MTLFXSpatialScaler(.hdr)` 与线性域无光晕 CAS (`compareMode=4`)。
       - [Sources/Engine/LocalHTTPStreamProxy.swift](Sources/Engine/LocalHTTPStreamProxy.swift) 与 [Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)：`StreamContainerMagicProbe` 首包 50ms 拦截 MKV/HTML 等非原生封装秒切 `夸克 4K`。
+
+- [x] **下线撕裂 4K GPU 选项 & Apple 原生 ANE 超分真机基准探针 (`v0.1.0-beta.27`)**：
+      - [Sources/UI/PlayerUnifiedSettingsSheet.swift](Sources/UI/PlayerUnifiedSettingsSheet.swift)、[Sources/UI/PlayerDiagnosticAndSettingsSheets.swift](Sources/UI/PlayerDiagnosticAndSettingsSheets.swift)、[Sources/UI/LiquidGlassPlayerView.swift](Sources/UI/LiquidGlassPlayerView.swift)：依据 `GlassMPV-Log-20261202-102626.txt`（矢量 `fbBad=86.1%` 撕裂实证），正式从 UI 移除 `4K GPU` 切换入口，并在进入播放器时自动将历史 `.gpu4KNative` 偏好迁回零撕裂 `ANE 神经`。
+      - [Sources/Engine/RealDeviceDiagnosticSuite.swift](Sources/Engine/RealDeviceDiagnosticSuite.swift)、[Sources/UI/PlayerCoordinator.swift](Sources/UI/PlayerCoordinator.swift)、[tests/GlassMPVTests.swift](tests/GlassMPVTests.swift)：真机自测扩展至 8 项，新增 `runANENeuralSuperResolutionBenchmark()` 同场实测 `VTLowLatencySuperResolutionScalerConfiguration`（`720p`/`1080p`）、`VTLowLatencyFrameInterpolationConfiguration(spatialScaleFactor: 2)`（`540p`/`720p`/`1080p`）与 `MetalFX HDR`（`720p→1260p`）的真机支持与单帧耗时。

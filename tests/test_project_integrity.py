@@ -280,6 +280,10 @@ def test_swift_sources_non_empty_and_balanced():
     video_metal_src = video_metal.read_text(encoding="utf-8")
     for fn_sym in (
         "displayEnhanceYUVFragment",
+        "displayEnhanceBGRAWithDetailFragment",
+        "linearToPerceptualLumaF",
+        "restoreHDRLinearPerceptualF",
+        "computeStatic4KHighFreqDeltaF",
         "sampleLumaNeutralCubicH",
         "displayFlowWarpYUVFragment",
         "splatFlowToMidpoint",
@@ -291,6 +295,12 @@ def test_swift_sources_non_empty_and_balanced():
         "maxNeighborFlowJump",
     ):
         assert fn_sym in video_metal_src, f"Missing {fn_sym} in VideoEnhancer.metal"
+
+    diag_suite = (ROOT / "Sources" / "Engine" / "RealDeviceDiagnosticSuite.swift").read_text(encoding="utf-8")
+    assert "hdr-rcas-4k-detail" in diag_suite
+    remote_worker = (ROOT / "Sources" / "Engine" / "RemoteStreamOpticalFlowWorker.swift").read_text(encoding="utf-8")
+    assert "detailAssistedPixelBuffer" in remote_worker
+    assert "shouldAttachRawDetailReference" in remote_worker
 
     pyramid_metal = ROOT / "Sources" / "Metal" / "PyramidOpticalFlow.metal"
     assert pyramid_metal.is_file(), f"Missing {pyramid_metal}"

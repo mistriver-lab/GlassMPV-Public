@@ -10,6 +10,12 @@ struct RemoteSendablePixelBuffer: @unchecked Sendable {
 
 enum RemoteOpticalFlowPayload: @unchecked Sendable {
     case pixelBuffer(CVPixelBuffer)
+    case detailAssistedPixelBuffer(
+        buffer: CVPixelBuffer,
+        prevRaw: CVPixelBuffer,
+        currRaw: CVPixelBuffer,
+        phase: Float
+    )
     case flowWarped(
         prevBuffer: CVPixelBuffer,
         currBuffer: CVPixelBuffer,
@@ -47,6 +53,8 @@ struct RemoteOpticalFlowOutputFrame: @unchecked Sendable {
     var rawFallbackBuffer: CVPixelBuffer {
         switch payload {
         case .pixelBuffer(let buffer):
+            return buffer
+        case .detailAssistedPixelBuffer(let buffer, _, _, _):
             return buffer
         case .flowWarped(_, let currBuffer, _, _, _, _, _, _):
             return currBuffer
@@ -424,6 +432,16 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         candidateHeight: Int
     ) -> Bool {
         candidateWidth < sourceWidth || candidateHeight < sourceHeight
+    }
+
+    static func shouldAttachRawDetailReference(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        candidateWidth: Int,
+        candidateHeight: Int
+    ) -> Bool {
+        max(sourceWidth, sourceHeight) >= 1920
+            && (candidateWidth < sourceWidth || candidateHeight < sourceHeight)
     }
 
     static func isCatchUpOverload(
@@ -1045,11 +1063,36 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             batchCount += 1
                             let avgMs = totalInterpolationMs / Double(max(1, batchCount))
 
+                            let attachRawDetail = RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
+                                sourceWidth: srcW,
+                                sourceHeight: srcH,
+                                candidateWidth: activeCandidate.width,
+                                candidateHeight: activeCandidate.height
+                            )
+                                && CVPixelBufferGetWidth(prev.rawBuffer) == srcW
+                                && CVPixelBufferGetHeight(prev.rawBuffer) == srcH
+                                && MetalVideoEnhancer.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prev.rawBuffer)) != nil
+                                && MetalVideoEnhancer.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currBuffer)) != nil
+
                             var outFrames: [RemoteOpticalFlowOutputFrame] = []
                             outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
                             for (slot, destBuf) in zip(step.interpolatedSlots, destBuffers) {
                                 CVBufferPropagateAttachments(currBuffer, destBuf)
-                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: destBuf))
+                                if attachRawDetail {
+                                    outFrames.append(
+                                        RemoteOpticalFlowOutputFrame(
+                                            pts: slot.pts,
+                                            payload: .detailAssistedPixelBuffer(
+                                                buffer: destBuf,
+                                                prevRaw: prev.rawBuffer,
+                                                currRaw: currBuffer,
+                                                phase: slot.phase
+                                            )
+                                        )
+                                    )
+                                } else {
+                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: destBuf))
+                                }
                             }
                             if step.shouldEmitOriginalFrame || outFrames.isEmpty {
                                 let originalOutBuffer: CVPixelBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
@@ -1058,7 +1101,21 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     candidateWidth: activeCandidate.width,
                                     candidateHeight: activeCandidate.height
                                 ) ? preparedCurr : currBuffer
-                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                if attachRawDetail && originalOutBuffer !== currBuffer {
+                                    outFrames.append(
+                                        RemoteOpticalFlowOutputFrame(
+                                            pts: currPTS,
+                                            payload: .detailAssistedPixelBuffer(
+                                                buffer: originalOutBuffer,
+                                                prevRaw: prev.rawBuffer,
+                                                currRaw: currBuffer,
+                                                phase: 1.0
+                                            )
+                                        )
+                                    )
+                                } else {
+                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                }
                             }
                             let emittedLabel = "ANE神经·\(activeCandidate.displayLabel)"
                             previousFrame = (

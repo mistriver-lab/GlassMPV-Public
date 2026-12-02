@@ -206,7 +206,7 @@ struct DiagnosticLogSheet: View {
                     } label: {
                         HStack {
                             Label(
-                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 8 项硬件自测..." : "一键运行真机 8 项硬件自测",
+                                coordinator.isRunningHardwareSelfTest ? "正在执行真机 9 项硬件自测..." : "一键运行真机 9 项硬件自测",
                                 systemImage: "cpu"
                             )
                             if coordinator.isRunningHardwareSelfTest {

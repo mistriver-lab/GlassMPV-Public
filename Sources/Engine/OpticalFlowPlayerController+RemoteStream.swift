@@ -423,7 +423,7 @@ extension OpticalFlowPlayerController {
             switch $0.payload {
             case .flowWarped, .metalFlowWarped:
                 return true
-            case .pixelBuffer:
+            case .pixelBuffer, .detailAssistedPixelBuffer:
                 return false
             }
         }
@@ -622,6 +622,15 @@ extension OpticalFlowPlayerController {
             switch payload {
             case .pixelBuffer(let buffer):
                 presentFrame(buffer, ptsSeconds: hostTime, on: layer)
+            case .detailAssistedPixelBuffer(let buffer, let prevRaw, let currRaw, let phase):
+                presentFrame(
+                    buffer,
+                    ptsSeconds: hostTime,
+                    on: layer,
+                    detailPrevRaw: prevRaw,
+                    detailCurrRaw: currRaw,
+                    detailPhase: phase
+                )
             case .flowWarped(let prevBuffer, let currBuffer, let forwardFlow, let backwardFlow, let phase, let flowSignX, let flowSignY, let isNormalizedUV):
                 presentFlowWarpedFrame(
                     prevBuffer: prevBuffer,

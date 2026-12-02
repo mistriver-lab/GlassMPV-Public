@@ -338,7 +338,7 @@ enum FlowDiagnosticSnapshotBuilder {
     }
 }
 
-/// 真机/模拟器 8 项确定性硬件与着色器闭环自测套件
+/// 真机/模拟器 9 项确定性硬件与着色器闭环自测套件
 enum RealDeviceDiagnosticSuite: Sendable {
     static func runAllChecks() async -> RealDeviceDiagnosticReport {
         var items: [DiagnosticCheckItem] = []
@@ -366,6 +366,9 @@ enum RealDeviceDiagnosticSuite: Sendable {
 
         // 8. Apple 原生 ANE 神经超分 (VTLowLatencySuperResolution) 与时空联合 2× 基准探针
         items.append(await runANENeuralSuperResolutionBenchmark())
+
+        // 9. 120fps 感知域 HDR RCAS + 无光流 4K 静区高频纹理注入实测
+        items.append(await runHDRRCASAnd4KDetailInjectionCheck())
 
         return RealDeviceDiagnosticReport(generatedAt: Date(), items: items)
     }
@@ -911,6 +914,197 @@ enum RealDeviceDiagnosticSuite: Sendable {
             detail: "Simulator 跳过真机 ANE 基准（需真机执行）"
         )
 #endif
+    }
+
+    private static func makeTenBitPQDetailPatternBuffer(
+        width: Int,
+        height: Int,
+        fillLuma: (Int, Int) -> UInt16
+    ) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        let ioAttrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        let st = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            ioAttrs as CFDictionary,
+            &pb
+        )
+        guard st == kCVReturnSuccess, let buf = pb else { return nil }
+        CVBufferSetAttachment(buf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(buf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(buf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+        CVPixelBufferLockBaseAddress(buf, [])
+        defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+        let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+        let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+        let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+        let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+        if let yBase = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
+            for y in 0..<height {
+                let row = yBase.advanced(by: y * yBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<width {
+                    row[x] = fillLuma(x, y)
+                }
+            }
+        }
+        if let uvBase = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
+            let neutral = UInt16(512 << 6)
+            for y in 0..<uvH {
+                let row = uvBase.advanced(by: y * uvBPR).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<uvW {
+                    row[x * 2] = neutral
+                    row[x * 2 + 1] = neutral
+                }
+            }
+        }
+        return buf
+    }
+
+    private static func runHDRRCASAnd4KDetailInjectionCheck() async -> DiagnosticCheckItem {
+        let start = CACurrentMediaTime()
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            return DiagnosticCheckItem(
+                id: "hdr-rcas-4k-detail",
+                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "无可用 Metal 设备"
+            )
+        }
+        let rawW = 320
+        let rawH = 180
+        let lowW = 160
+        let lowH = 90
+        let prevOpt = makeTenBitPQDetailPatternBuffer(width: rawW, height: rawH) { x, y in
+            if x < rawW / 2 {
+                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+            }
+            if x >= 192 && x < 220 && y >= 50 && y < 130 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+        let currOpt = makeTenBitPQDetailPatternBuffer(width: rawW, height: rawH) { x, y in
+            if x < rawW / 2 {
+                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+            }
+            if x >= 256 && x < 284 && y >= 50 && y < 130 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+        let lowOpt = makeTenBitPQDetailPatternBuffer(width: lowW, height: lowH) { x, y in
+            if x < lowW / 2 {
+                return UInt16(560 << 6)
+            }
+            if x >= 112 && x < 126 && y >= 25 && y < 65 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+        guard let prevRaw = prevOpt, let currRaw = currOpt, let lowBuf = lowOpt else {
+            return DiagnosticCheckItem(
+                id: "hdr-rcas-4k-detail",
+                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "10-bit 纹理自测帧分配失败"
+            )
+        }
+        let prevBox = RemoteSendablePixelBuffer(buffer: prevRaw)
+        let currBox = RemoteSendablePixelBuffer(buffer: currRaw)
+        let lowBox = RemoteSendablePixelBuffer(buffer: lowBuf)
+
+        let renderOutcome: (base: [Float]?, injected: [Float]?, gpuMs: Double) = await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            let base = enhancer.renderDetailAssistedHDROffscreenForTesting(
+                sourceBuffer: lowBox.buffer,
+                prevRawBuffer: prevBox.buffer,
+                currRawBuffer: currBox.buffer,
+                phase: 0.5,
+                outWidth: rawW,
+                outHeight: rawH,
+                detailStrength: 0.0,
+                edrHeadroom: 4.0
+            )
+            let t0 = CACurrentMediaTime()
+            let injected = enhancer.renderDetailAssistedHDROffscreenForTesting(
+                sourceBuffer: lowBox.buffer,
+                prevRawBuffer: prevBox.buffer,
+                currRawBuffer: currBox.buffer,
+                phase: 0.5,
+                outWidth: rawW,
+                outHeight: rawH,
+                detailStrength: 0.82,
+                edrHeadroom: 4.0
+            )
+            return (base, injected, (CACurrentMediaTime() - t0) * 1000.0)
+        }
+        guard let baseFloats = renderOutcome.base,
+              let injectedFloats = renderOutcome.injected,
+              baseFloats.count == rawW * rawH * 4,
+              injectedFloats.count == rawW * rawH * 4 else {
+            return DiagnosticCheckItem(
+                id: "hdr-rcas-4k-detail",
+                name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+                passed: false,
+                elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+                detail: "离屏 4K 纹理注入管线返回 nil"
+            )
+        }
+        let nonFinite = injectedFloats.reduce(into: 0) { acc, val in
+            if !val.isFinite { acc += 1 }
+        }
+        func lumaAt(_ arr: [Float], x: Int, y: Int) -> Float {
+            let idx = (y * rawW + x) * 4
+            return 0.2627 * arr[idx] + 0.6780 * arr[idx + 1] + 0.0593 * arr[idx + 2]
+        }
+
+        var baseGradSum: Float = 0
+        var injGradSum: Float = 0
+        var gradCount = 0
+        for y in 24..<156 {
+            for x in 20..<139 {
+                baseGradSum += abs(lumaAt(baseFloats, x: x + 1, y: y) - lumaAt(baseFloats, x: x, y: y))
+                injGradSum += abs(lumaAt(injectedFloats, x: x + 1, y: y) - lumaAt(injectedFloats, x: x, y: y))
+                gradCount += 1
+            }
+        }
+        let baseGrad = baseGradSum / Float(max(1, gradCount))
+        let injGrad = injGradSum / Float(max(1, gradCount))
+
+        var ghostDiffSum: Float = 0
+        var ghostCount = 0
+        for y in 60..<120 {
+            for x in 198..<214 {
+                ghostDiffSum += abs(lumaAt(injectedFloats, x: x, y: y) - lumaAt(baseFloats, x: x, y: y))
+                ghostCount += 1
+            }
+            for x in 262..<278 {
+                ghostDiffSum += abs(lumaAt(injectedFloats, x: x, y: y) - lumaAt(baseFloats, x: x, y: y))
+                ghostCount += 1
+            }
+        }
+        let ghostDelta = ghostDiffSum / Float(max(1, ghostCount))
+        let gainRatio = injGrad / max(baseGrad, 0.0001)
+        let passed = nonFinite == 0 && injGrad > max(0.05, baseGrad * 1.45) && ghostDelta < 0.03
+        let detail = String(
+            format: "nonFinite=%d, staticGrad=%.4f->%.4f(%.2fx), ghostDelta=%.4f, gpu=%.2fms",
+            nonFinite, baseGrad, injGrad, gainRatio, ghostDelta, renderOutcome.gpuMs
+        )
+        return DiagnosticCheckItem(
+            id: "hdr-rcas-4k-detail",
+            name: "9. 120fps 感知域 HDR RCAS + 4K 静区纹理实测",
+            passed: passed,
+            elapsedMs: (CACurrentMediaTime() - start) * 1000.0,
+            detail: detail
+        )
     }
 
 #if !targetEnvironment(simulator)

@@ -20,6 +20,10 @@ private struct MetalEnhanceUniforms {
     var transferMode: UInt32
     var outputEDR: UInt32
     var edrHeadroom: Float
+    var detailInjectStrength: Float
+    var detailPhase: Float
+    var rawIsVideoRange: UInt32
+    var rawTransferMode: UInt32
 }
 
 private struct MetalDisplayVertexUniforms {
@@ -158,9 +162,11 @@ final class MetalVideoEnhancer {
 
     private var displayYUVRenderPipeline: MTLRenderPipelineState?
     private var displayBGRARenderPipeline: MTLRenderPipelineState?
+    private var displayBGRADetailRenderPipeline: MTLRenderPipelineState?
     private var displayFlowWarpYUVRenderPipeline: MTLRenderPipelineState?
     private var displayYUVRenderPipelineEDR: MTLRenderPipelineState?
     private var displayBGRARenderPipelineEDR: MTLRenderPipelineState?
+    private var displayBGRADetailRenderPipelineEDR: MTLRenderPipelineState?
     private var displayFlowWarpYUVRenderPipelineEDR: MTLRenderPipelineState?
 
     private var outputPool: CVPixelBufferPool?
@@ -238,6 +244,16 @@ final class MetalVideoEnhancer {
                         desc.colorAttachments[0].pixelFormat = .rgba16Float
                         self.displayBGRARenderPipelineEDR = try dev.makeRenderPipelineState(descriptor: desc)
                     }
+                    if let bgraDetailFrag = library.makeFunction(name: "displayEnhanceBGRAWithDetailFragment") {
+                        let desc = MTLRenderPipelineDescriptor()
+                        desc.vertexFunction = vertexFn
+                        desc.fragmentFunction = bgraDetailFrag
+                        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+                        self.displayBGRADetailRenderPipeline = try dev.makeRenderPipelineState(descriptor: desc)
+
+                        desc.colorAttachments[0].pixelFormat = .rgba16Float
+                        self.displayBGRADetailRenderPipelineEDR = try dev.makeRenderPipelineState(descriptor: desc)
+                    }
                     if let warpFrag = library.makeFunction(name: "displayFlowWarpYUVFragment") {
                         let desc = MTLRenderPipelineDescriptor()
                         desc.vertexFunction = vertexFn
@@ -263,9 +279,11 @@ final class MetalVideoEnhancer {
                 self.resolveMidpointFlowPipeline = nil
                 self.displayYUVRenderPipeline = nil
                 self.displayBGRARenderPipeline = nil
+                self.displayBGRADetailRenderPipeline = nil
                 self.displayFlowWarpYUVRenderPipeline = nil
                 self.displayYUVRenderPipelineEDR = nil
                 self.displayBGRARenderPipelineEDR = nil
+                self.displayBGRADetailRenderPipelineEDR = nil
                 self.displayFlowWarpYUVRenderPipelineEDR = nil
             }
         }
@@ -398,6 +416,23 @@ final class MetalVideoEnhancer {
             deblurStrength: 0.42,
             noiseDeadzone: 0.018
         )
+    }
+
+    /// 针对光流降采样帧分档纹理恢复参数：720p 档位加强感知域双尺度去模糊与 RCAS 锐度重建，1080p+ 保持标准档
+    nonisolated static func opticalFlowDownsampleRestoreParameters(inputWidth: Int) -> VideoEnhancementParameters {
+        if inputWidth <= 1360 {
+            return VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.024,
+                casStrength: 0.72,
+                lineDarken: 0.0,
+                clarityStrength: 0.18,
+                wantsSpatialUpscale: false,
+                deblurStrength: 0.62,
+                noiseDeadzone: 0.014
+            )
+        }
+        return opticalFlowDownsampleRestoreParameters()
     }
 
     nonisolated static func flowMetalPixelFormat(for pixelFormat: OSType) -> MTLPixelFormat? {
@@ -1048,7 +1083,10 @@ final class MetalVideoEnhancer {
         thermalState: ProcessInfo.ThermalState = .nominal,
         allowPassthrough: Bool = false,
         autoOpticalFlowUpscale: Bool = false,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        detailPrevRawBuffer: CVPixelBuffer? = nil,
+        detailCurrRawBuffer: CVPixelBuffer? = nil,
+        detailPhase: Float = 1.0
     ) -> Bool {
         renderToLayerStatus(
             sourceBuffer,
@@ -1061,7 +1099,10 @@ final class MetalVideoEnhancer {
             thermalState: thermalState,
             allowPassthrough: allowPassthrough,
             autoOpticalFlowUpscale: autoOpticalFlowUpscale,
-            edrHeadroom: edrHeadroom
+            edrHeadroom: edrHeadroom,
+            detailPrevRawBuffer: detailPrevRawBuffer,
+            detailCurrRawBuffer: detailCurrRawBuffer,
+            detailPhase: detailPhase
         ) != .unavailable
     }
 
@@ -1077,7 +1118,10 @@ final class MetalVideoEnhancer {
         thermalState: ProcessInfo.ThermalState = .nominal,
         allowPassthrough: Bool = false,
         autoOpticalFlowUpscale: Bool = false,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        detailPrevRawBuffer: CVPixelBuffer? = nil,
+        detailCurrRawBuffer: CVPixelBuffer? = nil,
+        detailPhase: Float = 1.0
     ) -> MetalDirectRenderResult {
         let isPassthroughDraw = allowPassthrough && (preset == .off || compareMode == .original)
         let useHighFPSNeutralCubic = isPassthroughDraw && preset == .off && compareMode != .original && outputFPS > 65.0
@@ -1324,7 +1368,7 @@ final class MetalVideoEnhancer {
                         spatialScaler.outputTexture = upscaledTex
                         spatialScaler.encode(commandBuffer: commandBuffer)
                         renderedBGRAInput = upscaledTex
-                        let restoreParams = Self.opticalFlowDownsampleRestoreParameters()
+                        let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
                         uniforms = makeUniforms(
                             params: restoreParams,
                             isVideoRange: 0,
@@ -1344,7 +1388,7 @@ final class MetalVideoEnhancer {
         }
 
         if renderedBGRAInput == nil, wantsAutoMetalFX, compareMode != .original {
-            let restoreParams = Self.opticalFlowDownsampleRestoreParameters()
+            let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: srcW)
             uniforms = makeUniforms(
                 params: restoreParams,
                 isVideoRange: isVideoRange,
@@ -1367,9 +1411,46 @@ final class MetalVideoEnhancer {
         }
 
         if let bgraTex = renderedBGRAInput {
-            renderEncoder.setRenderPipelineState(bgraPipeline)
+            var activeBGRAPipeline = bgraPipeline
+            var prevRawYTex: MTLTexture?
+            var currRawYTex: MTLTexture?
+            if compareMode != .original,
+               thermalState != .serious,
+               thermalState != .critical,
+               let prevRaw = detailPrevRawBuffer,
+               let currRaw = detailCurrRawBuffer,
+               let detailPipeline = isDrawableEDR ? displayBGRADetailRenderPipelineEDR : displayBGRADetailRenderPipeline {
+                let rawW = CVPixelBufferGetWidth(currRaw)
+                let rawH = CVPixelBufferGetHeight(currRaw)
+                let rawPrevW = CVPixelBufferGetWidth(prevRaw)
+                let rawPrevH = CVPixelBufferGetHeight(prevRaw)
+                if (rawW > srcW || rawH > srcH),
+                   rawW == rawPrevW,
+                   rawH == rawPrevH,
+                   let rawFmtPrev = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
+                   let rawFmtCurr = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
+                   rawFmtPrev.y == rawFmtCurr.y,
+                   let pTex = makeTexture(from: prevRaw, pixelFormat: rawFmtPrev.y, plane: 0, cache: textureCache),
+                   let cTex = makeTexture(from: currRaw, pixelFormat: rawFmtCurr.y, plane: 0, cache: textureCache) {
+                    uniforms.detailInjectStrength = (srcW <= 1360) ? 0.82 : 0.65
+                    uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
+                    uniforms.rawIsVideoRange = rawFmtCurr.isVideoRange
+                    uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
+                    prevRawYTex = pTex
+                    currRawYTex = cTex
+                    activeBGRAPipeline = detailPipeline
+                    if !nextLabel.contains("+4K纹理") {
+                        nextLabel += "+4K纹理"
+                    }
+                }
+            }
+            renderEncoder.setRenderPipelineState(activeBGRAPipeline)
             renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
             renderEncoder.setFragmentTexture(bgraTex, index: 0)
+            if let prevRawYTex, let currRawYTex {
+                renderEncoder.setFragmentTexture(prevRawYTex, index: 1)
+                renderEncoder.setFragmentTexture(currRawYTex, index: 2)
+            }
             renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
             renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         } else if let yuvFormats,
@@ -1602,7 +1683,11 @@ final class MetalVideoEnhancer {
         compareUniform: UInt32,
         transferMode: UInt32 = 0,
         outputEDR: UInt32 = 0,
-        edrHeadroom: Float = 1.0
+        edrHeadroom: Float = 1.0,
+        detailInjectStrength: Float = 0,
+        detailPhase: Float = 1.0,
+        rawIsVideoRange: UInt32 = 1,
+        rawTransferMode: UInt32 = 0
     ) -> MetalEnhanceUniforms {
         MetalEnhanceUniforms(
             deblurStrength: params.deblurStrength,
@@ -1616,7 +1701,11 @@ final class MetalVideoEnhancer {
             splitX: 0.5,
             transferMode: transferMode,
             outputEDR: outputEDR,
-            edrHeadroom: edrHeadroom
+            edrHeadroom: edrHeadroom,
+            detailInjectStrength: detailInjectStrength,
+            detailPhase: detailPhase,
+            rawIsVideoRange: rawIsVideoRange,
+            rawTransferMode: rawTransferMode
         )
     }
 
@@ -2091,6 +2180,131 @@ final class MetalVideoEnhancer {
         rEnc.setRenderPipelineState(displayBGRARenderPipelineEDR)
         rEnc.setVertexBytes(&vertU, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
         rEnc.setFragmentTexture(upHDR, index: 0)
+        rEnc.setFragmentBytes(&fragU, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+        rEnc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        rEnc.endEncoding()
+
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        let halfCount = outWidth * outHeight * 4
+        var rawHalfs = [UInt16](repeating: 0, count: halfCount)
+        rawHalfs.withUnsafeMutableBytes { ptr in
+            if let base = ptr.baseAddress {
+                outTex.getBytes(base, bytesPerRow: outWidth * 8, from: MTLRegionMake2D(0, 0, outWidth, outHeight), mipmapLevel: 0)
+            }
+        }
+        return rawHalfs.map { FlowVectorCalibrator.decodeFloat16($0) }
+    }
+
+    /// 离屏渲染感知域 HDR RCAS + 无光流 4K 静区高频纹理注入管线（专用于 120fps 清晰度与运动区零重影闭环自测）
+    func renderDetailAssistedHDROffscreenForTesting(
+        sourceBuffer: CVPixelBuffer,
+        prevRawBuffer: CVPixelBuffer,
+        currRawBuffer: CVPixelBuffer,
+        phase: Float = 0.5,
+        outWidth: Int,
+        outHeight: Int,
+        detailStrength: Float = 0.82,
+        edrHeadroom: Float = 4.0
+    ) -> [Float]? {
+        guard let device,
+              let commandQueue,
+              let textureCache,
+              let yuvToLinearEDRPipeline,
+              let bicubicHDRPipeline,
+              let displayBGRADetailRenderPipelineEDR,
+              let yuvFormats = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(sourceBuffer)),
+              let rawPrevFormats = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRawBuffer)),
+              let rawCurrFormats = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRawBuffer)) else {
+            return nil
+        }
+        let srcW = CVPixelBufferGetWidth(sourceBuffer)
+        let srcH = CVPixelBufferGetHeight(sourceBuffer)
+        guard srcW >= 16, srcH >= 16, outWidth >= srcW, outHeight >= srcH else { return nil }
+
+        ensureScalerResources(device: device, inW: srcW, inH: srcH, outW: outWidth, outH: outHeight, isHDR: true)
+        guard let inHDR = scalerInputTexture,
+              let upHDR = scalerOutputTexture else {
+            return nil
+        }
+        let outDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: outWidth,
+            height: outHeight,
+            mipmapped: false
+        )
+        outDesc.usage = [.renderTarget, .shaderRead]
+        outDesc.storageMode = .shared
+
+        guard let outTex = device.makeTexture(descriptor: outDesc),
+              let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
+              let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
+              let prevRawYTex = makeTexture(from: prevRawBuffer, pixelFormat: rawPrevFormats.y, plane: 0, cache: textureCache),
+              let currRawYTex = makeTexture(from: currRawBuffer, pixelFormat: rawCurrFormats.y, plane: 0, cache: textureCache),
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return nil
+        }
+
+        let colorMatrix = Self.colorMatrixCode(on: sourceBuffer)
+        let transferMode = Self.transferModeCode(on: sourceBuffer)
+        let clampedHeadroom = max(1.0, min(edrHeadroom, 8.0))
+        let restoreParams = Self.opticalFlowDownsampleRestoreParameters(inputWidth: 1280)
+
+        if let preEnc = commandBuffer.makeComputeCommandEncoder() {
+            var preU = makeUniforms(
+                params: restoreParams,
+                isVideoRange: yuvFormats.isVideoRange,
+                colorMatrix: colorMatrix,
+                compareUniform: 0,
+                transferMode: transferMode,
+                outputEDR: 1,
+                edrHeadroom: clampedHeadroom
+            )
+            preEnc.setComputePipelineState(yuvToLinearEDRPipeline)
+            preEnc.setTexture(yTex, index: 0)
+            preEnc.setTexture(uvTex, index: 1)
+            preEnc.setTexture(inHDR, index: 2)
+            preEnc.setBytes(&preU, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            dispatch2D(encoder: preEnc, pipeline: yuvToLinearEDRPipeline, width: srcW, height: srcH)
+            preEnc.endEncoding()
+        }
+
+        if let upEnc = commandBuffer.makeComputeCommandEncoder() {
+            upEnc.setComputePipelineState(bicubicHDRPipeline)
+            upEnc.setTexture(inHDR, index: 0)
+            upEnc.setTexture(upHDR, index: 1)
+            dispatch2D(encoder: upEnc, pipeline: bicubicHDRPipeline, width: outWidth, height: outHeight)
+            upEnc.endEncoding()
+        }
+
+        var fragU = makeUniforms(
+            params: restoreParams,
+            isVideoRange: 0,
+            colorMatrix: colorMatrix,
+            compareUniform: 4,
+            transferMode: 0,
+            outputEDR: 1,
+            edrHeadroom: clampedHeadroom,
+            detailInjectStrength: detailStrength,
+            detailPhase: max(0.0, min(1.0, phase)),
+            rawIsVideoRange: rawCurrFormats.isVideoRange,
+            rawTransferMode: Self.transferModeCode(on: currRawBuffer)
+        )
+        var vertU = MetalDisplayVertexUniforms(scaleX: 1.0, scaleY: 1.0)
+        let rpd = MTLRenderPassDescriptor()
+        rpd.colorAttachments[0].texture = outTex
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        rpd.colorAttachments[0].storeAction = .store
+        guard let rEnc = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else {
+            return nil
+        }
+        rEnc.setRenderPipelineState(displayBGRADetailRenderPipelineEDR)
+        rEnc.setVertexBytes(&vertU, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+        rEnc.setFragmentTexture(upHDR, index: 0)
+        rEnc.setFragmentTexture(prevRawYTex, index: 1)
+        rEnc.setFragmentTexture(currRawYTex, index: 2)
         rEnc.setFragmentBytes(&fragU, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
         rEnc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         rEnc.endEncoding()

@@ -16,6 +16,10 @@ struct EnhanceUniforms {
     uint transferMode;
     uint outputEDR;
     float edrHeadroom;
+    float detailInjectStrength;
+    float detailPhase;
+    uint rawIsVideoRange;
+    uint rawTransferMode;
 };
 
 struct DisplayVertexUniforms {
@@ -223,6 +227,161 @@ static inline half4 finalizeColorOutputH(
 
 static inline half4 finalizeEnhanceRGBH(half3 rgb, constant EnhanceUniforms& u) {
     return finalizeColorOutputH(rgb, u.colorMatrix, u.transferMode, u.outputEDR, u.edrHeadroom);
+}
+
+static inline float linearToPerceptualLumaF(float lin) {
+    float s = sqrt(max(lin, 0.0f));
+    return s / (s + 0.60f);
+}
+
+static inline float perceptualToLinearLumaF(float p) {
+    float c = clamp(p, 0.0f, 0.96f);
+    float r = (0.60f * c) / max(1.0f - c, 1e-4f);
+    return r * r;
+}
+
+static inline float sampleHDRPerceptualLumaF(
+    texture2d<half, access::sample> tex,
+    sampler s,
+    float2 uv,
+    float3 weights
+) {
+    float3 rgb = float3(tex.sample(s, uv).rgb);
+    float3 safeRGB = select(float3(0.0f), max(rgb, 0.0f), isfinite(rgb));
+    return linearToPerceptualLumaF(dot(safeRGB, weights));
+}
+
+static inline float3 restoreHDRLinearPerceptualF(
+    texture2d<half, access::sample> inColor,
+    sampler linearSampler,
+    float2 uv,
+    float3 centerLin,
+    constant EnhanceUniforms& u,
+    float extraPerceptualDelta
+) {
+    float3 safeCenter = select(float3(0.0f), max(centerLin, 0.0f), isfinite(centerLin));
+    float3 weights = float3(0.2627f, 0.6780f, 0.0593f);
+    float lumC = dot(safeCenter, weights);
+    if ((u.deblurStrength > 0.001f || u.casStrength > 0.001f || u.clarityStrength > 0.001f || fabs(extraPerceptualDelta) > 1e-5f) && lumC > 1e-5f) {
+        float invW = 1.0f / max(1.0f, float(inColor.get_width()));
+        float invH = 1.0f / max(1.0f, float(inColor.get_height()));
+        float2 dx = float2(invW, 0.0f);
+        float2 dy = float2(0.0f, invH);
+        float2 dDiagA = float2(invW * 1.65f, invH * 1.65f);
+        float2 dDiagB = float2(invW * 1.65f, -invH * 1.65f);
+
+        float pC = linearToPerceptualLumaF(lumC);
+        float pN = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dy, weights);
+        float pS = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dy, weights);
+        float pW = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dx, weights);
+        float pE = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dx, weights);
+        float pD0 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dDiagA, weights);
+        float pD1 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dDiagA, weights);
+        float pD2 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dDiagB, weights);
+        float pD3 = sampleHDRPerceptualLumaF(inColor, linearSampler, uv + dDiagB, weights);
+
+        float mn4 = min(min(pN, pS), min(pW, pE));
+        float mx4 = max(max(pN, pS), max(pW, pE));
+        float mn5 = min(pC, mn4);
+        float mx5 = max(pC, mx4);
+        float pWork = pC;
+
+        if (u.deblurStrength > 0.001f) {
+            float blurFine = 0.25f * (pN + pS + pW + pE);
+            float blurWide = 0.25f * (pD0 + pD1 + pD2 + pD3);
+            float detailFine = pC - blurFine;
+            float detailWide = pC - blurWide;
+            float dz = max(0.0f, u.noiseDeadzone);
+            float gatedFine = sign(detailFine) * max(0.0f, fabs(detailFine) - dz * 0.55f);
+            float gatedWide = sign(detailWide) * max(0.0f, fabs(detailWide) - dz * 0.85f);
+            float rawUnsharp = pWork + u.deblurStrength * (0.55f * gatedFine + 0.75f * gatedWide);
+            pWork = clamp(rawUnsharp, max(0.0f, mn5 - 0.022f), min(0.95f, mx5 + 0.022f));
+        }
+
+        if (u.casStrength > 0.001f) {
+            float mn5r = min(pWork, mn4);
+            float mx5r = max(pWork, mx4);
+            float hitMin = mn5r / max(4.0f * mx4, 1e-4f);
+            float hitMax = (1.0f - mx5r) / max(4.0f - 4.0f * mn4, 1e-4f);
+            float lobe = max(-hitMin, -hitMax);
+            float w = clamp(lobe, -0.1875f, 0.0f) * clamp(u.casStrength, 0.0f, 1.0f);
+            pWork = (pWork + w * (pN + pS + pW + pE)) / max(1.0f + 4.0f * w, 0.20f);
+            pWork = clamp(pWork, max(0.0f, mn5 - 0.018f), min(0.95f, mx5 + 0.018f));
+        }
+
+        if (u.clarityStrength > 0.001f) {
+            pWork = clamp(
+                pWork + u.clarityStrength * (pWork * (1.0f - pWork) * (pWork - 0.45f) * 1.45f),
+                0.0f,
+                0.95f
+            );
+        }
+
+        pWork = clamp(pWork + extraPerceptualDelta, 0.0f, 0.96f);
+        float targetLum = perceptualToLinearLumaF(pWork);
+        float darkFade = smoothstep(0.0005f, 0.0045f, lumC);
+        float ratio = mix(1.0f, clamp(targetLum / max(lumC, 1e-5f), 0.62f, 1.60f), darkFade);
+        safeCenter *= ratio;
+    }
+    return edrSoftKneeF(safeCenter, u.edrHeadroom);
+}
+
+static inline float computeStatic4KHighFreqDeltaF(
+    texture2d<half, access::sample> prevRawY,
+    texture2d<half, access::sample> currRawY,
+    sampler linearSampler,
+    float2 uv,
+    constant EnhanceUniforms& u
+) {
+    if (u.detailInjectStrength <= 0.001f) {
+        return 0.0f;
+    }
+    float rawW = max(1.0f, float(prevRawY.get_width()));
+    float rawH = max(1.0f, float(prevRawY.get_height()));
+    float2 stepRaw = float2(1.0f / rawW, 1.0f / rawH);
+    float2 mStep = stepRaw * 2.5f;
+    float2 lowStep = stepRaw * 2.2f;
+
+    float yPrevC = float(toUnitLumaH(prevRawY.sample(linearSampler, uv).r, u.rawIsVideoRange));
+    float yCurrC = float(toUnitLumaH(currRawY.sample(linearSampler, uv).r, u.rawIsVideoRange));
+    float yPrevN = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yCurrN = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yPrevS = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yCurrS = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yPrevW = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrW = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yPrevE = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrE = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+
+    float maxDiff = max(
+        fabs(yCurrC - yPrevC),
+        max(
+            max(fabs(yCurrN - yPrevN), fabs(yCurrS - yPrevS)),
+            max(fabs(yCurrW - yPrevW), fabs(yCurrE - yPrevE))
+        )
+    );
+    float wStatic = smoothstep(0.038f, 0.012f, maxDiff);
+    if (wStatic <= 0.001f) {
+        return 0.0f;
+    }
+
+    float yPrevLN = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(0.0f, lowStep.y)).r, u.rawIsVideoRange));
+    float yPrevLS = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(0.0f, lowStep.y)).r, u.rawIsVideoRange));
+    float yPrevLW = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(lowStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yPrevLE = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(lowStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrLN = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(0.0f, lowStep.y)).r, u.rawIsVideoRange));
+    float yCurrLS = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(0.0f, lowStep.y)).r, u.rawIsVideoRange));
+    float yCurrLW = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(lowStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrLE = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(lowStep.x, 0.0f)).r, u.rawIsVideoRange));
+
+    float yPrevLow = 0.25f * (yPrevLN + yPrevLS + yPrevLW + yPrevLE);
+    float yCurrLow = 0.25f * (yCurrLN + yCurrLS + yCurrLW + yCurrLE);
+    float hfPrev = yPrevC - yPrevLow;
+    float hfCurr = yCurrC - yCurrLow;
+    float hf = mix(hfPrev, hfCurr, clamp(u.detailPhase, 0.0f, 1.0f));
+    float dz = max(0.008f, u.noiseDeadzone * 0.65f);
+    hf = clamp(sign(hf) * max(0.0f, fabs(hf) - dz), -0.14f, 0.14f);
+    return wStatic * clamp(u.detailInjectStrength, 0.0f, 1.0f) * hf;
 }
 
 static inline half4 finalizeFlowWarpRGBH(half3 rgb, constant FlowWarpUniforms& u) {
@@ -452,33 +611,10 @@ fragment half4 displayEnhanceBGRAFragment(
         return half4(finalizeEnhanceRGBH(sampleRGBNeutralCubicH(inColor, uv), u).rgb, centerRGBA.a);
     }
     if (u.compareMode == 4u) {
-        // 线性 BT.2020 HDR 直出与轻量无光晕线性 CAS（专用于 FP16 HDR MetalFX 输出，禁止二次 EOTF）
+        // 感知域双尺度去模糊 + AMD FSR1 RCAS 抗振铃线性 HDR 输出（消除 720p→1260p 线性域柔焦）
         float3 c = select(float3(0.0f), max(float3(centerRGBA.rgb), 0.0f), isfinite(float3(centerRGBA.rgb)));
-        if (u.casStrength > 0.001f) {
-            float invW = 1.0f / max(1.0f, float(inColor.get_width()));
-            float invH = 1.0f / max(1.0f, float(inColor.get_height()));
-            float2 dx = float2(invW, 0.0f);
-            float2 dy = float2(0.0f, invH);
-            float3 nRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv - dy).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv - dy).rgb)));
-            float3 sRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv + dy).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv + dy).rgb)));
-            float3 wRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv - dx).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv - dx).rgb)));
-            float3 eRGB = select(float3(0.0f), max(float3(inColor.sample(linearSampler, uv + dx).rgb), 0.0f), isfinite(float3(inColor.sample(linearSampler, uv + dx).rgb)));
-            float3 weights = float3(0.2627f, 0.6780f, 0.0593f);
-            float lumC = dot(c, weights);
-            float lumN = dot(nRGB, weights);
-            float lumS = dot(sRGB, weights);
-            float lumW = dot(wRGB, weights);
-            float lumE = dot(eRGB, weights);
-            float minL = min(lumC, min(min(lumN, lumS), min(lumW, lumE)));
-            float maxL = max(lumC, max(max(lumN, lumS), max(lumW, lumE)));
-            if ((maxL - minL) > 0.004f && lumC > 1e-4f) {
-                float avgN = 0.25f * (lumN + lumS + lumW + lumE);
-                float targetL = clamp(lumC + (lumC - avgN) * (u.casStrength * 0.55f), minL, maxL);
-                float ratio = clamp(targetL / lumC, 0.80f, 1.28f);
-                c *= ratio;
-            }
-        }
-        return half4(half3(edrSoftKneeF(c, u.edrHeadroom)), half(1.0h));
+        float3 restored = restoreHDRLinearPerceptualF(inColor, linearSampler, uv, c, u, 0.0f);
+        return half4(half3(restored), half(1.0h));
     }
     float splitRatio = clamp(u.splitX, 0.1f, 0.9f);
     float invWidth = 1.0f / max(1.0f, float(inColor.get_width()));
@@ -509,6 +645,61 @@ fragment half4 displayEnhanceBGRAFragment(
 
     half yOut = computeEnhancedLumaFastH(yC, yN, yS, yW, yE, d0, d1, d2, d3, u);
     half3 finalRGB = clamp(centerRGBA.rgb + half3(yOut - yC), half(0.0h), half(1.0h));
+    return half4(finalizeEnhanceRGBH(finalRGB, u).rgb, centerRGBA.a);
+}
+
+fragment half4 displayEnhanceBGRAWithDetailFragment(
+    QuadVaryings in [[stage_in]],
+    texture2d<half, access::sample> inColor [[texture(0)]],
+    texture2d<half, access::sample> prevRawY [[texture(1)]],
+    texture2d<half, access::sample> currRawY [[texture(2)]],
+    constant EnhanceUniforms& u [[buffer(0)]]
+) {
+    constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
+    float2 uv = in.uv;
+    half4 centerRGBA = inColor.sample(linearSampler, uv);
+    if (u.compareMode == 2u) {
+        return half4(finalizeEnhanceRGBH(centerRGBA.rgb, u).rgb, centerRGBA.a);
+    }
+    if (u.compareMode == 3u) {
+        return half4(finalizeEnhanceRGBH(sampleRGBNeutralCubicH(inColor, uv), u).rgb, centerRGBA.a);
+    }
+    if (u.compareMode == 4u) {
+        float3 c = select(float3(0.0f), max(float3(centerRGBA.rgb), 0.0f), isfinite(float3(centerRGBA.rgb)));
+        float deltaP = computeStatic4KHighFreqDeltaF(prevRawY, currRawY, linearSampler, uv, u) * 0.85f;
+        float3 restored = restoreHDRLinearPerceptualF(inColor, linearSampler, uv, c, u, deltaP);
+        return half4(half3(restored), half(1.0h));
+    }
+    float splitRatio = clamp(u.splitX, 0.1f, 0.9f);
+    float invWidth = 1.0f / max(1.0f, float(inColor.get_width()));
+    float invHeight = 1.0f / max(1.0f, float(inColor.get_height()));
+    if (u.compareMode == 1u) {
+        if (abs(uv.x - splitRatio) <= max(0.0022f, invWidth * 1.5f)) {
+            return half4(half(0.25h), half(0.96h), half(0.98h), half(1.0h));
+        }
+        if (uv.x < splitRatio) {
+            return half4(finalizeEnhanceRGBH(centerRGBA.rgb, u).rgb, centerRGBA.a);
+        }
+    }
+
+    float2 dx = float2(invWidth, 0.0f);
+    float2 dy = float2(0.0f, invHeight);
+    float2 dDiagA = float2(invWidth * 1.35f, invHeight * 1.35f);
+    float2 dDiagB = float2(invWidth * 1.35f, -invHeight * 1.35f);
+
+    half yC = rgbLumaH(centerRGBA.rgb);
+    half yN = rgbLumaH(inColor.sample(linearSampler, uv - dy).rgb);
+    half yS = rgbLumaH(inColor.sample(linearSampler, uv + dy).rgb);
+    half yW = rgbLumaH(inColor.sample(linearSampler, uv - dx).rgb);
+    half yE = rgbLumaH(inColor.sample(linearSampler, uv + dx).rgb);
+    half d0 = rgbLumaH(inColor.sample(linearSampler, uv - dDiagA).rgb);
+    half d1 = rgbLumaH(inColor.sample(linearSampler, uv + dDiagA).rgb);
+    half d2 = rgbLumaH(inColor.sample(linearSampler, uv - dDiagB).rgb);
+    half d3 = rgbLumaH(inColor.sample(linearSampler, uv + dDiagB).rgb);
+
+    half yOut = computeEnhancedLumaFastH(yC, yN, yS, yW, yE, d0, d1, d2, d3, u);
+    float deltaP = computeStatic4KHighFreqDeltaF(prevRawY, currRawY, linearSampler, uv, u);
+    half3 finalRGB = clamp(centerRGBA.rgb + half3(yOut - yC) + half3(half(deltaP)), half(0.0h), half(1.0h));
     return half4(finalizeEnhanceRGBH(finalRGB, u).rgb, centerRGBA.a);
 }
 

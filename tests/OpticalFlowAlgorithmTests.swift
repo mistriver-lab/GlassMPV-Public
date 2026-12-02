@@ -2349,4 +2349,175 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertGreaterThan(brightMean, 1.5, "FP16 HDR 超分 + 线性 CAS 必须完整保留 >1.5x EDR 峰值亮度")
         XCTAssertLessThanOrEqual(brightMean, 4.05)
     }
+
+    func testDetailInjectionPolicyAndPerceptualHDRSharpnessBoost() async throws {
+        let params720 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(inputWidth: 1280)
+        let params1080 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(inputWidth: 1920)
+        XCTAssertGreaterThan(params720.casStrength, params1080.casStrength)
+        XCTAssertGreaterThan(params720.deblurStrength, params1080.deblurStrength)
+
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
+                sourceWidth: 3840,
+                sourceHeight: 2160,
+                candidateWidth: 1280,
+                candidateHeight: 720
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
+                sourceWidth: 1920,
+                sourceHeight: 1080,
+                candidateWidth: 1920,
+                candidateHeight: 1080
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
+                sourceWidth: 1280,
+                sourceHeight: 720,
+                candidateWidth: 1280,
+                candidateHeight: 720
+            )
+        )
+
+        func makePQBuffer(width: Int, height: Int, fill: (Int, Int) -> UInt16) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let st = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ] as CFDictionary,
+                &pb
+            )
+            XCTAssertEqual(st, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVBufferSetAttachment(buf, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+            CVBufferSetAttachment(buf, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            if let yBase = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
+                let yBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+                for y in 0..<height {
+                    let row = yBase.advanced(by: y * yBPR).assumingMemoryBound(to: UInt16.self)
+                    for x in 0..<width { row[x] = fill(x, y) }
+                }
+            }
+            if let uvBase = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
+                let uvBPR = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
+                let uvW = CVPixelBufferGetWidthOfPlane(buf, 1)
+                let uvH = CVPixelBufferGetHeightOfPlane(buf, 1)
+                let neutral = UInt16(512 << 6)
+                for y in 0..<uvH {
+                    let row = uvBase.advanced(by: y * uvBPR).assumingMemoryBound(to: UInt16.self)
+                    for x in 0..<uvW {
+                        row[x * 2] = neutral
+                        row[x * 2 + 1] = neutral
+                    }
+                }
+            }
+            return buf
+        }
+
+        let rawW = 320
+        let rawH = 180
+        let lowW = 160
+        let lowH = 90
+        let prevRaw = try makePQBuffer(width: rawW, height: rawH) { x, y in
+            if x < rawW / 2 {
+                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+            }
+            if x >= 192 && x < 220 && y >= 50 && y < 130 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+        let currRaw = try makePQBuffer(width: rawW, height: rawH) { x, y in
+            if x < rawW / 2 {
+                return ((x % 4) < 2) ? UInt16(640 << 6) : UInt16(480 << 6)
+            }
+            if x >= 256 && x < 284 && y >= 50 && y < 130 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+        let lowBuf = try makePQBuffer(width: lowW, height: lowH) { x, y in
+            if x < lowW / 2 {
+                return UInt16(560 << 6)
+            }
+            if x >= 112 && x < 126 && y >= 25 && y < 65 {
+                return UInt16(760 << 6)
+            }
+            return UInt16(260 << 6)
+        }
+
+        let prevBox = RemoteSendablePixelBuffer(buffer: prevRaw)
+        let currBox = RemoteSendablePixelBuffer(buffer: currRaw)
+        let lowBox = RemoteSendablePixelBuffer(buffer: lowBuf)
+
+        let outcome: (base: [Float]?, injected: [Float]?) = await MainActor.run {
+            let enhancer = MetalVideoEnhancer()
+            let base = enhancer.renderDetailAssistedHDROffscreenForTesting(
+                sourceBuffer: lowBox.buffer,
+                prevRawBuffer: prevBox.buffer,
+                currRawBuffer: currBox.buffer,
+                phase: 0.5,
+                outWidth: rawW,
+                outHeight: rawH,
+                detailStrength: 0.0,
+                edrHeadroom: 4.0
+            )
+            let injected = enhancer.renderDetailAssistedHDROffscreenForTesting(
+                sourceBuffer: lowBox.buffer,
+                prevRawBuffer: prevBox.buffer,
+                currRawBuffer: currBox.buffer,
+                phase: 0.5,
+                outWidth: rawW,
+                outHeight: rawH,
+                detailStrength: 0.82,
+                edrHeadroom: 4.0
+            )
+            return (base, injected)
+        }
+        if MTLCreateSystemDefaultDevice() != nil {
+            let base = try XCTUnwrap(outcome.base)
+            let injected = try XCTUnwrap(outcome.injected)
+            XCTAssertEqual(base.count, rawW * rawH * 4)
+            XCTAssertEqual(injected.count, rawW * rawH * 4)
+            func luma(_ arr: [Float], _ x: Int, _ y: Int) -> Float {
+                let i = (y * rawW + x) * 4
+                return 0.2627 * arr[i] + 0.6780 * arr[i + 1] + 0.0593 * arr[i + 2]
+            }
+            var baseGrad: Float = 0
+            var injGrad: Float = 0
+            var count = 0
+            for y in 24..<156 {
+                for x in 20..<139 {
+                    baseGrad += abs(luma(base, x + 1, y) - luma(base, x, y))
+                    injGrad += abs(luma(injected, x + 1, y) - luma(injected, x, y))
+                    count += 1
+                }
+            }
+            XCTAssertGreaterThan(injGrad / Float(count), max(0.05, (baseGrad / Float(count)) * 1.45))
+
+            var ghostDiff: Float = 0
+            var ghostCount = 0
+            for y in 60..<120 {
+                for x in 198..<214 {
+                    ghostDiff += abs(luma(injected, x, y) - luma(base, x, y))
+                    ghostCount += 1
+                }
+                for x in 262..<278 {
+                    ghostDiff += abs(luma(injected, x, y) - luma(base, x, y))
+                    ghostCount += 1
+                }
+            }
+            XCTAssertLessThan(ghostDiff / Float(ghostCount), 0.03)
+        }
+    }
 }
