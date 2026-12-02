@@ -23,11 +23,13 @@ final class CloudMediaAndPersistenceTests: XCTestCase {
         ).utf8)
 
         let parsed = try QuarkDriveClient.parseFileListJSON(listJSON)
-        XCTAssertEqual(parsed.count, 3)
+        XCTAssertEqual(parsed.count, 4)
         XCTAssertTrue(parsed[0].isDirectory)
         XCTAssertEqual(parsed[0].name, "动画番剧")
         XCTAssertEqual(parsed[1].name, "Movie.mkv")
         XCTAssertEqual(parsed[2].name, "TomAndJerry_4K.mp4")
+        XCTAssertEqual(parsed[3].name, "readme.txt")
+        XCTAssertTrue(parsed[3].isSubtitle)
 
         let dlJSON = Data("{\"code\":0,\"data\":[{\"download_url\":\"https://cdn.example.com/file.mp4\"}]}".utf8)
         let dlURL = try QuarkDriveClient.parseDownloadURLJSON(dlJSON)

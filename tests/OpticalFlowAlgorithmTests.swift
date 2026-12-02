@@ -65,10 +65,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(up360.height, 720)
 
         let up1080 = try XCTUnwrap(VideoEnhancementPlanner.recommendedUpscaleDimensions(inputWidth: 1920, inputHeight: 1080))
-        XCTAssertEqual(up1080.width, 2560)
-        XCTAssertEqual(up1080.height, 1440)
+        XCTAssertEqual(up1080.width, 3840)
+        XCTAssertEqual(up1080.height, 2160)
 
-        XCTAssertNil(VideoEnhancementPlanner.recommendedUpscaleDimensions(inputWidth: 2960, inputHeight: 2160))
+        XCTAssertNil(VideoEnhancementPlanner.recommendedUpscaleDimensions(inputWidth: 3840, inputHeight: 2160))
 
         let upPortrait = try XCTUnwrap(VideoEnhancementPlanner.recommendedUpscaleDimensions(inputWidth: 720, inputHeight: 1280))
         XCTAssertEqual(upPortrait.width, 1440)
@@ -179,8 +179,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             isHDRContent: false,
             isDolbyVision: false
         )
-        XCTAssertEqual(CVPixelBufferGetWidth(animeBGRA), 128)
-        XCTAssertEqual(CVPixelBufferGetHeight(animeBGRA), 72)
+        XCTAssertEqual(CVPixelBufferGetWidth(animeBGRA), 256)
+        XCTAssertEqual(CVPixelBufferGetHeight(animeBGRA), 144)
 
         let splitYUV = enhancer.process(
             yuvBuffer,
@@ -205,7 +205,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferGetWidth(highFPSUpscaled), 256)
         XCTAssertEqual(CVPixelBufferGetHeight(highFPSUpscaled), 144)
 
-        let seriousThermalDowngraded = enhancer.process(
+        let seriousThermalKept = enhancer.process(
             yuvBuffer,
             preset: .lowResSuperRes,
             strength: .standard,
@@ -214,8 +214,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             outputFPS: 120.0,
             thermalState: .serious
         )
-        XCTAssertEqual(CVPixelBufferGetWidth(seriousThermalDowngraded), 128)
-        XCTAssertEqual(CVPixelBufferGetHeight(seriousThermalDowngraded), 72)
+        XCTAssertEqual(CVPixelBufferGetWidth(seriousThermalKept), 256)
+        XCTAssertEqual(CVPixelBufferGetHeight(seriousThermalKept), 144)
     }
     @MainActor
     func testMetalDirectRendererAspectMathAndZeroWaitMetrics() throws {
@@ -278,10 +278,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
     }
     @MainActor
     func testMetalDrawableSizingAndTelemetryThrottling() throws {
-        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 120.0, allowSpatialUpscale: false), 1600.0)
-        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 96.0, allowSpatialUpscale: false), 1600.0)
+        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 120.0, allowSpatialUpscale: false), 1920.0)
+        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 96.0, allowSpatialUpscale: false), 1920.0)
         XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 60.0, allowSpatialUpscale: false), 2560.0)
-        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 48.0, allowSpatialUpscale: true), 2560.0)
+        XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 48.0, allowSpatialUpscale: true), 3840.0)
         XCTAssertEqual(SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(outputFPS: 120.0, allowSpatialUpscale: true), 2560.0)
 
         let container = SampleBufferDisplayContainerView(frame: CGRect(x: 0, y: 0, width: 932, height: 430))
@@ -422,7 +422,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 inputHeight: 720
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
                 preset: .off,
                 allowPassthrough: true,
@@ -432,7 +432,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 inputWidth: 1280,
                 inputHeight: 720
             ),
-            "温热 (.fair) 120fps 应停止自动 MetalFX，防 GPU 降频三缓冲 busy 丢帧"
+            "已取消温控限档，温热 (.fair) 120fps 仍保持自动 MetalFX 超分"
         )
         XCTAssertFalse(
             MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
@@ -446,7 +446,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             ),
             "1080p 输出不再盲目叠加 MetalFX，原画直走单 Pass 直绘降低发热"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
                 preset: .off,
                 allowPassthrough: true,
@@ -479,7 +479,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             outputFPS: 120.0,
             thermalState: .nominal
         )
-        XCTAssertEqual(lite120.deblurStrength, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(lite120.deblurStrength, 0)
         XCTAssertGreaterThan(lite120.casStrength, 0)
 
         let liteFair60 = MetalVideoEnhancer.opticalFlowDownsampleRestoreParameters(
@@ -487,7 +487,7 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
             outputFPS: 60.0,
             thermalState: .fair
         )
-        XCTAssertEqual(liteFair60.deblurStrength, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(liteFair60.deblurStrength, 0)
     }
     @MainActor
     func testHybrid4KFlowWarpPlannerAndMetalRender() throws {
@@ -2277,8 +2277,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
-        XCTAssertEqual(fx48Fair.width, 1920)
-        XCTAssertEqual(fx48Fair.height, 1080)
+        XCTAssertEqual(fx48Fair.width, 2560)
+        XCTAssertEqual(fx48Fair.height, 1440)
 
         let fx120Nominal = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
@@ -2290,8 +2290,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .nominal
             )
         )
-        XCTAssertEqual(fx120Nominal.width, 1920)
-        XCTAssertEqual(fx120Nominal.height, 1080)
+        XCTAssertEqual(fx120Nominal.width, 2560)
+        XCTAssertEqual(fx120Nominal.height, 1440)
 
         let fx60Fair = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
@@ -2303,10 +2303,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
-        XCTAssertEqual(fx60Fair.width, 1920)
-        XCTAssertEqual(fx60Fair.height, 1080)
+        XCTAssertEqual(fx60Fair.width, 2560)
+        XCTAssertEqual(fx60Fair.height, 1440)
 
-        XCTAssertNil(
+        let fx120Fair = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
                 inputHeight: 720,
@@ -2316,8 +2316,10 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .fair
             )
         )
+        XCTAssertEqual(fx120Fair.width, 2560)
+        XCTAssertEqual(fx120Fair.height, 1440)
 
-        XCTAssertNil(
+        let fx120Serious = try XCTUnwrap(
             MetalVideoEnhancer.recommendedAutoMetalFXDimensions(
                 inputWidth: 1280,
                 inputHeight: 720,
@@ -2327,6 +2329,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
                 thermalState: .serious
             )
         )
+        XCTAssertEqual(fx120Serious.width, 2560)
+        XCTAssertEqual(fx120Serious.height, 1440)
 
         guard MTLCreateSystemDefaultDevice() != nil else {
             return
