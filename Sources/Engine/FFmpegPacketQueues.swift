@@ -26,10 +26,21 @@ struct BoundedPacketRingBuffer<Element> {
         count >= maxCount || totalBytes >= maxBytes
     }
 
+    func canAccept(bytes: Int) -> Bool {
+        let clampedBytes = max(0, bytes)
+        if count >= maxCount {
+            return false
+        }
+        if !isEmpty && (totalBytes + clampedBytes > maxBytes) {
+            return false
+        }
+        return true
+    }
+
     @discardableResult
     mutating func push(_ item: Element, bytes: Int) -> Bool {
         let clampedBytes = max(0, bytes)
-        guard !isFull else { return false }
+        guard canAccept(bytes: clampedBytes) else { return false }
         storage.append((item: item, bytes: clampedBytes))
         totalBytes += clampedBytes
         return true
@@ -97,14 +108,14 @@ final class FFmpegPacketQueue: @unchecked Sendable {
     }
 
     func enqueueClone(of srcPacket: UnsafeMutablePointer<AVPacket>, shouldAbort: () -> Bool) -> Bool {
+        let pktBytes = max(64, Int(srcPacket.pointee.size))
         condition.lock()
         defer { condition.unlock() }
-        while ring.isFull && !isClosed && !shouldAbort() {
+        while !ring.canAccept(bytes: pktBytes) && !isClosed && !shouldAbort() {
             condition.wait(until: Date().addingTimeInterval(0.020))
         }
         guard !isClosed && !shouldAbort() else { return false }
         guard let cloned = av_packet_clone(srcPacket) else { return false }
-        let pktBytes = max(64, Int(srcPacket.pointee.size))
         guard ring.push(cloned, bytes: pktBytes) else {
             var tmp: UnsafeMutablePointer<AVPacket>? = cloned
             av_packet_free(&tmp)
