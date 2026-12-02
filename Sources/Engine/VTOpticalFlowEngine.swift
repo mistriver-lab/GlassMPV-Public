@@ -63,6 +63,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @Published @MainActor var publishedQueueDepth: Int = 0
     @Published @MainActor var publishedMemoryMB: Double = 0
     @Published @MainActor var isRemoteOutputStalled: Bool = false
+    @Published @MainActor var isRemoteBuffering: Bool = false
+    @Published @MainActor var bufferedDurationSeconds: Double = 0
+    @Published @MainActor var networkBytesPerSecond: Double = 0
     @Published @MainActor var sceneCutCount: Int = 0
     @Published @MainActor var flashBypassCount: Int = 0
     @Published @MainActor var flowCollapseCount: Int = 0
@@ -1114,6 +1117,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         isLoadingPipeline = false
         pipelineStatusText = ""
         isPipelineReadyToPlay = false
+        isRemoteBuffering = false
+        bufferedDurationSeconds = 0
+        networkBytesPerSecond = 0
         isPaused = true
         lastDisplayTickHostTime = 0
         displayContainer?.updateProMotionLink(isActive: false, range: .default)
@@ -2296,7 +2302,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     if activeQualityPipelineLabel != enhancer.activePipelineLabel {
                         activeQualityPipelineLabel = enhancer.activePipelineLabel
                     }
-                    let reportedEnhanceMs = (videoEnhancementPreset == .off || activeCompareMode == .original)
+                    let reportedEnhanceMs = (activeCompareMode == .original)
                         ? 0
                         : enhancer.averageProcessMs
                     updatePresentedFrameMetrics(isRefresh: isRefresh, enhanceMs: reportedEnhanceMs)

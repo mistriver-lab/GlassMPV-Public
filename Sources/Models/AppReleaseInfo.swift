@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.24"
+    static let releaseTag = "0.1.0-beta.25"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,16 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.25",
+            date: "2026-12-02",
+            highlights: [
+                "本地 HTTP 代理分块缓存窗口扩容至 32 chunks（32MB / 预取 6MB），消除多路 Range 并发下 LRU 抖动与 4.4× 流量放大，显著降低云端片源起播耗时与播中缓冲卡顿",
+                "全链路实时下载网速显示 (`LocalHTTPStreamProxy` 2s 环形带宽表 + `NetworkSpeedFormatter`)：加载中、播中缓冲浮窗 (`正在缓冲 · x.x MB/s`)、顶栏速率徽章与统计浮层实时同步",
+                "播放界面电影感人性化升级 (`CinemaScrubBar` + `PlayerSystemStatusPill`)：自定义双层缓冲进度条与悬浮拖动预览气泡（目标时间 + 偏移量）、顶栏时钟与电量、快捷倍速切换菜单、柔和雾面中央播控键与微震动反馈",
+                "修复 HDR10 EDR 手动「低清超分」阻断并真实上报 `MetalFX HDR` GPU 耗时，同步收紧 120fps 输入队列阈值（6→4）与自适应晚帧宽限（160ms）减少滞后与误丢帧，修正退回主界面后 Self Check 一致性"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.24",
             date: "2026-12-01",

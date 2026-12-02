@@ -81,6 +81,9 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if !data.isEmpty {
+            LocalHTTPStreamProxy.shared.recordNetworkDownloadBytes(data.count)
+        }
         handler(for: dataTask)?.handleData(data)
     }
 
@@ -841,8 +844,8 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
 
 final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 1 * 1024 * 1024
-    static let maxCachedChunks: Int = 10
-    static let prefetchAheadCount: Int = 4
+    static let maxCachedChunks: Int = 32
+    static let prefetchAheadCount: Int = 6
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void

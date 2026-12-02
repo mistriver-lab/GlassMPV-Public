@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.25] - 2026-12-02
+
+### 代理缓存扩容、全链路缓冲网速显示、HDR/120fps 修复与电影感人性化播放界面升级
+- **代理缓存扩容与实时下载速率监控 (`ProxyUpstreamRelays.swift` + `LocalHTTPStreamProxy.swift`)**：
+  - 将 `ProxyRouteChunkCache` 缓存窗口由 10MB 提升至 **32MB**（32×1MB 分块，预取前瞻 6 块），解决 `AVPlayer` 多路 Range 请求引发的 LRU 频繁淘汰与重复下载放大；新增 `NetworkSpeedFormatter` 与 `ProxySessionMux` 2.0s 环形带宽采样表。
+- **全链路缓冲与加载网速提示 (`OpticalFlowPlayerController+RemoteStream.swift` + `PlaybackTelemetry.swift`)**：
+  - 实时发布 `isRemoteBuffering`、`bufferedDurationSeconds` 与 `networkBytesPerSecond`，片源加载中与播中网络波动缓冲自动显示实时下载速率（如 `正在缓冲 · 6.4 MB/s`）。
+- **HDR10 手动「低清超分」、真实渲染耗时、120fps 队列调优与 Self Check 一致性 (`MetalVideoEnhancer.swift` + `VTOpticalFlowEngine.swift` + `RemoteStreamOpticalFlowWorker.swift` + `PlayerCoordinator.swift`)**：
+  - 解除 HDR10 EDR 下手动空间超分阻断并切换线性 HDR CAS (`compareMode = 4`)，同步放开 MetalFX HDR 真实 GPU 耗时上报；将 `pendingInputs` 上限收紧为 4 帧且高刷（96/120fps）晚帧宽限调整为 `0.160s`；修正 `closeToHome()` 停播后 `Self Check` 首行误报预热中状态。
+- **电影感人性化播放界面升级 (`CinemaPlayerComponents.swift` + `LiquidGlassPlayerView.swift`)**：
+  - 以自定义 `CinemaScrubBar` 替换系统滑杆，支持缓冲轨道显示与拖动悬浮时间/偏移气泡；顶栏新增系统时钟与电量胶囊 (`PlayerSystemStatusPill`) 与分组元数据徽章；底栏新增快捷倍速切换菜单（`0.75×–2.0×`）；中央播控键改用柔和雾面玻璃质感并加入轻触觉反馈。
+
 ## [v0.1.0-beta.24] - 2026-12-01
 
 ### 影院级无框融入字幕、历史原云盘目录字幕找回 & 高刷 ANE 卡顿与双切流根治

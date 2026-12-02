@@ -585,6 +585,9 @@ def test_swift_sources_non_empty_and_balanced():
         "reResolveCurrentCloudStream",
         "hydrateCloudFolderContextAfterResume",
         "PlayerOverlayLayoutPolicy",
+        "CinemaScrubBar",
+        "PlayerSystemStatusPill",
+        "BufferingSpeedPill",
     ):
         assert sym in ui_all_src, f"Missing {sym} in UI modules"
 
@@ -650,6 +653,8 @@ def test_swift_sources_non_empty_and_balanced():
         "testCinematicSubtitleStyleMigrationAndBilingualLayout",
         "testSubtitleSmartMatchingChinesePriorityAndSingleMovieFolder",
         "testWatchHistoryCloudFolderAndSubtitlePersistenceAndQuarkParentParsing",
+        "testProxyRollingDownloadSpeedAndFormatter",
+        "testPlayerBufferingSpeedBannerAndCinemaUIHelpers",
     ):
         assert test_sym in swift_tests_all_src, f"Missing {test_sym} in tests/*.swift"
 

@@ -90,6 +90,7 @@ struct PlaybackHUDMetrics: Equatable, Sendable {
     var queueDepth: Int = 0
     var memoryMB: Double = 0
     var isStalled: Bool = false
+    var networkBytesPerSecond: Double = 0
 
     var videoStreamSummary: String {
         let codecText = Self.formatCodecName(codec)
@@ -135,6 +136,9 @@ struct PlaybackHUDMetrics: Equatable, Sendable {
         }
         if memoryMB > 1.0 {
             parts.append(String(format: "%.0fMB", memoryMB))
+        }
+        if let speedBadge = NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: networkBytesPerSecond) {
+            parts.append(speedBadge)
         }
         return parts.joined(separator: " · ")
     }

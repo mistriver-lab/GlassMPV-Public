@@ -75,6 +75,30 @@ enum PlayerOverlayLayoutPolicy: Sendable {
         }
         return stripped
     }
+
+    static func loadingMessageWithSpeed(baseMessage: String, networkBytesPerSecond: Double) -> String {
+        guard networkBytesPerSecond.isFinite,
+              networkBytesPerSecond >= 1024.0,
+              !baseMessage.contains("/s") else {
+            return baseMessage
+        }
+        return "\(baseMessage) · \(NetworkSpeedFormatter.format(bytesPerSecond: networkBytesPerSecond))"
+    }
+
+    static func activeBufferingBannerText(
+        isRemoteBuffering: Bool,
+        isLoadingPipeline: Bool,
+        hasError: Bool,
+        networkBytesPerSecond: Double
+    ) -> String? {
+        guard isRemoteBuffering, !isLoadingPipeline, !hasError else {
+            return nil
+        }
+        if networkBytesPerSecond.isFinite, networkBytesPerSecond >= 1024.0 {
+            return "正在缓冲 · \(NetworkSpeedFormatter.format(bytesPerSecond: networkBytesPerSecond))"
+        }
+        return "正在缓冲..."
+    }
 }
 
 @MainActor
@@ -243,7 +267,8 @@ final class PlayerCoordinator: ObservableObject {
                 renderAvgMs: opticalFlowController.averageQualityEnhanceMs,
                 queueDepth: opticalFlowController.publishedQueueDepth,
                 memoryMB: opticalFlowController.publishedMemoryMB,
-                isStalled: opticalFlowController.isRemoteOutputStalled
+                isStalled: opticalFlowController.isRemoteOutputStalled,
+                networkBytesPerSecond: opticalFlowController.networkBytesPerSecond
             )
         }
         let targetBadge = opticalFlowController.targetSummaryBadge
@@ -272,7 +297,8 @@ final class PlayerCoordinator: ObservableObject {
             renderAvgMs: opticalFlowController.averageQualityEnhanceMs,
             queueDepth: opticalFlowController.publishedQueueDepth,
             memoryMB: opticalFlowController.publishedMemoryMB,
-            isStalled: opticalFlowController.isRemoteOutputStalled
+            isStalled: opticalFlowController.isRemoteOutputStalled,
+            networkBytesPerSecond: opticalFlowController.networkBytesPerSecond
         )
     }
 
@@ -765,6 +791,7 @@ final class PlayerCoordinator: ObservableObject {
             saveWatchProgressNow(forceThumbnail: true)
             captureRuntimeTelemetrySample()
             lastSessionSummary = buildCurrentSessionSummary()
+            runRealDeviceSelfCheck()
             persistLastSessionReport()
         }
         recordUISwitch("closeToHome interp=\(interpolationMode.rawValue) target=\(opticalFlowTargetFPS.shortBadge)")
@@ -1297,7 +1324,7 @@ final class PlayerCoordinator: ObservableObject {
     }
 
     func exportDiagnosticReportText(includePersistedFallback: Bool) -> String {
-        if selfCheckReport.isEmpty {
+        if currentURL != nil || selfCheckReport.isEmpty {
             runRealDeviceSelfCheck()
         }
         let maxScreenFPS = UIApplication.shared.connectedScenes
@@ -1408,9 +1435,15 @@ final class PlayerCoordinator: ObservableObject {
         let opticalStatus = "\(opticalFlowController.capabilityDescription) | 模式=\(interpolationMode.rawValue) | 画质=\(videoEnhancementPreset.rawValue)(\(opticalFlowController.activeQualityPipelineLabel)) | HDR=\(opticalFlowController.hdrLabel)(EDR=\(isEDREnabled ? "ON" : "OFF")) | 目标=\(opticalFlowController.targetSummaryBadge) | 后端=\(opticalFlowController.activeBackendLabel) | 时钟=\(opticalFlowController.clockSourceLabel) | 补帧=\(opticalFlowController.interpolatedFrameCount) | 跳帧追赶=\(opticalFlowController.skippedInterpolationCount) | 失败=\(opticalFlowController.failedInterpolationCount) | 送显=\(opticalFlowController.presentedFrameCount) | 平均耗时=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs))ms | 实测FPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | err=\(opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError ?? "none")"
 
         let gateStatus = isSuperResolutionDisabledBy4K ? "已触发4K禁超分" : "允许2×空间超分"
+        let headerVerdictText: String = {
+            if currentURL == nil, let cached = lastSessionSummary {
+                return "已停播(上次会话: \(cached.resolution) | \(cached.fpsSummary))"
+            }
+            return "\(verdict.shortLabel) (\(verdict.detailText))"
+        }()
         var lines = [
             "=== GlassMPV 运行状态摘要 ===",
-            "版本: \(AppReleaseInfo.displayVersion) | 模式: \(interpolationMode.rawValue) | 4K超分门控: \(gateStatus) | 补帧判定: \(verdict.shortLabel) (\(verdict.detailText))",
+            "版本: \(AppReleaseInfo.displayVersion) | 模式: \(interpolationMode.rawValue) | 4K超分门控: \(gateStatus) | 补帧判定: \(headerVerdictText)",
             "1. 屏幕 ProMotion 上限: \(maxScreenFPS) Hz \(maxScreenFPS >= 120 ? "(PASS)" : "(非120Hz)")",
             "2. 本地/相册导入沙盒通道: \(importCheck)",
             "3. ANE 光流与硬解直通核: \(opticalStatus)",

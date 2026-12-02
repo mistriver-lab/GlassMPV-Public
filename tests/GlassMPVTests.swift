@@ -983,5 +983,85 @@ final class GlassMPVTests: XCTestCase {
         XCTAssertTrue(report.contains("--- Hardware Self-Test Suite ---"))
         XCTAssertTrue(report.contains("--- Proxy & Pipeline Diagnostics ---"))
         XCTAssertTrue(report.contains("6/6 PASS"))
+        XCTAssertFalse(coordinator.selfCheckReport.contains("ANE预热中"))
+        XCTAssertTrue(coordinator.selfCheckReport.contains("已停播(上次会话: 3840×2160"))
+    }
+
+    @MainActor
+    func testPlayerBufferingSpeedBannerAndCinemaUIHelpers() {
+        XCTAssertEqual(
+            PlayerOverlayLayoutPolicy.loadingMessageWithSpeed(
+                baseMessage: "正在准备原画直链...",
+                networkBytesPerSecond: 6.4 * 1024 * 1024
+            ),
+            "正在准备原画直链... · 6.4 MB/s"
+        )
+        XCTAssertEqual(
+            PlayerOverlayLayoutPolicy.loadingMessageWithSpeed(
+                baseMessage: "正在准备原画直链 · 2.1 MB/s",
+                networkBytesPerSecond: 6.4 * 1024 * 1024
+            ),
+            "正在准备原画直链 · 2.1 MB/s"
+        )
+        XCTAssertNil(
+            PlayerOverlayLayoutPolicy.activeBufferingBannerText(
+                isRemoteBuffering: false,
+                isLoadingPipeline: false,
+                hasError: false,
+                networkBytesPerSecond: 4.0 * 1024 * 1024
+            )
+        )
+        XCTAssertNil(
+            PlayerOverlayLayoutPolicy.activeBufferingBannerText(
+                isRemoteBuffering: true,
+                isLoadingPipeline: true,
+                hasError: false,
+                networkBytesPerSecond: 4.0 * 1024 * 1024
+            )
+        )
+        XCTAssertEqual(
+            PlayerOverlayLayoutPolicy.activeBufferingBannerText(
+                isRemoteBuffering: true,
+                isLoadingPipeline: false,
+                hasError: false,
+                networkBytesPerSecond: 4.8 * 1024 * 1024
+            ),
+            "正在缓冲 · 4.8 MB/s"
+        )
+        XCTAssertEqual(
+            PlayerOverlayLayoutPolicy.activeBufferingBannerText(
+                isRemoteBuffering: true,
+                isLoadingPipeline: false,
+                hasError: false,
+                networkBytesPerSecond: 120
+            ),
+            "正在缓冲..."
+        )
+
+        var hud = PlaybackHUDMetrics(
+            engineBadge: "ANE",
+            interpolationBadge: "光流96",
+            codec: "hevc",
+            width: 3840,
+            height: 2160,
+            sourceFPS: 24.0,
+            outputFPS: 95.8,
+            bitDepth: "10-bit",
+            hdrTag: "HDR10✓",
+            isHDRActive: true,
+            decoderBadge: "ANE",
+            droppedFrames: 0,
+            thermalLevel: .nominal,
+            resolutionModeBadge: "降采样→MetalFX",
+            flowAvgMs: 5.5,
+            renderAvgMs: 3.8,
+            queueDepth: 16,
+            memoryMB: 210,
+            isStalled: false,
+            networkBytesPerSecond: 5.2 * 1024 * 1024
+        )
+        XCTAssertTrue(hud.performanceSummary.contains("↓ 5.2 MB/s"))
+        hud.networkBytesPerSecond = 0
+        XCTAssertFalse(hud.performanceSummary.contains("↓"))
     }
 }

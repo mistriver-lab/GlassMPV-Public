@@ -1175,21 +1175,27 @@ final class MetalVideoEnhancer {
                 : "\(preset.rawValue) 直绘")
 
         if !isPassthroughDraw,
-           !isDrawableEDR,
-           (is8BitBiPlanar || isBGRA),
+           (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
            params.wantsSpatialUpscale,
            upscaleBudget.allowSpatialUpscale,
-           let yuvToBGRAPipeline,
+           let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
            let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
                inputWidth: srcW,
                inputHeight: srcH,
                maxLongSide: upscaleBudget.maxLongSide,
                maxShortSide: upscaleBudget.maxShortSide
            ) {
-            ensureScalerResources(device: device, inW: srcW, inH: srcH, outW: outDims.width, outH: outDims.height)
+            ensureScalerResources(
+                device: device,
+                inW: srcW,
+                inH: srcH,
+                outW: outDims.width,
+                outH: outDims.height,
+                isHDR: isDrawableEDR
+            )
             if let upscaledTex = scalerOutputTexture {
                 let upscaleInputTex: MTLTexture?
-                if is8BitBiPlanar, let yuvFormats {
+                if let yuvFormats {
                     if let preBGRATex = scalerInputTexture,
                        let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                        let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache),
@@ -1199,14 +1205,16 @@ final class MetalVideoEnhancer {
                             isVideoRange: isVideoRange,
                             colorMatrix: colorMatrix,
                             compareUniform: 0,
-                            transferMode: transferMode
+                            transferMode: transferMode,
+                            outputEDR: isDrawableEDR ? 1 : 0,
+                            edrHeadroom: clampedHeadroom
                         )
-                        preEncoder.setComputePipelineState(yuvToBGRAPipeline)
+                        preEncoder.setComputePipelineState(prePassPipeline)
                         preEncoder.setTexture(yTex, index: 0)
                         preEncoder.setTexture(uvTex, index: 1)
                         preEncoder.setTexture(preBGRATex, index: 2)
                         preEncoder.setBytes(&preUniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-                        dispatch2D(encoder: preEncoder, pipeline: yuvToBGRAPipeline, width: srcW, height: srcH)
+                        dispatch2D(encoder: preEncoder, pipeline: prePassPipeline, width: srcW, height: srcH)
                         preEncoder.endEncoding()
                         upscaleInputTex = preBGRATex
                     } else {
@@ -1218,28 +1226,29 @@ final class MetalVideoEnhancer {
 
                 if let upscaleInputTex {
                     var encodedScale = false
+                    let fallbackBicubicPipeline = isDrawableEDR ? bicubicHDRPipeline : bicubicBGRAPipeline
 #if canImport(MetalFX) && !targetEnvironment(simulator)
                     if let spatialScaler, isUsingHardwareMetalFX {
                         spatialScaler.colorTexture = upscaleInputTex
                         spatialScaler.outputTexture = upscaledTex
                         spatialScaler.encode(commandBuffer: commandBuffer)
                         encodedScale = true
-                    } else if let bicubicBGRAPipeline,
+                    } else if let fallbackBicubicPipeline,
                               let upEncoder = commandBuffer.makeComputeCommandEncoder() {
-                        upEncoder.setComputePipelineState(bicubicBGRAPipeline)
+                        upEncoder.setComputePipelineState(fallbackBicubicPipeline)
                         upEncoder.setTexture(upscaleInputTex, index: 0)
                         upEncoder.setTexture(upscaledTex, index: 1)
-                        dispatch2D(encoder: upEncoder, pipeline: bicubicBGRAPipeline, width: outDims.width, height: outDims.height)
+                        dispatch2D(encoder: upEncoder, pipeline: fallbackBicubicPipeline, width: outDims.width, height: outDims.height)
                         upEncoder.endEncoding()
                         encodedScale = true
                     }
 #else
-                    if let bicubicBGRAPipeline,
+                    if let fallbackBicubicPipeline,
                        let upEncoder = commandBuffer.makeComputeCommandEncoder() {
-                        upEncoder.setComputePipelineState(bicubicBGRAPipeline)
+                        upEncoder.setComputePipelineState(fallbackBicubicPipeline)
                         upEncoder.setTexture(upscaleInputTex, index: 0)
                         upEncoder.setTexture(upscaledTex, index: 1)
-                        dispatch2D(encoder: upEncoder, pipeline: bicubicBGRAPipeline, width: outDims.width, height: outDims.height)
+                        dispatch2D(encoder: upEncoder, pipeline: fallbackBicubicPipeline, width: outDims.width, height: outDims.height)
                         upEncoder.endEncoding()
                         encodedScale = true
                     }
@@ -1248,7 +1257,14 @@ final class MetalVideoEnhancer {
                         renderedBGRAInput = upscaledTex
                         uniforms.isVideoRange = 0
                         uniforms.transferMode = 0
-                        let prefix = isUsingHardwareMetalFX ? "MetalFX直绘" : "超分直绘"
+                        if isDrawableEDR {
+                            uniforms.compareMode = 4
+                            uniforms.outputEDR = 1
+                            uniforms.edrHeadroom = clampedHeadroom
+                        }
+                        let prefix = isDrawableEDR
+                            ? (isUsingHardwareMetalFX ? "MetalFX HDR直绘" : "HDR超分直绘")
+                            : (isUsingHardwareMetalFX ? "MetalFX直绘" : "超分直绘")
                         nextLabel = "\(prefix) \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
                     }
                 }

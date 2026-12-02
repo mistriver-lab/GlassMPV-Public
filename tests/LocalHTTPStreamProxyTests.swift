@@ -632,8 +632,9 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
             2560.0
         )
 
-        // 2. 分块 LRU 内存上限收缩至 <= 10 chunks (20MB)
-        XCTAssertLessThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 10)
+        // 2. 分块 LRU 内存窗口扩容至 24..32 chunks（适配 AVPlayer 多路并发 Range 预取）
+        XCTAssertGreaterThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 24)
+        XCTAssertLessThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 32)
 
         // 3. HLS .ts 分片 HTTP 400 重试 URL 补全父清单鉴权参数
         let tsNoQuery = URL(string: "https://video-play-h-zb.drive.quark.cn/abc/media-0.ts")!
@@ -917,5 +918,25 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         }
         XCTAssertNotNil(detectedReason, "MKV 魔数流必须在 2 秒内秒级触发 onUnsupportedContainer")
         XCTAssertTrue(detectedReason?.contains("MKV") == true)
+    }
+
+    func testProxyRollingDownloadSpeedAndFormatter() {
+        XCTAssertEqual(NetworkSpeedFormatter.format(bytesPerSecond: 0), "0 KB/s")
+        XCTAssertEqual(NetworkSpeedFormatter.format(bytesPerSecond: .nan), "0 KB/s")
+        XCTAssertEqual(NetworkSpeedFormatter.format(bytesPerSecond: 512), "512 B/s")
+        XCTAssertEqual(NetworkSpeedFormatter.format(bytesPerSecond: 850 * 1024), "850 KB/s")
+        XCTAssertEqual(NetworkSpeedFormatter.format(bytesPerSecond: 12.4 * 1024 * 1024), "12.4 MB/s")
+        XCTAssertNil(NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: 900))
+        XCTAssertEqual(NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: 3.5 * 1024 * 1024), "↓ 3.5 MB/s")
+
+        let proxy = LocalHTTPStreamProxy.shared
+        proxy.resetDownloadSpeedWindow()
+        let t0: CFAbsoluteTime = 1000.0
+        proxy.recordNetworkDownloadBytes(2 * 1024 * 1024, at: t0)
+        proxy.recordNetworkDownloadBytes(2 * 1024 * 1024, at: t0 + 0.5)
+        let activeRate = proxy.currentDownloadBytesPerSecond(now: t0 + 0.9)
+        XCTAssertGreaterThan(activeRate, 3.0 * 1024 * 1024)
+        XCTAssertEqual(proxy.currentDownloadBytesPerSecond(now: t0 + 5.0), 0, accuracy: 0.01)
+        proxy.resetDownloadSpeedWindow()
     }
 }

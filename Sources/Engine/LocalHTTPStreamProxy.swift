@@ -1,6 +1,29 @@
 import Foundation
 import Network
 
+enum NetworkSpeedFormatter: Sendable {
+    static func format(bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite, bytesPerSecond > 0 else {
+            return "0 KB/s"
+        }
+        if bytesPerSecond < 1024.0 {
+            return "\(Int(bytesPerSecond.rounded())) B/s"
+        }
+        let kbPerSec = bytesPerSecond / 1024.0
+        if kbPerSec < 1024.0 {
+            return String(format: "%.0f KB/s", kbPerSec)
+        }
+        return String(format: "%.1f MB/s", kbPerSec / 1024.0)
+    }
+
+    static func compactBadgeText(bytesPerSecond: Double) -> String? {
+        guard bytesPerSecond.isFinite, bytesPerSecond >= 1024.0 else {
+            return nil
+        }
+        return "↓ \(format(bytesPerSecond: bytesPerSecond))"
+    }
+}
+
 enum DetectedStreamContainer: String, Equatable, Sendable {
     case mp4OrMov
     case hlsManifest
@@ -154,6 +177,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
     private var chunkCacheMisses: Int = 0
     private var upstreamRetries: Int = 0
     private var lastUpstreamHTTPStatus: Int = 0
+    private var speedWindowBuckets: [(bucketIndex: Int64, bytes: Int64)] = Array(repeating: (0, 0), count: 20)
 
     private init() {}
 
@@ -161,6 +185,46 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         guard count > 0 else { return }
         lock.lock()
         totalBytesRelayed += Int64(count)
+        lock.unlock()
+    }
+
+    func recordNetworkDownloadBytes(_ count: Int, at timestamp: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
+        guard count > 0 else { return }
+        let bucketIndex = Int64(floor(timestamp * 10.0))
+        let slot = Int((bucketIndex % 20 + 20) % 20)
+        lock.lock()
+        if speedWindowBuckets[slot].bucketIndex == bucketIndex {
+            speedWindowBuckets[slot].bytes += Int64(count)
+        } else {
+            speedWindowBuckets[slot] = (bucketIndex, Int64(count))
+        }
+        lock.unlock()
+    }
+
+    func currentDownloadBytesPerSecond(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Double {
+        let currentBucket = Int64(floor(now * 10.0))
+        let minBucket = currentBucket - 19
+        lock.lock()
+        var totalBytes: Int64 = 0
+        var earliestBucket: Int64?
+        for entry in speedWindowBuckets where entry.bucketIndex >= minBucket && entry.bucketIndex <= currentBucket && entry.bytes > 0 {
+            totalBytes += entry.bytes
+            if let earliest = earliestBucket {
+                earliestBucket = min(earliest, entry.bucketIndex)
+            } else {
+                earliestBucket = entry.bucketIndex
+            }
+        }
+        lock.unlock()
+        guard totalBytes > 0, let earliestBucket else { return 0 }
+        let coveredBuckets = max(5, min(20, Int(currentBucket - earliestBucket + 1)))
+        let windowSeconds = Double(coveredBuckets) * 0.1
+        return Double(totalBytes) / windowSeconds
+    }
+
+    func resetDownloadSpeedWindow() {
+        lock.lock()
+        speedWindowBuckets = Array(repeating: (0, 0), count: 20)
         lock.unlock()
     }
 
@@ -187,6 +251,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
     }
 
     func proxyDiagnosticSummary() -> String {
+        let rateBps = currentDownloadBytesPerSecond()
         lock.lock()
         let port = listeningPort
         let routeCount = routes.count
@@ -198,9 +263,10 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         let status = lastUpstreamHTTPStatus
         lock.unlock()
         let statusText = status > 0 ? "HTTP \(status)" : "--"
+        let rateText = NetworkSpeedFormatter.format(bytesPerSecond: rateBps)
         return String(
-            format: "port=%u | routes=%d | activeRelays=%d | relayed=%.1fMB | cache(hit=%d,miss=%d) | retries=%d | lastStatus=%@",
-            port, routeCount, relayCount, bytesMB, hits, misses, retries, statusText
+            format: "port=%u | routes=%d | activeRelays=%d | relayed=%.1fMB | rate=%@ | cache(hit=%d,miss=%d) | retries=%d | lastStatus=%@",
+            port, routeCount, relayCount, bytesMB, rateText, hits, misses, retries, statusText
         )
     }
 

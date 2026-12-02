@@ -665,7 +665,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     func submitFrame(pts: Double, box: RemoteSendablePixelBuffer) {
         var didDropInput = false
         lock.lock()
-        if pendingInputs.count >= 6 {
+        if pendingInputs.count >= 4 {
             pendingInputs.removeFirst()
             droppedInputCounter += 1
             didDropInput = true

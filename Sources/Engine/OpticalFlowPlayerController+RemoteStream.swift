@@ -79,6 +79,15 @@ extension OpticalFlowPlayerController {
             let loadedRanges = observedPlayer.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token) else { return }
+                let isBufferingNow = (newStatus == .waitingToPlayAtSpecifiedRate
+                    && !self.isPaused
+                    && self.isPipelineReadyToPlay)
+                if self.isRemoteBuffering != isBufferingNow {
+                    self.isRemoteBuffering = isBufferingNow
+                }
+                if isBufferingNow {
+                    self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
+                }
                 guard newStatus == .waitingToPlayAtSpecifiedRate,
                       oldStatus != .waitingToPlayAtSpecifiedRate,
                       !self.isPaused,
@@ -128,9 +137,32 @@ extension OpticalFlowPlayerController {
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token) else { return }
                 self.currentTime = seconds
-                if let dur = self.audioPlayer?.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
-                    self.duration = dur
+                let itemDur = self.audioPlayer?.currentItem?.duration.seconds ?? 0
+                if itemDur.isFinite, itemDur > 0 {
+                    self.duration = itemDur
                 }
+                let ranges = self.audioPlayer?.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
+                var maxBufferedEnd = 0.0
+                for range in ranges {
+                    let start = range.start.seconds
+                    let end = start + range.duration.seconds
+                    guard start.isFinite, end.isFinite else { continue }
+                    if seconds >= start - 0.5 && seconds <= end + 0.5 {
+                        maxBufferedEnd = max(maxBufferedEnd, end)
+                    } else if end > maxBufferedEnd && maxBufferedEnd == 0 {
+                        maxBufferedEnd = end
+                    }
+                }
+                let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : self.duration
+                self.bufferedDurationSeconds = validDur > 0 ? min(validDur, max(0, maxBufferedEnd)) : max(0, maxBufferedEnd)
+                self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            while let self, self.isTokenValid(token), self.isLoadingPipeline {
+                self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
 
@@ -555,11 +587,12 @@ extension OpticalFlowPlayerController {
                 skippedStaleBurst = true
             }
         }
+        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120 || effectiveTargetFPS == .fps96) ? 0.160 : 0.120
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,
             isInterpolationEnabled: true,
-            maxLateGraceSeconds: 0.120
+            maxLateGraceSeconds: lateGraceSeconds
         )
         let isQueueEmptyAfterPop = remoteFrameQueue.isEmpty
         bufferLock.unlock()

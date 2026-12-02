@@ -205,7 +205,7 @@ struct LiquidGlassPlayerView: View {
                     SubtitleOverlayView(
                         subtitleManager: subtitleManager,
                         optical: optical,
-                        bottomInset: (showHUD && !isScreenLocked) ? 98.0 : 0.0
+                        bottomInset: (showHUD && !isScreenLocked) ? 108.0 : 0.0
                     )
                     .allowsHitTesting(false)
                 }
@@ -330,7 +330,21 @@ struct LiquidGlassPlayerView: View {
                 presentedFrameCount: optical.presentedFrameCount,
                 pipelineStatusText: optical.pipelineStatusText
             ) {
-                loadingStatusPill(loadingMessage)
+                loadingStatusPill(
+                    PlayerOverlayLayoutPolicy.loadingMessageWithSpeed(
+                        baseMessage: loadingMessage,
+                        networkBytesPerSecond: optical.networkBytesPerSecond
+                    )
+                )
+            } else if coordinator.currentURL != nil,
+                      let bufferingText = PlayerOverlayLayoutPolicy.activeBufferingBannerText(
+                        isRemoteBuffering: optical.isRemoteBuffering,
+                        isLoadingPipeline: optical.isLoadingPipeline,
+                        hasError: optical.errorMessage != nil,
+                        networkBytesPerSecond: optical.networkBytesPerSecond
+                      ) {
+                BufferingSpeedPill(text: bufferingText)
+                    .transition(.opacity)
             }
 
             if let error = optical.errorMessage {
@@ -596,28 +610,29 @@ struct LiquidGlassPlayerView: View {
         ZStack {
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.70), Color.clear],
+                    colors: [Color.black.opacity(0.74), Color.black.opacity(0.28), Color.clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 120)
+                .frame(height: 132)
 
                 Spacer()
 
                 LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.75)],
+                    colors: [Color.clear, Color.black.opacity(0.32), Color.black.opacity(0.78)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 150)
+                .frame(height: 178)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
             VStack {
-                // 顶栏：关闭 + 片名/元数据 + 屏幕工具 + 可选开发者角标
+                // 顶栏：关闭 + 片名/元数据胶囊 + 系统时钟电量 + 屏幕工具 + 可选开发者角标
                 HStack(spacing: 10) {
                     Button {
+                        PlayerHaptics.light()
                         coordinator.closeToHome()
                     } label: {
                         Image(systemName: "xmark")
@@ -630,30 +645,48 @@ struct LiquidGlassPlayerView: View {
                     }
                     .buttonStyle(.plain)
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(optical.displayTitle.isEmpty ? (coordinator.currentURL?.lastPathComponent ?? "GlassMPV") : optical.displayTitle)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             if !optical.activeStreamLabel.isEmpty {
-                                Text(optical.activeStreamLabel)
+                                Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
                             if coordinator.activeVideoWidth > 0 {
-                                Text("· \(activeResolutionText)")
+                                Text(activeResolutionText)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
                             if optical.hdrLabel != "SDR" {
-                                Text("· \(optical.hdrLabel)")
+                                Text(optical.hdrLabel)
                                     .foregroundStyle(optical.isHDRActive ? .yellow : .orange)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background((optical.isHDRActive ? Color.yellow : Color.orange).opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            if let speedBadge = NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: optical.networkBytesPerSecond) {
+                                Text(speedBadge)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.cyan)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.cyan.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
                         }
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
                         .lineLimit(1)
                     }
 
                     Spacer(minLength: 8)
 
+                    PlayerSystemStatusPill()
                     toolbarActionButtons
                     if preferencesStore.showDeveloperHUD {
                         topRightMetricsBadge
@@ -748,38 +781,35 @@ struct LiquidGlassPlayerView: View {
                         VStack(spacing: 10) {
                             HStack(spacing: 10) {
                                 Text(formatTime(displayTime))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.9))
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.92))
                                     .frame(width: 48, alignment: .leading)
 
-                                Slider(
-                                    value: Binding(
-                                        get: { displayTime },
-                                        set: { newVal in
-                                            isScrubbing = true
-                                            scrubTime = newVal
-                                            hudAutoHideTask?.cancel()
-                                        }
-                                    ),
-                                    in: 0...max(coordinator.activeDuration, 1),
-                                    onEditingChanged: { editing in
-                                        if !editing {
-                                            coordinator.seek(to: scrubTime)
-                                            isScrubbing = false
-                                            scheduleHUDAutoHide()
-                                        }
+                                CinemaScrubBar(
+                                    currentTime: displayTime,
+                                    bufferedTime: optical.bufferedDurationSeconds,
+                                    duration: coordinator.activeDuration,
+                                    onScrubChanged: { newVal in
+                                        isScrubbing = true
+                                        scrubTime = newVal
+                                        hudAutoHideTask?.cancel()
+                                    },
+                                    onScrubEnded: { target in
+                                        coordinator.seek(to: target)
+                                        isScrubbing = false
+                                        scheduleHUDAutoHide()
                                     }
                                 )
-                                .tint(.cyan)
 
                                 Button {
+                                    PlayerHaptics.selection()
                                     showRemainingTime.toggle()
                                     scheduleHUDAutoHide()
                                 } label: {
                                     Text(trailingDurationText)
-                                        .font(.caption2.monospacedDigit())
+                                        .font(.caption2.monospacedDigit().weight(.medium))
                                         .foregroundStyle(.white.opacity(0.85))
-                                        .frame(width: 52, alignment: .trailing)
+                                        .frame(width: 54, alignment: .trailing)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -880,6 +910,33 @@ struct LiquidGlassPlayerView: View {
                                 }
 
                                 Spacer(minLength: 4)
+
+                                Menu {
+                                    ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                        Button {
+                                            PlayerHaptics.selection()
+                                            coordinator.setSpeed(rate)
+                                            scheduleHUDAutoHide()
+                                        } label: {
+                                            let label = rate == 1.0 ? "1.0× 正常" : String(format: "%.2g×", rate)
+                                            if abs(coordinator.speed - rate) < 0.01 {
+                                                Label(label, systemImage: "checkmark")
+                                            } else {
+                                                Text(label)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    let isFastOrSlow = abs(coordinator.speed - 1.0) >= 0.01
+                                    Text(String(format: "%.2g×", coordinator.speed))
+                                        .font(.caption2.monospacedDigit().weight(.bold))
+                                        .foregroundStyle(isFastOrSlow ? .black : .white.opacity(0.92))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            Capsule().fill(isFastOrSlow ? Color.cyan : Color.white.opacity(0.14))
+                                        )
+                                }
 
                                 if coordinator.activePlaylist.count > 1 {
                                     Button {
@@ -991,6 +1048,7 @@ struct LiquidGlassPlayerView: View {
                     }
 
                     Button {
+                        PlayerHaptics.light()
                         coordinator.seekRelative(-Double(skipStep))
                         triggerSkipFeedback(delta: -skipStep)
                         scheduleHUDAutoHide()
@@ -998,27 +1056,33 @@ struct LiquidGlassPlayerView: View {
                         Image(systemName: "gobackward.\(skipStep)")
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Color.black.opacity(0.52), in: Circle())
+                            .frame(width: 52, height: 52)
+                            .background(Color.black.opacity(0.46), in: Circle())
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
 
                     Button {
+                        PlayerHaptics.light()
                         coordinator.togglePlayPause()
                         scheduleHUDAutoHide()
                     } label: {
                         Image(systemName: coordinator.activePaused ? "play.fill" : "pause.fill")
                             .font(.title.weight(.bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 62, height: 62)
-                            .background(Color.cyan, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                            .foregroundStyle(.white)
+                            .frame(width: 66, height: 66)
+                            .background(
+                                Circle()
+                                    .fill(Color.black.opacity(0.48))
+                                    .overlay(Circle().fill(Color.white.opacity(0.14)))
+                            )
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0))
+                            .shadow(color: .black.opacity(0.38), radius: 10, y: 3)
                     }
                     .buttonStyle(.plain)
 
                     Button {
+                        PlayerHaptics.light()
                         coordinator.seekRelative(Double(skipStep))
                         triggerSkipFeedback(delta: skipStep)
                         scheduleHUDAutoHide()
@@ -1026,8 +1090,8 @@ struct LiquidGlassPlayerView: View {
                         Image(systemName: "goforward.\(skipStep)")
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Color.black.opacity(0.52), in: Circle())
+                            .frame(width: 52, height: 52)
+                            .background(Color.black.opacity(0.46), in: Circle())
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
@@ -1376,7 +1440,7 @@ struct LiquidGlassPlayerView: View {
             ProgressView()
                 .controlSize(.small)
             Text(state)
-                .font(.caption.weight(.medium))
+                .font(.caption.monospacedDigit().weight(.medium))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
