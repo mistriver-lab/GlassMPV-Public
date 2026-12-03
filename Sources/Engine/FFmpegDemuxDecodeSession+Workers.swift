@@ -157,6 +157,11 @@ extension FFmpegDemuxDecodeSession {
                 if readRet == ffmpegEOF {
                     didReachEOF = true
                     emitBufferedProgress(true, true)
+                    if flags.isRebuffering {
+                        audioQueue.async { [weak self] in
+                            self?.tryResumeFromRebufferingIfReady()
+                        }
+                    }
                 } else if !isStopped() {
                     onLog?("[ffmpeg][warn] 读取数据包结束/异常 (code=\(readRet))")
                 }
@@ -180,6 +185,11 @@ extension FFmpegDemuxDecodeSession {
                             emitBufferedProgress(false, false)
                         }
                     }
+                    if flags.isRebuffering {
+                        audioQueue.async { [weak self] in
+                            self?.tryResumeFromRebufferingIfReady()
+                        }
+                    }
                 }
             } else if streamIdx == activeAudioStreamIdx {
                 let enqueued = audioPacketQueue.enqueueClone(of: pkt) { [weak self] in
@@ -200,6 +210,11 @@ extension FFmpegDemuxDecodeSession {
                         if pktEnd.isFinite && pktEnd >= 0 {
                             demuxBufferedAudioEndPTS = max(demuxBufferedAudioEndPTS ?? pktEnd, pktEnd)
                             emitBufferedProgress(false, false)
+                        }
+                    }
+                    if flags.isRebuffering {
+                        audioQueue.async { [weak self] in
+                            self?.tryResumeFromRebufferingIfReady()
                         }
                     }
                 }
@@ -238,7 +253,7 @@ extension FFmpegDemuxDecodeSession {
         var needsSeekPreviewFrame = true
 
         while !isStopped() {
-            if controlLock.withLock({ $0.paused }) && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
+            if controlLock.withLock({ $0.paused || $0.isRebuffering }) && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
                 Thread.sleep(forTimeInterval: 0.015)
                 continue
             }

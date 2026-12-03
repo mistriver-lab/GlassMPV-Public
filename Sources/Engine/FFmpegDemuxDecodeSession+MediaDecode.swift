@@ -4,51 +4,6 @@ import CoreVideo
 import Foundation
 import os
 
-extension FFmpegDemuxDecodeSession {
-    func scheduleAudioChunk(_ chunk: FFmpegAudioPCMChunk, generation: UInt64) {
-        let frames = chunk.frameCount
-        guard frames > 0 else { return }
-        let valid = controlLock.withLock { f in !f.stopped && f.audioGeneration == generation }
-        guard valid else { return }
-        ensureAudioEngineStarted()
-        guard let fmt = audioOutputFormat,
-              let node = audioPlayerNode,
-              let pcmBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frames)),
-              let chData = pcmBuf.floatChannelData else {
-            controlLock.withLock { f in
-                if f.audioGeneration == generation { f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames) }
-            }
-            return
-        }
-        chunk.left.withUnsafeBufferPointer { srcL in
-            if let base = srcL.baseAddress { chData[0].update(from: base, count: frames) }
-        }
-        chunk.right.withUnsafeBufferPointer { srcR in
-            if let base = srcR.baseAddress { chData[1].update(from: base, count: frames) }
-        }
-        pcmBuf.frameLength = AVAudioFrameCount(frames)
-        clockState.setAudioStarved(false)
-        node.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            guard let self else { return }
-            let state = self.controlLock.withLock { f -> (shouldNudge: Bool, isNowStarved: Bool) in
-                guard f.audioGeneration == generation else { return (false, false) }
-                f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames)
-                let active = f.isClockAnchored && !f.paused
-                return (active, active && f.queuedAudioSamples == 0)
-            }
-            if state.shouldNudge {
-                self.clockState.nudgeTowardAudioPTS(chunk.endPTS)
-            }
-            if state.isNowStarved {
-                self.clockState.setAudioStarved(true, atPTS: chunk.endPTS)
-            }
-        }
-        if !controlLock.withLock({ $0.paused }) && !node.isPlaying && isAudioEngineStarted {
-            node.play()
-        }
-    }
-}
-
 #if canImport(FFmpegKit)
 import FFmpegKit
 import Libavcodec
@@ -195,8 +150,10 @@ extension FFmpegDemuxDecodeSession {
         lastDecodedVideoPTS = -1
         let speed = controlLock.withLock { f -> Double in
             f.isClockAnchored = false
+            f.isRebuffering = false
             return f.speed
         }
+        onBufferingStateChanged?(false)
         clockState.reset(pts: targetSeconds, isPaused: true, rate: speed)
         let targetTS = Int64(targetSeconds * Double(AV_TIME_BASE))
         let ret = av_seek_frame(ctx, -1, targetTS, AVSEEK_FLAG_BACKWARD)

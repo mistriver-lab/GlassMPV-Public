@@ -185,6 +185,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     struct ControlFlags {
         var stopped: Bool = false
         var paused: Bool = true
+        var isRebuffering: Bool = false
         var pendingSeekSeconds: Double?
         var pendingAudioStreamIndex: Int?
         var pendingAudioCodecSwitchStreamIdx: Int32?
@@ -206,6 +207,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var onLog: (@Sendable (String) -> Void)?
     var onEndOfStream: (@Sendable () -> Void)?
     var onBufferedTimeUpdate: (@Sendable (Double) -> Void)?
+    var onBufferingStateChanged: (@Sendable (Bool) -> Void)?
 
     var audioEngine: AVAudioEngine?
     var audioPlayerNode: AVAudioPlayerNode?
@@ -221,8 +223,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     static let networkInitOnce: Void = {
         avformat_network_init()
     }()
-    let videoPacketQueue = FFmpegPacketQueue(maxCount: 1_500, maxBytes: 72 * 1024 * 1024)
-    let audioPacketQueue = FFmpegPacketQueue(maxCount: 36_000, maxBytes: 24 * 1024 * 1024)
+    private static let queueBudget = FFmpegPacketQueueBudget.recommended()
+    let videoPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.videoMaxCount, maxBytes: queueBudget.videoMaxBytes)
+    let audioPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.audioMaxCount, maxBytes: queueBudget.audioMaxBytes)
     var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
     var videoCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var audioCodecCtx: UnsafeMutablePointer<AVCodecContext>?
@@ -296,11 +299,18 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func setPaused(_ paused: Bool) {
-        let shouldUpdateClock = controlLock.withLock { f -> Bool in
+        let state = controlLock.withLock { f -> (shouldUpdateClock: Bool, clearedRebuffer: Bool) in
             f.paused = paused
-            return paused || f.isClockAnchored
+            let cleared = paused && f.isRebuffering
+            if paused {
+                f.isRebuffering = false
+            }
+            return (paused || f.isClockAnchored, cleared)
         }
-        if shouldUpdateClock {
+        if state.clearedRebuffer {
+            onBufferingStateChanged?(false)
+        }
+        if state.shouldUpdateClock {
             clockState.setPaused(paused)
         }
         audioQueue.async { [weak self] in
@@ -308,8 +318,11 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             if paused {
                 self.audioPlayerNode?.pause()
             } else {
-                self.ensureAudioEngineStarted()
-                self.audioPlayerNode?.play()
+                let rebuffering = self.controlLock.withLock { $0.isRebuffering }
+                if !rebuffering {
+                    self.ensureAudioEngineStarted()
+                    self.audioPlayerNode?.play()
+                }
             }
         }
     }
@@ -368,7 +381,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     func stop() {
         interruptBox.setCancelled(true)
-        controlLock.withLock { $0.stopped = true }
+        controlLock.withLock {
+            $0.stopped = true
+            $0.isRebuffering = false
+        }
 #if canImport(FFmpegKit)
         videoPacketQueue.close()
         audioPacketQueue.close()

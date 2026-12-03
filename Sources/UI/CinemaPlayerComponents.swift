@@ -39,36 +39,25 @@ struct CinemaScrubBar: View {
             let trackHeight: CGFloat = isDragging ? 7.5 : 4.2
             let thumbSize: CGFloat = isDragging ? 15.0 : 10.0
             let thumbX = playedFraction * width
-            let playedWidth = width * playedFraction
-            let rawBufferedWidth = width * bufferedFraction
-            let bufferedWidth: CGFloat = (bufferedTime > activeSeconds + 0.5 && playedFraction < 0.995)
-                ? min(width, max(rawBufferedWidth, playedWidth + thumbSize * 0.5 + 4))
-                : max(trackHeight, rawBufferedWidth)
             let bubbleHalfWidth: CGFloat = 58
             let clampedBubbleX = min(max(thumbX, bubbleHalfWidth), max(bubbleHalfWidth, width - bubbleHalfWidth))
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.20))
+                    .fill(Color.white.opacity(0.18))
                     .frame(height: trackHeight)
 
                 if bufferedFraction > 0.002 {
                     Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.46), Color.cyan.opacity(0.44)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: bufferedWidth, height: trackHeight)
-                        .animation(.linear(duration: 0.22), value: bufferedFraction)
+                        .fill(Color.white.opacity(0.54))
+                        .frame(width: max(trackHeight, width * bufferedFraction), height: trackHeight)
+                        .animation(.linear(duration: 0.25), value: bufferedFraction)
                 }
 
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [.white, Color.cyan.opacity(0.95)],
+                            colors: [Color(red: 0.24, green: 0.86, blue: 1.0), Color.cyan],
                             startPoint: .leading,
                             endPoint: .trailing
                         )

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.42"
+    static let releaseTag = "0.1.0-beta.43"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.43",
+            date: "2026-12-03",
+            highlights: [
+                "消除 `2×` 补帧叠加 MetalFX HDR 时的 GPU `busy=170` 丢帧（36~41fps 回落）：非 HUD 动画期间将 `MetalVideoEnhancer.recommendedMaxInFlightDrawables` 放开至双缓冲 `2`，稳锁 `48.0fps` 满帧率输出",
+                "上线夸克网盘级深度暂停后台缓存与 3 层次级缓存进度条：按真机物理内存动态扩容 FFmpeg 压缩缓冲池（≥6GB 机型达 `240MB` 视频 + `64MB` 音频），本地代理升至 `12` 并发与 `12MB` 预取窗，AVPlayer 远程缓冲升至 `120s`；重绘 `CinemaScrubBar` 为清晰白底灰透次级缓存轨 + 青蓝主进度轨",
+                "新增 FFmpeg 断流滞回恢复门控（`FFmpegRebufferGate`）并接入 `isRemoteBuffering` / `bufStalls` 遥测：音频饿死时自动暂停等待重新攒够 `0.5s` 音频与 `18` 包视频再恢复，告别 `q=0` 高频碎卡"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.42",
             date: "2026-12-03",

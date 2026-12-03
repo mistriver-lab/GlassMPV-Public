@@ -116,6 +116,50 @@ enum FFmpegBufferedProgressCalculator {
     }
 }
 
+struct FFmpegPacketQueueBudget: Equatable, Sendable {
+    let videoMaxCount: Int
+    let videoMaxBytes: Int
+    let audioMaxCount: Int
+    let audioMaxBytes: Int
+
+    static func recommended(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> FFmpegPacketQueueBudget {
+        if physicalMemoryBytes >= 5_500_000_000 {
+            return FFmpegPacketQueueBudget(
+                videoMaxCount: 12_000,
+                videoMaxBytes: 240 * 1024 * 1024,
+                audioMaxCount: 180_000,
+                audioMaxBytes: 64 * 1024 * 1024
+            )
+        }
+        return FFmpegPacketQueueBudget(
+            videoMaxCount: 5_000,
+            videoMaxBytes: 112 * 1024 * 1024,
+            audioMaxCount: 90_000,
+            audioMaxBytes: 32 * 1024 * 1024
+        )
+    }
+}
+
+enum FFmpegRebufferGate {
+    static let resumeAudioSamplesThreshold: Int = 24_000
+    static let resumeVideoPacketsThreshold: Int = 18
+
+    static func shouldResumeFromStarvation(
+        queuedAudioSamples: Int,
+        queuedVideoPackets: Int,
+        hasActiveAudio: Bool,
+        isVideoEOF: Bool,
+        isAudioEOF: Bool
+    ) -> Bool {
+        if isVideoEOF && (!hasActiveAudio || isAudioEOF) {
+            return true
+        }
+        let videoReady = isVideoEOF || queuedVideoPackets >= resumeVideoPacketsThreshold
+        let audioReady = !hasActiveAudio || isAudioEOF || queuedAudioSamples >= resumeAudioSamplesThreshold
+        return videoReady && audioReady
+    }
+}
+
 #if canImport(FFmpegKit)
 import Libavcodec
 import Libavutil
@@ -155,6 +199,13 @@ final class FFmpegPacketQueue: @unchecked Sendable {
         let ok = ring.hasHeadroom(reserveCount: reserveCount, reserveBytes: reserveBytes)
         condition.unlock()
         return ok
+    }
+
+    func isEOFReached() -> Bool {
+        condition.lock()
+        let eof = isEOF
+        condition.unlock()
+        return eof
     }
 
     func enqueueClone(of srcPacket: UnsafeMutablePointer<AVPacket>, shouldAbort: () -> Bool) -> Bool {

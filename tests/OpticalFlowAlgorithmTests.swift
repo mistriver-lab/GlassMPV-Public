@@ -86,7 +86,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: budget60, drawableWidth: 256, drawableHeight: 144).maxLongSide, 3840)
 
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: false, isHUDTransitioning: true), 1)
-        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: false), 1)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: true), 1)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: false), 2)
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: true, isHUDTransitioning: false), 2)
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: false, isHUDTransitioning: false), 2)
 

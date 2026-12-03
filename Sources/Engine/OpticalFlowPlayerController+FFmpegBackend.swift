@@ -146,6 +146,19 @@ extension OpticalFlowPlayerController {
             }
         }
 
+        session.onBufferingStateChanged = { [weak self] isBuffering in
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token), self.ffmpegSession === session else { return }
+                let wasBuffering = self.isRemoteBuffering
+                self.isRemoteBuffering = isBuffering && !self.isPaused
+                if isBuffering && !wasBuffering && !self.isPaused {
+                    self.rawBufferStallCount += 1
+                    self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
+                    self.appendLog("[ffmpeg][stall] 网络缓冲追赶中(#\(self.rawBufferStallCount))")
+                }
+            }
+        }
+
         session.onReady = { [weak self] meta in
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token), self.ffmpegSession === session else { return }
@@ -447,6 +460,7 @@ extension OpticalFlowPlayerController {
             session.setSpeed(Double(playbackSpeed))
         } else {
             isPaused = true
+            isRemoteBuffering = false
             session.setPaused(true)
             currentTime = session.currentPlaybackClockSeconds()
         }
@@ -458,6 +472,7 @@ extension OpticalFlowPlayerController {
     func pauseFFmpeg() {
         guard let session = ffmpegSession else { return }
         isPaused = true
+        isRemoteBuffering = false
         session.setPaused(true)
         currentTime = session.currentPlaybackClockSeconds()
         syncDisplayLinkState()
@@ -476,6 +491,7 @@ extension OpticalFlowPlayerController {
         let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
         currentTime = clamped
         bufferedDurationSeconds = clamped
+        isRemoteBuffering = false
         updateLatestAudioTime(clamped)
         lastCurrentTimePublishTimestamp = CACurrentMediaTime()
 
@@ -505,142 +521,11 @@ extension OpticalFlowPlayerController {
         appendLog("[ffmpeg][seek] 跳转至 \(String(format: "%.2f", clamped))s")
     }
 
-    @MainActor
-    func selectFFmpegAudioTrack(at index: Int) {
-        guard index >= 0, index < availableAudioTracks.count else { return }
-        selectedAudioTrackIndex = index
-        ffmpegSession?.selectAudioTrack(optionIndex: index)
-        appendLog("[ffmpeg][audio] 用户切换音轨: \(availableAudioTracks[index].displayName)")
-    }
-
-    @MainActor
-    func selectFFmpegSubtitleTrack(streamIndex: Int?) {
-        ffmpegSession?.selectSubtitleTrack(streamIndex: streamIndex)
-    }
-
-    @MainActor
-    func setFFmpegInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS, spatial2x: Bool = false) {
-        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        if !enabled {
-            bufferLock.lock()
-            remoteInterpolationActiveFlag = false
-            remoteActiveClockSnapshotPTS = -1
-            remoteIsSeekPendingSnapshot = false
-            bufferLock.unlock()
-            isInterpolationEnabled = false
-            enableSpatial2xUpscale = false
-            let previousWorker = remoteFlowWorker
-            remoteFlowWorker = nil
-            previousWorker?.shutdown()
-            clearBufferedFrames()
-            remoteCadenceGuard.reset()
-            interpolatedFPS = safeSrc
-            rawActualOutputFPS = safeSrc
-            actualOutputFPS = safeSrc
-            activeBackendLabel = "FFmpeg硬解直通"
-            if videoEnhancementPreset == .off {
-                displayContainer?.setMetalOverlayActive(false)
-                metalEnhancerStorage?.releaseScalerResources()
-            }
-            if isPaused, let layer = displayLayer, let frame = lastRemoteRawSourceBuffer ?? lastRawPresentedBuffer {
-                presentFrame(frame, ptsSeconds: CACurrentMediaTime(), on: layer, isRefresh: true)
-            }
-            syncDisplayLinkState()
-            flushPublishedTelemetryIfNeeded(force: true)
-            appendLog("[ffmpeg][switch] 在线关闭补帧，已切回 FFmpeg 硬解直通")
-            return
-        }
-
-        isInterpolationEnabled = true
-        requestedTargetFPS = targetFPS
-        effectiveTargetFPS = targetFPS
-        let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)
-        enableSpatial2xUpscale = spatial2x && targetFPS.allowsSpatial2x && !is4K
-        interpolatedFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-        let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: interpolatedFPS)
-        updateQueueLimits(maxQueued: limits.maxQueued, prebuffer: limits.prebuffer)
-        remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-            sourceFPS: safeSrc,
-            averageInterpolationMs: 0,
-            targetFPS: targetFPS
-        )
-        let ffmpegLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
-            pacerLagSeconds: remotePacerLagSeconds
-        )
-        clearBufferedFrames()
-        remoteCadenceGuard.reset()
-        bufferLock.lock()
-        remoteInterpolationActiveFlag = true
-        remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
-        remoteDecodeLeadSnapshotSeconds = ffmpegLead
-        remoteIsSeekPendingSnapshot = false
-        bufferLock.unlock()
-        remoteFlowWorker = makeRemoteFlowWorker(
-            targetFPS: targetFPS,
-            sourceFPS: safeSrc,
-            token: currentSessionToken()
-        )
-        activeBackendLabel = "FFmpeg·ANE准备中"
-        syncDisplayLinkState()
-        flushPublishedTelemetryIfNeeded(force: true)
-        appendLog("[ffmpeg][switch] 在线开启补帧: \(targetFPS.shortBadge)")
-    }
-
-    @MainActor
-    func updateFFmpegTargetConfiguration(targetFPS: OpticalFlowTargetFPS, spatial2x: Bool) {
-        requestedTargetFPS = targetFPS
-        effectiveTargetFPS = targetFPS
-        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)
-        let allowedSpatial = isInterpolationEnabled && spatial2x && targetFPS.allowsSpatial2x && !is4K
-        enableSpatial2xUpscale = allowedSpatial
-        interpolatedFPS = isInterpolationEnabled
-            ? targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-            : safeSrc
-        syncDisplayLinkState()
-        if isInterpolationEnabled {
-            let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: interpolatedFPS)
-            updateQueueLimits(maxQueued: limits.maxQueued, prebuffer: limits.prebuffer)
-            remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                sourceFPS: safeSrc,
-                averageInterpolationMs: 0,
-                targetFPS: targetFPS
-            )
-            let ffmpegLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
-                pacerLagSeconds: remotePacerLagSeconds
-            )
-            bufferLock.lock()
-            remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
-            remoteDecodeLeadSnapshotSeconds = ffmpegLead
-            bufferLock.unlock()
-        }
-        clearBufferedFrames()
-        remoteCadenceGuard.reset()
-        metalEnhancerStorage?.releaseScalerResources()
-        remoteFlowWorker?.reconfigure(
-            targetFPS: targetFPS,
-            sourceFPS: safeSrc,
-            spatial2x: allowedSpatial,
-            enginePreference: interpolationEnginePreference
-        )
-        appendLog("[ffmpeg][switch] 在线切换目标档位: \(targetFPS.shortBadge) (spatial2x=\(allowedSpatial))")
-    }
-
     private func updateFFmpegQueueLagSnapshot(_ lag: Double) {
         let lead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: lag)
         bufferLock.lock()
         remoteQueueLagSnapshotSeconds = lag
         remoteDecodeLeadSnapshotSeconds = lead
-        bufferLock.unlock()
-    }
-
-    @MainActor
-    func stopFFmpegSession() {
-        ffmpegSession?.stop()
-        ffmpegSession = nil
-        isFFmpegStream = false
-        bufferLock.lock()
-        didNotifyFFmpegFirstFrame = false
         bufferLock.unlock()
     }
 }

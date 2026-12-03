@@ -54,7 +54,7 @@ extension OpticalFlowPlayerController {
         }
         let asset = AVURLAsset(url: playbackURL, options: options)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 45.0
+        item.preferredForwardBufferDuration = 120.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let pixelAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),

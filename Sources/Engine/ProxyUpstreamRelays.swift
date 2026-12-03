@@ -24,7 +24,7 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 1800
-        config.httpMaximumConnectionsPerHost = 10
+        config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
@@ -845,7 +845,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
 final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 1 * 1024 * 1024
     static let maxCachedChunks: Int = 32
-    static let prefetchAheadCount: Int = 8
+    static let prefetchAheadCount: Int = 12
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void

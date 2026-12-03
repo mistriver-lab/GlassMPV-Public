@@ -358,4 +358,65 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertEqual(queue.first?.pts ?? -1, 10.04, accuracy: 1e-6)
         XCTAssertEqual(queue.last?.pts ?? -1, 10.20, accuracy: 1e-6)
     }
+
+    func testPacketQueueBudgetAndRebufferHysteresisGate() {
+        let highMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 7_500_000_000)
+        XCTAssertEqual(highMemBudget.videoMaxBytes, 240 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.audioMaxBytes, 64 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.videoMaxCount, 12_000)
+
+        let lowMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 4_000_000_000)
+        XCTAssertEqual(lowMemBudget.videoMaxBytes, 112 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.audioMaxBytes, 32 * 1024 * 1024)
+
+        // 1. 音频或视频任一未达到恢复阈值时保持缓冲等待
+        XCTAssertFalse(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 12_000,
+                queuedVideoPackets: 30,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false
+            )
+        )
+        XCTAssertFalse(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 24_000,
+                queuedVideoPackets: 10,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false
+            )
+        )
+        // 2. 双轨达标立即恢复
+        XCTAssertTrue(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 24_000,
+                queuedVideoPackets: 18,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false
+            )
+        )
+        // 3. 无音轨片源仅校验视频包阈值
+        XCTAssertTrue(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 0,
+                queuedVideoPackets: 18,
+                hasActiveAudio: false,
+                isVideoEOF: false,
+                isAudioEOF: false
+            )
+        )
+        // 4. EOF 放行，防止片尾永远卡在缓冲态
+        XCTAssertTrue(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 0,
+                queuedVideoPackets: 0,
+                hasActiveAudio: true,
+                isVideoEOF: true,
+                isAudioEOF: true
+            )
+        )
+    }
 }

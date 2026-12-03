@@ -386,8 +386,9 @@ final class MetalVideoEnhancer {
     }
 
     nonisolated static func recommendedMaxInFlightDrawables(outputFPS: Double, isSpatialUpscale: Bool, isHUDTransitioning: Bool) -> Int {
+        _ = outputFPS
+        _ = isSpatialUpscale
         if isHUDTransitioning { return 1 }
-        if isSpatialUpscale && outputFPS <= 65.0 { return 1 }
         return 2
     }
 

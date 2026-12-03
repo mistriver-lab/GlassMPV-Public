@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.43] - 2026-12-03
+
+### 消除 `busy=170` 降帧、升级夸克级暂停深度缓存与 3 层进度条并修复断流碎卡
+- **GPU 双缓冲放行 (`MetalVideoEnhancer.swift`)**：`recommendedMaxInFlightDrawables` 仅在 HUD 过渡动画期间降为 `1`，非过渡帧统一使用 `2`，根除 `2×` + MetalFX HDR (`1920×816→2796×1188·EDR`) 在 `16.7ms` 节拍下频发 `skippedBusy` (`busy=170`) 掉帧至 36~41fps 的问题。
+- **夸克网盘级深度暂停缓存与代理提速 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession.swift` + `ProxyUpstreamRelays.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 新增 `FFmpegPacketQueueBudget.recommended`，6GB+ 机型解锁 `12,000包/240MB` 视频 + `180,000包/64MB` 音频深度缓存池（<6GB 机型 `5,000包/112MB` + `90,000包/32MB`）；
+  - `ProxyUpstreamSessionPool` 单主机连接上限提至 `12`、`ProxyRouteChunkCache.prefetchAheadCount` 提至 `12`（12MB 并发预取）；AVPlayer `preferredForwardBufferDuration` 提至 `120s`。
+- **纯粹 3 层结构进度条 (`CinemaPlayerComponents.swift`)**：`CinemaScrubBar` 改用清晰 3 层比例展示（暗底槽 / 白色半透明次级缓存进度条 / 亮青已播主进度条），干净直观反映后台缓存增长。
+- **FFmpeg 滞回缓冲恢复与 `bufStalls` 透传 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift` + `FFmpegDemuxDecodeSession+Workers.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift`)**：新增 `FFmpegRebufferGate` 在音频断流后等待重蓄 `≥0.50s`（`24,000` 采样）PCM 与 `≥18` 视频包再恢复输出，并同步驱动播放器缓冲圈与 `bufStalls` 计数。
+
 ## [v0.1.0-beta.42] - 2026-12-03
 
 ### 根治 FFmpeg+ANE 队头驱逐活锁卡顿，上线暂停默认后台缓存与进度条实时缓存显示
