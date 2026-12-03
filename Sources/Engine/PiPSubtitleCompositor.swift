@@ -144,9 +144,10 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
 
         let uiColor: UIColor
         switch style.colorPreset {
-        case .softWhite: uiColor = UIColor(white: 0.98, alpha: 1.0)
-        case .warmYellow: uiColor = UIColor(red: 1.0, green: 0.92, blue: 0.48, alpha: 1.0)
-        case .skyCyan: uiColor = UIColor(red: 0.62, green: 0.94, blue: 1.0, alpha: 1.0)
+        case .softWhite: uiColor = UIColor(white: 0.96, alpha: 1.0)
+        case .pureWhite: uiColor = UIColor(white: 1.0, alpha: 1.0)
+        case .yellow: uiColor = UIColor(red: 1.0, green: 0.92, blue: 0.48, alpha: 1.0)
+        case .cyan: uiColor = UIColor(red: 0.62, green: 0.94, blue: 1.0, alpha: 1.0)
         }
 
         let maxBoxWidth = CGFloat(videoWidth) * 0.88
@@ -165,7 +166,7 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             let weight: UIFont.Weight = item.isSecondary ? .medium : .bold
             let font: UIFont
             switch style.fontDesign {
-            case .system:
+            case .sans:
                 font = UIFont.systemFont(ofSize: ptSize, weight: weight)
             case .rounded:
                 let base = UIFont.systemFont(ofSize: ptSize, weight: weight)
