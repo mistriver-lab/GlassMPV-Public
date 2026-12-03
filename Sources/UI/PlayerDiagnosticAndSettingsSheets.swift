@@ -92,16 +92,6 @@ struct EnhancementControlSheet: View {
                 }
 
                 Section("画质与播放开关") {
-                    Toggle("ANE 2× 空间超分（仅 2× 档位）", isOn: Binding(
-                        get: { coordinator.vtSpatial2x },
-                        set: { coordinator.setVTSpatial2x($0) }
-                    ))
-                    .disabled(
-                        coordinator.interpolationMode == .off
-                            || coordinator.isSuperResolutionDisabledBy4K
-                            || !coordinator.opticalFlowTargetFPS.allowsSpatial2x
-                    )
-
                     Toggle("杜比视界 / HDR 峰值亮度 (EDR)", isOn: Binding(
                         get: { coordinator.isEDREnabled },
                         set: { coordinator.setEDREnabled($0) }
@@ -118,6 +108,9 @@ struct EnhancementControlSheet: View {
                     ))
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("播控与画质设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -148,6 +141,9 @@ struct ReleaseNotesSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("版本与更新日志")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -405,6 +401,9 @@ struct DiagnosticLogSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .onAppear {
                 coordinator.runRealDeviceSelfCheck()
             }

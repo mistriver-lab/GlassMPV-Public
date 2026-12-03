@@ -142,23 +142,10 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            showAddMediaSourceSheet = true
-                        } label: {
-                            Image(systemName: "plus.circle")
-                        }
-
-                        Button {
-                            showDiagnosticSheet = true
-                        } label: {
-                            Image(systemName: "waveform.path.ecg")
-                                .overlay(alignment: .topTrailing) {
-                                    if coordinator.hasPendingCrashReport {
-                                        Circle().fill(.red).frame(width: 7, height: 7).offset(x: 2, y: -2)
-                                    }
-                                }
-                        }
+                    Button {
+                        showAddMediaSourceSheet = true
+                    } label: {
+                        Image(systemName: "plus.circle")
                     }
                 }
             }
@@ -558,7 +545,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
                 Section("手势与画面") {
                     Toggle("启用播放手势（滑动 / 捏合 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled)
-                    Toggle("播放顶部显示实时技术指标角标", isOn: $preferencesStore.showDeveloperHUD)
+                    Toggle("默认展开播放器左上角参数面板（可用顶栏 i 切换）", isOn: $preferencesStore.showDeveloperHUD)
                 }
 
                 Section("画质增强与 ANE 光流") {
@@ -603,7 +590,19 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                     Button {
                         showDiagnosticSheet = true
                     } label: {
-                        Label("运行日志与硬件体检", systemImage: "waveform.path.ecg")
+                        HStack {
+                            Label("运行日志与硬件体检", systemImage: "waveform.path.ecg")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if coordinator.hasPendingCrashReport {
+                                Circle()
+                                    .fill(.red)
+                                    .frame(width: 8, height: 8)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button {

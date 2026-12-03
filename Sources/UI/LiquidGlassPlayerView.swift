@@ -17,6 +17,7 @@ struct LiquidGlassPlayerView: View {
     @State private var showStatsHUD: Bool = false
     @State private var showFPSPicker: Bool = false
     @State private var showQualityPicker: Bool = false
+    @State private var showSpeedPicker: Bool = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showURLPrompt: Bool = false
     @State private var streamURLInput: String = ""
@@ -73,11 +74,12 @@ struct LiquidGlassPlayerView: View {
                             triggerUnlockPill()
                             return
                         }
-                        if showFPSPicker || showQualityPicker {
+                        if showFPSPicker || showQualityPicker || showSpeedPicker {
                             optical.notifyHUDTransitioning()
                             withAnimation(.easeOut(duration: 0.16)) {
                                 showFPSPicker = false
                                 showQualityPicker = false
+                                showSpeedPicker = false
                             }
                             fpsAutoCloseTask?.cancel()
                             scheduleHUDAutoHide()
@@ -700,9 +702,6 @@ struct LiquidGlassPlayerView: View {
 
                     PlayerSystemStatusPill()
                     toolbarActionButtons
-                    if preferencesStore.showDeveloperHUD {
-                        topRightMetricsBadge
-                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -791,6 +790,54 @@ struct LiquidGlassPlayerView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
+                    if showSpeedPicker {
+                        hudPanelSurface(cornerRadius: 20) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label("播放倍速调节", systemImage: "speedometer")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if abs(coordinator.speed - 1.0) >= 0.01 {
+                                        Button("恢复 1.0×") {
+                                            PlayerHaptics.selection()
+                                            coordinator.setSpeed(1.0)
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                showSpeedPicker = false
+                                            }
+                                            scheduleHUDAutoHide()
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.cyan)
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        optical.notifyHUDTransitioning()
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            showSpeedPicker = false
+                                        }
+                                        scheduleHUDAutoHide()
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                SpeedPresetStrip(coordinator: coordinator) {
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                        showSpeedPicker = false
+                                    }
+                                    scheduleHUDAutoHide()
+                                }
+                            }
+                            .padding(12)
+                        }
+                        .frame(maxWidth: 700)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
                     hudPanelSurface(cornerRadius: 22) {
                         VStack(spacing: 10) {
                             HStack(spacing: 10) {
@@ -842,6 +889,7 @@ struct LiquidGlassPlayerView: View {
                                     optical.notifyHUDTransitioning()
                                     withAnimation(.easeOut(duration: 0.16)) {
                                         showQualityPicker = false
+                                        showSpeedPicker = false
                                         showFPSPicker.toggle()
                                     }
                                     if showFPSPicker {
@@ -858,7 +906,7 @@ struct LiquidGlassPlayerView: View {
                                     }
                                     .foregroundStyle(isInterpActive ? .black : .white)
                                     .padding(.horizontal, 11)
-                                    .padding(.vertical, 7)
+                                    .frame(height: 32)
                                     .background(
                                         Capsule().fill(isInterpActive ? Color.cyan : Color.white.opacity(0.14))
                                     )
@@ -871,6 +919,7 @@ struct LiquidGlassPlayerView: View {
                                     optical.notifyHUDTransitioning()
                                     withAnimation(.easeOut(duration: 0.16)) {
                                         showFPSPicker = false
+                                        showSpeedPicker = false
                                         showQualityPicker.toggle()
                                     }
                                     if showQualityPicker {
@@ -885,9 +934,9 @@ struct LiquidGlassPlayerView: View {
                                         Text(coordinator.videoEnhancementPreset.shortBadge)
                                             .font(.caption2.weight(.bold))
                                     }
-                                    .foregroundStyle(isQualityActive ? .white : .white.opacity(0.9))
+                                    .foregroundStyle(isQualityActive ? .white : .white.opacity(0.92))
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
+                                    .frame(height: 32)
                                     .background(
                                         Capsule().fill(isQualityActive ? Color.purple.opacity(0.90) : Color.white.opacity(0.14))
                                     )
@@ -924,39 +973,39 @@ struct LiquidGlassPlayerView: View {
                                         }
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
+                                        .frame(height: 32)
                                         .background(Capsule().fill(Color.white.opacity(0.14)))
                                     }
                                 }
 
                                 Spacer(minLength: 4)
 
-                                Menu {
-                                    ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                                        Button {
-                                            PlayerHaptics.selection()
-                                            coordinator.setSpeed(rate)
-                                            scheduleHUDAutoHide()
-                                        } label: {
-                                            let label = rate == 1.0 ? "1.0× 正常" : String(format: "%.2g×", rate)
-                                            if abs(coordinator.speed - rate) < 0.01 {
-                                                Label(label, systemImage: "checkmark")
-                                            } else {
-                                                Text(label)
-                                            }
-                                        }
+                                let isSpeedModified = abs(coordinator.speed - 1.0) >= 0.01
+                                let isSpeedHighlighted = showSpeedPicker || isSpeedModified
+                                Button {
+                                    fpsAutoCloseTask?.cancel()
+                                    optical.notifyHUDTransitioning()
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        showFPSPicker = false
+                                        showQualityPicker = false
+                                        showSpeedPicker.toggle()
+                                    }
+                                    if showSpeedPicker {
+                                        hudAutoHideTask?.cancel()
+                                    } else {
+                                        scheduleHUDAutoHide()
                                     }
                                 } label: {
-                                    let isFastOrSlow = abs(coordinator.speed - 1.0) >= 0.01
                                     Text(String(format: "%.2g×", coordinator.speed))
                                         .font(.caption2.monospacedDigit().weight(.bold))
-                                        .foregroundStyle(isFastOrSlow ? .black : .white.opacity(0.92))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 7)
+                                        .foregroundStyle(isSpeedHighlighted ? .black : .white.opacity(0.92))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 32)
                                         .background(
-                                            Capsule().fill(isFastOrSlow ? Color.cyan : Color.white.opacity(0.14))
+                                            Capsule().fill(isSpeedHighlighted ? Color.cyan : Color.white.opacity(0.14))
                                         )
                                 }
+                                .buttonStyle(.plain)
 
                                 if coordinator.activePlaylist.count > 1 {
                                     Button {
@@ -971,7 +1020,7 @@ struct LiquidGlassPlayerView: View {
                                         }
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
+                                        .frame(height: 32)
                                         .background(Capsule().fill(Color.white.opacity(0.14)))
                                     }
                                     .buttonStyle(.plain)
@@ -982,14 +1031,15 @@ struct LiquidGlassPlayerView: View {
                                     hudAutoHideTask?.cancel()
                                     showFPSPicker = false
                                     showQualityPicker = false
+                                    showSpeedPicker = false
                                     unifiedSettingsInitialTab = .subtitles
                                     showUnifiedSettingsSheet = true
                                 } label: {
                                     Image(systemName: isSubActive ? "captions.bubble.fill" : "captions.bubble")
                                         .font(.callout.weight(.semibold))
                                         .foregroundStyle(isSubActive ? .black : .white)
-                                        .frame(width: 34, height: 34)
-                                        .background(Capsule().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
+                                        .frame(width: 32, height: 32)
+                                        .background(Circle().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
                                 }
                                 .buttonStyle(.plain)
 
@@ -997,13 +1047,14 @@ struct LiquidGlassPlayerView: View {
                                     hudAutoHideTask?.cancel()
                                     showFPSPicker = false
                                     showQualityPicker = false
+                                    showSpeedPicker = false
                                     unifiedSettingsInitialTab = .video
                                     showUnifiedSettingsSheet = true
                                 } label: {
                                     Image(systemName: "gearshape.fill")
                                         .font(.callout.weight(.semibold))
                                         .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 32, height: 32)
                                         .background(Circle().fill(Color.white.opacity(0.16)))
                                 }
                                 .buttonStyle(.plain)
@@ -1026,6 +1077,7 @@ struct LiquidGlassPlayerView: View {
                         showHUD = false
                         showFPSPicker = false
                         showQualityPicker = false
+                        showSpeedPicker = false
                     }
                     hudAutoHideTask?.cancel()
                     triggerUnlockPill()
@@ -1044,7 +1096,7 @@ struct LiquidGlassPlayerView: View {
 
             // 正中 Infuse 风格盲按播控中心（弹层打开、加载预热中或报错时自动避让防重叠）
             if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
-                showFPSPicker: showFPSPicker,
+                showFPSPicker: showFPSPicker || showSpeedPicker,
                 showQualityPicker: showQualityPicker,
                 isLoadingPipeline: optical.isLoadingPipeline,
                 presentedFrameCount: optical.presentedFrameCount,
@@ -1284,6 +1336,7 @@ struct LiquidGlassPlayerView: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("后台画中画小窗")
             }
+
             Button {
                 OrientationController.shared.toggleVideoOrientation()
                 scheduleHUDAutoHide()
@@ -1296,183 +1349,57 @@ struct LiquidGlassPlayerView: View {
             .buttonStyle(.plain)
             .contentShape(Circle())
             .glassEffect(.regular.interactive(), in: .circle)
-        }
-    }
+            .accessibilityLabel("切换横竖屏")
 
-    private var topRightMetricsBadge: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showStatsHUD.toggle()
-            }
-            scheduleHUDAutoHide()
-        } label: {
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(activeResolutionText)
-                    if optical.hdrLabel != "SDR" {
-                        Text(optical.hdrLabel)
-                            .foregroundStyle(optical.isHDRActive ? .yellow : .orange)
-                    }
+            Button {
+                PlayerHaptics.selection()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showStatsHUD.toggle()
                 }
-                .font(.caption2.monospacedDigit().weight(.semibold))
-
-                Text("\(coordinator.hudMetrics.interpolationBadge) · \(activeFPSText)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(
-            showStatsHUD ? .regular.tint(.cyan).interactive() : .regular.interactive(),
-            in: .capsule
-        )
-        .contextMenu {
-            Button {
-                hudAutoHideTask?.cancel()
-                showDiagnosticSheet = true
-            } label: {
-                Label("打开运行日志中心", systemImage: "waveform.path.ecg")
-            }
-
-            Button {
-                coordinator.setAspectFill(!coordinator.isAspectFill)
                 scheduleHUDAutoHide()
             } label: {
-                Label(
-                    coordinator.isAspectFill ? "恢复原始比例" : "画面铺满全屏",
-                    systemImage: coordinator.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                )
+                Image(systemName: showStatsHUD ? "info.circle.fill" : "info.circle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(showStatsHUD ? Color.cyan : Color.white)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .contentShape(Circle())
+            .glassEffect(
+                showStatsHUD ? .regular.tint(.cyan.opacity(0.28)).interactive() : .regular.interactive(),
+                in: .circle
+            )
+            .accessibilityLabel("实时技术参数")
+            .contextMenu {
+                Button {
+                    coordinator.setAspectFill(!coordinator.isAspectFill)
+                    scheduleHUDAutoHide()
+                } label: {
+                    Label(
+                        coordinator.isAspectFill ? "恢复原始比例" : "画面铺满全屏",
+                        systemImage: coordinator.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    )
+                }
 
-            Button(role: .destructive) {
-                preferencesStore.showDeveloperHUD = false
-            } label: {
-                Label("隐藏顶部技术角标", systemImage: "eye.slash")
+                Button {
+                    preferencesStore.showDeveloperHUD.toggle()
+                } label: {
+                    Label(
+                        preferencesStore.showDeveloperHUD ? "默认收起参数面板" : "默认展开参数面板",
+                        systemImage: preferencesStore.showDeveloperHUD ? "eye.slash" : "eye"
+                    )
+                }
             }
         }
     }
 
     private func compactStatsHUD(metrics: PlaybackHUDMetrics) -> some View {
-        let engineColor: Color = {
-            switch metrics.engineBadge {
-            case "GPU": return .cyan
-            case "PASS": return .green
-            default: return .blue
-            }
-        }()
-        let isNativeRes = metrics.resolutionModeBadge.contains("原画")
-        let isUpscaled = metrics.resolutionModeBadge.contains("MetalFX")
-            || metrics.resolutionModeBadge.contains("VTSR")
-            || metrics.resolutionModeBadge.contains("ANE 2×")
-            || metrics.resolutionModeBadge.contains("Bicubic")
-        let modeBadgeColor: Color = isUpscaled ? .cyan : (isNativeRes ? .green : .orange)
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(metrics.engineBadge)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(engineColor)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        engineColor.opacity(0.18),
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    )
-
-                Text(metrics.videoStreamSummary)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(metrics.isHDRActive ? .yellow : .white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(thermalColor(metrics.thermalLevel))
-                        .frame(width: 6, height: 6)
-                    Text(metrics.thermalLevel.rawValue)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(thermalColor(metrics.thermalLevel))
-                }
-            }
-
-            HStack(spacing: 6) {
-                Text("FPS \(metrics.fpsSummary)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(metrics.isStalled ? .yellow : .white.opacity(0.95))
-                    .lineLimit(1)
-
-                Text("· 丢帧 \(metrics.droppedFrames)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(metrics.droppedFrames > 0 ? .orange : .white.opacity(0.75))
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 5) {
-                if !metrics.resolutionModeBadge.isEmpty {
-                    Text(metrics.resolutionModeBadge)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(modeBadgeColor)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
-                        .background(
-                            modeBadgeColor.opacity(0.18),
-                            in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        )
-                }
-
-                Text(metrics.pipelineSummary)
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-
-            if !metrics.resolutionChainSummary.isEmpty {
-                Text(metrics.resolutionChainSummary)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(modeBadgeColor.opacity(0.95))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !metrics.performanceSummary.isEmpty {
-                Text(metrics.performanceSummary)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.cyan.opacity(0.90))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-
-            if optical.videoEnhancementPreset != .off {
-                Text("画质 \(optical.videoEnhancementPreset.rawValue) (\(optical.videoEnhancementStrength.rawValue))")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.purple.opacity(0.95))
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: 440, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.black.opacity(0.64))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.15), lineWidth: 0.8)
-                )
+        PlayerCompactStatsHUD(
+            metrics: metrics,
+            enhancementPreset: optical.videoEnhancementPreset,
+            enhancementStrength: optical.videoEnhancementStrength
         )
-    }
-
-    private func thermalColor(_ level: ThermalLevel) -> Color {
-        switch level {
-        case .nominal: return .green
-        case .fair: return .yellow
-        case .serious: return .orange
-        case .critical: return .red
-        }
     }
 
     private func loadingStatusPill(_ state: String) -> some View {
@@ -1550,17 +1477,6 @@ struct LiquidGlassPlayerView: View {
                 }
 
                 Button {
-                    showDiagnosticSheet = true
-                } label: {
-                    Text("运行日志")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-
-                Button {
                     coordinator.closeToHome()
                 } label: {
                     Text("返回")
@@ -1589,13 +1505,7 @@ struct LiquidGlassPlayerView: View {
         if coordinator.interpolationMode == .off {
             return "原帧率"
         }
-        return optical.enableSpatial2xUpscale ? "ANE 2×超分" : "ANE 光流"
-    }
-
-    private var activeFPSText: String {
-        let m = coordinator.hudMetrics
-        let fps = m.outputFPS > 0 ? m.outputFPS : m.sourceFPS
-        return fps > 0 ? "\(PlaybackHUDMetrics.formatOutputFPS(fps)) fps" : "-- fps"
+        return "ANE 光流"
     }
 
     private func formatTime(_ seconds: Double) -> String {

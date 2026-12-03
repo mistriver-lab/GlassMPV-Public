@@ -118,4 +118,103 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
             accuracy: 0.01
         )
     }
+
+    @MainActor
+    func testSubtitleEncodingFFmpegASSAndThermalSuperResGuards() {
+        // 1. UTF-8 含极少量异常字节时保留可读中文，不整轨落入 GB18030 乱码
+        var mixedUTF8 = Data("1\n00:00:01,000 --> 00:00:03,000\n没牙仔带小嗝嗝飞越隐秘之境\n".utf8)
+        mixedUTF8.append(0xFF)
+        mixedUTF8.append(contentsOf: "\n第二行正常字幕\n".utf8)
+        let decodedMixed = SubtitleTextEncodingOption.auto.decode(mixedUTF8)
+        XCTAssertTrue(decodedMixed.contains("没牙仔带小嗝嗝飞越隐秘之境"))
+        XCTAssertTrue(decodedMixed.contains("第二行正常字幕"))
+
+        // 2. BOM-less UTF-16LE 中文字幕自动识别
+        let rawUTF16 = "00:00:01,000 --> 00:00:03,000\n驯龙高手三\n"
+        if let utf16Data = rawUTF16.data(using: .utf16LittleEndian) {
+            XCTAssertTrue(SubtitleTextEncodingOption.auto.decode(utf16Data).contains("驯龙高手三"))
+        }
+
+        // 3. FFmpeg ASS 标准 Dialogue (9 逗号) 与 ReadOrder (8 逗号) 精确切分，保留台词内逗号
+        let stdASS = "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\pos(960,980)}没牙仔, 起飞！\\N准备降落"
+        XCTAssertEqual(SubtitleParser.extractFFmpegASSDialogueText(stdASS), "没牙仔, 起飞！\n准备降落")
+        let readOrderASS = "12,0,Default,,0,0,0,,Effect,你好，世界"
+        XCTAssertEqual(SubtitleParser.extractFFmpegASSDialogueText(readOrderASS), "你好，世界")
+
+        // 4. 2.35:1 超宽屏 4K ANE 降采 (1920×816) 不得误触原画模式自动 MetalFX；720p 仍可触发
+        XCTAssertFalse(
+            MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
+                preset: .off,
+                allowPassthrough: true,
+                isDownsampledOpticalFlow: true,
+                thermalState: .nominal,
+                outputFPS: 48.0,
+                inputWidth: 1920,
+                inputHeight: 816
+            )
+        )
+        XCTAssertTrue(
+            MetalVideoEnhancer.shouldAutoMetalFXUpscaleOpticalFlow(
+                preset: .off,
+                allowPassthrough: true,
+                isDownsampledOpticalFlow: true,
+                thermalState: .nominal,
+                outputFPS: 48.0,
+                inputWidth: 1280,
+                inputHeight: 720
+            )
+        )
+
+        // 5. 超分温控收敛、冗余放大旁路与高帧低功耗参数裁剪
+        let seriousBudget = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 48.0, thermalState: .serious)
+        XCTAssertTrue(seriousBudget.allowSpatialUpscale)
+        XCTAssertEqual(seriousBudget.maxLongSide, 1920)
+        XCTAssertEqual(seriousBudget.maxShortSide, 1080)
+        XCTAssertNil(
+            VideoEnhancementPlanner.recommendedUpscaleDimensions(
+                inputWidth: 1920,
+                inputHeight: 1080,
+                maxLongSide: seriousBudget.maxLongSide,
+                maxShortSide: seriousBudget.maxShortSide
+            )
+        )
+        XCTAssertFalse(
+            VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 48.0, thermalState: .critical).allowSpatialUpscale
+        )
+
+        XCTAssertTrue(
+            VideoEnhancementPlanner.shouldSkipRedundantMetalFXPass(
+                preset: .lowResSuperRes,
+                inputWidth: 1920,
+                inputHeight: 1080,
+                outputWidth: 2560,
+                outputHeight: 1440,
+                drawableWidth: 1920,
+                drawableHeight: 1080,
+                outputFPS: 48.0
+            )
+        )
+        XCTAssertFalse(
+            VideoEnhancementPlanner.shouldSkipRedundantMetalFXPass(
+                preset: .lowResSuperRes,
+                inputWidth: 1920,
+                inputHeight: 1080,
+                outputWidth: 2560,
+                outputHeight: 1440,
+                drawableWidth: 2796,
+                drawableHeight: 1290,
+                outputFPS: 48.0
+            )
+        )
+
+        let baseLowRes = VideoEnhancementPlanner.parameters(for: .lowResSuperRes, strength: .standard)
+        let balanced = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+            base: baseLowRes,
+            preset: .lowResSuperRes,
+            outputFPS: 48.0
+        )
+        XCTAssertEqual(balanced.lineDarken, 0, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(balanced.casStrength, 0.55)
+        XCTAssertLessThan(balanced.clarityStrength, baseLowRes.clarityStrength)
+    }
 }

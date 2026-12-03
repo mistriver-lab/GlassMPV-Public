@@ -40,20 +40,6 @@ struct FrameRatePresetStrip: View {
                         onSelectPreset()
                     }
                 }
-
-                if coordinator.interpolationMode == .vtOpticalFlow
-                    && coordinator.opticalFlowTargetFPS.allowsSpatial2x
-                    && !coordinator.isSuperResolutionDisabledBy4K {
-                    presetCardButton(
-                        title: "2× 超分",
-                        subtitle: coordinator.vtSpatial2x ? "已开启" : "ANE 细节",
-                        isSelected: coordinator.vtSpatial2x,
-                        accent: .indigo
-                    ) {
-                        coordinator.setVTSpatial2x(!coordinator.vtSpatial2x)
-                        onSelectPreset()
-                    }
-                }
             }
             .padding(.vertical, 2)
         }

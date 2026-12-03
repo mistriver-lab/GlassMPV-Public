@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.47"
+    static let releaseTag = "0.1.0-beta.48"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.48",
+            date: "2026-12-03",
+            highlights: [
+                "重塑播放器 Liquid Glass 交互视觉与层级秩序 (`PlayerGestureOverlay` + `PlayerControlDrawers` + `LiquidGlassPlayerView` + `PlayerUnifiedSettingsSheet`)：亮度（左）与音量（右）手势切换为屏幕两侧竖向液态玻璃胶囊，长按倍速升级为液态玻璃胶囊；顶栏移除参数大胶囊并改用清爽 `(i)` 切换圆钮控制参数面板；底栏新增 `SpeedPresetStrip` 可折叠倍速抽屉（`0.5×–2.5×`），并移除冗余的「2× 超分」开关；`waveform.path.ecg` 运行日志入口严格收拢至设置页内部",
+                "根治超分误触发规则与温控发热机制 (`MetalVideoEnhancer` + `VideoEnhancementPlanner`)：修复 `1920×816` 2.35:1 4K 超宽屏 ANE 降采样帧在原画模式误触自动 MetalFX 的问题（仅真实 `<1000p` 低清降采样自动启用）；恢复 `effectiveUpscaleBudget` 发热收敛策略（`.serious` 封顶 1080p、`.critical` 收束高帧超分），并新增冗余放大旁路与高帧超分后片元参数裁剪以显著降温",
+                "修复外挂与 MKV 内封中文字幕乱码 (`SubtitleEncodingAndConversion` + `SubtitleParser` + `FFmpegDemuxDecodeSession`)：新增高纯度 UTF-8 坏字节容错与 BOM-less UTF-16 探测、改用自动多编码识别解码 FFmpeg `rect.ass`/`rect.text`，精准区分 `Dialogue:` 9 逗号与 `ReadOrder` 8 逗号事件头并规范 PGS 位图 1080p 画布兜底"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.47",
             date: "2026-12-03",

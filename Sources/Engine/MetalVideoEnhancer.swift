@@ -374,8 +374,8 @@ final class MetalVideoEnhancer {
               isDownsampledOpticalFlow else {
             return false
         }
-        // 1080p 及以上光流输出（如 2× 1080p 或 60fps+VTSR 1080p）已达清晰基线，原画模式直走单 Pass EDR 直绘
-        if min(inputWidth, inputHeight) >= 1000 {
+        // 1080p 横向/纵向达标输出（含 1920×816 超宽屏 4K 降采输出）已达清晰基线，原画模式直走单 Pass 直绘降低发热
+        if max(inputWidth, inputHeight) >= 1900 || min(inputWidth, inputHeight) >= 1000 {
             return false
         }
         return true
@@ -386,10 +386,8 @@ final class MetalVideoEnhancer {
     }
 
     nonisolated static func recommendedMaxInFlightDrawables(outputFPS: Double, isSpatialUpscale: Bool, isHUDTransitioning: Bool) -> Int {
-        _ = outputFPS
-        _ = isSpatialUpscale
-        if isHUDTransitioning { return 1 }
-        return 2
+        _ = (outputFPS, isSpatialUpscale)
+        return isHUDTransitioning ? 1 : 2
     }
 
     /// 根据输入分辨率、屏幕 Drawable 物理像素与输出帧率规划 MetalFX 超分目标尺寸（已取消发热限制）
@@ -1325,11 +1323,10 @@ final class MetalVideoEnhancer {
            (params.wantsSpatialUpscale || autoOpticalFlowUpscale || (preset == .animeLineArt && animeTier != .lite)),
            cappedBudget.allowSpatialUpscale,
            let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
-           let outDims = VideoEnhancementPlanner.recommendedUpscaleDimensions(
-               inputWidth: srcW,
-               inputHeight: srcH,
-               maxLongSide: cappedBudget.maxLongSide,
-               maxShortSide: cappedBudget.maxShortSide
+           let outDims = VideoEnhancementPlanner.effectiveMetalFXOutputDimensions(
+               preset: preset, inputWidth: srcW, inputHeight: srcH,
+               drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height,
+               outputFPS: outputFPS, cappedBudget: cappedBudget
            ) {
             ensureScalerResources(
                 device: device,
@@ -1400,6 +1397,9 @@ final class MetalVideoEnhancer {
                         renderedBGRAInput = upscaledTex
                         outDimsApplied = outDims
                         spatialUpscalerTag = isUsingHardwareMetalFX ? "MetalFX" : "Bicubic"
+                        let bal = VideoEnhancementPlanner.postMetalFXBalancedParameters(base: params, preset: preset, outputFPS: outputFPS)
+                        uniforms.casStrength = bal.casStrength; uniforms.lineDarken = bal.lineDarken
+                        uniforms.clarityStrength = bal.clarityStrength; uniforms.deblurStrength = bal.deblurStrength
                         uniforms.isVideoRange = 0
                         uniforms.transferMode = 0
                         if isDrawableEDR {
@@ -1415,11 +1415,10 @@ final class MetalVideoEnhancer {
                 }
             }
         } else if wantsAutoMetalFX,
-                  isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA),
-                  let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline {
-            _ = prePassPipeline
+                  isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA) {
 #if canImport(MetalFX) && !targetEnvironment(simulator)
-            if let outDims = Self.recommendedAutoMetalFXDimensions(
+            if let prePassPipeline = isDrawableEDR ? yuvToLinearEDRPipeline : yuvToBGRAPipeline,
+               let outDims = Self.recommendedAutoMetalFXDimensions(
                 inputWidth: srcW,
                 inputHeight: srcH,
                 drawableWidth: drawable.texture.width,

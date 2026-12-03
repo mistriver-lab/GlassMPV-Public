@@ -720,7 +720,7 @@ enum SubtitleParser: Sendable {
         var result = SubtitleExtraFormatParsers.stripASSVectorDrawings(text)
         // 移除 ASS 覆盖标签 {\pos(...)} 等与 VTT/HTML 标签 <i>, <c.color>
         result = result.replacingOccurrences(
-            of: "\\{[^}]*\\}",
+            of: "\\{[^}\\n]*\\}",
             with: "",
             options: .regularExpression
         )
@@ -733,12 +733,39 @@ enum SubtitleParser: Sendable {
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "\u{FFFD}", with: "")
         let lines = result
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         return lines.joined(separator: "\n")
+    }
+
+    /// 解析 FFmpeg 解码输出的 ASS 事件行（兼容 `Dialogue:` 9 前导逗号与 `ReadOrder` 8 前导逗号格式）
+    static func extractFFmpegASSDialogueText(_ raw: String) -> String {
+        var work = raw
+        var hadDialoguePrefix = false
+        if let range = work.range(of: "Dialogue:", options: [.caseInsensitive]) {
+            work = String(work[range.upperBound...])
+            hadDialoguePrefix = true
+        }
+        let requiredCommas = hadDialoguePrefix ? 9 : 8
+        var idx = work.startIndex
+        var commaCount = 0
+        while idx < work.endIndex && commaCount < requiredCommas {
+            if work[idx] == "," { commaCount += 1 }
+            idx = work.index(after: idx)
+        }
+        let payload = commaCount >= requiredCommas ? String(work[idx...]) : work
+        let normalized = payload
+            .replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\h", with: " ")
+        return cleanFormattedText(normalized)
     }
 }
 

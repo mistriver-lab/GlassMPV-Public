@@ -253,6 +253,9 @@ struct WatchHistorySheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("观看记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -741,6 +744,9 @@ struct SubtitleControlSheet: View {
                     onDismissForFilePicker: { dismiss() }
                 )
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("字幕设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -817,6 +823,9 @@ struct EpisodePlaylistSheet: View {
                     .buttonStyle(.plain)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("剧集选集 (\(coordinator.activePlaylist.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -377,19 +377,31 @@ struct PlayerGestureFeedbackOverlay: View {
         ZStack {
             if isHoldFastForwarding {
                 VStack {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Image(systemName: "forward.fill")
-                            .font(.caption.weight(.bold))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color(red: 0.35, green: 0.90, blue: 1.0))
                             .symbolEffect(.pulse)
-                        Text("2.0× 快进中")
-                            .font(.caption.weight(.bold))
+                        Text("2.0× 倍速快进")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
                     }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.cyan))
-                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                    .padding(.top, 22)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.36), Color.cyan.opacity(0.28)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+                    .padding(.top, 54)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -411,14 +423,12 @@ struct PlayerGestureFeedbackOverlay: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 16)
-                    .background(
+                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                    .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(Color.black.opacity(0.65))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                            )
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
                     )
+                    .shadow(color: .black.opacity(0.30), radius: 14, y: 5)
                     .padding(.horizontal, 44)
                     if !isRight { Spacer() }
                 }
@@ -435,7 +445,7 @@ struct PlayerGestureFeedbackOverlay: View {
                         if duration > 1 {
                             Text("/ \(formatClock(duration))")
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.7))
+                                .foregroundStyle(.white.opacity(0.72))
                         }
                     }
 
@@ -446,7 +456,7 @@ struct PlayerGestureFeedbackOverlay: View {
                     if duration > 1 {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.22))
+                                Capsule().fill(Color.white.opacity(0.20))
                                 Capsule()
                                     .fill(Color.cyan)
                                     .frame(width: max(4, geo.size.width * min(1, max(0, target / duration))))
@@ -457,33 +467,31 @@ struct PlayerGestureFeedbackOverlay: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
-                .background(
+                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color.black.opacity(0.75))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                        )
+                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
                 )
+                .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
 
             case .brightness(let level):
-                meterCapsule(
+                verticalEdgeMeter(
                     icon: level > 0.65 ? "sun.max.fill" : (level > 0.25 ? "sun.min.fill" : "moon.stars.fill"),
-                    title: "亮度",
                     level: level,
-                    accentStart: Color(red: 1.0, green: 0.88, blue: 0.42),
-                    accentEnd: Color(red: 1.0, green: 0.64, blue: 0.16)
+                    accentStart: Color(red: 1.0, green: 0.90, blue: 0.48),
+                    accentEnd: Color(red: 1.0, green: 0.62, blue: 0.16),
+                    isLeading: true
                 )
 
             case .volume(let level):
-                meterCapsule(
+                verticalEdgeMeter(
                     icon: level <= 0.01
                         ? "speaker.slash.fill"
                         : (level > 0.65 ? "speaker.wave.3.fill" : (level > 0.25 ? "speaker.wave.2.fill" : "speaker.wave.1.fill")),
-                    title: "音量",
                     level: level,
-                    accentStart: level <= 0.01 ? Color.white.opacity(0.45) : Color(red: 0.35, green: 0.90, blue: 1.0),
-                    accentEnd: level <= 0.01 ? Color.white.opacity(0.28) : Color(red: 0.22, green: 0.72, blue: 0.98)
+                    accentStart: level <= 0.01 ? Color.white.opacity(0.45) : Color(red: 0.40, green: 0.92, blue: 1.0),
+                    accentEnd: level <= 0.01 ? Color.white.opacity(0.28) : Color(red: 0.20, green: 0.70, blue: 0.98),
+                    isLeading: false
                 )
 
             case .zoom(let isFill):
@@ -497,91 +505,77 @@ struct PlayerGestureFeedbackOverlay: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
-                .background(
-                    Capsule()
-                        .fill(Color.black.opacity(0.76))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8))
-                )
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
             }
         }
         .allowsHitTesting(false)
     }
 
-    private func meterCapsule(
+    private func verticalEdgeMeter(
         icon: String,
-        title: String,
         level: Double,
         accentStart: Color,
-        accentEnd: Color
+        accentEnd: Color,
+        isLeading: Bool
     ) -> some View {
         let clamped = min(1.0, max(0.0, level))
         let pct = Int((clamped * 100).rounded())
-        return VStack {
-            HStack(spacing: 11) {
-                ZStack {
-                    Circle()
-                        .fill(accentStart.opacity(0.20))
-                        .frame(width: 28, height: 28)
-                    Image(systemName: icon)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(accentStart)
-                        .contentTransition(.symbolEffect(.replace))
-                }
+        return HStack {
+            if !isLeading { Spacer() }
+            VStack(spacing: 9) {
+                Text("\(pct)")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.92))
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.84))
-                        Spacer(minLength: 8)
-                        Text("\(pct)%")
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                    }
-
-                    GeometryReader { geo in
-                        let fillWidth = clamped <= 0.005 ? 0 : max(6, geo.size.width * clamped)
-                        ZStack(alignment: .leading) {
+                GeometryReader { geo in
+                    let fillHeight = clamped <= 0.005 ? 0 : max(6, geo.size.height * clamped)
+                    ZStack(alignment: .bottom) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.18))
+                        if fillHeight > 0 {
                             Capsule()
-                                .fill(Color.white.opacity(0.18))
-                            if fillWidth > 0 {
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [accentStart, accentEnd],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
+                                .fill(
+                                    LinearGradient(
+                                        colors: [accentStart, accentEnd],
+                                        startPoint: .top,
+                                        endPoint: .bottom
                                     )
-                                    .frame(width: fillWidth)
-                                    .shadow(color: accentEnd.opacity(0.45), radius: 4, y: 0)
-                            }
+                                )
+                                .frame(height: fillHeight)
+                                .shadow(color: accentEnd.opacity(0.45), radius: 5, y: 0)
                         }
                     }
-                    .frame(width: 138, height: 5.5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(width: 5.5, height: 92)
+
+                Image(systemName: icon)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(accentStart)
+                    .contentTransition(.symbolEffect(.replace))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.vertical, 12)
+            .frame(width: 42)
             .glassEffect(.regular, in: .capsule)
             .overlay(
                 Capsule()
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                            colors: [Color.white.opacity(0.36), Color.white.opacity(0.10)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: 0.7
+                        lineWidth: 0.75
                     )
             )
-            .shadow(color: .black.opacity(0.30), radius: 14, y: 5)
-            .padding(.top, 54)
-
-            Spacer()
+            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+            .padding(.horizontal, 22)
+            if isLeading { Spacer() }
         }
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .transition(.move(edge: isLeading ? .leading : .trailing).combined(with: .opacity))
     }
 
     private func formatClock(_ seconds: Double) -> String {

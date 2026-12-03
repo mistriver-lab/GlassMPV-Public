@@ -187,16 +187,24 @@ enum VideoEnhancementPlanner: Sendable {
         }
     }
 
-    /// 规划 MetalFX 空间超分输出上限：已取消发热降档，由用户自主控制帧率与画质
+    /// 规划 MetalFX 空间超分输出上限：高热状态自适应收束分辨率以大幅降温降耗
     static func effectiveUpscaleBudget(
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
     ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
-        _ = thermalState
-        if outputFPS > 65.0 {
+        switch thermalState {
+        case .critical:
+            return (allowSpatialUpscale: outputFPS <= 35.0, maxLongSide: 1920, maxShortSide: 1080)
+        case .serious:
+            return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
+        case .nominal, .fair:
+            if outputFPS > 65.0 {
+                return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
+            }
+            return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
+        @unknown default:
             return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
         }
-        return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
     }
 
     static func drawableCappedUpscaleBudget(
@@ -238,6 +246,73 @@ enum VideoEnhancementPlanner: Sendable {
         let outH = max(64, rawH - (rawH % 2))
         guard outW > inputWidth && outH > inputHeight else { return nil }
         return (outW, outH)
+    }
+
+    static func shouldSkipRedundantMetalFXPass(
+        preset: VideoEnhancementPreset,
+        inputWidth: Int,
+        inputHeight: Int,
+        outputWidth: Int,
+        outputHeight: Int,
+        drawableWidth: Int,
+        drawableHeight: Int,
+        outputFPS: Double
+    ) -> Bool {
+        guard preset == .lowResSuperRes, outputFPS > 32.0 else { return false }
+        let drawLong = max(drawableWidth, drawableHeight)
+        let inLong = max(inputWidth, inputHeight)
+        if drawLong >= 1280 && inLong > 0 && Double(drawLong) < Double(inLong) * 1.18 {
+            return true
+        }
+        return Double(max(outputWidth, outputHeight)) < Double(inLong) * 1.15
+    }
+
+    static func effectiveMetalFXOutputDimensions(
+        preset: VideoEnhancementPreset,
+        inputWidth: Int,
+        inputHeight: Int,
+        drawableWidth: Int,
+        drawableHeight: Int,
+        outputFPS: Double,
+        cappedBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int)
+    ) -> (width: Int, height: Int)? {
+        guard let outDims = recommendedUpscaleDimensions(
+            inputWidth: inputWidth,
+            inputHeight: inputHeight,
+            maxLongSide: cappedBudget.maxLongSide,
+            maxShortSide: cappedBudget.maxShortSide
+        ) else { return nil }
+        if shouldSkipRedundantMetalFXPass(
+            preset: preset,
+            inputWidth: inputWidth,
+            inputHeight: inputHeight,
+            outputWidth: outDims.width,
+            outputHeight: outDims.height,
+            drawableWidth: drawableWidth,
+            drawableHeight: drawableHeight,
+            outputFPS: outputFPS
+        ) {
+            return nil
+        }
+        return outDims
+    }
+
+    static func postMetalFXBalancedParameters(
+        base: VideoEnhancementParameters,
+        preset: VideoEnhancementPreset,
+        outputFPS: Double
+    ) -> VideoEnhancementParameters {
+        guard preset == .lowResSuperRes, outputFPS > 32.0 else { return base }
+        return VideoEnhancementParameters(
+            denoiseStrength: base.denoiseStrength,
+            denoiseThreshold: base.denoiseThreshold,
+            casStrength: min(base.casStrength, 0.55),
+            lineDarken: 0,
+            clarityStrength: base.clarityStrength * 0.40,
+            wantsSpatialUpscale: base.wantsSpatialUpscale,
+            deblurStrength: base.deblurStrength * 0.50,
+            noiseDeadzone: base.noiseDeadzone
+        )
     }
 
     static func shouldBypassForDolbyVision(isDolbyVision: Bool) -> Bool {

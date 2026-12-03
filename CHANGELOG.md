@@ -2,6 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.48] - 2026-12-03
+
+### 竖向 Liquid Glass 手势胶囊、顶栏 `(i)` 与倍速抽屉重构、超分降温及中文字幕乱码修复
+- **播放器视觉统一与交互重排 (`PlayerGestureOverlay.swift` + `PlayerControlDrawers.swift` + `LiquidGlassPlayerView.swift` + `PlayerControlStrips.swift` + `PlayerUnifiedSettingsSheet.swift` + `InfuseHomeShellView.swift`)**：
+  - **边缘竖向手势液态玻璃胶囊**：亮度调节固定左侧边缘竖向暖金渐变 `.glassEffect(.regular, in: .capsule)` 胶囊，音量调节固定右侧边缘竖向冰青渐变竖向胶囊，长按 `2.0× 倍速快进` 升级为半透明液态玻璃胶囊；
+  - **顶栏右上角极简 `(i)` 切换与底栏倍速抽屉**：移除顶栏参数大胶囊，统一由 `(i)`（`info.circle` / `info.circle.fill`）液态玻璃圆钮切换左上角硬件参数面板；底栏倍速升级为可折叠 `SpeedPresetStrip`（`0.5×–2.5×` + 一键 `1.0×` 复位），对齐底栏控制胶囊高度并统一深色半透明次级设置面板样式；
+  - **下线无效开关与日志收敛**：移出实机恒报错 `-19730` 的 `2× 超分` 开关；将 `waveform.path.ecg` 运行日志入口严格收敛至设置页面内部（移出首页导航栏、播放器顶栏快捷菜单与报错横幅）。
+- **超分触发一致性校准与 GPU 发热治理 (`MetalVideoEnhancer.swift` + `VideoEnhancementOptions.swift`)**：
+  - 校准 `shouldAutoMetalFXUpscaleOpticalFlow` 为 `max(inputWidth, inputHeight) >= 1900 || min(inputWidth, inputHeight) >= 1000`，消除 `1920×816`（2.35:1 4K 超宽屏 ANE 降采样）在原画模式误触发自动 MetalFX 的差异；
+  - 恢复 `effectiveUpscaleBudget` 温控封顶（`.serious` 限幅 `1920×1080`、`.critical` 收束高帧超分），并增加 `shouldSkipRedundantMetalFXPass` 与 `postMetalFXBalancedParameters`（超分后关闭 `lineDarken`、减弱 `clarity`/`deblur`/`cas`），大幅降低 MetalFX 持续功耗与发热。
+- **外挂与 MKV 内封字幕防乱码加固 (`SubtitleEncodingAndConversion.swift` + `SubtitleModels.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift`)**：
+  - 新增 BOM-less UTF-16LE/BE 自动探测与 `utf8MultiByteValidityRatio >= 0.85` 容错，避免个别损坏字节拖垮整份 UTF-8 中文字幕；
+  - 新增 `SubtitleParser.extractFFmpegASSDialogueText(_:)` 精确切分 `Dialogue:`（9 逗号）与 FFmpeg `ReadOrder`（8 逗号），使用 `decodeFFmpegSubtitleCString` 多编码识别解析 `rect.ass`/`rect.text`，并规范 PGS 位图默认 `1920×1080` 画布。
+
 ## [v0.1.0-beta.47] - 2026-12-03
 
 ### 后台画中画小窗、液态玻璃亮度/音量胶囊重构与高倍速/超分日志根治

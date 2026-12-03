@@ -63,20 +63,12 @@ struct PlayerUnifiedSettingsSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             }
             .navigationTitle("播放选项")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            onOpenDiagnostics()
-                        }
-                    } label: {
-                        Label("日志", systemImage: "waveform.path.ecg")
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
@@ -89,7 +81,7 @@ struct PlayerUnifiedSettingsSheet: View {
         Section("ANE 光流补帧") {
             FrameRatePresetStrip(coordinator: coordinator, optical: optical, compact: true)
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                .listRowBackground(Color.black.opacity(0.35))
+                .listRowBackground(Color.white.opacity(0.06))
 
             VStack(alignment: .leading, spacing: 6) {
                 LabeledContent("补帧内核", value: InterpolationEnginePreference.aneNeural.shortBadge)
@@ -105,7 +97,7 @@ struct PlayerUnifiedSettingsSheet: View {
         Section("Metal 实时画质增强") {
             QualityPresetStrip(coordinator: coordinator, optical: optical, compact: true)
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                .listRowBackground(Color.black.opacity(0.35))
+                .listRowBackground(Color.white.opacity(0.06))
         }
 
         Section("画面与色彩") {
@@ -199,20 +191,24 @@ struct PlayerUnifiedSettingsSheet: View {
     @ViewBuilder
     private var playbackSectionContent: some View {
         Section("倍速调节") {
-            HStack(spacing: 8) {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+            HStack(spacing: 6) {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5], id: \.self) { rate in
                     let selected = abs(coordinator.speed - rate) < 0.01
                     Button {
                         coordinator.setSpeed(rate)
                     } label: {
                         Text("\(rate, specifier: "%.2g")×")
-                            .font(.caption.monospacedDigit().weight(.bold))
+                            .font(.caption2.monospacedDigit().weight(.bold))
                             .foregroundStyle(selected ? .black : .primary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .background(
-                                selected ? Color.cyan : Color.white.opacity(0.10),
+                                selected ? Color.cyan : Color.white.opacity(0.09),
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(selected ? Color.cyan : Color.white.opacity(0.14), lineWidth: 0.7)
                             )
                     }
                     .buttonStyle(.plain)

@@ -452,13 +452,14 @@ extension FFmpegDemuxDecodeSession {
         for idx in 0..<count {
             guard let rect = sub.rects?[idx]?.pointee else { continue }
             if rect.type == SUBTITLE_ASS, let assPtr = rect.ass {
-                let raw = String(cString: assPtr)
+                let raw = Self.decodeFFmpegSubtitleCString(assPtr)
                 let cleaned = extractDialogueTextFromFFmpegASS(raw)
                 if !cleaned.isEmpty {
                     lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
                 }
             } else if rect.type == SUBTITLE_TEXT, let txtPtr = rect.text {
-                let cleaned = SubtitleParser.cleanFormattedText(String(cString: txtPtr))
+                let raw = Self.decodeFFmpegSubtitleCString(txtPtr)
+                let cleaned = SubtitleParser.cleanFormattedText(raw)
                 if !cleaned.isEmpty {
                     lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
                 }
@@ -518,31 +519,22 @@ extension FFmpegDemuxDecodeSession {
             height: rh,
             x: Int(rect.x),
             y: Int(rect.y),
-            canvasWidth: max(canvasWidth, Int(rect.x) + rw),
-            canvasHeight: max(canvasHeight, Int(rect.y) + rh),
+            canvasWidth: max(canvasWidth > 0 ? canvasWidth : 1920, Int(rect.x) + rw),
+            canvasHeight: max(canvasHeight > 0 ? canvasHeight : 1080, Int(rect.y) + rh),
             startTime: startTime,
             expiresAt: expiresAt
         )
     }
 
+    static func decodeFFmpegSubtitleCString(_ ptr: UnsafePointer<CChar>) -> String {
+        let len = strlen(ptr)
+        guard len > 0 else { return "" }
+        let data = Data(bytes: ptr, count: len)
+        return SubtitleTextEncodingOption.auto.decode(data)
+    }
+
     func extractDialogueTextFromFFmpegASS(_ raw: String) -> String {
-        var work = raw
-        if let range = work.range(of: "Dialogue:", options: [.caseInsensitive]) {
-            work = String(work[range.upperBound...])
-        }
-        // FFmpeg ASS 包格式通常含 8 个前导逗号字段（ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text）
-        var idx = work.startIndex
-        var commaCount = 0
-        while idx < work.endIndex && commaCount < 8 {
-            if work[idx] == "," { commaCount += 1 }
-            idx = work.index(after: idx)
-        }
-        let payload = commaCount >= 8 ? String(work[idx...]) : work
-        let normalized = payload
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: "\\n", with: "\n")
-            .replacingOccurrences(of: "\\h", with: " ")
-        return SubtitleParser.cleanFormattedText(normalized)
+        SubtitleParser.extractFFmpegASSDialogueText(raw)
     }
 
     func metadataValue(for key: String, in dict: OpaquePointer?) -> String? {
