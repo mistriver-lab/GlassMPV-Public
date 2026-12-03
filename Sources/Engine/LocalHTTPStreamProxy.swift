@@ -700,7 +700,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
            totalLen >= 4 * 1024 * 1024,
            let byteRange = parsed.rangeHeader.flatMap({ Self.parseByteRangeHeader($0, totalLength: totalLen) })
                ?? (parsed.rangeHeader == nil ? (start: Int64(0), end: totalLen - 1) : nil),
-           (byteRange.end - byteRange.start + 1) > Int64(ProxyRouteChunkCache.chunkSize) {
+           (byteRange.end - byteRange.start + 1) > Int64(1 * 1024 * 1024) {
             let parallelRelay = ParallelChunkedStreamRelay(
                 connection: connection,
                 chunkCache: routeChunkCache,

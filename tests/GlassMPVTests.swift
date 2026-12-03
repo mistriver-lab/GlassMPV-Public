@@ -855,6 +855,12 @@ final class GlassMPVTests: XCTestCase {
             PlayerOverlayLayoutPolicy.topBannerPaddingTop(showHUD: true, showStatsHUD: true),
             PlayerOverlayLayoutPolicy.topBannerPaddingTop(showHUD: true, showStatsHUD: false)
         )
+        XCTAssertEqual(PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: false, hasBottomDrawer: false), 26)
+        XCTAssertEqual(PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: true, hasBottomDrawer: false), 134)
+        XCTAssertEqual(PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: true, hasBottomDrawer: true), 218)
+        XCTAssertEqual(PlayerGestureMath.skipFeedbackSymbolName(seconds: 15, isRight: true), "goforward.15")
+        XCTAssertEqual(PlayerGestureMath.skipFeedbackSymbolName(seconds: -30, isRight: false), "gobackward.30")
+        XCTAssertEqual(PlayerGestureMath.skipFeedbackSymbolName(seconds: 20, isRight: true), "goforward")
         XCTAssertEqual(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: "原画直链"), "原画")
         XCTAssertEqual(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: "夸克 · 夸克 1080P+"), "1080P+")
     }

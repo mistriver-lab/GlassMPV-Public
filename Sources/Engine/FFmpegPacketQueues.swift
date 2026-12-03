@@ -172,14 +172,14 @@ struct FFmpegPacketQueueBudget: Equatable, Sendable {
             return FFmpegPacketQueueBudget(
                 videoMaxCount: 4_800,
                 videoMaxBytes: 128 * 1024 * 1024,
-                audioMaxCount: 96_000,
+                audioMaxCount: 24_000,
                 audioMaxBytes: 32 * 1024 * 1024
             )
         }
         return FFmpegPacketQueueBudget(
             videoMaxCount: 2_400,
             videoMaxBytes: 72 * 1024 * 1024,
-            audioMaxCount: 48_000,
+            audioMaxCount: 12_000,
             audioMaxBytes: 20 * 1024 * 1024
         )
     }

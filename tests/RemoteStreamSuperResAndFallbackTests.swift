@@ -395,13 +395,27 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         mgr.attachCloudCandidates([cloudOld], preferredTitle: "驯龙高手", preferredTrackID: "cloud:old-cloud-id")
         XCTAssertEqual(mgr.selectedTrackID, "ffmpeg-sub:4")
 
-        // 3. RemoteStreamOpticalFlowWorker Seek 轻量 reset 不应中断或触发异常状态
+        // 3. RemoteStreamOpticalFlowWorker Seek 轻量 reset 不应中断或触发异常状态 + 4K超分协同选档
+        let rawCaps4K = RemoteOpticalFlowBudgetPlanner.resolutionCaps(forTargetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: false)
+        XCTAssertEqual(rawCaps4K.first?.0, 1920)
+        let coopCaps4K = RemoteOpticalFlowBudgetPlanner.resolutionCaps(forTargetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: true)
+        XCTAssertEqual(coopCaps4K.first?.0, 1440)
+        XCTAssertEqual(coopCaps4K.first?.1, 810)
+        let coopPlan4K = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840, sourceHeight: 2160, targetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: true
+        )
+        XCTAssertEqual(coopPlan4K.first?.width, 1440)
+        XCTAssertEqual(coopPlan4K.first?.height, 810)
+
         let worker = RemoteStreamOpticalFlowWorker(
             targetFPS: .fps60,
             sourceFPS: 25.0,
             playbackSpeed: 1.5,
+            preferQualityEnhancementCoop: true,
             onBatch: { _, _, _, _ in }
         )
+        worker.notifyRenderBusyDrop()
+        worker.updateQualityEnhancementCooperation(false)
         worker.reset()
         XCTAssertEqual(worker.pendingInputCountSnapshot(), 0)
         worker.shutdown()

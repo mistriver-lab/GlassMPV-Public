@@ -210,7 +210,7 @@ struct LiquidGlassPlayerView: View {
                     SubtitleOverlayView(
                         subtitleManager: subtitleManager,
                         optical: optical,
-                        bottomInset: (showHUD && !isScreenLocked) ? 108.0 : 0.0
+                        bottomInset: (showHUD && !isScreenLocked) ? (hasOpenBottomDrawer ? 196.0 : 108.0) : 0.0
                     )
                     .allowsHitTesting(false)
                 }
@@ -589,7 +589,11 @@ struct LiquidGlassPlayerView: View {
     private var usesLightweightHighFPSHUD: Bool {
         optical.isInterpolationEnabled
             && !optical.isPaused
-            && optical.effectiveTargetFPS == .fps120
+            && (optical.effectiveTargetFPS == .fps120 || coordinator.videoEnhancementPreset != .off)
+    }
+
+    private var hasOpenBottomDrawer: Bool {
+        showFPSPicker || showQualityPicker || showSpeedPicker
     }
 
     @ViewBuilder
@@ -664,6 +668,8 @@ struct LiquidGlassPlayerView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
                         HStack(spacing: 5) {
                             if !optical.activeStreamLabel.isEmpty {
                                 Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
@@ -875,190 +881,7 @@ struct LiquidGlassPlayerView: View {
                                 .buttonStyle(.plain)
                             }
 
-                            HStack(spacing: 10) {
-                                let fpsSummary = OpticalFlowTargetFPS.activeCapsuleSummary(
-                                    isOff: coordinator.interpolationMode == .off,
-                                    requested: coordinator.opticalFlowTargetFPS,
-                                    effective: optical.effectiveTargetFPS,
-                                    sourceFPS: optical.sourceFPS,
-                                    spatial2x: coordinator.vtSpatial2x
-                                )
-                                let isInterpActive = (coordinator.interpolationMode == .vtOpticalFlow)
-                                Button {
-                                    fpsAutoCloseTask?.cancel()
-                                    optical.notifyHUDTransitioning()
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        showQualityPicker = false
-                                        showSpeedPicker = false
-                                        showFPSPicker.toggle()
-                                    }
-                                    if showFPSPicker {
-                                        hudAutoHideTask?.cancel()
-                                    } else {
-                                        scheduleHUDAutoHide()
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: coordinator.interpolationMode == .off ? "film" : "sparkles")
-                                            .font(.caption2.weight(.bold))
-                                        Text(fpsSummary.title)
-                                            .font(.caption2.monospacedDigit().weight(.bold))
-                                    }
-                                    .foregroundStyle(isInterpActive ? .black : .white)
-                                    .padding(.horizontal, 11)
-                                    .frame(height: 32)
-                                    .background(
-                                        Capsule().fill(isInterpActive ? Color.cyan : Color.white.opacity(0.14))
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                let isQualityActive = (coordinator.videoEnhancementPreset != .off)
-                                Button {
-                                    fpsAutoCloseTask?.cancel()
-                                    optical.notifyHUDTransitioning()
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        showFPSPicker = false
-                                        showSpeedPicker = false
-                                        showQualityPicker.toggle()
-                                    }
-                                    if showQualityPicker {
-                                        hudAutoHideTask?.cancel()
-                                    } else {
-                                        scheduleHUDAutoHide()
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: coordinator.videoEnhancementPreset.iconName)
-                                            .font(.caption2.weight(.bold))
-                                        Text(coordinator.videoEnhancementPreset.shortBadge)
-                                            .font(.caption2.weight(.bold))
-                                    }
-                                    .foregroundStyle(isQualityActive ? .white : .white.opacity(0.92))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 32)
-                                    .background(
-                                        Capsule().fill(isQualityActive ? Color.purple.opacity(0.90) : Color.white.opacity(0.14))
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                if coordinator.currentStreamVariants.count > 1 {
-                                    Menu {
-                                        ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
-                                            let isCurrent = coordinator.isCurrentStreamVariant(variant)
-                                            let badReason = coordinator.unplayableVariantReasons[variant.id]
-                                            let menuTitle = badReason.map { "\(variant.label)（\($0)）" } ?? variant.label
-                                            Button {
-                                                coordinator.switchStreamVariant(variant)
-                                                scheduleHUDAutoHide()
-                                            } label: {
-                                                if isCurrent {
-                                                    Label(menuTitle, systemImage: "checkmark")
-                                                } else if badReason != nil {
-                                                    Label(menuTitle, systemImage: "exclamationmark.triangle")
-                                                } else {
-                                                    Text(menuTitle)
-                                                }
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 3) {
-                                            Image(systemName: "4k.tv")
-                                                .font(.caption2.weight(.bold))
-                                            Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
-                                                .font(.caption2.weight(.bold))
-                                            Image(systemName: "chevron.up.chevron.down")
-                                                .font(.system(size: 8, weight: .bold))
-                                        }
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 32)
-                                        .background(Capsule().fill(Color.white.opacity(0.14)))
-                                    }
-                                }
-
-                                Spacer(minLength: 4)
-
-                                let isSpeedModified = abs(coordinator.speed - 1.0) >= 0.01
-                                let isSpeedHighlighted = showSpeedPicker || isSpeedModified
-                                Button {
-                                    fpsAutoCloseTask?.cancel()
-                                    optical.notifyHUDTransitioning()
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        showFPSPicker = false
-                                        showQualityPicker = false
-                                        showSpeedPicker.toggle()
-                                    }
-                                    if showSpeedPicker {
-                                        hudAutoHideTask?.cancel()
-                                    } else {
-                                        scheduleHUDAutoHide()
-                                    }
-                                } label: {
-                                    Text(String(format: "%.2g×", coordinator.speed))
-                                        .font(.caption2.monospacedDigit().weight(.bold))
-                                        .foregroundStyle(isSpeedHighlighted ? .black : .white.opacity(0.92))
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 32)
-                                        .background(
-                                            Capsule().fill(isSpeedHighlighted ? Color.cyan : Color.white.opacity(0.14))
-                                        )
-                                }
-                                .buttonStyle(.plain)
-
-                                if coordinator.activePlaylist.count > 1 {
-                                    Button {
-                                        hudAutoHideTask?.cancel()
-                                        showPlaylistSheet = true
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "list.bullet.rectangle")
-                                                .font(.caption2.weight(.bold))
-                                            Text("选集 (\((coordinator.activePlaylistIndex ?? 0) + 1)/\(coordinator.activePlaylist.count))")
-                                                .font(.caption2.monospacedDigit().weight(.bold))
-                                        }
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 32)
-                                        .background(Capsule().fill(Color.white.opacity(0.14)))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                let isSubActive = subtitleManager.isEnabled && subtitleManager.selectedTrackID != nil
-                                Button {
-                                    hudAutoHideTask?.cancel()
-                                    showFPSPicker = false
-                                    showQualityPicker = false
-                                    showSpeedPicker = false
-                                    unifiedSettingsInitialTab = .subtitles
-                                    showUnifiedSettingsSheet = true
-                                } label: {
-                                    Image(systemName: isSubActive ? "captions.bubble.fill" : "captions.bubble")
-                                        .font(.callout.weight(.semibold))
-                                        .foregroundStyle(isSubActive ? .black : .white)
-                                        .frame(width: 32, height: 32)
-                                        .background(Circle().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    hudAutoHideTask?.cancel()
-                                    showFPSPicker = false
-                                    showQualityPicker = false
-                                    showSpeedPicker = false
-                                    unifiedSettingsInitialTab = .video
-                                    showUnifiedSettingsSheet = true
-                                } label: {
-                                    Image(systemName: "gearshape.fill")
-                                        .font(.callout.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 32, height: 32)
-                                        .background(Circle().fill(Color.white.opacity(0.16)))
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            bottomActionControlRow
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -1231,7 +1054,7 @@ struct LiquidGlassPlayerView: View {
                     }
                     .shadow(color: .black.opacity(0.4), radius: 8, y: 2)
                     .padding(.trailing, 20)
-                    .padding(.bottom, showHUD ? 132 : 26)
+                    .padding(.bottom, PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: showHUD, hasBottomDrawer: hasOpenBottomDrawer))
                 }
             }
             .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -1304,11 +1127,257 @@ struct LiquidGlassPlayerView: View {
                     )
                     .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
                     .padding(.trailing, 20)
-                    .padding(.bottom, showHUD ? 132 : 26)
+                    .padding(.bottom, PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: showHUD, hasBottomDrawer: hasOpenBottomDrawer))
                 }
             }
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }
+    }
+
+    private var bottomActionControlRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                bottomLeftPrimaryControls
+                Spacer(minLength: 4)
+                bottomRightUtilityControls
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    bottomLeftPrimaryControls
+                    bottomRightUtilityControls
+                }
+                .padding(.horizontal, 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomLeftPrimaryControls: some View {
+        let fpsSummary = OpticalFlowTargetFPS.activeCapsuleSummary(
+            isOff: coordinator.interpolationMode == .off,
+            requested: coordinator.opticalFlowTargetFPS,
+            effective: optical.effectiveTargetFPS,
+            sourceFPS: optical.sourceFPS,
+            spatial2x: coordinator.vtSpatial2x
+        )
+        let isInterpActive = (coordinator.interpolationMode == .vtOpticalFlow)
+        Button {
+            fpsAutoCloseTask?.cancel()
+            optical.notifyHUDTransitioning()
+            withAnimation(.easeOut(duration: 0.16)) {
+                showQualityPicker = false
+                showSpeedPicker = false
+                showFPSPicker.toggle()
+            }
+            if showFPSPicker {
+                hudAutoHideTask?.cancel()
+            } else {
+                scheduleHUDAutoHide()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: coordinator.interpolationMode == .off ? "film" : "sparkles")
+                    .font(.caption2.weight(.bold))
+                Text(fpsSummary.title)
+                    .font(.caption2.monospacedDigit().weight(.bold))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(isInterpActive ? .black : .white)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(
+                Capsule().fill(isInterpActive ? Color.cyan : Color.white.opacity(0.14))
+            )
+        }
+        .buttonStyle(.plain)
+
+        let isQualityActive = (coordinator.videoEnhancementPreset != .off)
+        Button {
+            fpsAutoCloseTask?.cancel()
+            optical.notifyHUDTransitioning()
+            withAnimation(.easeOut(duration: 0.16)) {
+                showFPSPicker = false
+                showSpeedPicker = false
+                showQualityPicker.toggle()
+            }
+            if showQualityPicker {
+                hudAutoHideTask?.cancel()
+            } else {
+                scheduleHUDAutoHide()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: coordinator.videoEnhancementPreset.iconName)
+                    .font(.caption2.weight(.bold))
+                Text(coordinator.videoEnhancementPreset.shortBadge)
+                    .font(.caption2.weight(.bold))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(isQualityActive ? .white : .white.opacity(0.92))
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                Capsule().fill(isQualityActive ? Color.purple.opacity(0.90) : Color.white.opacity(0.14))
+            )
+        }
+        .buttonStyle(.plain)
+
+        if coordinator.currentStreamVariants.count > 1 {
+            Menu {
+                ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
+                    let isCurrent = coordinator.isCurrentStreamVariant(variant)
+                    let badReason = coordinator.unplayableVariantReasons[variant.id]
+                    let menuTitle = badReason.map { "\(variant.label)（\($0)）" } ?? variant.label
+                    Button {
+                        coordinator.switchStreamVariant(variant)
+                        scheduleHUDAutoHide()
+                    } label: {
+                        if isCurrent {
+                            Label(menuTitle, systemImage: "checkmark")
+                        } else if badReason != nil {
+                            Label(menuTitle, systemImage: "exclamationmark.triangle")
+                        } else {
+                            Text(menuTitle)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "4k.tv")
+                        .font(.caption2.weight(.bold))
+                    Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
+                        .font(.caption2.weight(.bold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomRightUtilityControls: some View {
+        let isSpeedModified = abs(coordinator.speed - 1.0) >= 0.01
+        let isSpeedHighlighted = showSpeedPicker || isSpeedModified
+        Button {
+            fpsAutoCloseTask?.cancel()
+            optical.notifyHUDTransitioning()
+            withAnimation(.easeOut(duration: 0.16)) {
+                showFPSPicker = false
+                showQualityPicker = false
+                showSpeedPicker.toggle()
+            }
+            if showSpeedPicker {
+                hudAutoHideTask?.cancel()
+            } else {
+                scheduleHUDAutoHide()
+            }
+        } label: {
+            Text(String(format: "%.2g×", coordinator.speed))
+                .font(.caption2.monospacedDigit().weight(.bold))
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(isSpeedHighlighted ? .black : .white.opacity(0.92))
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(
+                    Capsule().fill(isSpeedHighlighted ? Color.cyan : Color.white.opacity(0.14))
+                )
+        }
+        .buttonStyle(.plain)
+
+        if coordinator.activePlaylist.count > 1 {
+            Button {
+                hudAutoHideTask?.cancel()
+                showPlaylistSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.caption2.weight(.bold))
+                    Text("选集 (\((coordinator.activePlaylistIndex ?? 0) + 1)/\(coordinator.activePlaylist.count))")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+        }
+
+        if optical.availableAudioTracks.count > 1 {
+            Menu {
+                ForEach(optical.availableAudioTracks) { track in
+                    Button {
+                        coordinator.selectAudioTrack(at: track.id)
+                        scheduleHUDAutoHide()
+                    } label: {
+                        if optical.selectedAudioTrackIndex == track.id {
+                            Label(track.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(track.displayName)
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    hudAutoHideTask?.cancel()
+                    showFPSPicker = false
+                    showQualityPicker = false
+                    showSpeedPicker = false
+                    unifiedSettingsInitialTab = .audio
+                    showUnifiedSettingsSheet = true
+                } label: {
+                    Label("更多音频设置...", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.white.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换音轨")
+        }
+
+        let isSubActive = subtitleManager.isEnabled && subtitleManager.selectedTrackID != nil
+        Button {
+            hudAutoHideTask?.cancel()
+            showFPSPicker = false
+            showQualityPicker = false
+            showSpeedPicker = false
+            unifiedSettingsInitialTab = .subtitles
+            showUnifiedSettingsSheet = true
+        } label: {
+            Image(systemName: isSubActive ? "captions.bubble.fill" : "captions.bubble")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(isSubActive ? .black : .white)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+
+        Button {
+            hudAutoHideTask?.cancel()
+            showFPSPicker = false
+            showQualityPicker = false
+            showSpeedPicker = false
+            unifiedSettingsInitialTab = .video
+            showUnifiedSettingsSheet = true
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.white.opacity(0.16)))
+        }
+        .buttonStyle(.plain)
     }
 
     private var trailingDurationText: String {
@@ -1398,7 +1467,8 @@ struct LiquidGlassPlayerView: View {
         PlayerCompactStatsHUD(
             metrics: metrics,
             enhancementPreset: optical.videoEnhancementPreset,
-            enhancementStrength: optical.videoEnhancementStrength
+            enhancementStrength: optical.videoEnhancementStrength,
+            lightweightBackground: usesLightweightHighFPSHUD
         )
     }
 

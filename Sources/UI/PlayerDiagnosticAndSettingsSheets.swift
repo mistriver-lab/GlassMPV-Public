@@ -32,7 +32,7 @@ struct EnhancementControlSheet: View {
                             compact: false
                         )
 
-                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz）；已关闭发热自动降档，播放中点选卡片立即原地热切换，无需重建音频。")
+                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz）；支持播放中三缓冲并发与 4K 超分协同，点选卡片立即原地热切换，无需重建音频。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

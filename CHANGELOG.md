@@ -2,6 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.52] - 2026-12-03
+
+### 解锁三缓冲零丢帧与 4K 超分协同稳帧、大原盘代理抗断流优化，以及播放器 HUD 交互打磨
+- **GPU 三缓冲真并发与 4K HDR 超分协同 (`MetalVideoEnhancer.swift` + `RemoteStreamOpticalFlowWorker*.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 将非过渡期的 `recommendedMaxInFlightDrawables` 从 `2` 提升至硬件三缓冲 `3`（对齐 `CAMetalLayer.maximumDrawableCount = 3`），并在 `aspectFill` 满屏渲染时将 `loadAction` 设为 `.dontCare` 节省 tile 内存带宽，根治 `beta.51` 日志中 `busy=546`（掉至 22~34fps）问题；
+  - 4K 片源启用「低清超分 / 动漫线条」时，`2×` ANE 光流直起最均衡的 `1440×810`（1.59× 直进 `MetalFX 2292×1290·EDR`，跳过耗时且易过热的 `1920×1080` 前百秒硬扛）；同时将 `budgetGuard` 超载门限收敛至 `0.86` 并打通 `.skippedBusy` 拥堵上报快速降档闭环。
+- **高码率 4K Remux 代理提速与队列瘦身 (`ProxyUpstreamRelays.swift` + `LocalHTTPStreamProxy.swift` + `FFmpegPacketQueues.swift`)**：
+  - `ProxyRouteChunkCache` 升级为 `2MB` 分块（`maxCachedChunks = 24` / `prefetchAheadCount = 14` / `maxConcurrentPrefetchTasks = 6`），将高码率蓝光原盘的上游 Range 往返请求减半；单分块请求超时由 `8s` 提至 `12s`、断线重试增至最多 2 次，降低夸克长尾断连引起的连环 stall；
+  - 将 `FFmpegPacketQueueBudget.audioMaxCount` 从 `96,000` 瘦身为 `24,000`（低内存 `12,000`），避免 TrueHD Atmos 在内存堆积近 80 秒无效数据包。
+- **播放器 UI/UX 全面精修 (`LiquidGlassPlayerView.swift` + `PlayerGestureOverlay.swift` + `PlayerCoordinator.swift` + `PlayerControlDrawers.swift`)**：
+  - 底部控条引入 `ViewThatFits` 竖屏防挤压横滑适配，并在字幕键旁新增 **音轨一步直切 `Menu`**（支持直切换轨及跳转“更多音频设置”）；
+  - 通过 `PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding` 与动态字幕底距在打开底部抽屉时自动避让抬升「跳过片头 / 下一集」卡片，消灭遮挡重叠；
+  - 修复双击手势浮层图标硬编码 `.10` 与设置步长不符的问题（新增 `PlayerGestureMath.skipFeedbackSymbolName`）；并将高帧/超分激活期间 HUD 与统计面板切换为轻量玻璃背景减少额外 GPU 重采样竞争。
+
 ## [v0.1.0-beta.51] - 2026-12-03
 
 ### 根治 Seek/退首页内存暴涨与快进过热、修复 MKV/PGS 切字幕失效、净化诊断日志

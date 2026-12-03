@@ -2195,7 +2195,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 updatePresentedFrameMetrics(isRefresh: false, enhanceMs: metalEnhancer.averageProcessMs)
                 return
             case .skippedBusy:
-                rawDropBusyCount += 1
+                recordRenderBusyDrop()
                 container.setMetalOverlayActive(true)
                 return
             case .unavailable:
@@ -2299,7 +2299,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 updatePresentedFrameMetrics(isRefresh: false, enhanceMs: metalEnhancer.averageProcessMs)
                 return
             case .skippedBusy:
-                rawDropBusyCount += 1
+                recordRenderBusyDrop()
                 container.setMetalOverlayActive(true)
                 return
             case .unavailable:
@@ -2476,7 +2476,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                     updatePresentedFrameMetrics(isRefresh: isRefresh, enhanceMs: reportedEnhanceMs)
                     return
                 case .skippedBusy:
-                    rawDropBusyCount += 1
+                    recordRenderBusyDrop()
                     container.setMetalOverlayActive(true)
                     return
                 case .unavailable:

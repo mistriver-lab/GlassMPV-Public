@@ -63,6 +63,11 @@ enum PlayerOverlayLayoutPolicy: Sendable {
         return showStatsHUD ? 58 : 18
     }
 
+    static func bottomRightCardBottomPadding(showHUD: Bool, hasBottomDrawer: Bool) -> CGFloat {
+        guard showHUD else { return 26 }
+        return hasBottomDrawer ? 218 : 134
+    }
+
     static func compactStreamVariantLabel(from fullLabel: String) -> String {
         let stripped = fullLabel
             .replacingOccurrences(of: "夸克 · ", with: "")
@@ -1689,6 +1694,7 @@ final class PlayerCoordinator: ObservableObject {
         let prev = videoEnhancementPreset
         videoEnhancementPreset = preset
         opticalFlowController.videoEnhancementPreset = preset
+        opticalFlowController.updateRemoteFlowQualityCooperation()
         if preset == .off {
             qualityCompareMode = .off
             opticalFlowController.qualityCompareMode = .off

@@ -973,5 +973,7 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         let out2 = patcher.processChunk(secondChunk)
         XCTAssertEqual(out2, secondChunk)
         XCTAssertTrue(patcher.flush().isEmpty)
+        XCTAssertEqual(ProxyRouteChunkCache.chunkSize, 2 * 1024 * 1024)
+        XCTAssertEqual(ProxyRouteChunkCache.maxConcurrentPrefetchTasks, 6)
     }
 }

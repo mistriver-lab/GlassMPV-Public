@@ -21,6 +21,18 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func recordRenderBusyDrop() {
+        rawDropBusyCount += 1
+        remoteFlowWorker?.notifyRenderBusyDrop()
+    }
+
+    @MainActor
+    func updateRemoteFlowQualityCooperation() {
+        let enabled = (videoEnhancementPreset == .lowResSuperRes || videoEnhancementPreset == .animeLineArt)
+        remoteFlowWorker?.updateQualityEnhancementCooperation(enabled)
+    }
+
+    @MainActor
     func setFFmpegInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS, spatial2x: Bool = false) {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         if !enabled {

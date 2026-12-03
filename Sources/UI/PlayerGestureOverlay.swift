@@ -51,6 +51,17 @@ enum PlayerGestureMath: Sendable {
         }
         return nil
     }
+
+    static func skipFeedbackSymbolName(seconds: Int, isRight: Bool) -> String {
+        let step = abs(seconds)
+        let prefix = isRight ? "goforward" : "gobackward"
+        switch step {
+        case 5, 10, 15, 30, 45, 60, 75, 90:
+            return "\(prefix).\(step)"
+        default:
+            return prefix
+        }
+    }
 }
 
 enum PlayerGestureFeedbackState: Equatable {
@@ -415,7 +426,7 @@ struct PlayerGestureFeedbackOverlay: View {
                 HStack {
                     if isRight { Spacer() }
                     VStack(spacing: 6) {
-                        Image(systemName: isRight ? "goforward.10" : "gobackward.10")
+                        Image(systemName: PlayerGestureMath.skipFeedbackSymbolName(seconds: seconds, isRight: isRight))
                             .font(.title2.weight(.bold))
                         Text(seconds >= 0 ? "+\(seconds)s" : "\(seconds)s")
                             .font(.caption.monospacedDigit().weight(.bold))

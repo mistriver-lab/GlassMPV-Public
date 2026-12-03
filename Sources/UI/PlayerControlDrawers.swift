@@ -58,6 +58,7 @@ struct PlayerCompactStatsHUD: View {
     let metrics: PlaybackHUDMetrics
     let enhancementPreset: VideoEnhancementPreset
     let enhancementStrength: VideoEnhancementStrength
+    var lightweightBackground: Bool = false
 
     private var engineColor: Color {
         switch metrics.engineBadge {
@@ -170,7 +171,16 @@ struct PlayerCompactStatsHUD: View {
         .frame(maxWidth: 440, alignment: .leading)
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .background {
+            if lightweightBackground {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.black.opacity(0.76))
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.clear)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 14))
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)

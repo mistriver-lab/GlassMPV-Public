@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.51"
+    static let releaseTag = "0.1.0-beta.52"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.52",
+            date: "2026-12-03",
+            highlights: [
+                "解锁真三缓冲 GPU 并发与 4K 超分协同零丢帧 (`MetalVideoEnhancer` + `RemoteStreamOpticalFlowWorker`)：将 `recommendedMaxInFlightDrawables` 稳态由 `2` 提升至硬件三缓冲 `3` 并在全屏铺满时跳过 `.clear` 带宽开销，彻底消除 4K HDR+MetalFX 下高频 `busy=546` 掉帧；4K 启用「低清超分/动漫线条」时 `2×` 光流智能协同直起 `1440×810` 并结合 `busy` 拥堵即时降档与更紧凑的 `0.86` 预算门限，告别前百秒热降频稳锁 `48fps`",
+                "高码率 4K Remux 抗缓冲卡顿与队列瘦身 (`ProxyUpstreamRelays` + `LocalHTTPStreamProxy` + `FFmpegPacketQueues`)：将并行分块规格升级至 `2MB`、提高预取窗 (`14`) 与并发度 (`6`) 并将瞬时断流自动重试由 1 次增至 2 次、单块超时放宽至 `12s`；同时将 FFmpeg 音频包队列上限从 `96,000` 瘦身为 `24,000`（低内存 `12,000`）减少无效堆内存占位",
+                "播放器 UI 与交互全面打磨 (`LiquidGlassPlayerView` + `PlayerGestureOverlay` + `PlayerCoordinator` + `PlayerControlDrawers`)：底栏工具条新增「音轨直切」菜单胶囊并采用 `ViewThatFits` 自适应竖屏横滑防挤压截断；右下角「跳过片头 / 即将播放下一集」浮卡与字幕层在展开抽屉时自动抬升防重叠；双击快进/退手势图标动态适配 `10/15/30s` 步长，且高刷与超分激活时自动切换轻量 HUD 玻璃降低 GPU 合成损耗"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.51",
             date: "2026-12-03",

@@ -385,10 +385,14 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         forTargetFPS targetFPS: OpticalFlowTargetFPS,
         maxInterpolatedFrames maxInterp: Int,
         screenMaxLongSide: Int = 2304,
-        screenMaxShortSide: Int = 1296
+        screenMaxShortSide: Int = 1296,
+        preferQualityEnhancementCoop: Bool = false
     ) -> [(Int, Int)] {
         switch targetFPS {
         case .x2:
+            if preferQualityEnhancementCoop {
+                return [(1440, 810), (1280, 720)]
+            }
             let topLong = min(1920, max(1440, screenMaxLongSide))
             let topShort = min(1080, max(810, screenMaxShortSide))
             var caps: [(Int, Int)] = []
@@ -618,13 +622,15 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         maxInterpolatedFrames: Int,
         screenMaxLongSide: Int = 2304,
         screenMaxShortSide: Int = 1296,
-        requestedSpatial2x: Bool = false
+        requestedSpatial2x: Bool = false,
+        preferQualityEnhancementCoop: Bool = false
     ) -> [OpticalFlowCandidate] {
         let caps = resolutionCaps(
             forTargetFPS: targetFPS,
             maxInterpolatedFrames: max(1, maxInterpolatedFrames),
             screenMaxLongSide: screenMaxLongSide,
-            screenMaxShortSide: screenMaxShortSide
+            screenMaxShortSide: screenMaxShortSide,
+            preferQualityEnhancementCoop: preferQualityEnhancementCoop
         )
         return buildRemoteCandidatePlan(
             sourceWidth: sourceWidth,
@@ -747,6 +753,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var playbackSpeed: Double = 1.0
     private var requestedSpatial2x: Bool
     var spatial2xHardwareUnsupported: Bool = false
+    private var preferQualityEnhancementCoop: Bool = false
+    private var lastSourceLongSide: Int = 0
+    private var pendingRenderBusyDrops: Int = 0
     private var enginePreference: InterpolationEnginePreference
     private var generation: UInt64 = 0
     private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
@@ -767,11 +776,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     )?
     private var phaseScheduler: OpticalFlowPhaseScheduler
     private var budgetGuard = OpticalFlowBudgetGuard(
-        windowSize: 12,
-        overloadRatioThreshold: 0.97,
+        windowSize: 10,
+        overloadRatioThreshold: 0.86,
         consecutiveOverloadWindowsRequired: 2,
         maxConsecutiveCatchUpSkips: 5,
-        cooldownPairs: 30
+        cooldownPairs: 24
     )
     var warmupPairsRemaining: Int = 8
     private var totalInterpolationMs: Double = 0
@@ -831,6 +840,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         sourceFPS: Double,
         playbackSpeed: Double = 1.0,
         spatial2x: Bool = false,
+        preferQualityEnhancementCoop: Bool = false,
         enginePreference: InterpolationEnginePreference = .aneNeural,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
         onSpatial2xChange: (@Sendable (_ active: Bool) -> Void)? = nil,
@@ -844,6 +854,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.sourceFPS = clamped
         self.playbackSpeed = playbackSpeed.isFinite ? max(0.25, min(3.0, playbackSpeed)) : 1.0
         self.requestedSpatial2x = spatial2x && targetFPS.allowsSpatial2x
+        self.preferQualityEnhancementCoop = preferQualityEnhancementCoop
         self.enginePreference = enginePreference
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
         self.onTargetDowngrade = onTargetDowngrade
@@ -893,6 +904,46 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         vtsrRetryRequested = false
         lock.unlock()
         return requested
+    }
+
+    func updateQualityEnhancementCooperation(_ enabled: Bool) {
+        lock.lock()
+        let changed = (preferQualityEnhancementCoop != enabled)
+        preferQualityEnhancementCoop = enabled
+        let shouldReplan = changed && lastSourceLongSide >= 3000
+        if shouldReplan {
+            generation &+= 1
+            pendingInputs.removeAll(keepingCapacity: true)
+            droppedInputCounter = 0
+            pendingRenderBusyDrops = 0
+            wantsReconfigure = true
+            warmupPairsRemaining = max(warmupPairsRemaining, 6)
+        }
+        lock.unlock()
+    }
+
+    func notifyRenderBusyDrop() {
+        lock.lock()
+        pendingRenderBusyDrops += 1
+        lock.unlock()
+    }
+
+    func readPreferQualityEnhancementCoop() -> Bool {
+        lock.lock()
+        let enabled = preferQualityEnhancementCoop
+        lock.unlock()
+        return enabled
+    }
+
+    private func consumeRenderBusyOverloadAndRecordSource(_ srcLongSide: Int) -> Bool {
+        lock.lock()
+        lastSourceLongSide = max(lastSourceLongSide, srcLongSide)
+        let overload = pendingRenderBusyDrops >= 6
+        if overload {
+            pendingRenderBusyDrops = 0
+        }
+        lock.unlock()
+        return overload
     }
 
     func updatePlaybackSpeed(_ speed: Double) {
@@ -1544,12 +1595,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 candidateIndex: candidateIndex,
                                 candidateCount: candidates.count
                             )
+                            let renderBusyOverload = consumeRenderBusyOverloadAndRecordSource(max(srcW, srcH))
                             let canDowngradeFPS = false
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs,
                                 processMs: elapsedMs,
                                 sourceIntervalMs: sourceIntervalMs
-                            )
+                            ) || (renderBusyOverload && canDowngradeRes)
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
@@ -1582,7 +1634,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     teardownSession()
                                     totalInterpolationMs = 0
                                     batchCount = 0
-                                    onLog?("[remote][perf] 远程光流超预算 (单对=\(String(format: "%.1f", elapsedMs))ms, 均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，\(prevLabel) 自动降分辨率 -> \(nextLabel)")
+                                    let overloadReason = renderBusyOverload ? "GPU渲染拥堵丢帧" : "远程光流超预算"
+                                    onLog?("[remote][perf] \(overloadReason) (单对=\(String(format: "%.1f", elapsedMs))ms, 均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，\(prevLabel) 自动降分辨率 -> \(nextLabel)")
                                     return nil
                                 } else if let lower = targetFPS.nextLowerTier {
                                     updateWorkerTargetTier(lower)

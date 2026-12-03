@@ -364,10 +364,12 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertEqual(highMemBudget.videoMaxBytes, 128 * 1024 * 1024)
         XCTAssertEqual(highMemBudget.audioMaxBytes, 32 * 1024 * 1024)
         XCTAssertEqual(highMemBudget.videoMaxCount, 4_800)
+        XCTAssertEqual(highMemBudget.audioMaxCount, 24_000)
 
         let lowMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 4_000_000_000)
         XCTAssertEqual(lowMemBudget.videoMaxBytes, 72 * 1024 * 1024)
         XCTAssertEqual(lowMemBudget.audioMaxBytes, 20 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.audioMaxCount, 12_000)
 
         XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 850.0)
         XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 580.0)

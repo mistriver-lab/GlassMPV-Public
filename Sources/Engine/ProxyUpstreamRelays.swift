@@ -23,7 +23,7 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 1800
         config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -844,10 +844,10 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
 }
 
 final class ProxyRouteChunkCache: @unchecked Sendable {
-    static let chunkSize: Int = 1 * 1024 * 1024
-    static let maxCachedChunks: Int = 32
-    static let prefetchAheadCount: Int = 12
-    static let maxConcurrentPrefetchTasks: Int = 4
+    static let chunkSize: Int = 2 * 1024 * 1024
+    static let maxCachedChunks: Int = 24
+    static let prefetchAheadCount: Int = 14
+    static let maxConcurrentPrefetchTasks: Int = 6
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void
@@ -1273,7 +1273,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             lock.lock()
             let hasActiveSubs = !(inFlightSubscribers[chunkIndex]?.filter { !$0.isFinished }.isEmpty ?? true)
             let hasActiveWaiters = (inFlightWaiters[chunkIndex] != nil)
-            let canRetry = !isInvalidated && !isCancelled && attempt == 0 && (hasActiveSubs || hasActiveWaiters)
+            let canRetry = !isInvalidated && !isCancelled && attempt < 2 && (hasActiveSubs || hasActiveWaiters)
             if !canRetry {
                 prefetchOnlyIndices.remove(chunkIndex)
                 let waiters = inFlightWaiters.removeValue(forKey: chunkIndex) ?? []
@@ -1298,8 +1298,8 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             let survivingSubs = (inFlightSubscribers[chunkIndex] ?? []).filter { !$0.isFinished }
             inFlightSubscribers[chunkIndex] = survivingSubs.isEmpty ? nil : survivingSubs
             lock.unlock()
-            onLog(true, "[proxy][retry] 并发分块 #\(chunkIndex) 自动重试: \(error.localizedDescription)")
-            _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: 1, initialSubscribers: survivingSubs)
+            onLog(true, "[proxy][retry] 并发分块 #\(chunkIndex) 自动重试 (第\(attempt + 1)次): \(error.localizedDescription)")
+            _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: attempt + 1, initialSubscribers: survivingSubs)
         }
     }
 }
