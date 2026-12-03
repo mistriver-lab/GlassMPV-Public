@@ -69,6 +69,7 @@ final class SubtitleManager: ObservableObject {
     private var legibleBridge: LegibleOutputBridge?
     private var loadGeneration: UInt64 = 0
     private var isAutoSelectedTrack: Bool = false
+    private var deferredPreferredFFmpegTrackID: String?
 
     init(defaults: UserDefaults = .standard) {
         self.styleDefaults = defaults
@@ -108,7 +109,7 @@ final class SubtitleManager: ObservableObject {
         activePlayerItem = nil
         activeLocalURL = nil
         activeLegibleGroup = nil
-        availableTracks.removeAll(); selectedTrackID = nil; isAutoSelectedTrack = false
+        availableTracks.removeAll(); selectedTrackID = nil; isAutoSelectedTrack = false; deferredPreferredFFmpegTrackID = nil
         if style.preferredEncoding != .auto { style.preferredEncoding = .auto }
         loadedCues.removeAll(); lastLoadedSubtitleRawData = nil; lastLoadedSubtitleExtension = ""
         embeddedLiveLines.removeAll(); ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
@@ -118,6 +119,13 @@ final class SubtitleManager: ObservableObject {
     func attachFFmpegEmbeddedTracks(_ tracks: [SubtitleTrackOption]) {
         guard !tracks.isEmpty else { return }
         for opt in tracks where !availableTracks.contains(where: { $0.id == opt.id }) { availableTracks.append(opt) }
+        if let savedID = deferredPreferredFFmpegTrackID,
+           (selectedTrackID == nil || isAutoSelectedTrack),
+           let savedTrack = availableTracks.first(where: { $0.id == savedID }) {
+            deferredPreferredFFmpegTrackID = nil
+            selectTrack(savedTrack, isAutoSelection: false)
+            return
+        }
         guard selectedTrackID == nil,
               let preferred = tracks.max(by: { Self.ffmpegEmbeddedTrackScore($0) < Self.ffmpegEmbeddedTrackScore($1) }) else { return }
         selectTrack(preferred, isAutoSelection: true)
@@ -154,7 +162,9 @@ final class SubtitleManager: ObservableObject {
             ffmpegLiveBitmaps = ffmpegLiveBitmaps.map { $0.trimmedExpires(at: bitmap.startTime) }
             return
         }
-        ffmpegLiveBitmaps.removeAll { $0.expiresAt + 90.0 < bitmap.startTime }
+        ffmpegLiveBitmaps = ffmpegLiveBitmaps
+            .map { $0.trimmedExpires(at: bitmap.startTime) }
+            .filter { $0.expiresAt + 90.0 >= bitmap.startTime }
         ffmpegLiveBitmaps.append(bitmap)
         if ffmpegLiveBitmaps.count > 48 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 48) }
         ffmpegActiveBitmap = bitmap
@@ -187,10 +197,14 @@ final class SubtitleManager: ObservableObject {
 
         if let preferredTrackID,
            (selectedTrackID == nil || isAutoSelectedTrack),
-           selectedTrackID != preferredTrackID,
-           let preferredTrack = availableTracks.first(where: { $0.id == preferredTrackID }) {
-            selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider, isAutoSelection: false)
-            return
+           selectedTrackID != preferredTrackID {
+            if let preferredTrack = availableTracks.first(where: { $0.id == preferredTrackID }) {
+                selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider, isAutoSelection: false)
+                return
+            }
+            if preferredTrackID.hasPrefix("ffmpeg-sub:") {
+                deferredPreferredFFmpegTrackID = preferredTrackID
+            }
         }
 
         let canSupersedeAutoEmbedded = isAutoSelectedTrack && (selectedTrackID?.hasPrefix("ffmpeg-sub:") == true)
@@ -375,9 +389,8 @@ final class SubtitleManager: ObservableObject {
             return
         }
 
-        selectedTrackID = track.id
-        isAutoSelectedTrack = isAutoSelection
-        isEnabled = true
+        selectedTrackID = track.id; isAutoSelectedTrack = isAutoSelection; isEnabled = true
+        if !isAutoSelection { deferredPreferredFFmpegTrackID = nil }
 
         switch track.source {
         case .embedded(let optionIndex, _, _):

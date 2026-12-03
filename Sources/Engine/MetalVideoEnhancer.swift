@@ -1314,11 +1314,10 @@ final class MetalVideoEnhancer {
         var renderedBGRAInput: MTLTexture?
         var outDimsApplied: (width: Int, height: Int)?
         var spatialUpscalerTag: String?
+        var preAnimeApplied = false
         var nextLabel = useHighFPSNeutralCubic
             ? "原画高刷直绘"
-            : (isPassthroughDraw
-                ? (preset == .off ? "原画直绘" : "原画对比直绘")
-                : "\(preset.rawValue) 直绘")
+            : (isPassthroughDraw ? (preset == .off ? "原画直绘" : "原画对比直绘") : "\(preset.rawValue) 直绘")
 
         let cappedBudget = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(upscaleBudget: upscaleBudget, drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height)
         if !isPassthroughDraw,
@@ -1331,16 +1330,9 @@ final class MetalVideoEnhancer {
                drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height,
                outputFPS: outputFPS, cappedBudget: cappedBudget
            ) {
-            ensureScalerResources(
-                device: device,
-                inW: srcW,
-                inH: srcH,
-                outW: outDims.width,
-                outH: outDims.height,
-                isHDR: isDrawableEDR
-            )
+            ensureScalerResources(device: device, inW: srcW, inH: srcH, outW: outDims.width, outH: outDims.height, isHDR: isDrawableEDR)
             if let upscaledTex = scalerOutputTexture {
-                let upscaleInputTex: MTLTexture?
+                let rawInTex: MTLTexture?
                 if let yuvFormats {
                     if let preBGRATex = scalerInputTexture,
                        let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
@@ -1353,21 +1345,24 @@ final class MetalVideoEnhancer {
                             edrHeadroom: clampedHeadroom, colorPrimaries: colorPrimaries
                         )
                         preEncoder.setComputePipelineState(prePassPipeline)
-                        preEncoder.setTexture(yTex, index: 0)
-                        preEncoder.setTexture(uvTex, index: 1)
-                        preEncoder.setTexture(preBGRATex, index: 2)
+                        preEncoder.setTexture(yTex, index: 0); preEncoder.setTexture(uvTex, index: 1); preEncoder.setTexture(preBGRATex, index: 2)
                         preEncoder.setBytes(&preUniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
                         dispatch2D(encoder: preEncoder, pipeline: prePassPipeline, width: srcW, height: srcH)
                         preEncoder.endEncoding()
-                        upscaleInputTex = preBGRATex
-                    } else {
-                        upscaleInputTex = nil
-                    }
+                        rawInTex = preBGRATex
+                    } else { rawInTex = nil }
                 } else {
-                    upscaleInputTex = makeTexture(from: sourceBuffer, pixelFormat: .bgra8Unorm, plane: 0, cache: textureCache)
+                    rawInTex = makeTexture(from: sourceBuffer, pixelFormat: .bgra8Unorm, plane: 0, cache: textureCache)
                 }
 
-                if let upscaleInputTex {
+                if let rawInTex {
+                    let preRes = applyPreUpscaleAnime4KIfBeneficial(
+                        commandBuffer: commandBuffer, upscaleInputTexture: rawInTex, width: srcW, height: srcH,
+                        isHDR: isDrawableEDR, outputFPS: outputFPS, preset: preset, compareMode: compareMode,
+                        animeTier: animeTier, strength: strength
+                    )
+                    let upscaleInputTex = preRes.texture
+                    preAnimeApplied = preRes.applied
                     var encodedScale = false
                     let fallbackBicubicPipeline = isDrawableEDR ? bicubicHDRPipeline : bicubicBGRAPipeline
 #if canImport(MetalFX) && !targetEnvironment(simulator)
@@ -1505,7 +1500,8 @@ final class MetalVideoEnhancer {
         applyAnime4KIfNeeded(
             commandBuffer: commandBuffer, sourceBuffer: sourceBuffer, renderedBGRAInput: &renderedBGRAInput,
             uniforms: &uniforms, nextLabel: &nextLabel, outDimsApplied: outDimsApplied,
-            spatialUpscalerTag: spatialUpscalerTag, srcW: srcW, srcH: srcH,
+            spatialUpscalerTag: spatialUpscalerTag, preUpscaleAnime4KApplied: preAnimeApplied,
+            srcW: srcW, srcH: srcH,
             yuvFormats: yuvFormats, isBGRA: isBGRA, isDrawableEDR: isDrawableEDR, isVideoRange: isVideoRange,
             colorMatrix: colorMatrix, colorPrimaries: colorPrimaries, transferMode: transferMode,
             resolvedOutputEDR: resolvedOutputEDR, clampedHeadroom: clampedHeadroom, preset: preset,

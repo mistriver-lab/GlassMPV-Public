@@ -955,6 +955,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     func pruneOutOfWindowTasks(around centerChunk: Int) {
         let minKeep = centerChunk - 1
         let maxKeep = centerChunk + Self.prefetchAheadCount + 1
+        let minCachedKeep = centerChunk - 4
         lock.lock()
         var staleTasks: [UpstreamChunkFetchTask] = []
         for idx in prefetchOnlyIndices where idx < minKeep || idx > maxKeep {
@@ -965,6 +966,16 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                 if let task = activeTasks.removeValue(forKey: idx) {
                     staleTasks.append(task)
                 }
+            }
+        }
+        if chunks.count > 12 {
+            let staleChunks = lruOrder.filter { $0 > 0 && $0 < minCachedKeep }
+            for victim in staleChunks {
+                chunks.removeValue(forKey: victim)
+            }
+            if !staleChunks.isEmpty {
+                let staleSet = Set(staleChunks)
+                lruOrder.removeAll { staleSet.contains($0) }
             }
         }
         lock.unlock()

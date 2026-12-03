@@ -2,6 +2,21 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.53] - 2026-12-04
+
+### 根治在线切帧率 `SIGSEGV` 闪退、攻克 `4K -> 120fps` 满帧障碍、精修画中画 HDR 清晰字幕与 MKV 字幕切换闭环
+- **修复 `reconfigure` / `shutdown` 并发 `teardownSession()` `SIGSEGV` (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - 将 `reconfigure()`、`updateQualityEnhancementCooperation()` 与 `shutdown()` 对 `VTFrameProcessor` 和缓冲池的拆建彻底收口为单消费 `WorkerStep` 串行闭环，杜绝主线程与 `drainLoop()` 并发调用 `processor?.endSession()` 触发 `VideoToolbox` / `libdispatch` 空悬指针崩溃，并在输出帧组装区间补齐 `autoreleasepool`。
+- **打通 `4K -> 120fps` 实机满帧与「动漫强化」低显存高帧 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift` + `VideoEnhancementOptions.swift` + `MetalVideoEnhancer+Anime4K.swift`)**：
+  - `.fps120` 补齐 `(960×540, 854×480)` 降档台阶（开启「低清超分 / 动漫线条」协同时 4K `120fps` 直起 `960×540`），并将 `.fps120` 预算过载判定收紧至 `0.84` 以秒级稳住 ANE；
+  - 新增 `effectiveFFmpegPacerLagSeconds`，停止在 FFmpeg 解码路径扣除无效 `decodeLookahead`，将 `120fps` 渲染裕度由 `38ms` 恢复至 `~105ms` 并将解码前向水窗抬高至 `~28–40` 帧，消灭 `drop(late=1080, busy=160)`；
+  - `effectiveMetalFXOutputDimensions` 在 `outputFPS > 95` 下封顶 `1920×1080`；高帧激活期间将 `Anime4K` 提前至 MetalFX 放大前的低清原纹理运行，单帧耗时从 `21.09ms` 降至可稳跑 `48fps+`、FP16 显存立省 `~58MB`；同步清理代理陈旧前置缓存与过期路由。
+- **修复画中画小窗字幕模糊/PQ HDR10 发虚 (`PiPSubtitleCompositor.swift` + `SubtitleExtraFormatParsers.swift`)**：
+  - 精确识别 `420v` 8-bit 与 `P010` 10-bit 挂接的 PQ ST 2084 / HLG / BT.2020 色彩矩阵，通过 256 级 ~220nit PQ LUT 渲染消除 8-bit `420v` PQ 字幕被 SDR `Y=235` 推爆至 10,000 nits 泛光糊字；改用 `2×2` 色度块均值混合、宽屏适配字号放大、像素对齐锐化字体渲染与 `.high` PGS 缩放。
+- **修复 MKV 内封字幕切回空白与多区域 PGS 丢行 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession*.swift` + `SubtitleManager.swift`)**：
+  - `FFmpegSubtitlePacketCache` 同步保留当前激活与未激活字幕流近 `[-18s, +25s]` 滑窗，并用非破坏式 `snapshotPackets` 替代一次性 `popPackets` 销毁，解决 `#7 -> #8 -> #7` 来回切轨出现十几秒无字幕空白的问题；
+  - 为字幕发射挂载 `subtitleGeneration` 代数锁与 `FFmpegSubtitleBitmapFrame.merged(_:)` 多区域 PGS 合并，支持异步加载时延迟保留 `ffmpeg-sub:` 历史选择。
+
 ## [v0.1.0-beta.52] - 2026-12-03
 
 ### 解锁三缓冲零丢帧与 4K 超分协同稳帧、大原盘代理抗断流优化，以及播放器 HUD 交互打磨

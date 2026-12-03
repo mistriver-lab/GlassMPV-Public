@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.52"
+    static let releaseTag = "0.1.0-beta.53"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,16 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.53",
+            date: "2026-12-04",
+            highlights: [
+                "根治在线切换 `2× -> 120fps` 偶发 `SIGSEGV` 闪退 (`RemoteStreamOpticalFlowWorker` 单消费串行化)：消除 `reconfigure()` / `shutdown()` 在主线程与 `drainLoop()` 并发调用 `VTFrameProcessor.endSession()` 的生命周期竞态，所有会诊/池/会话销毁统一收口至唯一 `WorkerStep` 串行闭环并补充 `autoreleasepool` 回收",
+                "攻克 `4K -> 120fps` 掉速至 23fps/爆掉千帧与「动漫强化」高耗时 (`RemoteStreamOpticalFlowWorker` + `VideoEnhancementOptions` + `MetalVideoEnhancer+Anime4K`)：为 `.fps120` 新增 `(960×540, 854×480)` 安全降阶梯与 `0.84` 快速超载感知，修复 FFmpeg 模式下误扣 `decodeLookahead` 导致 `pacerNow` 缓冲仅剩 `38ms` 并同步放宽 `120fps` 解码队列高水位，防止 `120fps` 饥饿大丢帧；同时在 `120fps` 下将 MetalFX 输出封顶 `1920×1080`，并将高帧「动漫强化 (Anime4K)」移至 MetalFX 放大前以原低清输入执行，显存降 ~58MB、GPU 提速 ~3×",
+                "彻底修复画中画小窗字幕模糊光晕 (`PiPSubtitleCompositor` + `PiPColorSpaceTransfer`)：识别 `420v` 8-bit 与 `P010` 10-bit 上挂的 PQ ST 2084 / HLG / BT.2020 元数据，引入 ~220nit PQ 查找表防止 `420v` HDR10 字幕被推爆至 10,000 nits 发虚泛光；启用 `2×2` 色度均值混色、宽屏比例字号放大与像素网格锁定抗锯齿及 `.high` PGS 缩放",
+                "完善 MKV 多音轨/字幕热切换与多区域 PGS 合成 (`FFmpegSubtitlePacketCache` + `FFmpegDemuxDecodeSession` + `SubtitleManager`)：改为双向保留激活/未激活流滑窗包与非破坏式 `snapshotPackets` 重放，增加切换代数隔离防旧轨残留回调，并支持单帧多 rect PGS 合并与延后绑定 `ffmpeg-sub:` 历史记忆"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.52",
             date: "2026-12-03",

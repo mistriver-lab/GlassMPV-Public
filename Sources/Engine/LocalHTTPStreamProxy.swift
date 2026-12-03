@@ -463,8 +463,8 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             }
             var evictedCaches: [ProxyRouteChunkCache] = []
             lock.lock()
-            if routes.count > 512 {
-                routes.removeAll()
+            if routes.count > 16 {
+                routes = routes.filter { $0.value.upstreamURL == url }
                 routeNormalLogCounts.removeAll()
             }
             let route = ProxyRoute(

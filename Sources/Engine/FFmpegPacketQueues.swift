@@ -368,8 +368,8 @@ final class FFmpegSubtitlePacketCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var perStream: [Int32: [Entry]] = [:]
-    private let maxPacketsPerStream = 96
-    private let maxBytesPerStream = 2 * 1024 * 1024
+    private let maxPacketsPerStream = 160
+    private let maxBytesPerStream = 3 * 1024 * 1024
 
     deinit {
         flush()
@@ -382,7 +382,7 @@ final class FFmpegSubtitlePacketCache: @unchecked Sendable {
         lock.lock()
         var list = perStream[streamIndex] ?? []
         list.append(Entry(packet: cloned, endSeconds: endSeconds, byteCount: bytes))
-        let staleCutoff = clockSeconds - 10.0
+        let staleCutoff = clockSeconds - 18.0
         while list.count > 1, let firstEnd = list.first?.endSeconds, firstEnd < staleCutoff {
             evicted.append(list.removeFirst().packet)
         }
@@ -400,11 +400,22 @@ final class FFmpegSubtitlePacketCache: @unchecked Sendable {
         }
     }
 
-    func popPackets(for streamIndex: Int32) -> [UnsafeMutablePointer<AVPacket>] {
+    func snapshotPackets(for streamIndex: Int32) -> [UnsafeMutablePointer<AVPacket>] {
         lock.lock()
-        let entries = perStream.removeValue(forKey: streamIndex) ?? []
+        let entries = perStream[streamIndex] ?? []
+        var clones: [UnsafeMutablePointer<AVPacket>] = []
+        clones.reserveCapacity(entries.count)
+        for entry in entries {
+            if let cloned = av_packet_clone(entry.packet) {
+                clones.append(cloned)
+            }
+        }
         lock.unlock()
-        return entries.map(\.packet)
+        return clones
+    }
+
+    func popPackets(for streamIndex: Int32) -> [UnsafeMutablePointer<AVPacket>] {
+        snapshotPackets(for: streamIndex)
     }
 
     func flush() {

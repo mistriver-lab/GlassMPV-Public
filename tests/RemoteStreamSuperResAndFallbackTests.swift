@@ -420,4 +420,142 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         XCTAssertEqual(worker.pendingInputCountSnapshot(), 0)
         worker.shutdown()
     }
+
+    func testPiPHDR10PQ420vSubtitlesAndPGSBitmapMerge() throws {
+        // 1. 420v 8-bit 携带 SMPTE ST 2084 PQ + BT.2020 附件时，PiP 字幕应按 ~220nit PQ (~145) 映射而非 SDR 235 (10000 nit 泛光)
+        var pbOpt: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            1280,
+            720,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            attrs as CFDictionary,
+            &pbOpt
+        )
+        let pqPB = try XCTUnwrap(pbOpt)
+        CVBufferSetAttachment(pqPB, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(pqPB, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(pqPB, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        CVPixelBufferLockBaseAddress(pqPB, [])
+        if let yPtr = CVPixelBufferGetBaseAddressOfPlane(pqPB, 0)?.assumingMemoryBound(to: UInt8.self) {
+            memset(yPtr, 16, CVPixelBufferGetBytesPerRowOfPlane(pqPB, 0) * 720)
+        }
+        CVPixelBufferUnlockBaseAddress(pqPB, [])
+
+        var pureWhiteStyle = SubtitleStyleSettings.default
+        pureWhiteStyle.colorPreset = .pureWhite
+        let compositor = PiPSubtitleCompositor()
+        let outPB = compositor.compositeIfNeeded(
+            sourceBuffer: pqPB,
+            snapshot: PiPSubtitleSnapshot(lines: ["太平洋 4K HDR 测试"], bitmap: nil, style: pureWhiteStyle)
+        )
+        CVPixelBufferLockBaseAddress(outPB, .readOnly)
+        var peakLuma: UInt8 = 0
+        if let yPtr = CVPixelBufferGetBaseAddressOfPlane(outPB, 0)?.assumingMemoryBound(to: UInt8.self) {
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(outPB, 0)
+            for row in 480..<710 {
+                let off = row * stride
+                for col in 240..<1040 {
+                    let v = yPtr[off + col]
+                    if v > peakLuma { peakLuma = v }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(outPB, .readOnly)
+        XCTAssertGreaterThanOrEqual(peakLuma, 115)
+        XCTAssertLessThanOrEqual(peakLuma, 168)
+
+        // 2. 多区域 PGS 合并不得丢失任一 rect
+        let rect1RGBA = Data(repeating: 255, count: 10 * 4 * 4)
+        let rect2RGBA = Data(repeating: 200, count: 12 * 4 * 4)
+        let f1 = FFmpegSubtitleBitmapFrame(
+            rgbaData: rect1RGBA, width: 10, height: 4, x: 100, y: 800,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 5.0, expiresAt: 8.5
+        )
+        let f2 = FFmpegSubtitleBitmapFrame(
+            rgbaData: rect2RGBA, width: 12, height: 4, x: 120, y: 860,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 5.0, expiresAt: 9.0
+        )
+        let merged = try XCTUnwrap(FFmpegSubtitleBitmapFrame.merged([f1, f2]))
+        XCTAssertEqual(merged.x, 100)
+        XCTAssertEqual(merged.y, 800)
+        XCTAssertEqual(merged.width, 32)
+        XCTAssertEqual(merged.height, 64)
+        XCTAssertEqual(merged.expiresAt, 9.0, accuracy: 1e-6)
+    }
+
+    @MainActor
+    func testFPS120FallbackCapsMetalFXCapAndWorkerReconfigureSerialization() async throws {
+        // 1. .fps120 分辨率阶梯：原画带 720p->540p->480p，4K超分协同直起 540p->480p 防止 ANE >41.7ms 卡死
+        let caps120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false
+        )
+        XCTAssertEqual(caps120Raw.map(\.0), [1280, 960, 854])
+        let caps120Coop = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: true
+        )
+        XCTAssertEqual(caps120Coop.map(\.0), [960, 854])
+
+        // 2. FFmpeg 120fps pacer 缓冲裕度与严格超载门限 + MetalFX 120fps 1080p 封顶
+        let ffLag120 = RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(pacerLagSeconds: 0.125, targetFPS: .fps120)
+        XCTAssertGreaterThanOrEqual(ffLag120, 0.095)
+        let ffBudget120 = RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
+            sourceIntervalMs: 41.7, usedVTSR: false, targetFPS: .fps120
+        )
+        XCTAssertLessThan(ffBudget120, 36.0)
+
+        let cap120Budget = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(
+            upscaleBudget: VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 120.0, thermalState: .nominal),
+            drawableWidth: 2796, drawableHeight: 1290
+        )
+        let dims120 = try XCTUnwrap(
+            VideoEnhancementPlanner.effectiveMetalFXOutputDimensions(
+                preset: .lowResSuperRes,
+                inputWidth: 1280, inputHeight: 720,
+                drawableWidth: 2796, drawableHeight: 1290,
+                outputFPS: 120.0,
+                cappedBudget: cap120Budget
+            )
+        )
+        XCTAssertLessThanOrEqual(dims120.width, 1920)
+        XCTAssertLessThanOrEqual(dims120.height, 1080)
+
+        // 3. 延迟历史 ffmpeg-sub 选中恢复
+        let suiteName = "glassmpv.test.sub.defer.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let mgr = SubtitleManager(defaults: defaults)
+        let cloudSub = CloudSubtitleCandidate(
+            id: "c1", name: "extra.srt", fileExtension: "srt", sourceKind: .quark,
+            directURL: URL(string: "https://example.com/extra.srt")
+        )
+        mgr.attachCloudCandidates([cloudSub], preferredTitle: "Coco", preferredTrackID: "ffmpeg-sub:2")
+        let ff0 = SubtitleTrackOption(id: "ffmpeg-sub:0", displayName: "Eng", detail: "SRT", source: .embedded(optionIndex: 0, languageCode: "eng", displayName: "Eng"))
+        let ff2 = SubtitleTrackOption(id: "ffmpeg-sub:2", displayName: "简中", detail: "ASS", source: .embedded(optionIndex: 2, languageCode: "chs", displayName: "简中"))
+        mgr.attachFFmpegEmbeddedTracks([ff0, ff2])
+        XCTAssertEqual(mgr.selectedTrackID, "ffmpeg-sub:2")
+
+        // 4. RemoteStreamOpticalFlowWorker 并发切换/合作状态/关闭串行压力测试（零并发 teardown 竞态）
+        let worker = RemoteStreamOpticalFlowWorker(targetFPS: .x2, sourceFPS: 24.0, onBatch: { _, _, _, _ in })
+        var pbSample: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 128, 72, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pbSample)
+        if let pbSample {
+            let box = RemoteSendablePixelBuffer(buffer: pbSample)
+            for i in 0..<8 {
+                worker.submitFrame(pts: Double(i) * 0.0416, box: box)
+                if i == 2 {
+                    worker.reconfigure(targetFPS: .fps120, sourceFPS: 24.0, spatial2x: false)
+                } else if i == 5 {
+                    worker.updateQualityEnhancementCooperation(true)
+                    worker.reconfigure(targetFPS: .x2, sourceFPS: 24.0, spatial2x: false)
+                }
+            }
+        }
+        worker.shutdown()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(worker.pendingInputCountSnapshot(), 0)
+    }
 }

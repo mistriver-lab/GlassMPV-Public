@@ -38,6 +38,9 @@ extension MetalVideoEnhancer {
         anime4KGradTex = nil
         anime4KTexA = nil
         anime4KTexB = nil
+        if let textureCache {
+            CVMetalTextureCacheFlush(textureCache, 0)
+        }
     }
 
     func releaseAnime4KIfAllocated() {
@@ -213,6 +216,42 @@ extension MetalVideoEnhancer {
         return finalOutput
     }
 
+    /// 高帧补帧+MetalFX超分并发时，先在源尺寸上运行 Anime4K（显存降 ~75%、GPU降 ~3.8×）再交给 MetalFX 放大
+    func applyPreUpscaleAnime4KIfBeneficial(
+        commandBuffer: MTLCommandBuffer,
+        upscaleInputTexture: MTLTexture,
+        width: Int,
+        height: Int,
+        isHDR: Bool,
+        outputFPS: Double,
+        preset: VideoEnhancementPreset,
+        compareMode: VideoEnhancementCompareMode,
+        animeTier: Anime4KQualityTier,
+        strength: VideoEnhancementStrength
+    ) -> (texture: MTLTexture, applied: Bool) {
+        guard outputFPS > 32.0,
+              preset == .animeLineArt,
+              compareMode != .original,
+              animeTier == .fast || animeTier == .full,
+              let device else {
+            return (upscaleInputTexture, false)
+        }
+        ensureAnime4KTextures(device: device, width: width, height: height, isHDR: isHDR, needsSourceCopy: false)
+        if let aOut = encodeAnime4KPass(
+            commandBuffer: commandBuffer,
+            inputTexture: upscaleInputTexture,
+            width: width,
+            height: height,
+            isHDR: isHDR,
+            tier: animeTier,
+            strength: strength,
+            compareMode: compareMode
+        ) {
+            return (aOut, true)
+        }
+        return (upscaleInputTexture, false)
+    }
+
     func applyAnime4KIfNeeded(
         commandBuffer: MTLCommandBuffer,
         sourceBuffer: CVPixelBuffer,
@@ -221,6 +260,7 @@ extension MetalVideoEnhancer {
         nextLabel: inout String,
         outDimsApplied: (width: Int, height: Int)?,
         spatialUpscalerTag: String? = nil,
+        preUpscaleAnime4KApplied: Bool = false,
         srcW: Int,
         srcH: Int,
         yuvFormats: (y: MTLPixelFormat, uv: MTLPixelFormat, isVideoRange: UInt32)?,
@@ -242,6 +282,22 @@ extension MetalVideoEnhancer {
               preset == .animeLineArt,
               compareMode != .original,
               animeTier == .fast || animeTier == .full else {
+            return
+        }
+        if preUpscaleAnime4KApplied {
+            uniforms = makeUniforms(
+                params: VideoEnhancementPlanner.parameters(for: .off, strength: .standard),
+                isVideoRange: 0,
+                colorMatrix: colorMatrix,
+                compareUniform: isDrawableEDR ? 4 : 2,
+                transferMode: 0,
+                outputEDR: resolvedOutputEDR,
+                edrHeadroom: clampedHeadroom,
+                colorPrimaries: colorPrimaries
+            )
+            let upscalerPrefix = spatialUpscalerTag.map { "\($0)+" } ?? ""
+            nextLabel = outDimsApplied.map { "\(upscalerPrefix)\(animeTier.badgeLabel) \(srcW)×\(srcH)→\($0.width)×\($0.height)" }
+                ?? "\(animeTier.badgeLabel) \(srcW)×\(srcH)"
             return
         }
         let aW = outDimsApplied?.width ?? srcW

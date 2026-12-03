@@ -65,13 +65,14 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var lastDecodedVideoPTS: Double = -1
         var speed: Double = 1.0
         var subtitleEncoding: SubtitleTextEncodingOption = .auto
+        var subtitleGeneration: UInt64 = 0
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
     var onVideoFrame: (@Sendable (_ pts: Double, _ box: RemoteSendablePixelBuffer) -> Void)?
     var canAcceptMoreVideoFrames: (@Sendable () -> Bool)?
-    var onSubtitleLines: (@Sendable (_ lines: [String], _ startTime: Double, _ expiresAt: Double) -> Void)?
-    var onSubtitleBitmap: (@Sendable (_ bitmap: FFmpegSubtitleBitmapFrame?) -> Void)?
+    var onSubtitleLines: (@Sendable (_ lines: [String], _ startTime: Double, _ expiresAt: Double, _ generation: UInt64) -> Void)?
+    var onSubtitleBitmap: (@Sendable (_ bitmap: FFmpegSubtitleBitmapFrame?, _ generation: UInt64) -> Void)?
     var onError: (@Sendable (String) -> Void)?
     var onLog: (@Sendable (String) -> Void)?
     var onEndOfStream: (@Sendable () -> Void)?
@@ -250,6 +251,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     func selectSubtitleTrack(streamIndex: Int?) {
 #if canImport(FFmpegKit)
         controlLock.withLock { f in
+            f.subtitleGeneration &+= 1
             if let streamIndex {
                 f.pendingSubtitleStreamIndex = streamIndex
                 f.disableSubtitleStream = false
@@ -261,6 +263,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 #else
         _ = streamIndex
 #endif
+    }
+
+    func currentSubtitleGenerationSnapshot() -> UInt64 {
+        controlLock.withLock { $0.subtitleGeneration }
     }
 
     func setSubtitleEncoding(_ encoding: SubtitleTextEncodingOption) {

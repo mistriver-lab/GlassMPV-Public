@@ -137,9 +137,11 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
         let classified = SubtitleTextLayout.classifyLines(lines, bilingualHierarchy: style.bilingualHierarchy)
         guard !classified.isEmpty else { return nil }
 
-        let scale = max(0.70, min(3.0, CGFloat(videoHeight) / 720.0))
-        // 画中画小窗视口小，字号适度放大提升远距清晰度
-        let primarySize = max(21.0, min(36.0, CGFloat(style.fontSize) * 1.48)) * scale
+        let heightScale = CGFloat(videoHeight) / 720.0
+        let widthScale = CGFloat(videoWidth) / 1280.0
+        let scale = max(0.85, min(3.0, max(heightScale, widthScale)))
+        // 画中画小窗视口小，适度放大并做像素网格锁定以保持清晰锐利
+        let primarySize = max(23.0, min(42.0, CGFloat(style.fontSize) * 1.62)) * scale
         let secondarySize = primarySize * 0.78
 
         let uiColor: UIColor
@@ -183,12 +185,12 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
                     font = base
                 }
             }
-            let fgColor = item.isSecondary ? uiColor.withAlphaComponent(0.92) : uiColor
+            let fgColor = item.isSecondary ? uiColor.withAlphaComponent(0.94) : uiColor
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: fgColor,
-                .strokeColor: UIColor(white: 0.0, alpha: 0.95),
-                .strokeWidth: -3.2,
+                .strokeColor: UIColor(white: 0.0, alpha: 0.98),
+                .strokeWidth: -4.2,
                 .paragraphStyle: paragraph
             ]
             let attrStr = NSAttributedString(string: item.text, attributes: attrs)
@@ -227,14 +229,18 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             ) else {
                 return false
             }
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsFontSmoothing(false)
+            ctx.setAllowsFontSubpixelPositioning(false)
             ctx.translateBy(x: 0, y: CGFloat(stripH))
             ctx.scaleBy(x: 1, y: -1)
             UIGraphicsPushContext(ctx)
             defer { UIGraphicsPopContext() }
 
             let pillRect = CGRect(x: 0, y: 0, width: stripW, height: stripH)
-            UIColor(white: 0.0, alpha: 0.56).setFill()
-            UIBezierPath(roundedRect: pillRect, cornerRadius: 10.0 * scale).fill()
+            UIColor(white: 0.0, alpha: 0.74).setFill()
+            UIBezierPath(roundedRect: pillRect, cornerRadius: 9.0 * scale).fill()
 
             var cursorY = padY
             for block in builtBlocks {
@@ -270,10 +276,13 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
         let ch = max(1, bitmap.canvasHeight)
         let scaleX = Double(videoWidth) / Double(cw)
         let scaleY = Double(videoHeight) / Double(ch)
-        let dstW = max(2, min(videoWidth, Int((Double(bitmap.width) * scaleX).rounded()) & ~1))
-        let dstH = max(2, min(videoHeight / 2, Int((Double(bitmap.height) * scaleY).rounded()) & ~1))
-        let dstX = max(0, min(videoWidth - dstW, Int((Double(bitmap.x) * scaleX).rounded()) & ~1))
-        let dstY = max(0, min(videoHeight - dstH, Int((Double(bitmap.y) * scaleY).rounded()) & ~1))
+        let minBoost = (videoWidth <= 1280 && bitmap.height < 110) ? 1.15 : 1.0
+        let dstW = max(2, min(videoWidth, Int((Double(bitmap.width) * scaleX * minBoost).rounded()) & ~1))
+        let dstH = max(2, min(videoHeight / 2, Int((Double(bitmap.height) * scaleY * minBoost).rounded()) & ~1))
+        let rawCenterX = (Double(bitmap.x) + Double(bitmap.width) * 0.5) * scaleX
+        let rawCenterY = (Double(bitmap.y) + Double(bitmap.height) * 0.5) * scaleY
+        let dstX = max(0, min(videoWidth - dstW, Int((rawCenterX - Double(dstW) * 0.5).rounded()) & ~1))
+        let dstY = max(0, min(videoHeight - dstH, Int((rawCenterY - Double(dstH) * 0.5).rounded()) & ~1))
 
         let srcData = bitmap.rgbaData
         guard srcData.count >= bitmap.width * bitmap.height * 4 else { return nil }
@@ -309,7 +318,7 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             ) else {
                 return false
             }
-            ctx.interpolationQuality = .medium
+            ctx.interpolationQuality = .high
             ctx.draw(srcCGImage, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
             return true
         }
@@ -467,6 +476,8 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             || pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
         let isFullRange = (pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+        let (transferKind, matrixKind) = PiPColorSpaceTransfer.resolveColorProfile(for: dstBuffer, is10Bit: is10Bit)
+        let lut = PiPColorSpaceTransfer.transferLUT(for: transferKind)
 
         guard let yRaw = CVPixelBufferGetBaseAddressOfPlane(dstBuffer, 0),
               let uvRaw = CVPixelBufferGetBaseAddressOfPlane(dstBuffer, 1) else {
@@ -481,73 +492,132 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             for r in overlay.activeRowStart..<maxRow {
                 let py = overlay.destY + r
                 let yRowOff = py * yStride
-                let uvRowOff = (py >> 1) * uvStride
                 let srcRow = r * overlay.width * 4
-                let updateUVRow = (py & 1) == 0
                 for c in overlay.activeColStart..<maxCol {
                     let sIdx = srcRow + c * 4
                     let a = Int(overlay.rgba[sIdx + 3])
                     guard a > 2 else { continue }
                     let px = overlay.destX + c
-                    let rr = min(255, (Int(overlay.rgba[sIdx])     * 255) / a)
-                    let gg = min(255, (Int(overlay.rgba[sIdx + 1]) * 255) / a)
-                    let bb = min(255, (Int(overlay.rgba[sIdx + 2]) * 255) / a)
+                    let ycbcr = PiPColorSpaceTransfer.convertRGBAToYCbCr8(
+                        rPM: Int(overlay.rgba[sIdx]), gPM: Int(overlay.rgba[sIdx + 1]), bPM: Int(overlay.rgba[sIdx + 2]), a: a,
+                        isFullRange: isFullRange, lut: lut, matrix: matrixKind
+                    )
                     let invA = 255 - a
-
-                    let targetY = isFullRange
-                        ? ((77 * rr + 150 * gg + 29 * bb + 128) >> 8)
-                        : (((66 * rr + 129 * gg + 25 * bb + 128) >> 8) + 16)
                     let yIdx = yRowOff + px
-                    yPtr[yIdx] = UInt8(max(0, min(255, (Int(yPtr[yIdx]) * invA + targetY * a) / 255)))
-
-                    if updateUVRow && (px & 1) == 0 {
-                        let targetU = isFullRange
-                            ? (((-43 * rr - 85 * gg + 128 * bb + 128) >> 8) + 128)
-                            : (((-38 * rr - 74 * gg + 112 * bb + 128) >> 8) + 128)
-                        let targetV = isFullRange
-                            ? (((128 * rr - 107 * gg - 21 * bb + 128) >> 8) + 128)
-                            : (((112 * rr - 94 * gg - 18 * bb + 128) >> 8) + 128)
-                        let uvIdx = uvRowOff + px
-                        uvPtr[uvIdx]     = UInt8(max(0, min(255, (Int(uvPtr[uvIdx])     * invA + targetU * a) / 255)))
-                        uvPtr[uvIdx + 1] = UInt8(max(0, min(255, (Int(uvPtr[uvIdx + 1]) * invA + targetV * a) / 255)))
-                    }
+                    yPtr[yIdx] = UInt8(max(0, min(255, (Int(yPtr[yIdx]) * invA + ycbcr.y * a) / 255)))
                 }
             }
+            Self.blendChroma8(
+                overlay: overlay, uvPtr: uvPtr, uvStride: uvStride,
+                maxRow: maxRow, maxCol: maxCol, isFullRange: isFullRange, lut: lut, matrix: matrixKind
+            )
         } else {
-            // P010 HDR10 (10-bit << 6)：字幕文字按舒适 ~220 nits (PQ 580 -> 37120) 映射，胶囊背景映射深黑 (4096)
             let yPtr = yRaw.assumingMemoryBound(to: UInt8.self)
             let uvPtr = uvRaw.assumingMemoryBound(to: UInt8.self)
             for r in overlay.activeRowStart..<maxRow {
                 let py = overlay.destY + r
                 let yRowPtr = (yPtr + py * yStride).withMemoryRebound(to: UInt16.self, capacity: bufW) { $0 }
-                let uvRowPtr = (uvPtr + (py >> 1) * uvStride).withMemoryRebound(to: UInt16.self, capacity: bufW) { $0 }
                 let srcRow = r * overlay.width * 4
-                let updateUVRow = (py & 1) == 0
                 for c in overlay.activeColStart..<maxCol {
                     let sIdx = srcRow + c * 4
                     let a = Int(overlay.rgba[sIdx + 3])
                     guard a > 2 else { continue }
                     let px = overlay.destX + c
-                    let rr = min(255, (Int(overlay.rgba[sIdx])     * 255) / a)
-                    let gg = min(255, (Int(overlay.rgba[sIdx + 1]) * 255) / a)
-                    let bb = min(255, (Int(overlay.rgba[sIdx + 2]) * 255) / a)
+                    let ycbcr = PiPColorSpaceTransfer.convertRGBAToYCbCr10(
+                        rPM: Int(overlay.rgba[sIdx]), gPM: Int(overlay.rgba[sIdx + 1]), bPM: Int(overlay.rgba[sIdx + 2]), a: a,
+                        isFullRange: isFullRange, lut: lut, matrix: matrixKind
+                    )
                     let invA = 255 - a
-
-                    let luma8 = (66 * rr + 129 * gg + 25 * bb + 128) >> 8
-                    let luma10 = 64 + ((luma8 * 516) / 219)
-                    let targetY16 = luma10 << 6
+                    let targetY16 = ycbcr.y << 6
                     yRowPtr[px] = UInt16(max(0, min(65535, (Int(yRowPtr[px]) * invA + targetY16 * a) / 255)))
-
-                    if updateUVRow && (px & 1) == 0 {
-                        let u8 = ((-38 * rr - 74 * gg + 112 * bb + 128) >> 8) + 128
-                        let v8 = ((112 * rr - 94 * gg - 18 * bb + 128) >> 8) + 128
-                        let u16 = (u8 << 2) << 6
-                        let v16 = (v8 << 2) << 6
-                        uvRowPtr[px]     = UInt16(max(0, min(65535, (Int(uvRowPtr[px])     * invA + u16 * a) / 255)))
-                        uvRowPtr[px + 1] = UInt16(max(0, min(65535, (Int(uvRowPtr[px + 1]) * invA + v16 * a) / 255)))
-                    }
                 }
             }
+            Self.blendChroma10(
+                overlay: overlay, uvPtr: uvPtr, uvStride: uvStride, bufW: bufW,
+                maxRow: maxRow, maxCol: maxCol, isFullRange: isFullRange, lut: lut, matrix: matrixKind
+            )
+        }
+    }
+
+    private nonisolated static func sampledQuadRGBA(
+        overlay: CachedOverlay, r: Int, c: Int, maxRow: Int, maxCol: Int
+    ) -> (rPM: Int, gPM: Int, bPM: Int, a: Int)? {
+        var sumR = 0, sumG = 0, sumB = 0, sumA = 0, weight = 0
+        let rEnd = min(maxRow, r + 2)
+        let cEnd = min(maxCol, c + 2)
+        for rr in r..<rEnd {
+            let rowOff = rr * overlay.width * 4
+            for cc in c..<cEnd {
+                let sIdx = rowOff + cc * 4
+                let a = Int(overlay.rgba[sIdx + 3])
+                guard a > 2 else { continue }
+                sumR += Int(overlay.rgba[sIdx])
+                sumG += Int(overlay.rgba[sIdx + 1])
+                sumB += Int(overlay.rgba[sIdx + 2])
+                sumA += a
+                weight += 1
+            }
+        }
+        guard weight > 0 else { return nil }
+        return (sumR / weight, sumG / weight, sumB / weight, sumA / weight)
+    }
+
+    private nonisolated static func blendChroma8(
+        overlay: CachedOverlay, uvPtr: UnsafeMutablePointer<UInt8>, uvStride: Int,
+        maxRow: Int, maxCol: Int, isFullRange: Bool, lut: [Double]?, matrix: PiPColorSpaceTransfer.MatrixKind
+    ) {
+        let rStart = overlay.activeRowStart & ~1
+        let cStart = overlay.activeColStart & ~1
+        var r = rStart
+        while r < maxRow {
+            let py = overlay.destY + r
+            let uvRowOff = (py >> 1) * uvStride
+            var c = cStart
+            while c < maxCol {
+                if let q = sampledQuadRGBA(overlay: overlay, r: r, c: c, maxRow: maxRow, maxCol: maxCol), q.a > 2 {
+                    let px = (overlay.destX + c) & ~1
+                    let ycbcr = PiPColorSpaceTransfer.convertRGBAToYCbCr8(
+                        rPM: q.rPM, gPM: q.gPM, bPM: q.bPM, a: q.a,
+                        isFullRange: isFullRange, lut: lut, matrix: matrix
+                    )
+                    let invA = 255 - q.a
+                    let uvIdx = uvRowOff + px
+                    uvPtr[uvIdx]     = UInt8(max(0, min(255, (Int(uvPtr[uvIdx])     * invA + ycbcr.u * q.a) / 255)))
+                    uvPtr[uvIdx + 1] = UInt8(max(0, min(255, (Int(uvPtr[uvIdx + 1]) * invA + ycbcr.v * q.a) / 255)))
+                }
+                c += 2
+            }
+            r += 2
+        }
+    }
+
+    private nonisolated static func blendChroma10(
+        overlay: CachedOverlay, uvPtr: UnsafeMutablePointer<UInt8>, uvStride: Int, bufW: Int,
+        maxRow: Int, maxCol: Int, isFullRange: Bool, lut: [Double]?, matrix: PiPColorSpaceTransfer.MatrixKind
+    ) {
+        let rStart = overlay.activeRowStart & ~1
+        let cStart = overlay.activeColStart & ~1
+        var r = rStart
+        while r < maxRow {
+            let py = overlay.destY + r
+            let uvRowPtr = (uvPtr + (py >> 1) * uvStride).withMemoryRebound(to: UInt16.self, capacity: bufW) { $0 }
+            var c = cStart
+            while c < maxCol {
+                if let q = sampledQuadRGBA(overlay: overlay, r: r, c: c, maxRow: maxRow, maxCol: maxCol), q.a > 2 {
+                    let px = (overlay.destX + c) & ~1
+                    let ycbcr = PiPColorSpaceTransfer.convertRGBAToYCbCr10(
+                        rPM: q.rPM, gPM: q.gPM, bPM: q.bPM, a: q.a,
+                        isFullRange: isFullRange, lut: lut, matrix: matrix
+                    )
+                    let invA = 255 - q.a
+                    let u16 = ycbcr.u << 6
+                    let v16 = ycbcr.v << 6
+                    uvRowPtr[px]     = UInt16(max(0, min(65535, (Int(uvRowPtr[px])     * invA + u16 * q.a) / 255)))
+                    uvRowPtr[px + 1] = UInt16(max(0, min(65535, (Int(uvRowPtr[px + 1]) * invA + v16 * q.a) / 255)))
+                }
+                c += 2
+            }
+            r += 2
         }
     }
 }

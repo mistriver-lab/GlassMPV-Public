@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import UIKit
 
@@ -284,5 +285,210 @@ enum SubtitleExtraFormatParsers: Sendable {
             return v
         }
         return SubtitleParser.parseTimestamp(s)
+    }
+}
+
+extension FFmpegSubtitleBitmapFrame {
+    /// 将同一帧 `AVSubtitle` 内的多个 bitmap rect（常见于双行/双区 PGS）合成单个紧凑画框，防止只取末条丢字
+    static func merged(_ frames: [FFmpegSubtitleBitmapFrame]) -> FFmpegSubtitleBitmapFrame? {
+        guard let first = frames.first else { return nil }
+        guard frames.count > 1 else { return first }
+        let cw = frames.map(\.canvasWidth).max() ?? first.canvasWidth
+        let ch = frames.map(\.canvasHeight).max() ?? first.canvasHeight
+        let minX = frames.map(\.x).min() ?? first.x
+        let minY = frames.map(\.y).min() ?? first.y
+        let maxX = frames.map { $0.x + $0.width }.max() ?? (first.x + first.width)
+        let maxY = frames.map { $0.y + $0.height }.max() ?? (first.y + first.height)
+        let outW = max(1, maxX - minX)
+        let outH = max(1, maxY - minY)
+        guard outW <= 4096, outH <= 4096 else { return frames.last }
+        var outRGBA = [UInt8](repeating: 0, count: outW * outH * 4)
+        for frame in frames {
+            let offX = frame.x - minX
+            let offY = frame.y - minY
+            frame.rgbaData.withUnsafeBytes { rawPtr in
+                guard let src = rawPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                for r in 0..<frame.height {
+                    let dstRow = (offY + r) * outW * 4
+                    let srcRow = r * frame.width * 4
+                    for c in 0..<frame.width {
+                        let sIdx = srcRow + c * 4
+                        let sa = Int(src[sIdx + 3])
+                        guard sa > 0 else { continue }
+                        let dIdx = dstRow + (offX + c) * 4
+                        if sa == 255 || outRGBA[dIdx + 3] == 0 {
+                            outRGBA[dIdx] = src[sIdx]
+                            outRGBA[dIdx + 1] = src[sIdx + 1]
+                            outRGBA[dIdx + 2] = src[sIdx + 2]
+                            outRGBA[dIdx + 3] = UInt8(sa)
+                        } else {
+                            let invA = 255 - sa
+                            outRGBA[dIdx] = UInt8(min(255, (Int(outRGBA[dIdx]) * invA + Int(src[sIdx]) * sa) / 255))
+                            outRGBA[dIdx + 1] = UInt8(min(255, (Int(outRGBA[dIdx + 1]) * invA + Int(src[sIdx + 1]) * sa) / 255))
+                            outRGBA[dIdx + 2] = UInt8(min(255, (Int(outRGBA[dIdx + 2]) * invA + Int(src[sIdx + 2]) * sa) / 255))
+                            outRGBA[dIdx + 3] = UInt8(min(255, sa + (Int(outRGBA[dIdx + 3]) * invA) / 255))
+                        }
+                    }
+                }
+            }
+        }
+        return FFmpegSubtitleBitmapFrame(
+            rgbaData: Data(outRGBA),
+            width: outW,
+            height: outH,
+            x: minX,
+            y: minY,
+            canvasWidth: cw,
+            canvasHeight: ch,
+            startTime: first.startTime,
+            expiresAt: frames.map(\.expiresAt).max() ?? first.expiresAt
+        )
+    }
+}
+
+enum PiPColorSpaceTransfer: Sendable {
+    enum TransferKind: Sendable {
+        case sdr
+        case pq2084
+        case hlg
+    }
+
+    enum MatrixKind: Sendable {
+        case bt601
+        case bt709
+        case bt2020
+    }
+
+    /// 预计算 sRGB[0..255] -> 220nit PQ [0..255] 信号查找表，防止 8-bit 420v PQ 被SDR Y=235推爆至10000nit引发小窗字幕泛光模糊
+    static let pqSignalLUT: [Double] = (0..<256).map { idx in
+        let srgb = Double(idx) / 255.0
+        let linear = srgb <= 0.04045 ? (srgb / 12.92) : pow((srgb + 0.055) / 1.055, 2.2)
+        let nitsNorm = max(0.0, linear * 0.022) // 220 nits / 10000 nits
+        guard nitsNorm > 0 else { return 0.0 }
+        let m1 = 2610.0 / 16384.0
+        let m2 = (2523.0 / 4096.0) * 128.0
+        let c1 = 3424.0 / 4096.0
+        let c2 = (2413.0 / 4096.0) * 32.0
+        let c3 = (2392.0 / 4096.0) * 32.0
+        let lm1 = pow(nitsNorm, m1)
+        return pow((c1 + c2 * lm1) / (1.0 + c3 * lm1), m2)
+    }
+
+    static let hlgSignalLUT: [Double] = (0..<256).map { idx in
+        let srgb = Double(idx) / 255.0
+        let linear = srgb <= 0.04045 ? (srgb / 12.92) : pow((srgb + 0.055) / 1.055, 2.2)
+        let scene = max(0.0, linear * 0.45)
+        if scene <= (1.0 / 12.0) {
+            return sqrt(3.0 * scene)
+        }
+        let a = 0.17883277
+        let b = 0.28466892
+        let c = 0.55991073
+        return min(1.0, a * log(12.0 * scene - b) + c)
+    }
+
+    static func transferLUT(for kind: TransferKind) -> [Double]? {
+        switch kind {
+        case .sdr: return nil
+        case .pq2084: return pqSignalLUT
+        case .hlg: return hlgSignalLUT
+        }
+    }
+
+    static func resolveColorProfile(
+        for buffer: CVPixelBuffer,
+        is10Bit: Bool
+    ) -> (TransferKind, MatrixKind) {
+        let tfCF = CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil)
+        let transfer: TransferKind
+        if let tfCF {
+            let tfStr = String(describing: tfCF)
+            if tfStr.contains("2084") || tfStr.contains("PQ") {
+                transfer = .pq2084
+            } else if tfStr.contains("2100") || tfStr.contains("HLG") {
+                transfer = .hlg
+            } else {
+                transfer = .sdr
+            }
+        } else {
+            transfer = is10Bit ? .pq2084 : .sdr
+        }
+
+        let mtxCF = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil)
+        let matrix: MatrixKind
+        if let mtxCF {
+            let mStr = String(describing: mtxCF)
+            if mStr.contains("2020") {
+                matrix = .bt2020
+            } else if mStr.contains("709") {
+                matrix = .bt709
+            } else {
+                matrix = .bt601
+            }
+        } else {
+            matrix = (transfer != .sdr) ? .bt2020 : .bt709
+        }
+        return (transfer, matrix)
+    }
+
+    static func normalizedSignals(
+        rPM: Int, gPM: Int, bPM: Int, a: Int, lut: [Double]?
+    ) -> (r: Double, g: Double, b: Double) {
+        let rr = min(255, (rPM * 255 + (a >> 1)) / a)
+        let gg = min(255, (gPM * 255 + (a >> 1)) / a)
+        let bb = min(255, (bPM * 255 + (a >> 1)) / a)
+        if let lut {
+            return (lut[rr], lut[gg], lut[bb])
+        }
+        return (Double(rr) / 255.0, Double(gg) / 255.0, Double(bb) / 255.0)
+    }
+
+    static func ycbcrNormalized(
+        r: Double, g: Double, b: Double, matrix: MatrixKind
+    ) -> (y: Double, cb: Double, cr: Double) {
+        let kr: Double
+        let kb: Double
+        switch matrix {
+        case .bt2020: kr = 0.2627; kb = 0.0593
+        case .bt709:  kr = 0.2126; kb = 0.0722
+        case .bt601:  kr = 0.2990; kb = 0.1140
+        }
+        let kg = 1.0 - kr - kb
+        let y = kr * r + kg * g + kb * b
+        let cb = (b - y) / (2.0 * (1.0 - kb))
+        let cr = (r - y) / (2.0 * (1.0 - kr))
+        return (y, cb, cr)
+    }
+
+    static func convertRGBAToYCbCr8(
+        rPM: Int, gPM: Int, bPM: Int, a: Int,
+        isFullRange: Bool, lut: [Double]?, matrix: MatrixKind
+    ) -> (y: Int, u: Int, v: Int) {
+        let sig = normalizedSignals(rPM: rPM, gPM: gPM, bPM: bPM, a: a, lut: lut)
+        let ycc = ycbcrNormalized(r: sig.r, g: sig.g, b: sig.b, matrix: matrix)
+        let yScale = isFullRange ? 255.0 : 219.0
+        let yBase = isFullRange ? 0.0 : 16.0
+        let cScale = isFullRange ? 255.0 : 224.0
+        return (
+            y: max(0, min(255, Int((yBase + ycc.y * yScale).rounded()))),
+            u: max(0, min(255, Int((128.0 + ycc.cb * cScale).rounded()))),
+            v: max(0, min(255, Int((128.0 + ycc.cr * cScale).rounded())))
+        )
+    }
+
+    static func convertRGBAToYCbCr10(
+        rPM: Int, gPM: Int, bPM: Int, a: Int,
+        isFullRange: Bool, lut: [Double]?, matrix: MatrixKind
+    ) -> (y: Int, u: Int, v: Int) {
+        let sig = normalizedSignals(rPM: rPM, gPM: gPM, bPM: bPM, a: a, lut: lut)
+        let ycc = ycbcrNormalized(r: sig.r, g: sig.g, b: sig.b, matrix: matrix)
+        let yScale = isFullRange ? 1023.0 : 876.0
+        let yBase = isFullRange ? 0.0 : 64.0
+        let cScale = isFullRange ? 1023.0 : 896.0
+        return (
+            y: max(0, min(1023, Int((yBase + ycc.y * yScale).rounded()))),
+            u: max(0, min(1023, Int((512.0 + ycc.cb * cScale).rounded()))),
+            v: max(0, min(1023, Int((512.0 + ycc.cr * cScale).rounded())))
+        )
     }
 }

@@ -404,7 +404,10 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         case .fps60:
             return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
-            return [(1280, 720)]
+            if preferQualityEnhancementCoop {
+                return [(960, 540), (854, 480)]
+            }
+            return [(1280, 720), (960, 540), (854, 480)]
         }
     }
 
@@ -514,12 +517,34 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         elapsedMs > max(4.0, sourceIntervalMs)
     }
 
+    static func effectiveFFmpegPacerLagSeconds(
+        pacerLagSeconds: Double,
+        targetFPS: OpticalFlowTargetFPS
+    ) -> Double {
+        let safeLag = pacerLagSeconds.isFinite ? pacerLagSeconds : 0.11
+        switch targetFPS {
+        case .x2:
+            return min(0.080, max(0.044, safeLag * 0.50))
+        case .fps60:
+            return min(0.115, max(0.068, safeLag * 0.68))
+        case .fps120:
+            return min(0.145, max(0.095, safeLag * 0.88))
+        }
+    }
+
     static func effectiveBudgetGuardSourceIntervalMs(
         sourceIntervalMs: Double,
-        usedVTSR: Bool
+        usedVTSR: Bool,
+        targetFPS: OpticalFlowTargetFPS = .x2
     ) -> Double {
         let safe = max(4.0, sourceIntervalMs.isFinite ? sourceIntervalMs : 41.7)
-        return usedVTSR ? safe * 1.06 : safe
+        if usedVTSR {
+            return safe * 1.06
+        }
+        if targetFPS == .fps120 {
+            return safe * 0.84
+        }
+        return safe
     }
 
     static func recommendedMetalFlowPacerLagSeconds(
@@ -871,6 +896,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         spatial2x: Bool? = nil,
         enginePreference: InterpolationEnginePreference? = nil
     ) {
+        var shouldLaunchCleanup = false
         lock.lock()
         self.targetFPS = targetFPS
         self.sourceFPS = max(12.0, sourceFPS)
@@ -888,13 +914,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.wantsReconfigure = true
         self.vtsrRetryRequested = true
         self.warmupPairsRemaining = 8
-        let activeProcessing = self.isProcessing
+        if !self.isProcessing {
+            self.isProcessing = true
+            shouldLaunchCleanup = true
+        }
         lock.unlock()
-        if !activeProcessing {
-            previousFrame = nil
-#if !targetEnvironment(simulator)
-            teardownSession()
-#endif
+        if shouldLaunchCleanup {
+            Task.detached(priority: .high) { [weak self] in
+                await self?.drainLoop()
+            }
         }
     }
 
@@ -907,6 +935,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     }
 
     func updateQualityEnhancementCooperation(_ enabled: Bool) {
+        var shouldLaunchCleanup = false
         lock.lock()
         let changed = (preferQualityEnhancementCoop != enabled)
         preferQualityEnhancementCoop = enabled
@@ -918,8 +947,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             pendingRenderBusyDrops = 0
             wantsReconfigure = true
             warmupPairsRemaining = max(warmupPairsRemaining, 6)
+            if !isProcessing {
+                isProcessing = true
+                shouldLaunchCleanup = true
+            }
         }
         lock.unlock()
+        if shouldLaunchCleanup {
+            Task.detached(priority: .high) { [weak self] in
+                await self?.drainLoop()
+            }
+        }
     }
 
     func notifyRenderBusyDrop() {
@@ -966,16 +1004,22 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     }
 
     func shutdown() {
+        var shouldLaunchCleanup = false
         lock.lock()
         self.isShutDown = true
         self.generation &+= 1
         self.pendingInputs.removeAll(keepingCapacity: false)
         self.droppedInputCounter = 0
         self.wantsReconfigure = true
-        let activeProcessing = self.isProcessing
+        if !self.isProcessing {
+            self.isProcessing = true
+            shouldLaunchCleanup = true
+        }
         lock.unlock()
-        if !activeProcessing {
-            releaseAllResources()
+        if shouldLaunchCleanup {
+            Task.detached(priority: .utility) { [weak self] in
+                await self?.drainLoop()
+            }
         }
     }
 
@@ -1033,22 +1077,36 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         }
     }
 
-    private func popNextJob() -> (
-        pts: Double,
-        box: RemoteSendablePixelBuffer,
-        generation: UInt64,
-        targetFPS: OpticalFlowTargetFPS,
-        sourceFPS: Double,
-        playbackSpeed: Double,
-        spatial2x: Bool,
-        enginePreference: InterpolationEnginePreference,
-        needsReconfigure: Bool,
-        needsSeekReset: Bool,
-        skippedCount: Int
-    )? {
+    private enum WorkerStep {
+        case reconfigureOnly(targetFPS: OpticalFlowTargetFPS, sourceFPS: Double)
+        case shutdownAndExit
+        case job(
+            pts: Double,
+            box: RemoteSendablePixelBuffer,
+            generation: UInt64,
+            targetFPS: OpticalFlowTargetFPS,
+            sourceFPS: Double,
+            playbackSpeed: Double,
+            spatial2x: Bool,
+            enginePreference: InterpolationEnginePreference,
+            needsReconfigure: Bool,
+            needsSeekReset: Bool,
+            skippedCount: Int
+        )
+    }
+
+    private func popNextWorkerStep() -> WorkerStep? {
         lock.lock()
         defer { lock.unlock() }
-        guard !isShutDown, !pendingInputs.isEmpty else {
+        if isShutDown {
+            wantsReconfigure = false
+            return .shutdownAndExit
+        }
+        if pendingInputs.isEmpty {
+            if wantsReconfigure {
+                wantsReconfigure = false
+                return .reconfigureOnly(targetFPS: targetFPS, sourceFPS: sourceFPS)
+            }
             isProcessing = false
             return nil
         }
@@ -1059,7 +1117,25 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         wantsSeekReset = false
         let skipped = droppedInputCounter
         droppedInputCounter = 0
-        return (next.pts, next.box, generation, targetFPS, sourceFPS, playbackSpeed, requestedSpatial2x, enginePreference, reconfig, seekReset, skipped)
+        return .job(
+            pts: next.pts,
+            box: next.box,
+            generation: generation,
+            targetFPS: targetFPS,
+            sourceFPS: sourceFPS,
+            playbackSpeed: playbackSpeed,
+            spatial2x: requestedSpatial2x,
+            enginePreference: enginePreference,
+            needsReconfigure: reconfig,
+            needsSeekReset: seekReset,
+            skippedCount: skipped
+        )
+    }
+
+    private func markWorkerStopped() {
+        lock.lock()
+        isProcessing = false
+        lock.unlock()
     }
 
     private func readGeneration() -> UInt64 {
@@ -1082,66 +1158,93 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func applyReconfigureCleanup(targetFPS: OpticalFlowTargetFPS, sourceFPS: Double) {
+        autoreleasepool {
+            previousFrame = nil
+            sessionMonotonicPTS = 0
+            phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: sourceFPS)
+            budgetGuard.reset()
+            warmupPairsRemaining = 8
+            totalInterpolationMs = 0
+            batchCount = 0
+            stagePrepMs = 0
+            stageANEMs = 0
+            stageSRMs = 0
+            stageTotalMs = 0
+            stagePairs = 0
+            metalFlowFailedForSession = false
+            metalFlowEngine?.reset()
+            consecutiveLowLatencyErrors = 0
+            lowLatencyFailedForSession = false
+            didLogANEToMetalFallback = false
+#if !targetEnvironment(simulator)
+            candidateIndex = 0
+            candidates.removeAll(keepingCapacity: true)
+            candidatePlanSignature = ""
+            vtsrOverloadStreak = 0
+            if consumeVTSRRetryRequest() {
+                vtsrDisabledForSession = false
+            }
+            flowCandidateIndex = 0
+            flowCandidates.removeAll(keepingCapacity: true)
+            flowPlanSignature = ""
+            hybridFlowWarpFailedForSession = false
+            flowWarpNeedsRandomSubmission = true
+            flowCalibration = FlowVectorCalibration()
+            teardownSession()
+#endif
+        }
+    }
+
     private func drainLoop() async {
         var workingTargetFPS: OpticalFlowTargetFPS?
-        while let job = popNextJob() {
-            if job.needsReconfigure {
-                previousFrame = nil
-                sessionMonotonicPTS = 0
-                workingTargetFPS = job.targetFPS
-                phaseScheduler = OpticalFlowPhaseScheduler(targetTier: job.targetFPS, sourceFPS: job.sourceFPS)
-                budgetGuard.reset()
-                warmupPairsRemaining = 8
-                totalInterpolationMs = 0
-                batchCount = 0
-                stagePrepMs = 0
-                stageANEMs = 0
-                stageSRMs = 0
-                stageTotalMs = 0
-                stagePairs = 0
-                metalFlowFailedForSession = false
-                metalFlowEngine?.reset()
-                consecutiveLowLatencyErrors = 0
-                lowLatencyFailedForSession = false
-                didLogANEToMetalFallback = false
-#if !targetEnvironment(simulator)
-                candidateIndex = 0
-                candidates.removeAll(keepingCapacity: true)
-                candidatePlanSignature = ""
-                vtsrOverloadStreak = 0
-                if consumeVTSRRetryRequest() {
-                    vtsrDisabledForSession = false
+        while let step = popNextWorkerStep() {
+            switch step {
+            case .shutdownAndExit:
+                autoreleasepool {
+                    releaseAllResources()
                 }
-                flowCandidateIndex = 0
-                flowCandidates.removeAll(keepingCapacity: true)
-                flowPlanSignature = ""
-                hybridFlowWarpFailedForSession = false
-                flowWarpNeedsRandomSubmission = true
-                flowCalibration = FlowVectorCalibration()
-                teardownSession()
-#endif
-            } else if job.needsSeekReset {
-                previousFrame = nil
-                phaseScheduler.reset()
+                markWorkerStopped()
+                return
+            case .reconfigureOnly(let targetFPS, let sourceFPS):
+                workingTargetFPS = targetFPS
+                applyReconfigureCleanup(targetFPS: targetFPS, sourceFPS: sourceFPS)
+            case .job(
+                let pts,
+                let box,
+                let jobGeneration,
+                let jobTargetFPS,
+                let jobSourceFPS,
+                let jobPlaybackSpeed,
+                let jobSpatial2x,
+                let jobEnginePreference,
+                let needsReconfigure,
+                let needsSeekReset,
+                let skippedCount
+            ):
+                if needsReconfigure {
+                    workingTargetFPS = jobTargetFPS
+                    applyReconfigureCleanup(targetFPS: jobTargetFPS, sourceFPS: jobSourceFPS)
+                } else if needsSeekReset {
+                    previousFrame = nil
+                    phaseScheduler.reset()
+                }
+                let effectiveTier = workingTargetFPS ?? jobTargetFPS
+                let updatedTier = await processSingleFrame(
+                    pts: pts,
+                    currBuffer: box.buffer,
+                    jobGeneration: jobGeneration,
+                    targetFPS: effectiveTier,
+                    sourceFPS: jobSourceFPS,
+                    playbackSpeed: jobPlaybackSpeed,
+                    requestedSpatial2x: jobSpatial2x && effectiveTier.allowsSpatial2x,
+                    enginePreference: jobEnginePreference,
+                    skippedInputs: skippedCount
+                )
+                if let updatedTier {
+                    workingTargetFPS = updatedTier
+                }
             }
-            let effectiveTier = workingTargetFPS ?? job.targetFPS
-            let updatedTier = await processSingleFrame(
-                pts: job.pts,
-                currBuffer: job.box.buffer,
-                jobGeneration: job.generation,
-                targetFPS: effectiveTier,
-                sourceFPS: job.sourceFPS,
-                playbackSpeed: job.playbackSpeed,
-                requestedSpatial2x: job.spatial2x && effectiveTier.allowsSpatial2x,
-                enginePreference: job.enginePreference,
-                skippedInputs: job.skippedCount
-            )
-            if let updatedTier {
-                workingTargetFPS = updatedTier
-            }
-        }
-        if readIsShutDown() {
-            releaseAllResources()
         }
     }
 
@@ -1523,45 +1626,47 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 stagePairs = 0
                             }
 
-                            var outFrames: [RemoteOpticalFlowOutputFrame] = []
-                            outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
-                            for (slot, frameBuf) in zip(step.interpolatedSlots, resolvedOutBuffers) {
-                                CVBufferPropagateAttachments(currBuffer, frameBuf)
-                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
-                            }
-                            if step.shouldEmitOriginalFrame || outFrames.isEmpty {
-                                let originalOutBuffer: CVPixelBuffer
-                                if usedVTSR, let orig1080Buffer {
-                                    originalOutBuffer = orig1080Buffer
-                                } else if activeCandidate.spatial2x,
-                                          let scaledSpatialOrig = origBox?.buffer ?? prepareScaledBuffer(
-                                              currBuffer,
-                                              pool: origSpatial2xPool,
-                                              transferSession: origSpatial2xTransferSession
-                                          ) {
-                                    originalOutBuffer = scaledSpatialOrig
-                                } else {
-                                    originalOutBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
-                                        sourceWidth: srcW,
-                                        sourceHeight: srcH,
-                                        candidateWidth: activeCandidate.width,
-                                        candidateHeight: activeCandidate.height
-                                    ) ? preparedCurr : currBuffer
+                            autoreleasepool {
+                                var outFrames: [RemoteOpticalFlowOutputFrame] = []
+                                outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
+                                for (slot, frameBuf) in zip(step.interpolatedSlots, resolvedOutBuffers) {
+                                    CVBufferPropagateAttachments(currBuffer, frameBuf)
+                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
                                 }
-                                outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                if step.shouldEmitOriginalFrame || outFrames.isEmpty {
+                                    let originalOutBuffer: CVPixelBuffer
+                                    if usedVTSR, let orig1080Buffer {
+                                        originalOutBuffer = orig1080Buffer
+                                    } else if activeCandidate.spatial2x,
+                                              let scaledSpatialOrig = origBox?.buffer ?? prepareScaledBuffer(
+                                                  currBuffer,
+                                                  pool: origSpatial2xPool,
+                                                  transferSession: origSpatial2xTransferSession
+                                              ) {
+                                        originalOutBuffer = scaledSpatialOrig
+                                    } else {
+                                        originalOutBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
+                                            sourceWidth: srcW,
+                                            sourceHeight: srcH,
+                                            candidateWidth: activeCandidate.width,
+                                            candidateHeight: activeCandidate.height
+                                        ) ? preparedCurr : currBuffer
+                                    }
+                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                }
+                                let emittedLabel = usedVTSR
+                                    ? "ANE神经·\(activeCandidate.displayLabel)+VTSR \(vtsrOutWidth)×\(vtsrOutHeight)"
+                                    : "ANE神经·\(activeCandidate.displayLabel)"
+                                previousFrame = (
+                                    pts: currPTS,
+                                    rawBuffer: currBuffer,
+                                    preparedBuffer: preparedCurr,
+                                    preparedWidth: activeCandidate.width,
+                                    preparedHeight: activeCandidate.height,
+                                    preparedFormat: activePixelFormat
+                                )
+                                onBatch(outFrames, step.interpolatedSlots.count, avgMs, emittedLabel)
                             }
-                            let emittedLabel = usedVTSR
-                                ? "ANE神经·\(activeCandidate.displayLabel)+VTSR \(vtsrOutWidth)×\(vtsrOutHeight)"
-                                : "ANE神经·\(activeCandidate.displayLabel)"
-                            previousFrame = (
-                                pts: currPTS,
-                                rawBuffer: currBuffer,
-                                preparedBuffer: preparedCurr,
-                                preparedWidth: activeCandidate.width,
-                                preparedHeight: activeCandidate.height,
-                                preparedFormat: activePixelFormat
-                            )
-                            onBatch(outFrames, step.interpolatedSlots.count, avgMs, emittedLabel)
 
                             if warmupPairsRemaining > 0 {
                                 warmupPairsRemaining -= 1
@@ -1606,7 +1711,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
                                     sourceIntervalMs: sourceIntervalMs,
-                                    usedVTSR: usedVTSR
+                                    usedVTSR: usedVTSR,
+                                    targetFPS: targetFPS
                                 ),
                                 skippedForCatchUp: catchUpOverload,
                                 canDowngradeResolution: canDowngradeRes,

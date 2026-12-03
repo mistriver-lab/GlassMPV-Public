@@ -134,9 +134,12 @@ extension FFmpegDemuxDecodeSession {
         subtitleCodecCtx = ctx
         activeSubtitleStreamIdx = streamIndex
         updateStreamDiscardFlags()
-        let cachedPackets = subtitlePacketCache.popPackets(for: streamIndex)
+        let replayGen = controlLock.withLock { $0.subtitleGeneration }
+        let cachedPackets = subtitlePacketCache.snapshotPackets(for: streamIndex)
         for pkt in cachedPackets {
-            processSubtitlePacket(pkt)
+            if !isStopped(), controlLock.withLock({ $0.subtitleGeneration }) == replayGen {
+                processSubtitlePacket(pkt)
+            }
             var tmp: UnsafeMutablePointer<AVPacket>? = pkt
             av_packet_free(&tmp)
         }
@@ -172,8 +175,9 @@ extension FFmpegDemuxDecodeSession {
             if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
             flushAudioPlayer()
         }
-        onSubtitleLines?([], 0, 0)
-        onSubtitleBitmap?(nil)
+        let subGen = controlLock.withLock { $0.subtitleGeneration }
+        onSubtitleLines?([], 0, 0, subGen)
+        onSubtitleBitmap?(nil, subGen)
     }
 
     @discardableResult
@@ -447,16 +451,18 @@ extension FFmpegDemuxDecodeSession {
         let startTime = max(0, basePTS + startOffset)
         let expiresAt = max(startTime + 0.35, basePTS + startOffset + endOffset)
 
+        let emitGen = controlLock.withLock { $0.subtitleGeneration }
         let count = Int(sub.num_rects)
         if count == 0 {
             if isBitmapSubtitleCodec(sCtx.pointee.codec_id) {
-                onSubtitleBitmap?(FFmpegSubtitleBitmapFrame.clearMarker(atPTS: max(0, basePTS + startOffset)))
+                onSubtitleBitmap?(FFmpegSubtitleBitmapFrame.clearMarker(atPTS: max(0, basePTS + startOffset)), emitGen)
             }
             return
         }
 
         let subEncoding = controlLock.withLock { $0.subtitleEncoding }
         var lines: [String] = []
+        var bitmaps: [FFmpegSubtitleBitmapFrame] = []
         for idx in 0..<count {
             guard let rect = sub.rects?[idx]?.pointee else { continue }
             if rect.type == SUBTITLE_ASS, let assPtr = rect.ass {
@@ -479,11 +485,14 @@ extension FFmpegDemuxDecodeSession {
                           startTime: startTime,
                           expiresAt: expiresAt
                       ) {
-                onSubtitleBitmap?(bitmapFrame)
+                bitmaps.append(bitmapFrame)
             }
         }
         if !lines.isEmpty {
-            onSubtitleLines?(lines, startTime, expiresAt)
+            onSubtitleLines?(lines, startTime, expiresAt, emitGen)
+        }
+        if let mergedBitmap = FFmpegSubtitleBitmapFrame.merged(bitmaps) {
+            onSubtitleBitmap?(mergedBitmap, emitGen)
         }
     }
 

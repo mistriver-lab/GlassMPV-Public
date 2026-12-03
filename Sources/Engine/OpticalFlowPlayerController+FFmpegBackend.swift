@@ -108,12 +108,18 @@ extension OpticalFlowPlayerController {
             guard interpActive, let worker else {
                 return queueCount < passthroughCap
             }
-            let targetFPSForCap = Double(maxQueued) * 2.0
+            let targetFPSForCap = max(Double(maxQueued) * 2.0, interpActive ? 48.0 : 24.0)
+            let inferredTier: OpticalFlowTargetFPS = maxQueued >= 48 ? .fps120 : (maxQueued >= 28 ? .fps60 : .x2)
+            let effectiveLagForCap = RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(
+                pacerLagSeconds: lagSnapshot,
+                targetFPS: inferredTier
+            )
+            let ffmpegQueueLead = max(leadSnapshot, inferredTier == .fps120 ? 0.16 : 0.08)
             let queueCap = RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
                 targetFPS: targetFPSForCap,
                 maxQueued: maxQueued,
-                pacerLagSeconds: lagSnapshot,
-                decodeLeadSeconds: leadSnapshot
+                pacerLagSeconds: max(lagSnapshot, effectiveLagForCap + 0.04),
+                decodeLeadSeconds: ffmpegQueueLead
             )
             let batchSize = max(1, Int(ceil(max(24.0, min(120.0, targetFPSForCap)) / 24.0)))
             let workerPending = worker.pendingInputCountSnapshot()
@@ -221,16 +227,20 @@ extension OpticalFlowPlayerController {
             self.handleFFmpegDecodedVideoFrame(pts: pts, box: box, token: token)
         }
 
-        session.onSubtitleLines = { [weak self] lines, startTime, expiresAt in
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
+        session.onSubtitleLines = { [weak self, weak session] lines, startTime, expiresAt, subGen in
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session,
+                      self.isTokenValid(token),
+                      session.currentSubtitleGenerationSnapshot() == subGen else { return }
                 self.ffmpegLiveSubtitleHandler?(lines, startTime, expiresAt)
             }
         }
 
-        session.onSubtitleBitmap = { [weak self] bitmap in
-            Task { @MainActor [weak self] in
-                guard let self, self.isTokenValid(token) else { return }
+        session.onSubtitleBitmap = { [weak self, weak session] bitmap, subGen in
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session,
+                      self.isTokenValid(token),
+                      session.currentSubtitleGenerationSnapshot() == subGen else { return }
                 self.ffmpegBitmapSubtitleHandler?(bitmap)
             }
         }
@@ -363,15 +373,13 @@ extension OpticalFlowPlayerController {
         }
 
         let isInterp = isInterpolationEnabled && remoteFlowWorker != nil
-        let ffmpegDecodeLead = isInterp
-            ? RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: remotePacerLagSeconds)
-            : 0
         let effectiveLag = isInterp
-            ? RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+            ? RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(
                 pacerLagSeconds: remotePacerLagSeconds,
-                decodeLeadSeconds: ffmpegDecodeLead
+                targetFPS: effectiveTargetFPS
             )
             : 0
+        let ffmpegDecodeLead = isInterp ? effectiveLag * 0.45 : 0
         let pacerNow = max(0, clockPTS - effectiveLag)
 
         var skippedStaleBurst = false

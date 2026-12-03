@@ -282,11 +282,13 @@ enum VideoEnhancementPlanner: Sendable {
         outputFPS: Double,
         cappedBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int)
     ) -> (width: Int, height: Int)? {
+        let effectiveMaxLong = outputFPS > 95.0 ? min(cappedBudget.maxLongSide, 1920) : cappedBudget.maxLongSide
+        let effectiveMaxShort = outputFPS > 95.0 ? min(cappedBudget.maxShortSide, 1080) : cappedBudget.maxShortSide
         guard let outDims = recommendedUpscaleDimensions(
             inputWidth: inputWidth,
             inputHeight: inputHeight,
-            maxLongSide: cappedBudget.maxLongSide,
-            maxShortSide: cappedBudget.maxShortSide
+            maxLongSide: effectiveMaxLong,
+            maxShortSide: effectiveMaxShort
         ) else { return nil }
         if shouldSkipRedundantMetalFXPass(
             preset: preset,
