@@ -5,8 +5,7 @@ import Foundation
 import QuartzCore
 import UIKit
 
-@MainActor
-struct OpticalFlowPiPRuntimeState {
+struct OpticalFlowPiPRuntimeState: @unchecked Sendable {
     var isAppInBackground: Bool = false
     var isTransitioningToPiP: Bool = false
     var didSeedDisplayLayerForPiP: Bool = false
@@ -15,6 +14,8 @@ struct OpticalFlowPiPRuntimeState {
     var pipSubtitleSnapshotProvider: (@MainActor (_ mediaTime: Double) -> PiPSubtitleSnapshot?)?
     var onSpatial2xHardwareRejected: (@MainActor (_ reason: String) -> Void)?
     var onPictureInPicturePlaybackStateChanged: (@MainActor () -> Void)?
+
+    nonisolated init() {}
 }
 
 extension OpticalFlowPlayerController {
