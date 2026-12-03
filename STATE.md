@@ -2,15 +2,15 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `01916c5` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `01916c5` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.47-b133-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.47 (Build 133)：新增系统级后台画中画小窗（AVPictureInPictureController + Metal 退避/后台定时器保活）、重绘 Liquid Glass 亮度/音量胶囊并根治 beta.46 日志的高倍速掉帧（1.5×/2.0×）与 spatial2x -19730 报错；CI Run 47044475696 全绿 107/107`
-- **最后活跃时间**：`2026-12-03 13:54:00` | **最近安全快照**：`01916c5`（CI Run `47044475696` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `fad1eda` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `fad1eda` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.48-b135-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.48 (Build 135)：竖向边缘 Liquid Glass 亮度/音量胶囊与长按倍速重绘、顶栏精简 `(i)` 切换与日志入口收敛至设置页、底栏倍速抽屉与下线 2× 超分开关、超宽屏 4K 误触/温控发热优化，以及外挂/MKV 内封中文字幕防乱码；CI Run 47056575195 全绿 108/108`
+- **最后活跃时间**：`2026-12-03 15:41:00` | **最近安全快照**：`fad1eda`（CI Run `47056575195` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.47 (Build 133)：上线系统后台画中画小窗、液态玻璃顶部亮度/音量调节胶囊，并修复高倍速（1.5×/2.0×）掉帧与 spatial2x (-19730) 熔断；CI Run 47044475696 全绿 107/107`
+`已完成 v0.1.0-beta.48 (Build 135)：竖向 Liquid Glass 亮度/音量、顶栏 `(i)` 与底栏倍速抽屉 UI 重塑、超宽屏 4K 自动超分/发热收敛及中文字幕乱码修复；CI Run 47056575195 全绿 108/108`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -31,12 +31,12 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.47`（`mistriver-lab/GlassMPV-Public` @ `01916c5`，CI Run `47044475696`）iOS 模拟器分模块测试全绿 107/107（`Executed 107 tests, with 0 failures (0 unexpected) in 109.715 (110.872) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.47-b133-unsigned.ipa`（`22,990,411` bytes）
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.48`（`mistriver-lab/GlassMPV-Public` @ `fad1eda`，CI Run `47056575195`）iOS 模拟器分模块测试全绿 108/108（`Executed 108 tests, with 0 failures (0 unexpected) in 140.108 (143.125) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.48-b135-unsigned.ipa`（`23,017,808` bytes）
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `pytest 15/15`、远程 macOS `GlassMPVTests 107/107` 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `pytest 19/19`、远程 macOS `GlassMPVTests 108/108` 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.47-b133-unsigned.ipa`（`22,990,411` bytes）。
-  - 最新实机定因日志：`GlassMPV-Log-20261203-131039.txt`（`v0.1.0-beta.46`, Build 130）分析与优化闭环：`Resolution Chain`（`MetalFX 1920×1080→2560×1440`）链路已生效，定位并修复 `1.5×/2.0×` 倍速下 `syncDisplayLinkState` 未乘法缩放导致锁 `60Hz` 引发 `drop(late=27986)`/`avDelta=-156.9ms` 以及 `spatialScaleFactor: 2` `-19730` 报错循环；同步重绘顶部液态玻璃亮度/音量指示器并接入 `AVPictureInPictureController` 系统级后台悬浮小窗。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.48-b135-unsigned.ipa`（`23,017,808` bytes）。
+  - 本轮核心闭环：解释并修复 `驯龙高手` 2.35:1 (`1920×816`) 误触自动 MetalFX（与 `1920×1080` 对齐），恢复 `effectiveUpscaleBudget` `.serious`/`.critical` 温控降负荷、下线恒报错 `2× 超分` 开关并补充冗余裕度/片元后处理裁剪；重构 `SubtitleEncodingAndConversion` + `SubtitleParser.extractFFmpegASSDialogueText` 修复外挂及 MKV 内封 ASS/PGS 中文字幕乱码；重塑竖向边缘亮度/音量液态玻璃胶囊、长按倍速、顶栏 `(i)` 参数开关、底栏倍速抽屉与全设置页收敛诊断入口。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
