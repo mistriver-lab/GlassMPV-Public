@@ -303,26 +303,14 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                guard let callbacks = self.callbacks else {
-                    completionHandler(true)
-                    return
-                }
-                callbacks.onRestoreUI {
-                    completionHandler(true)
-                }
+        let box = PiPBoolCompletionBox(completionHandler)
+        runOnMain { [weak self] in
+            guard let self, let callbacks = self.callbacks else {
+                box.handler(true)
+                return
             }
-        } else {
-            let box = PiPBoolCompletionBox(completionHandler)
-            Task { @MainActor [weak self] in
-                guard let self, let callbacks = self.callbacks else {
-                    box.handler(true)
-                    return
-                }
-                callbacks.onRestoreUI {
-                    box.handler(true)
-                }
+            callbacks.onRestoreUI {
+                box.handler(true)
             }
         }
     }
