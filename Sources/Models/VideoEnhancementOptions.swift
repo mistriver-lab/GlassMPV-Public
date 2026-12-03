@@ -187,24 +187,16 @@ enum VideoEnhancementPlanner: Sendable {
         }
     }
 
-    /// 规划 MetalFX 空间超分输出上限：高热状态自适应收束分辨率以大幅降温降耗
+    /// 全温域维持满血空间超分预算（已移除发热降档；依靠精确视口像素与后级降采样实现无损降温）
     static func effectiveUpscaleBudget(
         outputFPS: Double,
         thermalState: ProcessInfo.ThermalState
     ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
-        switch thermalState {
-        case .critical:
-            return (allowSpatialUpscale: outputFPS <= 35.0, maxLongSide: 1920, maxShortSide: 1080)
-        case .serious:
-            return (allowSpatialUpscale: true, maxLongSide: 1920, maxShortSide: 1080)
-        case .nominal, .fair:
-            if outputFPS > 65.0 {
-                return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
-            }
-            return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
-        @unknown default:
+        _ = thermalState
+        if outputFPS > 65.0 {
             return (allowSpatialUpscale: true, maxLongSide: 2560, maxShortSide: 1440)
         }
+        return (allowSpatialUpscale: true, maxLongSide: 3840, maxShortSide: 2160)
     }
 
     static func drawableCappedUpscaleBudget(
@@ -217,6 +209,20 @@ enum VideoEnhancementPlanner: Sendable {
         guard drawLong >= 1280 && drawShort >= 720 else { return upscaleBudget }
         let cappedLong = min(upscaleBudget.maxLongSide, max(2560, drawLong))
         let cappedShort = min(upscaleBudget.maxShortSide, max(1440, drawShort))
+        return (upscaleBudget.allowSpatialUpscale, cappedLong, cappedShort)
+    }
+
+    /// 贴合屏幕实际物理视口像素封顶：例如 15/16 Pro Max (2796×1290) 将 1080p 精准超分至 2292×1290，消灭 1440p 超屏幕渲染浪费（肉眼零画质损失）
+    static func viewportMatchedUpscaleBudget(
+        upscaleBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int),
+        drawableWidth: Int,
+        drawableHeight: Int
+    ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
+        let drawLong = max(drawableWidth, drawableHeight)
+        let drawShort = min(drawableWidth, drawableHeight)
+        guard drawLong >= 1280 && drawShort >= 720 else { return upscaleBudget }
+        let cappedLong = min(upscaleBudget.maxLongSide, max(1920, drawLong))
+        let cappedShort = min(upscaleBudget.maxShortSide, max(1080, drawShort))
         return (upscaleBudget.allowSpatialUpscale, cappedLong, cappedShort)
     }
 
@@ -300,17 +306,21 @@ enum VideoEnhancementPlanner: Sendable {
     static func postMetalFXBalancedParameters(
         base: VideoEnhancementParameters,
         preset: VideoEnhancementPreset,
-        outputFPS: Double
+        outputFPS: Double,
+        scaleRatio: Double = 2.0
     ) -> VideoEnhancementParameters {
-        guard preset == .lowResSuperRes, outputFPS > 32.0 else { return base }
+        guard preset == .lowResSuperRes, outputFPS > 20.0 else { return base }
+        // MetalFX 已完成神经网络边缘与细节重建：始终关闭冗余后级 deblur/lineDarken 防止白边光晕与过热；
+        // 小幅度放大 (<1.30×，如 1080p→1290p OLED 1:1) 且 >32fps 时省略 5-tap 邻域 CAS，纹理采样直降 5~9 倍
+        let isMildHighFPSUpscale = (scaleRatio < 1.30 && outputFPS > 32.0)
         return VideoEnhancementParameters(
             denoiseStrength: base.denoiseStrength,
             denoiseThreshold: base.denoiseThreshold,
-            casStrength: min(base.casStrength, 0.55),
+            casStrength: isMildHighFPSUpscale ? 0 : min(base.casStrength, 0.45),
             lineDarken: 0,
-            clarityStrength: base.clarityStrength * 0.40,
+            clarityStrength: base.clarityStrength * (isMildHighFPSUpscale ? 0.35 : 0.40),
             wantsSpatialUpscale: base.wantsSpatialUpscale,
-            deblurStrength: base.deblurStrength * 0.50,
+            deblurStrength: 0,
             noiseDeadzone: base.noiseDeadzone
         )
     }

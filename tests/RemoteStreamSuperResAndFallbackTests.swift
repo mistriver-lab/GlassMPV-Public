@@ -166,22 +166,41 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
             )
         )
 
-        // 5. 超分温控收敛、冗余放大旁路与高帧低功耗参数裁剪
+        // 5. 无温控降档 + 视口精确像素封顶 + MetalFX 后级免冗余采样参数裁剪
         let seriousBudget = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 48.0, thermalState: .serious)
         XCTAssertTrue(seriousBudget.allowSpatialUpscale)
-        XCTAssertEqual(seriousBudget.maxLongSide, 1920)
-        XCTAssertEqual(seriousBudget.maxShortSide, 1080)
-        XCTAssertNil(
+        XCTAssertEqual(seriousBudget.maxLongSide, 3840)
+        XCTAssertEqual(seriousBudget.maxShortSide, 2160)
+        let criticalBudget = VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 48.0, thermalState: .critical)
+        XCTAssertTrue(criticalBudget.allowSpatialUpscale)
+        XCTAssertEqual(criticalBudget.maxLongSide, 3840)
+        XCTAssertEqual(criticalBudget.maxShortSide, 2160)
+
+        let oledViewport = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(
+            upscaleBudget: seriousBudget,
+            drawableWidth: 2796,
+            drawableHeight: 1290
+        )
+        XCTAssertEqual(oledViewport.maxLongSide, 2796)
+        XCTAssertEqual(oledViewport.maxShortSide, 1290)
+        let up1080OLED = try XCTUnwrap(
             VideoEnhancementPlanner.recommendedUpscaleDimensions(
                 inputWidth: 1920,
                 inputHeight: 1080,
-                maxLongSide: seriousBudget.maxLongSide,
-                maxShortSide: seriousBudget.maxShortSide
+                maxLongSide: oledViewport.maxLongSide,
+                maxShortSide: oledViewport.maxShortSide
             )
         )
-        XCTAssertFalse(
-            VideoEnhancementPlanner.effectiveUpscaleBudget(outputFPS: 48.0, thermalState: .critical).allowSpatialUpscale
+        XCTAssertEqual(up1080OLED.width, 2292)
+        XCTAssertEqual(up1080OLED.height, 1290)
+
+        let display4KViewport = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(
+            upscaleBudget: seriousBudget,
+            drawableWidth: 3840,
+            drawableHeight: 2160
         )
+        XCTAssertEqual(display4KViewport.maxLongSide, 3840)
+        XCTAssertEqual(display4KViewport.maxShortSide, 2160)
 
         XCTAssertTrue(
             VideoEnhancementPlanner.shouldSkipRedundantMetalFXPass(
@@ -200,8 +219,8 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
                 preset: .lowResSuperRes,
                 inputWidth: 1920,
                 inputHeight: 1080,
-                outputWidth: 2560,
-                outputHeight: 1440,
+                outputWidth: 2292,
+                outputHeight: 1290,
                 drawableWidth: 2796,
                 drawableHeight: 1290,
                 outputFPS: 48.0
@@ -209,13 +228,25 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         )
 
         let baseLowRes = VideoEnhancementPlanner.parameters(for: .lowResSuperRes, strength: .standard)
-        let balanced = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+        let balancedLowRes = VideoEnhancementPlanner.postMetalFXBalancedParameters(
             base: baseLowRes,
             preset: .lowResSuperRes,
-            outputFPS: 48.0
+            outputFPS: 48.0,
+            scaleRatio: 1.79
         )
-        XCTAssertEqual(balanced.lineDarken, 0, accuracy: 0.0001)
-        XCTAssertLessThanOrEqual(balanced.casStrength, 0.55)
-        XCTAssertLessThan(balanced.clarityStrength, baseLowRes.clarityStrength)
+        XCTAssertEqual(balancedLowRes.deblurStrength, 0, accuracy: 0.0001)
+        XCTAssertEqual(balancedLowRes.lineDarken, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(balancedLowRes.casStrength, 0)
+        XCTAssertLessThanOrEqual(balancedLowRes.casStrength, 0.45)
+
+        let balancedMild1080 = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+            base: baseLowRes,
+            preset: .lowResSuperRes,
+            outputFPS: 48.0,
+            scaleRatio: 1.19
+        )
+        XCTAssertEqual(balancedMild1080.deblurStrength, 0, accuracy: 0.0001)
+        XCTAssertEqual(balancedMild1080.casStrength, 0, accuracy: 0.0001)
+        XCTAssertLessThan(balancedMild1080.clarityStrength, baseLowRes.clarityStrength)
     }
 }

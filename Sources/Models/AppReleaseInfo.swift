@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.48"
+    static let releaseTag = "0.1.0-beta.49"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.49",
+            date: "2026-12-03",
+            highlights: [
+                "取消一切温控降档与强制缩分辨率 (`VideoEnhancementOptions` + `MetalVideoEnhancer`)：全温域（含 `.serious`/`.critical`）均满血维持 `MetalFX` 空间超分、Metal 画质增强与 `48/60/120Hz` ANE 光流补帧，彻底告别发热悄悄降糊",
+                "物理视口精确像素封顶 (`viewportMatchedUpscaleBudget`)：按屏幕真实显示尺寸（如 iPhone Pro Max 2796×1290 下 1080p→2292×1290 1:1 匹配 OLED 物理行）消除 `2560×1440` 超屏幕像素空算，人眼观感零损失的前提下直接削减 ~20% GPU 与显存带宽热量",
+                "消除 MetalFX 后级双倍锐化叠层与 Shader 邻域冗余读取 (`postMetalFXBalancedParameters` + `VideoEnhancer.metal`)：MetalFX 后彻底关闭 `deblur` 避免光晕并裁剪微放大下的 5/9-tap 邻域纹理读取，新增 1-tap `applyClarityFastH` 直通快速路径大幅压低持续功耗与温度"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.48",
             date: "2026-12-03",

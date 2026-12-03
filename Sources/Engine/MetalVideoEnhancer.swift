@@ -1317,7 +1317,7 @@ final class MetalVideoEnhancer {
                 ? (preset == .off ? "原画直绘" : "原画对比直绘")
                 : "\(preset.rawValue) 直绘")
 
-        let cappedBudget = VideoEnhancementPlanner.drawableCappedUpscaleBudget(upscaleBudget: upscaleBudget, drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height)
+        let cappedBudget = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(upscaleBudget: upscaleBudget, drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height)
         if !isPassthroughDraw,
            (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
            (params.wantsSpatialUpscale || autoOpticalFlowUpscale || (preset == .animeLineArt && animeTier != .lite)),
@@ -1397,7 +1397,8 @@ final class MetalVideoEnhancer {
                         renderedBGRAInput = upscaledTex
                         outDimsApplied = outDims
                         spatialUpscalerTag = isUsingHardwareMetalFX ? "MetalFX" : "Bicubic"
-                        let bal = VideoEnhancementPlanner.postMetalFXBalancedParameters(base: params, preset: preset, outputFPS: outputFPS)
+                        let scaleRatio = Double(outDims.width) / Double(max(1, srcW))
+                        let bal = VideoEnhancementPlanner.postMetalFXBalancedParameters(base: params, preset: preset, outputFPS: outputFPS, scaleRatio: scaleRatio)
                         uniforms.casStrength = bal.casStrength; uniforms.lineDarken = bal.lineDarken
                         uniforms.clarityStrength = bal.clarityStrength; uniforms.deblurStrength = bal.deblurStrength
                         uniforms.isVideoRange = 0
@@ -1577,8 +1578,7 @@ final class MetalVideoEnhancer {
             } else if isPassthroughDraw {
                 nextLabel = preset == .off ? "原画直绘 \(srcW)×\(srcH)" : "原画对比 \(srcW)×\(srcH)"
             } else if params.wantsSpatialUpscale && !upscaleBudget.allowSpatialUpscale {
-                let tag = (thermalState == .serious || thermalState == .critical) ? "温控直绘" : "省电直绘"
-                nextLabel = "\(tag) \(srcW)×\(srcH)"
+                nextLabel = "直绘 \(srcW)×\(srcH)"
             } else {
                 nextLabel = "\(preset.rawValue)直绘 \(srcW)×\(srcH)"
             }
@@ -1724,8 +1724,7 @@ final class MetalVideoEnhancer {
                copyChromaPipeline: copyChromaPipeline
            ) {
             if params.wantsSpatialUpscale && !upscaleBudget.allowSpatialUpscale {
-                let tag = (thermalState == .serious || thermalState == .critical) ? "温控直锐" : "超分·省电直锐"
-                activePipelineLabel = "\(tag) \(srcW)×\(srcH)"
+                activePipelineLabel = "超分直锐 \(srcW)×\(srcH)"
             } else {
                 activePipelineLabel = "\(preset.rawValue) \(srcW)×\(srcH)"
             }
@@ -1745,8 +1744,7 @@ final class MetalVideoEnhancer {
                enhanceBGRAPipeline: enhanceBGRAPipeline
            ) {
             if params.wantsSpatialUpscale && !upscaleBudget.allowSpatialUpscale {
-                let tag = (thermalState == .serious || thermalState == .critical) ? "温控直锐" : "超分·省电直锐"
-                activePipelineLabel = "\(tag) \(srcW)×\(srcH)"
+                activePipelineLabel = "超分直锐 \(srcW)×\(srcH)"
             } else {
                 activePipelineLabel = "\(preset.rawValue) \(srcW)×\(srcH)"
             }

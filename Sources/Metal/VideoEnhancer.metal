@@ -493,6 +493,14 @@ static inline half3 sampleRGBNeutralCubicH(
     return clamp(accum / max(weightSum, half(0.0001h)), half(0.0h), half(1.0h));
 }
 
+static inline half applyClarityFastH(half working, float clarityStrength) {
+    if (clarityStrength > 0.001f) {
+        half midOffset = working - half(0.5h);
+        working = clamp(working + half(clarityStrength) * (working * (half(1.0h) - working) * (midOffset * half(1.85h))), half(0.0h), half(1.0h));
+    }
+    return clamp(working, half(0.0h), half(1.0h));
+}
+
 // FP16 5-tap + 4-diagonal bilinear multi-scale luma restoration (halo-clamped, zero exp)
 static inline half computeEnhancedLumaParamsH(
     half c,
@@ -542,12 +550,7 @@ static inline half computeEnhancedLumaParamsH(
         working = max(half(0.0h), working - gatedDark * half(lineDarken * 1.55f));
     }
 
-    if (clarityStrength > 0.001f) {
-        half midOffset = working - half(0.5h);
-        working = clamp(working + half(clarityStrength) * (working * (half(1.0h) - working) * (midOffset * half(1.85h))), half(0.0h), half(1.0h));
-    }
-
-    return clamp(working, half(0.0h), half(1.0h));
+    return applyClarityFastH(working, clarityStrength);
 }
 
 static inline half computeEnhancedLumaFastH(
@@ -621,6 +624,11 @@ fragment half4 displayEnhanceYUVFragment(
         }
     }
 
+    if (u.deblurStrength <= 0.001f && u.casStrength <= 0.001f && u.lineDarken <= 0.001f) {
+        half yOut = applyClarityFastH(yCenter, u.clarityStrength);
+        return finalizeEnhanceRGBH(yuvSampleToRGBH(yOut, chroma, u.isVideoRange, u.colorMatrix), u);
+    }
+
     float2 dx = float2(invWidth, 0.0f);
     float2 dy = float2(0.0f, invHeight);
     float2 dDiagA = float2(invWidth * 1.35f, invHeight * 1.35f);
@@ -671,12 +679,18 @@ fragment half4 displayEnhanceBGRAFragment(
         }
     }
 
+    half yC = rgbLumaH(centerRGBA.rgb);
+    if (u.deblurStrength <= 0.001f && u.casStrength <= 0.001f && u.lineDarken <= 0.001f) {
+        half yOut = applyClarityFastH(yC, u.clarityStrength);
+        half3 finalRGB = clamp(centerRGBA.rgb + half3(yOut - yC), half(0.0h), half(1.0h));
+        return half4(finalizeEnhanceRGBH(finalRGB, u).rgb, centerRGBA.a);
+    }
+
     float2 dx = float2(invWidth, 0.0f);
     float2 dy = float2(0.0f, invHeight);
     float2 dDiagA = float2(invWidth * 1.35f, invHeight * 1.35f);
     float2 dDiagB = float2(invWidth * 1.35f, -invHeight * 1.35f);
 
-    half yC = rgbLumaH(centerRGBA.rgb);
     half yN = rgbLumaH(inColor.sample(linearSampler, uv - dy).rgb);
     half yS = rgbLumaH(inColor.sample(linearSampler, uv + dy).rgb);
     half yW = rgbLumaH(inColor.sample(linearSampler, uv - dx).rgb);

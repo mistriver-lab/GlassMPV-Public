@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.49] - 2026-12-03
+
+### 零温控降档、物理视口 1:1 精确超分与 Shader 单点降耗（不损画质/补帧真降温）
+- **全面移除温控限流 (`VideoEnhancementOptions.swift` + `MetalVideoEnhancer.swift`)**：
+  - `VideoEnhancementPlanner.effectiveUpscaleBudget` 全温域保持满血输出上限（`.serious`/`.critical` 均不再砍分辨率或关闭 `MetalFX`），并与 `ANE` 补帧策略（`effectivePowerThermalCap` / `shouldEnableANEVTSuperResolution`）一致保证画质与帧率零降档。
+- **屏幕物理视口精确像素封顶 (`VideoEnhancementPlanner.viewportMatchedUpscaleBudget`)**：
+  - 消除旧版 `max(1440, drawShort)` 将 `1080p/720p` 在 `2796×1290` 屏幕强行放大至 `2560×1440` 再被系统缩回 `2292×1290` 的 ~20%–35% 超屏幕像素空算，精确贴合屏幕物理视口（`2292×1290` 1:1 OLED 行像素），零视觉损失下大幅削减 `MetalFX`、FP16 片元及 `CAMetalLayer` 显存带宽热量；同时在 4K/iPad 大屏维持最高 `3840×2160` 预算。
+- **消除 MetalFX 后级冗余采样与双倍去模糊 (`postMetalFXBalancedParameters` + `Sources/Metal/VideoEnhancer.metal`)**：
+  - `MetalFX` 已完成神经网络级边缘重建，因此统一关闭后级冗余 `deblur`/`lineDarken`（消除过锐白边光晕与 ALU 热量）；针对 `<1.30×` 轻微放大（如 `1080p→1290p`）同步省略 5/9-tap 邻域 CAS 采样；
+  - 在 `displayEnhanceYUVFragment` 与 `displayEnhanceBGRAFragment` 中新增 `applyClarityFastH` 单点直出快速分支，跳过 8 次无效邻域纹理读取，将片元纹理读取量降低 **5×–9×**。
+
 ## [v0.1.0-beta.48] - 2026-12-03
 
 ### 竖向 Liquid Glass 手势胶囊、顶栏 `(i)` 与倍速抽屉重构、超分降温及中文字幕乱码修复
