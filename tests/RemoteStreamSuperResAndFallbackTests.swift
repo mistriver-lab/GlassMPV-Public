@@ -138,8 +138,9 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         // 3. FFmpeg ASS 标准 Dialogue (9 逗号) 与 ReadOrder (8 逗号) 精确切分，保留台词内逗号
         let stdASS = "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\pos(960,980)}没牙仔, 起飞！\\N准备降落"
         XCTAssertEqual(SubtitleParser.extractFFmpegASSDialogueText(stdASS), "没牙仔, 起飞！\n准备降落")
-        let readOrderASS = "12,0,Default,,0,0,0,,Effect,你好，世界"
+        let readOrderASS = "12,0,Default,,0,0,0,Effect,你好，世界"
         XCTAssertEqual(SubtitleParser.extractFFmpegASSDialogueText(readOrderASS), "你好，世界")
+        XCTAssertEqual(SubtitleParser.extractFFmpegASSDialogueText("12,0,Default,,0,0,0,,你好，世界"), "你好，世界")
 
         // 4. 2.35:1 超宽屏 4K ANE 降采 (1920×816) 不得误触原画模式自动 MetalFX；720p 仍可触发
         XCTAssertFalse(
