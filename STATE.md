@@ -2,15 +2,15 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `1b5fe29` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `1b5fe29` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.49-b137-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.49 (Build 137)：彻底取消一切温控降档与强制缩分辨率，新增屏幕物理视口 1:1 精确封顶（如 2796×1290 下 1080p→2292×1290 消除 1440p 超屏幕空算）、MetalFX 后级彻底去 deblur 与微放大 5~9× 减采样 (`applyClarityFastH`)；CI Run 47063220725 全绿 108/108`
-- **最后活跃时间**：`2026-12-03 16:22:00` | **最近安全快照**：`1b5fe29`（CI Run `47063220725` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `869c540` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `869c540` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.50 (Build 141)：① 修复画中画点还原/从后台点图标回 App 自动回切全屏续播（消除 inactive 过渡误暂停）；② 新增 PiPSubtitleCompositor 纯 CPU 字幕合成器，小窗期间零 Metal 实时渲染文本与 PGS 图形字幕；③ 修复 Big5 繁体字幕误判 GB18030 乱码、切换新片重置编码锁，并打通 FFmpeg 内封中文轨与云盘目录外挂自动优选；CI Run 47077883785 全绿 109/109`
+- **最后活跃时间**：`2026-12-03 17:55:00` | **最近安全快照**：`869c540`（CI Run `47077883785` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.49 (Build 137)：彻底取消温控降档并上线视口 1:1 精确超分与 1-tap Shader 降耗，画质与 ANE 补帧零降档；CI Run 47063220725 全绿 108/108`
+`已完成 v0.1.0-beta.50 (Build 141)：画中画返回 App 自动全屏续播、画中画实时纯 CPU 字幕叠加与 Big5/新片/云盘中文外挂字幕自动识别修复；CI Run 47077883785 全绿 109/109`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -31,12 +31,13 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.49`（`mistriver-lab/GlassMPV-Public` @ `1b5fe29`，CI Run `47063220725`）iOS 模拟器分模块测试全绿 108/108（`Executed 108 tests, with 0 failures (0 unexpected) in 134.045 (137.430) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.49-b137-unsigned.ipa`（`23,018,448` bytes）
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.50`（`mistriver-lab/GlassMPV-Public` @ `869c540`，CI Run `47077883785`）iOS 模拟器分模块测试全绿 109/109（`Executed 109 tests, with 0 failures (0 unexpected) in 113.897 (116.068) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`（`23,041,176` bytes）
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `pytest 19/19`、远程 macOS `GlassMPVTests 108/108` 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `pytest 19/19`、远程 macOS `GlassMPVTests 109/109` 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.49-b137-unsigned.ipa`（`23,018,448` bytes）。
-  - 本轮核心闭环：彻底删除 `effectiveUpscaleBudget` 温控限流（与 `ANE` 补帧策略一致全温域满血运行），并从渲染底层实现真降温——① `viewportMatchedUpscaleBudget` 贴合物理显示像素（如 `2796×1290` 屏幕下 `1080p→2292×1290`）消灭 `2560×1440` 超屏幕像素空算（-20% 像素吞吐）；② `postMetalFXBalancedParameters` 在 MetalFX 后彻底关闭冗余 `deblur`/`lineDarken` 且微放大（`<1.30×`）跳过 5/9-tap 邻域 CAS，配合 `VideoEnhancer.metal` 新增 `applyClarityFastH` 单点直出快速分支减少 **5×–9×** 片元纹理读取。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`（`23,041,176` bytes）。
+  - 本轮核心闭环：① 画中画还原/从后台点图标回 App 自动停靠小窗并在前台续播（`PictureInPicturePolicy` + `handleForegroundReturnFromBackgroundOrPiP` + `resumeIfNeededFromPiPReturn`）；② 新增纯 CPU `PiPSubtitleCompositor`，在小窗期间直接将缓存文字或 PGS 图形字幕叠加至 `CVPixelBuffer`（兼容 NV12 / 10-bit P010 HDR10 / BGRA），全程不触发后台 Metal；③ 修复 Big5 自动识别被 GB18030 权重抢占成乱码、切换新片自动重置 `preferredEncoding = .auto`，优化 FFmpeg 内封与云盘外挂中文字幕优选逻辑。
+  - 上一版本归档：`v0.1.0-beta.49`（Build 137，`1b5fe29`，CI Run `47063220725` 绿灯 108/108，`dist/GlassMPV-0.1.0-beta.49-b137-unsigned.ipa`）。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
