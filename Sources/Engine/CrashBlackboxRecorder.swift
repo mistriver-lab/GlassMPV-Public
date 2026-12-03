@@ -93,12 +93,8 @@ private func blackboxSignalHandler(_ sig: Int32) {
             Darwin.close(fd)
         }
     }
-    var defaultAction = sigaction()
-    defaultAction.__sigaction_u.__sa_handler = SIG_DFL
-    sigemptyset(&defaultAction.sa_mask)
-    defaultAction.sa_flags = 0
-    Darwin.sigaction(sig, &defaultAction, nil)
-    Darwin.raise(sig)
+    _ = Darwin.signal(sig, SIG_DFL)
+    _ = Darwin.raise(sig)
 }
 
 private func blackboxUncaughtExceptionHandler(_ exception: NSException) {
@@ -371,11 +367,7 @@ final class CrashBlackboxRecorder: @unchecked Sendable {
 
         let fatalSignals: [Int32] = [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE]
         for sig in fatalSignals {
-            var action = sigaction()
-            action.__sigaction_u.__sa_handler = blackboxSignalHandler
-            sigemptyset(&action.sa_mask)
-            action.sa_flags = SA_NODEFER
-            Darwin.sigaction(sig, &action, nil)
+            _ = Darwin.signal(sig, blackboxSignalHandler)
         }
     }
 
