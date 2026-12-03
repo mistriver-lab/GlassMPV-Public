@@ -2,15 +2,15 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `869c540` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `869c540` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.50 (Build 141)：① 修复画中画点还原/从后台点图标回 App 自动回切全屏续播（消除 inactive 过渡误暂停）；② 新增 PiPSubtitleCompositor 纯 CPU 字幕合成器，小窗期间零 Metal 实时渲染文本与 PGS 图形字幕；③ 修复 Big5 繁体字幕误判 GB18030 乱码、切换新片重置编码锁，并打通 FFmpeg 内封中文轨与云盘目录外挂自动优选；CI Run 47077883785 全绿 109/109`
-- **最后活跃时间**：`2026-12-03 17:55:00` | **最近安全快照**：`869c540`（CI Run `47077883785` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `175efb1` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `175efb1` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.51-b143-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.51 (Build 143)：① 根治内存暴涨与 Jetsam/过热风险（区分 Seek 重置与 Session 重建保留 ANE/PixelBuffer 池、前向缓冲 120s->35s、代理 URLCache=nil、CVPixelBufferPoolFlush、退出与内存告警释放 MetalFX 存储）；② 修复《驯龙高手》等 MKV 内封多轨字幕切换失效与 PGS 瞬时清屏（FFmpegSubtitlePacketCache + 90s 滑窗保底 + 手动选轨保护 + 编码设置下发 FFmpeg）；③ 黑匣子仅关联当次崩溃并支持一键清空历史档案；CI Run 47102542895 全绿 110/110`
+- **最后活跃时间**：`2026-12-03 20:40:00` | **最近安全快照**：`175efb1`（CI Run `47102542895` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.50 (Build 141)：画中画返回 App 自动全屏续播、画中画实时纯 CPU 字幕叠加与 Big5/新片/云盘中文外挂字幕自动识别修复；CI Run 47077883785 全绿 109/109`
+`已完成 v0.1.0-beta.51 (Build 143)：内存池保活与释放降耗、FFmpeg/PGS 切字幕与编码全链路修复及黑匣子历史档案隔离；CI Run 47102542895 全绿 110/110`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -31,13 +31,13 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.50`（`mistriver-lab/GlassMPV-Public` @ `869c540`，CI Run `47077883785`）iOS 模拟器分模块测试全绿 109/109（`Executed 109 tests, with 0 failures (0 unexpected) in 113.897 (116.068) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`（`23,041,176` bytes）
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.51`（`mistriver-lab/GlassMPV-Public` @ `175efb1`，CI Run `47102542895`）iOS 模拟器分模块测试全绿 110/110（`Executed 110 tests, with 0 failures (0 unexpected) in 142.856 (154.017) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.51-b143-unsigned.ipa`（`23,051,031` bytes）
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `pytest 19/19`、远程 macOS `GlassMPVTests 109/109` 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `pytest 19/19`、远程 macOS `GlassMPVTests 110/110` 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`（`23,041,176` bytes）。
-  - 本轮核心闭环：① 画中画还原/从后台点图标回 App 自动停靠小窗并在前台续播（`PictureInPicturePolicy` + `handleForegroundReturnFromBackgroundOrPiP` + `resumeIfNeededFromPiPReturn`）；② 新增纯 CPU `PiPSubtitleCompositor`，在小窗期间直接将缓存文字或 PGS 图形字幕叠加至 `CVPixelBuffer`（兼容 NV12 / 10-bit P010 HDR10 / BGRA），全程不触发后台 Metal；③ 修复 Big5 自动识别被 GB18030 权重抢占成乱码、切换新片自动重置 `preferredEncoding = .auto`，优化 FFmpeg 内封与云盘外挂中文字幕优选逻辑。
-  - 上一版本归档：`v0.1.0-beta.49`（Build 137，`1b5fe29`，CI Run `47063220725` 绿灯 108/108，`dist/GlassMPV-0.1.0-beta.49-b137-unsigned.ipa`）。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.51-b143-unsigned.ipa`（`23,051,031` bytes）。
+  - 本轮核心闭环：① 拆分 `wantsSeekReset` 与 `wantsReconfigure` 避免 Seek/倍速频繁销毁重建 `VTFrameProcessor` 与缓冲池，下调 `preferredForwardBufferDuration` 至 `35s`、代理池 `urlCache = nil`、`CVPixelBufferPoolFlush` 与 `autoreleasepool` 包裹解码循环，并于退出及内存告警释放 `metalEnhancerStorage` 与 `URLCache`；② 保留 FFmpeg 全部内置字幕流并引入 `FFmpegSubtitlePacketCache`（切换瞬间回放上下文包），修复 `SubtitleManager` 90s 滑窗保底与 PGS 位图清屏时机、手动选轨防被云端扫描覆盖，同时向 FFmpeg 下发字符编码偏好；③ 诊断导出仅附带本次崩溃黑匣子档案，并在设置中提供历史崩溃档案一键清空。
+  - 上一版本归档：`v0.1.0-beta.50`（Build 141，`869c540`，CI Run `47077883785` 绿灯 109/109，`dist/GlassMPV-0.1.0-beta.50-b141-unsigned.ipa`）。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
