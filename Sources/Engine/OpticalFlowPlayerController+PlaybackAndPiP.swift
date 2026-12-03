@@ -11,7 +11,7 @@ struct OpticalFlowPiPRuntimeState {
     var isTransitioningToPiP: Bool = false
     var didSeedDisplayLayerForPiP: Bool = false
     var backgroundPiPTimer: DispatchSourceTimer?
-    var pipSubtitleCompositor = PiPSubtitleCompositor()
+    var pipSubtitleCompositor: PiPSubtitleCompositor?
     var pipSubtitleSnapshotProvider: (@MainActor (_ mediaTime: Double) -> PiPSubtitleSnapshot?)?
     var onSpatial2xHardwareRejected: (@MainActor (_ reason: String) -> Void)?
     var onPictureInPicturePlaybackStateChanged: (@MainActor () -> Void)?
@@ -167,8 +167,18 @@ extension OpticalFlowPlayerController {
         let mediaTime = isFFmpegStream
             ? (ffmpegSession?.currentPlaybackClockSeconds() ?? currentTime)
             : currentTime
-        let snapshot = pipState.pipSubtitleSnapshotProvider?(mediaTime)
-        return pipState.pipSubtitleCompositor.compositeIfNeeded(sourceBuffer: buffer, snapshot: snapshot)
+        guard let snapshot = pipState.pipSubtitleSnapshotProvider?(mediaTime), snapshot.hasContent else {
+            return buffer
+        }
+        let compositor: PiPSubtitleCompositor
+        if let existing = pipState.pipSubtitleCompositor {
+            compositor = existing
+        } else {
+            let created = PiPSubtitleCompositor()
+            pipState.pipSubtitleCompositor = created
+            compositor = created
+        }
+        return compositor.compositeIfNeeded(sourceBuffer: buffer, snapshot: snapshot)
     }
 
     @MainActor
@@ -209,7 +219,7 @@ extension OpticalFlowPlayerController {
             }
         } else {
             pipState.isTransitioningToPiP = false
-            pipState.pipSubtitleCompositor.releaseResources()
+            pipState.pipSubtitleCompositor?.releaseResources()
             if let renderer = displayLayer?.sampleBufferRenderer,
                renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
                 renderer.flush()
@@ -288,7 +298,7 @@ extension OpticalFlowPlayerController {
         pipState.backgroundPiPTimer = nil
         pipState.isTransitioningToPiP = false
         pipState.didSeedDisplayLayerForPiP = false
-        pipState.pipSubtitleCompositor.releaseResources()
+        pipState.pipSubtitleCompositor?.releaseResources()
         isPictureInPictureActive = false
         if !preservingCallbacks {
             pipState.onSpatial2xHardwareRejected = nil

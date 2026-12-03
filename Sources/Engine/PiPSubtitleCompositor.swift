@@ -3,7 +3,6 @@ import CoreVideo
 import Foundation
 import UIKit
 
-@MainActor
 struct PiPSubtitleSnapshot {
     let lines: [String]
     let bitmap: FFmpegSubtitleBitmapFrame?
@@ -16,7 +15,6 @@ struct PiPSubtitleSnapshot {
 
 /// 画中画 (AVSampleBufferDisplayLayer) 专用纯 CPU 字幕合成器：
 /// 在后台/小窗停用 Metal 期间，将缓存好的高对比度字幕条直接微成本合成进 CVPixelBuffer（零后台 GPU 崩溃风险，兼容 NV12 / P010 HDR / BGRA）。
-@MainActor
 final class PiPSubtitleCompositor {
     private struct TextCacheKey: Equatable {
         let lines: [String]
@@ -48,6 +46,9 @@ final class PiPSubtitleCompositor {
     private var poolSignature: String = ""
     private var pixelBufferPool: CVPixelBufferPool?
 
+    init() {}
+
+    @MainActor
     func releaseResources() {
         cachedTextKey = nil
         cachedTextOverlay = nil
@@ -57,6 +58,7 @@ final class PiPSubtitleCompositor {
         pixelBufferPool = nil
     }
 
+    @MainActor
     func compositeIfNeeded(
         sourceBuffer: CVPixelBuffer,
         snapshot: PiPSubtitleSnapshot?
