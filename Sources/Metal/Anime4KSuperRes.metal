@@ -18,7 +18,7 @@ static inline half a4kLuma(half3 rgb) {
 
 /// Pass 1: 3x3 振铃高光钳制 + Rec.709 亮度梯度 (luma, gradMag, gx, gy)
 kernel void anime4KClampAndLumaGrad(
-    texture2d<half, access::sample> inColor [[texture(0)]],
+    texture2d<half, access::read> inColor [[texture(0)]],
     texture2d<half, access::write> outGrad [[texture(1)]],
     texture2d<half, access::write> outClamped [[texture(2)]],
     constant Anime4KUniforms& u [[buffer(0)]],
@@ -29,19 +29,22 @@ kernel void anime4KClampAndLumaGrad(
     if (gid.x >= w || gid.y >= h) {
         return;
     }
-    constexpr sampler s(address::clamp_to_edge, filter::linear);
-    float2 inv = float2(1.0f / max(1.0f, float(w)), 1.0f / max(1.0f, float(h)));
-    float2 uv = (float2(gid) + 0.5f) * inv;
+    int2 maxCoord = int2(max(0, int(inColor.get_width()) - 1), max(0, int(inColor.get_height()) - 1));
+    int2 p = clamp(int2(gid), int2(0), maxCoord);
+    int2 pL = max(p - int2(1, 0), int2(0));
+    int2 pR = min(p + int2(1, 0), maxCoord);
+    int2 pT = max(p - int2(0, 1), int2(0));
+    int2 pB = min(p + int2(0, 1), maxCoord);
 
-    half4 cCC = inColor.sample(s, uv);
-    half3 cTL = inColor.sample(s, uv + float2(-inv.x, -inv.y)).rgb;
-    half3 cTC = inColor.sample(s, uv + float2(0.0f, -inv.y)).rgb;
-    half3 cTR = inColor.sample(s, uv + float2(inv.x, -inv.y)).rgb;
-    half3 cML = inColor.sample(s, uv + float2(-inv.x, 0.0f)).rgb;
-    half3 cMR = inColor.sample(s, uv + float2(inv.x, 0.0f)).rgb;
-    half3 cBL = inColor.sample(s, uv + float2(-inv.x, inv.y)).rgb;
-    half3 cBC = inColor.sample(s, uv + float2(0.0f, inv.y)).rgb;
-    half3 cBR = inColor.sample(s, uv + float2(inv.x, inv.y)).rgb;
+    half4 cCC = inColor.read(uint2(p));
+    half3 cTL = inColor.read(uint2(pL.x, pT.y)).rgb;
+    half3 cTC = inColor.read(uint2(p.x, pT.y)).rgb;
+    half3 cTR = inColor.read(uint2(pR.x, pT.y)).rgb;
+    half3 cML = inColor.read(uint2(pL.x, p.y)).rgb;
+    half3 cMR = inColor.read(uint2(pR.x, p.y)).rgb;
+    half3 cBL = inColor.read(uint2(pL.x, pB.y)).rgb;
+    half3 cBC = inColor.read(uint2(p.x, pB.y)).rgb;
+    half3 cBR = inColor.read(uint2(pR.x, pB.y)).rgb;
 
     half3 minN = min(min(cTC, cBC), min(cML, cMR));
     half3 maxN = max(max(cTC, cBC), max(cML, cMR));

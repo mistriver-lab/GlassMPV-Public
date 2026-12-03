@@ -1241,6 +1241,9 @@ final class MetalVideoEnhancer {
         if !wantsAutoMetalFX && preset == .off && scalerOutputTexture != nil {
             releaseScalerResources()
         }
+        if preset != .animeLineArt || compareMode == .original || isPassthroughDraw {
+            releaseAnime4KIfAllocated()
+        }
 
         let isSpatialHeavy = !isPassthroughDraw && (preset == .lowResSuperRes || preset == .animeLineArt || autoOpticalFlowUpscale)
         let maxInFlight = Self.recommendedMaxInFlightDrawables(outputFPS: outputFPS, isSpatialUpscale: isSpatialHeavy, isHUDTransitioning: CACurrentMediaTime() < hudTransitionUntilHostTime)
@@ -1309,6 +1312,7 @@ final class MetalVideoEnhancer {
 
         var renderedBGRAInput: MTLTexture?
         var outDimsApplied: (width: Int, height: Int)?
+        var spatialUpscalerTag: String?
         var nextLabel = useHighFPSNeutralCubic
             ? "原画高刷直绘"
             : (isPassthroughDraw
@@ -1395,6 +1399,7 @@ final class MetalVideoEnhancer {
                     if encodedScale {
                         renderedBGRAInput = upscaledTex
                         outDimsApplied = outDims
+                        spatialUpscalerTag = isUsingHardwareMetalFX ? "MetalFX" : "Bicubic"
                         uniforms.isVideoRange = 0
                         uniforms.transferMode = 0
                         if isDrawableEDR {
@@ -1487,6 +1492,7 @@ final class MetalVideoEnhancer {
                         nextLabel = isDrawableEDR
                             ? "原画高刷·MetalFX HDR \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
                             : "原画高刷·MetalFX \(srcW)×\(srcH)→\(outDims.width)×\(outDims.height)"
+                        spatialUpscalerTag = "MetalFX"
                     }
                 }
             }
@@ -1495,7 +1501,8 @@ final class MetalVideoEnhancer {
 
         applyAnime4KIfNeeded(
             commandBuffer: commandBuffer, sourceBuffer: sourceBuffer, renderedBGRAInput: &renderedBGRAInput,
-            uniforms: &uniforms, nextLabel: &nextLabel, outDimsApplied: outDimsApplied, srcW: srcW, srcH: srcH,
+            uniforms: &uniforms, nextLabel: &nextLabel, outDimsApplied: outDimsApplied,
+            spatialUpscalerTag: spatialUpscalerTag, srcW: srcW, srcH: srcH,
             yuvFormats: yuvFormats, isBGRA: isBGRA, isDrawableEDR: isDrawableEDR, isVideoRange: isVideoRange,
             colorMatrix: colorMatrix, colorPrimaries: colorPrimaries, transferMode: transferMode,
             resolvedOutputEDR: resolvedOutputEDR, clampedHeadroom: clampedHeadroom, preset: preset,
@@ -1530,6 +1537,7 @@ final class MetalVideoEnhancer {
             return .unavailable
         }
 
+        var usedDirectDrawPath = false
         if let bgraTex = renderedBGRAInput {
             _ = detailPrevRawBuffer
             _ = detailCurrRawBuffer
@@ -1548,6 +1556,21 @@ final class MetalVideoEnhancer {
             renderEncoder.setFragmentTexture(uvTex, index: 1)
             renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
             renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            usedDirectDrawPath = true
+        } else if isBGRA,
+                  let bgraTex = makeTexture(from: sourceBuffer, pixelFormat: .bgra8Unorm, plane: 0, cache: textureCache) {
+            renderEncoder.setRenderPipelineState(bgraPipeline)
+            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+            renderEncoder.setFragmentTexture(bgraTex, index: 0)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            usedDirectDrawPath = true
+        } else {
+            renderEncoder.endEncoding()
+            return .unavailable
+        }
+
+        if usedDirectDrawPath {
             if wantsAutoMetalFX && compareMode != .original {
                 nextLabel = "原画高刷·超清直绘 \(srcW)×\(srcH)"
             } else if useHighFPSNeutralCubic {
@@ -1560,25 +1583,6 @@ final class MetalVideoEnhancer {
             } else {
                 nextLabel = "\(preset.rawValue)直绘 \(srcW)×\(srcH)"
             }
-        } else if isBGRA,
-                  let bgraTex = makeTexture(from: sourceBuffer, pixelFormat: .bgra8Unorm, plane: 0, cache: textureCache) {
-            renderEncoder.setRenderPipelineState(bgraPipeline)
-            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
-            renderEncoder.setFragmentTexture(bgraTex, index: 0)
-            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            if wantsAutoMetalFX && compareMode != .original {
-                nextLabel = "原画高刷·超清直绘 \(srcW)×\(srcH)"
-            } else if useHighFPSNeutralCubic {
-                nextLabel = "原画高刷直绘 \(srcW)×\(srcH)"
-            } else if isPassthroughDraw {
-                nextLabel = preset == .off ? "原画直绘 \(srcW)×\(srcH)" : "原画对比 \(srcW)×\(srcH)"
-            } else {
-                nextLabel = "\(preset.rawValue)直绘 \(srcW)×\(srcH)"
-            }
-        } else {
-            renderEncoder.endEncoding()
-            return .unavailable
         }
 
         if isDrawableEDR {
@@ -1630,6 +1634,7 @@ final class MetalVideoEnhancer {
         }
         guard preset != .off else {
             activePipelineLabel = "关闭"
+            releaseAnime4KIfAllocated()
             return sourceBuffer
         }
         if VideoEnhancementPlanner.shouldBypassForDolbyVision(isDolbyVision: isDolbyVision) {

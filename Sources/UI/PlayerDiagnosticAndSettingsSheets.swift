@@ -238,6 +238,9 @@ struct DiagnosticLogSheet: View {
                         .font(.caption2)
                         .foregroundStyle(verdict.isEffective ? .green : .secondary)
                     LabeledContent("视频分辨率", value: activeW > 0 ? "\(activeW)×\(activeH)" : "暂无")
+                    if !coordinator.hudMetrics.resolutionChainSummary.isEmpty {
+                        LabeledContent("超分链路", value: coordinator.hudMetrics.resolutionChainSummary)
+                    }
                     LabeledContent("色深 / HDR", value: "\(optical.bitDepthLabel) · \(optical.hdrLabel) (EDR=\(coordinator.isEDREnabled ? "开" : "关"))")
                     LabeledContent("帧率 (源/输出)", value: "\(String(format: "%.1f", optical.sourceFPS)) / \(String(format: "%.1f", optical.actualOutputFPS)) fps")
                     LabeledContent("设备温度状态", value: ThermalLevel(state: coordinator.thermalState).rawValue)

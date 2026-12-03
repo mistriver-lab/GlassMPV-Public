@@ -17,7 +17,8 @@ extension FFmpegDemuxDecodeSession {
             queuedVideoPackets: vCount,
             hasActiveAudio: hasActiveAudioOutput,
             isVideoEOF: vEOF,
-            isAudioEOF: aEOF
+            isAudioEOF: aEOF,
+            stallCount: flags.rebufferCount
         )
 #else
         canResume = true
@@ -34,6 +35,26 @@ extension FFmpegDemuxDecodeSession {
         clockState.setAudioStarved(false)
         safePlayAudioNodeIfRunning()
         onBufferingStateChanged?(false)
+    }
+
+    func tryFinishInitialAudioPrebufferIfReady(forceOnEnd: Bool = false) {
+        let aEOF: Bool
+#if canImport(FFmpegKit)
+        aEOF = forceOnEnd || audioPacketQueue.isEOFReached()
+#else
+        aEOF = true
+#endif
+        let ready = controlLock.withLock { f -> Bool in
+            guard f.awaitingInitialAudioPrebuffer, !f.paused, !f.stopped else { return false }
+            let enough = aEOF || f.queuedAudioSamples >= FFmpegRebufferGate.initialPrebufferAudioSamples
+            if enough {
+                f.awaitingInitialAudioPrebuffer = false
+            }
+            return enough
+        }
+        guard ready else { return }
+        clockState.setAudioStarved(false)
+        safePlayAudioNodeIfRunning()
     }
 
     func scheduleAudioChunk(_ chunk: FFmpegAudioPCMChunk, generation: UInt64) {
@@ -58,8 +79,10 @@ extension FFmpegDemuxDecodeSession {
             if let base = srcR.baseAddress { chData[1].update(from: base, count: frames) }
         }
         pcmBuf.frameLength = AVAudioFrameCount(frames)
-        let isRebufferingNow = controlLock.withLock { $0.isRebuffering }
-        if !isRebufferingNow {
+        let stateFlags = controlLock.withLock { $0 }
+        let isRebufferingNow = stateFlags.isRebuffering
+        let isInitialPrebuffer = stateFlags.awaitingInitialAudioPrebuffer
+        if !isRebufferingNow && !isInitialPrebuffer {
             clockState.setAudioStarved(false)
         }
         node.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -67,7 +90,7 @@ extension FFmpegDemuxDecodeSession {
             let state = self.controlLock.withLock { f -> (shouldNudge: Bool, isNowStarved: Bool) in
                 guard f.audioGeneration == generation else { return (false, false) }
                 f.queuedAudioSamples = max(0, f.queuedAudioSamples - frames)
-                let active = f.isClockAnchored && !f.paused && !f.stopped && !f.isRebuffering
+                let active = f.isClockAnchored && !f.paused && !f.stopped && !f.isRebuffering && !f.awaitingInitialAudioPrebuffer
                 return (active, active && f.queuedAudioSamples == 0)
             }
             if state.shouldNudge {
@@ -82,10 +105,11 @@ extension FFmpegDemuxDecodeSession {
 #endif
                 if !isNormalEOF {
                     let enteredRebuffer = self.controlLock.withLock { f -> Bool in
-                        guard f.audioGeneration == generation, !f.paused, !f.stopped, !f.isRebuffering else {
+                        guard f.audioGeneration == generation, !f.paused, !f.stopped, !f.isRebuffering, !f.awaitingInitialAudioPrebuffer else {
                             return false
                         }
                         f.isRebuffering = true
+                        f.rebufferCount += 1
                         return true
                     }
                     self.clockState.setAudioStarved(true, atPTS: chunk.endPTS)
@@ -100,6 +124,8 @@ extension FFmpegDemuxDecodeSession {
         }
         if isRebufferingNow {
             tryResumeFromRebufferingIfReady()
+        } else if isInitialPrebuffer {
+            tryFinishInitialAudioPrebufferIfReady()
         } else if !controlLock.withLock({ $0.paused || $0.stopped }) {
             safePlayAudioNodeIfRunning()
         }

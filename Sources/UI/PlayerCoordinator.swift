@@ -283,40 +283,20 @@ final class PlayerCoordinator: ObservableObject {
         let thermal = ThermalLevel(state: thermalState)
         let isInterp = (interpolationMode != .off)
         let backend = opticalFlowController.activeBackendLabel
+        let qualityLabel = opticalFlowController.activeQualityPipelineLabel
         let engineBadge = PlaybackHUDMetrics.resolveEngineBadge(isInterpolationEnabled: isInterp, backendLabel: backend)
-        let resModeBadge = PlaybackHUDMetrics.resolveResolutionModeBadge(isInterpolationEnabled: isInterp, backendLabel: backend)
-
-        if !isInterp {
-            return PlaybackHUDMetrics(
-                engineBadge: engineBadge,
-                interpolationBadge: "原帧率",
-                codec: opticalFlowController.videoCodec,
-                width: opticalFlowController.videoWidth,
-                height: opticalFlowController.videoHeight,
-                sourceFPS: opticalFlowController.sourceFPS,
-                outputFPS: opticalFlowController.actualOutputFPS,
-                bitDepth: opticalFlowController.bitDepthLabel,
-                hdrTag: opticalFlowController.hdrLabel,
-                isHDRActive: opticalFlowController.isHDRActive,
-                decoderBadge: "硬解 VT直通",
-                droppedFrames: opticalFlowController.droppedFrames,
-                thermalLevel: thermal,
-                resolutionModeBadge: resModeBadge,
-                flowAvgMs: 0,
-                renderAvgMs: opticalFlowController.averageQualityEnhanceMs,
-                queueDepth: opticalFlowController.publishedQueueDepth,
-                memoryMB: opticalFlowController.publishedMemoryMB,
-                isStalled: opticalFlowController.isRemoteOutputStalled,
-                networkBytesPerSecond: opticalFlowController.networkBytesPerSecond
-            )
-        }
+        let resModeBadge = PlaybackHUDMetrics.resolveResolutionModeBadge(
+            isInterpolationEnabled: isInterp,
+            backendLabel: backend,
+            qualityPipelineLabel: qualityLabel
+        )
         let targetBadge = opticalFlowController.targetSummaryBadge
-        let interpBadge = opticalFlowController.enableSpatial2xUpscale
-            ? "光流\(targetBadge)+超分2×"
-            : "光流\(targetBadge)"
-        let activeDecoderBadge = backend != "--"
-            ? backend
-            : "硬解 VT+ANE"
+        let interpBadge: String = {
+            guard isInterp else { return "原帧率" }
+            return opticalFlowController.enableSpatial2xUpscale ? "光流\(targetBadge)+超分2×" : "光流\(targetBadge)"
+        }()
+        let decoderBadge = isInterp ? (backend != "--" ? backend : "硬解 VT+ANE") : "硬解 VT直通"
+
         return PlaybackHUDMetrics(
             engineBadge: engineBadge,
             interpolationBadge: interpBadge,
@@ -328,11 +308,13 @@ final class PlayerCoordinator: ObservableObject {
             bitDepth: opticalFlowController.bitDepthLabel,
             hdrTag: opticalFlowController.hdrLabel,
             isHDRActive: opticalFlowController.isHDRActive,
-            decoderBadge: activeDecoderBadge,
+            decoderBadge: decoderBadge,
             droppedFrames: opticalFlowController.droppedFrames,
             thermalLevel: thermal,
             resolutionModeBadge: resModeBadge,
-            flowAvgMs: opticalFlowController.averageInterpolationMs,
+            qualityPipelineLabel: qualityLabel,
+            isSpatial2xActive: isInterp && opticalFlowController.enableSpatial2xUpscale,
+            flowAvgMs: isInterp ? opticalFlowController.averageInterpolationMs : 0,
             renderAvgMs: opticalFlowController.averageQualityEnhanceMs,
             queueDepth: opticalFlowController.publishedQueueDepth,
             memoryMB: opticalFlowController.publishedMemoryMB,
@@ -1453,6 +1435,7 @@ final class PlayerCoordinator: ObservableObject {
             "Interpolation Verdict: \(verdict.shortLabel) | \(verdict.detailText)",
             "HDR/EDR: \(metrics.hdrTag) (edr=\(isEDREnabled ? "ON" : "OFF"), active=\(metrics.isHDRActive ? "YES" : "NO")) | Fill=\(isAspectFill ? "Fill" : "Fit") | Loop=\(isLooping ? "ON" : "OFF")",
             "ANE Target: \(opticalFlowController.targetSummaryBadge) (requested=\(opticalFlowController.requestedTargetFPS.shortBadge), effective=\(opticalFlowController.effectiveTargetFPS.shortBadge)) | Engine Preference: \(interpolationEnginePreference.shortBadge) | ANE Backend: \(opticalFlowController.activeBackendLabel) | Clock: \(opticalFlowController.clockSourceLabel) | spatial2x=\(opticalFlowController.enableSpatial2xUpscale ? "ON" : "OFF")",
+            "Resolution Chain: \(metrics.resolutionChainSummary.isEmpty ? resolution : metrics.resolutionChainSummary)",
             "Quality Enhance: \(videoEnhancementPreset.rawValue) (\(videoEnhancementStrength.rawValue)) -> \(opticalFlowController.activeQualityPipelineLabel) | avgMs=\(String(format: "%.2f", opticalFlowController.averageQualityEnhanceMs))",
             "ANE Counters: interpolated=\(opticalFlowController.interpolatedFrameCount) | skipped=\(opticalFlowController.skippedInterpolationCount) | failed=\(opticalFlowController.failedInterpolationCount) | presented=\(opticalFlowController.presentedFrameCount) | avgMs=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs)) | actualFPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | queueDepth=\(opticalFlowController.currentQueueDepthSnapshot()) | avDelta=\(opticalFlowController.latestAVDeltaMs.map { String(format: "%+.1fms", $0) } ?? "--") | cuts=\(opticalFlowController.sceneCutCount) (flash=\(opticalFlowController.flashBypassCount), collapse=\(opticalFlowController.flowCollapseCount)) | flowAnom=\(opticalFlowController.flowAnomalyCount) (peakOutlier=\(String(format: "%.1f%%", opticalFlowController.peakOutlierRatio * 100)), peakFbBad=\(String(format: "%.1f%%", opticalFlowController.peakFBInconsistentRatio * 100))) | drop(late=\(opticalFlowController.dropLateCount),busy=\(opticalFlowController.dropBusyCount),in=\(opticalFlowController.dropInputOverflowCount),qfull=\(opticalFlowController.dropQueueOverflowCount)) | bufStalls=\(opticalFlowController.bufferStallCount)"
         ]

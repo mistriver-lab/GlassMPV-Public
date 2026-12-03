@@ -40,6 +40,12 @@ extension MetalVideoEnhancer {
         anime4KTexB = nil
     }
 
+    func releaseAnime4KIfAllocated() {
+        if anime4KTexA != nil || anime4KGradTex != nil {
+            releaseAnime4KResources()
+        }
+    }
+
     private func ensureAnime4KTextures(
         device: MTLDevice,
         width: Int,
@@ -214,6 +220,7 @@ extension MetalVideoEnhancer {
         uniforms: inout MetalEnhanceUniforms,
         nextLabel: inout String,
         outDimsApplied: (width: Int, height: Int)?,
+        spatialUpscalerTag: String? = nil,
         srcW: Int,
         srcH: Int,
         yuvFormats: (y: MTLPixelFormat, uv: MTLPixelFormat, isVideoRange: UInt32)?,
@@ -278,7 +285,8 @@ extension MetalVideoEnhancer {
             edrHeadroom: clampedHeadroom,
             colorPrimaries: colorPrimaries
         )
-        nextLabel = outDimsApplied.map { "\(animeTier.badgeLabel) \(srcW)×\(srcH)→\($0.width)×\($0.height)" }
+        let upscalerPrefix = spatialUpscalerTag.map { "\($0)+" } ?? ""
+        nextLabel = outDimsApplied.map { "\(upscalerPrefix)\(animeTier.badgeLabel) \(srcW)×\(srcH)→\($0.width)×\($0.height)" }
             ?? "\(animeTier.badgeLabel) \(srcW)×\(srcH)"
     }
 }

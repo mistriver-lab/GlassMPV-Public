@@ -846,6 +846,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 1 * 1024 * 1024
     static let maxCachedChunks: Int = 32
     static let prefetchAheadCount: Int = 12
+    static let maxConcurrentPrefetchTasks: Int = 4
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void
@@ -860,6 +861,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     private var inFlightSubscribers: [Int: [ChunkStreamSubscriber]] = [:]
     private var prefetchOnlyIndices: Set<Int> = []
     private var activeTasks: [Int: UpstreamChunkFetchTask] = [:]
+    private var lastPrefetchAnchorChunk: Int = -1
     private var isInvalidated = false
 
     init(
@@ -976,7 +978,19 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             lock.unlock()
             return
         }
+        lastPrefetchAnchorChunk = chunkIndex
+        let activePrefetchCount = prefetchOnlyIndices.reduce(into: 0) { count, idx in
+            if activeTasks[idx] != nil {
+                count += 1
+            }
+        }
+        let availableSlots = max(0, Self.maxConcurrentPrefetchTasks - activePrefetchCount)
+        guard availableSlots > 0 else {
+            lock.unlock()
+            return
+        }
         var toFetch: [(index: Int, total: Int64)] = []
+        toFetch.reserveCapacity(availableSlots)
         for offset in 1...Self.prefetchAheadCount {
             let idx = chunkIndex + offset
             guard idx >= 0, Int64(idx) * Int64(Self.chunkSize) < totalLen else { break }
@@ -984,6 +998,9 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             if chunks[idx] == nil && !alreadyDownloading {
                 prefetchOnlyIndices.insert(idx)
                 toFetch.append((idx, totalLen))
+                if toFetch.count >= availableSlots {
+                    break
+                }
             }
         }
         lock.unlock()
@@ -1239,10 +1256,14 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                     chunks.removeValue(forKey: victim)
                 }
             }
+            let anchor = (!invalidated && lastPrefetchAnchorChunk >= 0) ? lastPrefetchAnchorChunk : nil
             lock.unlock()
             let finalResult: Result<Data, Error> = invalidated ? .failure(URLError(.cancelled)) : .success(data)
             for waiter in waiters {
                 waiter(finalResult)
+            }
+            if let anchor {
+                prefetchAhead(startingAfter: anchor)
             }
 
         case .failure(let error):

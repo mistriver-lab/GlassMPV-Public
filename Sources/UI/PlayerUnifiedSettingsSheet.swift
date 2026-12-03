@@ -67,6 +67,16 @@ struct PlayerUnifiedSettingsSheet: View {
             .navigationTitle("播放选项")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            onOpenDiagnostics()
+                        }
+                    } label: {
+                        Label("日志", systemImage: "waveform.path.ecg")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }

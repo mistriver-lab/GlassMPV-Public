@@ -205,21 +205,37 @@ struct FFmpegPacketQueueBudget: Equatable, Sendable {
 }
 
 enum FFmpegRebufferGate {
+    static let initialPrebufferAudioSamples: Int = 19_200
     static let resumeAudioSamplesThreshold: Int = 24_000
     static let resumeVideoPacketsThreshold: Int = 18
+
+    static func resumeAudioThreshold(forStallCount stallCount: Int) -> Int {
+        if stallCount >= 3 { return 48_000 }
+        if stallCount == 2 { return 38_400 }
+        return resumeAudioSamplesThreshold
+    }
+
+    static func resumeVideoThreshold(forStallCount stallCount: Int) -> Int {
+        if stallCount >= 3 { return 30 }
+        if stallCount == 2 { return 24 }
+        return resumeVideoPacketsThreshold
+    }
 
     static func shouldResumeFromStarvation(
         queuedAudioSamples: Int,
         queuedVideoPackets: Int,
         hasActiveAudio: Bool,
         isVideoEOF: Bool,
-        isAudioEOF: Bool
+        isAudioEOF: Bool,
+        stallCount: Int = 0
     ) -> Bool {
         if isVideoEOF && (!hasActiveAudio || isAudioEOF) {
             return true
         }
-        let videoReady = isVideoEOF || queuedVideoPackets >= resumeVideoPacketsThreshold
-        let audioReady = !hasActiveAudio || isAudioEOF || queuedAudioSamples >= resumeAudioSamplesThreshold
+        let minVideo = resumeVideoThreshold(forStallCount: stallCount)
+        let minAudio = resumeAudioThreshold(forStallCount: stallCount)
+        let videoReady = isVideoEOF || queuedVideoPackets >= minVideo
+        let audioReady = !hasActiveAudio || isAudioEOF || queuedAudioSamples >= minAudio
         return videoReady && audioReady
     }
 }

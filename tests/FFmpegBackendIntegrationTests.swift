@@ -445,6 +445,49 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
                 isAudioEOF: true
             )
         )
+        // 5. 连续卡顿自适应抬升恢复门槛，防止 0.5s 锯齿震荡
+        XCTAssertEqual(FFmpegRebufferGate.initialPrebufferAudioSamples, 19_200)
+        XCTAssertEqual(FFmpegBackpressurePolicy.audioHighWaterSamples, 57_600)
+        XCTAssertFalse(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 24_000,
+                queuedVideoPackets: 18,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false,
+                stallCount: 2
+            )
+        )
+        XCTAssertTrue(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 38_400,
+                queuedVideoPackets: 24,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false,
+                stallCount: 2
+            )
+        )
+        XCTAssertFalse(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 38_400,
+                queuedVideoPackets: 24,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false,
+                stallCount: 3
+            )
+        )
+        XCTAssertTrue(
+            FFmpegRebufferGate.shouldResumeFromStarvation(
+                queuedAudioSamples: 48_000,
+                queuedVideoPackets: 30,
+                hasActiveAudio: true,
+                isVideoEOF: false,
+                isAudioEOF: false,
+                stallCount: 3
+            )
+        )
     }
 
     func testCrashBlackboxRecorderDetectsSignalAndJetsamAndArchives() throws {

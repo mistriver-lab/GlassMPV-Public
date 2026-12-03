@@ -2,6 +2,21 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.46] - 2026-12-03
+
+### 全链路分辨率/超分透出、顶栏精简与消除 `bufStalls=9` 断流震荡
+- **全链路分辨率与超分执行方透出 (`MetalVideoEnhancer.swift` + `MetalVideoEnhancer+Anime4K.swift` + `PlaybackTelemetry.swift` + `PlayerCoordinator.swift` + `LiquidGlassPlayerView.swift`)**：
+  - 保留 `Anime4K` 前置空间超分身份（如 `MetalFX+Anime4K-Full` / `Bicubic+Anime4K-Full`），不再覆盖擦除；
+  - 新增 `PlaybackHUDMetrics.resolveResolutionChainSummary` 与增强版 `resolveResolutionModeBadge`，准确透出 `原片 → 降采(ANE) → Apple VTSR / ANE 2× / MetalFX+Anime4K → 目标分辨率`，并直接展示在 `compactStatsHUD`、运行日志中心与诊断导出文本中。
+- **播放器顶栏右上角按钮精简 (`LiquidGlassPlayerView.swift` + `PlayerUnifiedSettingsSheet.swift`)**：
+  - 将右上角 5 枚按钮/胶囊简化为「时钟电量 + 旋转 + 参数角标」，移除单独占位的高冗余缩放/日志圆钮，将「打开运行日志中心」与「切换铺满/适应画面」整合进长按参数角标快捷菜单，并在设置面板左上角同步提供 2 步直达日志入口。
+- **消除 FFmpeg 音频缓冲锯齿卡顿与代理并发冲击 (`FFmpegAudioCoalescer.swift` + `FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession*.swift` + `ProxyUpstreamRelays.swift`)**：
+  - 将 `FFmpegBackpressurePolicy.audioHighWaterSamples` 提至 `57,600`（`1.2s`）并启用动态 `shouldThrottleAudioDecode`，配合 `0.4s`（`19,200` 采样）起播/Seek 音频预攒闸门与 `FFmpegRebufferGate` 连续卡顿自适应滞回（`0.5s → 0.8s → 1.0s`），彻底打断 `0.5s ↔ 0.8s` 震荡；
+  - 移除 `runVideoDecodeLoop` 对 `isRebuffering` 的硬性阻塞，让视频与 ANE 队列在音频重蓄期提前预热；
+  - 将 `ProxyRouteChunkCache` 瞬时预取并发由 12 路收束为有序 `4` 路滑窗（维持 12MB 预取跨度）。
+- **显存与 Metal 着色器提效 (`MetalVideoEnhancer.swift` + `Anime4KSuperRes.metal`)**：
+  - 关闭或切离 `Anime4K` 时立即释放 4 张私有 FP16 纹理；将 `anime4KClampAndLumaGrad` 的 3×3 采样改为整数坐标 `access::read`，降低采样器插值开销。
+
 ## [v0.1.0-beta.45] - 2026-12-03
 
 ### 精准定位并根治 `runDemuxLoop` 首包 `SIGBUS (10)` 闪退

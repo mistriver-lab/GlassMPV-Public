@@ -1267,52 +1267,18 @@ struct LiquidGlassPlayerView: View {
     }
 
     private var toolbarActionButtons: some View {
-        HStack(spacing: 8) {
-            Button {
-                OrientationController.shared.toggleVideoOrientation()
-                scheduleHUDAutoHide()
-            } label: {
-                Image(systemName: "rotate.right")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .contentShape(Circle())
-            .glassEffect(.regular.interactive(), in: .circle)
-
-            Button {
-                coordinator.setAspectFill(!coordinator.isAspectFill)
-                scheduleHUDAutoHide()
-            } label: {
-                Image(systemName: coordinator.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(coordinator.isAspectFill ? .cyan : .primary)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .contentShape(Circle())
-            .glassEffect(
-                coordinator.isAspectFill ? .regular.tint(.cyan).interactive() : .regular.interactive(),
-                in: .circle
-            )
-
-            if preferencesStore.showDeveloperHUD {
-                Button {
-                    hudAutoHideTask?.cancel()
-                    showDiagnosticSheet = true
-                } label: {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.footnote.weight(.semibold))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
+        Button {
+            OrientationController.shared.toggleVideoOrientation()
+            scheduleHUDAutoHide()
+        } label: {
+            Image(systemName: "rotate.right")
+                .font(.body.weight(.semibold))
+                .frame(width: 34, height: 34)
                 .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
-            }
         }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        .glassEffect(.regular.interactive(), in: .circle)
     }
 
     private var topRightMetricsBadge: some View {
@@ -1345,6 +1311,30 @@ struct LiquidGlassPlayerView: View {
             showStatsHUD ? .regular.tint(.cyan).interactive() : .regular.interactive(),
             in: .capsule
         )
+        .contextMenu {
+            Button {
+                hudAutoHideTask?.cancel()
+                showDiagnosticSheet = true
+            } label: {
+                Label("打开运行日志中心", systemImage: "waveform.path.ecg")
+            }
+
+            Button {
+                coordinator.setAspectFill(!coordinator.isAspectFill)
+                scheduleHUDAutoHide()
+            } label: {
+                Label(
+                    coordinator.isAspectFill ? "恢复原始比例" : "画面铺满全屏",
+                    systemImage: coordinator.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                )
+            }
+
+            Button(role: .destructive) {
+                preferencesStore.showDeveloperHUD = false
+            } label: {
+                Label("隐藏顶部技术角标", systemImage: "eye.slash")
+            }
+        }
     }
 
     private func compactStatsHUD(metrics: PlaybackHUDMetrics) -> some View {
@@ -1356,6 +1346,11 @@ struct LiquidGlassPlayerView: View {
             }
         }()
         let isNativeRes = metrics.resolutionModeBadge.contains("原画")
+        let isUpscaled = metrics.resolutionModeBadge.contains("MetalFX")
+            || metrics.resolutionModeBadge.contains("VTSR")
+            || metrics.resolutionModeBadge.contains("ANE 2×")
+            || metrics.resolutionModeBadge.contains("Bicubic")
+        let modeBadgeColor: Color = isUpscaled ? .cyan : (isNativeRes ? .green : .orange)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -1401,11 +1396,11 @@ struct LiquidGlassPlayerView: View {
                 if !metrics.resolutionModeBadge.isEmpty {
                     Text(metrics.resolutionModeBadge)
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isNativeRes ? .green : .orange)
+                        .foregroundStyle(modeBadgeColor)
                         .padding(.horizontal, 4.5)
                         .padding(.vertical, 1)
                         .background(
-                            (isNativeRes ? Color.green : Color.orange).opacity(0.18),
+                            modeBadgeColor.opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                         )
                 }
@@ -1415,6 +1410,14 @@ struct LiquidGlassPlayerView: View {
                     .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
+            }
+
+            if !metrics.resolutionChainSummary.isEmpty {
+                Text(metrics.resolutionChainSummary)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(modeBadgeColor.opacity(0.95))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !metrics.performanceSummary.isEmpty {
@@ -1432,7 +1435,7 @@ struct LiquidGlassPlayerView: View {
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: 360, alignment: .leading)
+        .frame(maxWidth: 440, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(

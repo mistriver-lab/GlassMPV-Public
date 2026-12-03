@@ -23,142 +23,6 @@ func rationalToDouble(_ r: AVRational) -> Double {
 }
 #endif
 
-struct FFmpegMediaMetadata: Sendable {
-    let width: Int
-    let height: Int
-    let fps: Double
-    let duration: Double
-    let videoCodecName: String
-    let isHDR: Bool
-    let isTenBit: Bool
-    let transferName: String
-    let colorMatrixName: String
-    let audioTracks: [AudioTrackOption]
-    let subtitleTracks: [SubtitleTrackOption]
-    let activeAudioTrackIndex: Int?
-    let activeSubtitleTrackIndex: Int?
-}
-
-final class FFmpegInterruptBox: @unchecked Sendable {
-    private let cancelledLock = OSAllocatedUnfairLock(initialState: false)
-
-    func setCancelled(_ value: Bool) {
-        cancelledLock.withLock { $0 = value }
-    }
-
-    func isCancelled() -> Bool {
-        cancelledLock.withLock { $0 }
-    }
-}
-
-final class FFmpegClockStateBox: @unchecked Sendable {
-    struct State {
-        var isPaused: Bool = true
-        var isAudioStarved: Bool = false
-        var rate: Double = 1.0
-        var anchorMediaPTS: Double = 0
-        var anchorHostTime: Double = 0
-        var duration: Double = 0
-    }
-
-    private let stateLock = OSAllocatedUnfairLock(initialState: State())
-
-    func reset(pts: Double, isPaused: Bool, rate: Double, duration: Double? = nil) {
-        let now = CACurrentMediaTime()
-        stateLock.withLock { s in
-            s.anchorMediaPTS = max(0, pts.isFinite ? pts : 0)
-            s.anchorHostTime = now
-            s.isPaused = isPaused
-            s.isAudioStarved = false
-            s.rate = max(0.25, min(3.0, rate))
-            if let duration {
-                s.duration = max(0, duration)
-            }
-        }
-    }
-
-    func setPaused(_ paused: Bool) {
-        let now = CACurrentMediaTime()
-        stateLock.withLock { s in
-            guard s.isPaused != paused else { return }
-            if paused && !s.isAudioStarved {
-                let elapsed = max(0, now - s.anchorHostTime) * s.rate
-                s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
-            }
-            s.anchorHostTime = now
-            s.isPaused = paused
-        }
-    }
-
-    func setAudioStarved(_ starved: Bool, atPTS pinnedPTS: Double? = nil) {
-        let now = CACurrentMediaTime()
-        stateLock.withLock { s in
-            if starved {
-                if !s.isAudioStarved {
-                    if let pinnedPTS, pinnedPTS.isFinite, pinnedPTS >= 0 {
-                        s.anchorMediaPTS = pinnedPTS
-                    } else if !s.isPaused {
-                        let elapsed = max(0, now - s.anchorHostTime) * s.rate
-                        s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
-                    }
-                    s.anchorHostTime = now
-                    s.isAudioStarved = true
-                }
-            } else if s.isAudioStarved {
-                s.anchorHostTime = now
-                s.isAudioStarved = false
-            }
-        }
-    }
-
-    func setRate(_ newRate: Double) {
-        let now = CACurrentMediaTime()
-        let clamped = max(0.25, min(3.0, newRate))
-        stateLock.withLock { s in
-            if !s.isPaused && !s.isAudioStarved {
-                let elapsed = max(0, now - s.anchorHostTime) * s.rate
-                s.anchorMediaPTS = max(0, s.anchorMediaPTS + elapsed)
-            }
-            s.anchorHostTime = now
-            s.rate = clamped
-        }
-    }
-
-    func nudgeTowardAudioPTS(_ audioPTS: Double) {
-        let now = CACurrentMediaTime()
-        stateLock.withLock { s in
-            guard !s.isPaused, audioPTS.isFinite else { return }
-            let predicted = s.isAudioStarved
-                ? s.anchorMediaPTS
-                : s.anchorMediaPTS + max(0, now - s.anchorHostTime) * s.rate
-            let diff = audioPTS - predicted
-            if abs(diff) > 0.08 {
-                s.anchorMediaPTS = audioPTS
-                s.anchorHostTime = now
-            } else if abs(diff) > 0.015 {
-                s.anchorMediaPTS = predicted + diff * 0.25
-                s.anchorHostTime = now
-            }
-        }
-    }
-
-    func currentClockSeconds() -> Double {
-        let now = CACurrentMediaTime()
-        return stateLock.withLock { s in
-            let raw: Double
-            if s.isPaused || s.isAudioStarved {
-                raw = s.anchorMediaPTS
-            } else {
-                raw = s.anchorMediaPTS + max(0, now - s.anchorHostTime) * s.rate
-            }
-            if s.duration > 0 {
-                return min(s.duration, max(0, raw))
-            }
-            return max(0, raw)
-        }
-    }
-}
-
 final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     static func runtimeLibraryVersions() -> String {
 #if canImport(FFmpegKit)
@@ -186,6 +50,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var stopped: Bool = false
         var paused: Bool = true
         var isRebuffering: Bool = false
+        var awaitingInitialAudioPrebuffer: Bool = false
+        var rebufferCount: Int = 0
         var memoryWarningPausedCaching: Bool = false
         var pendingSeekSeconds: Double?
         var pendingAudioStreamIndex: Int?
@@ -196,6 +62,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var audioGeneration: UInt64 = 0
         var isClockAnchored: Bool = false
         var decodedVideoFrames: Int = 0
+        var lastDecodedVideoPTS: Double = -1
         var speed: Double = 1.0
     }
 
@@ -218,7 +85,6 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioCoalescer = FFmpegAudioPCMCoalescer()
     var swrScratchLeft: [Float] = []
     var swrScratchRight: [Float] = []
-    var lastDecodedVideoPTS: Double = -1
 
 #if canImport(FFmpegKit)
     static let networkInitOnce: Void = {
@@ -279,13 +145,16 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     func anchorClockIfNeeded(at pts: Double) {
         guard pts.isFinite && pts >= 0 else { return }
-        let anchorInfo: (paused: Bool, rate: Double)? = controlLock.withLock { f in
+        let anchorInfo: (paused: Bool, rate: Double, awaitingPrebuffer: Bool)? = controlLock.withLock { f in
             guard !f.isClockAnchored else { return nil }
             f.isClockAnchored = true
-            return (paused: f.paused, rate: f.speed)
+            return (paused: f.paused, rate: f.speed, awaitingPrebuffer: f.awaitingInitialAudioPrebuffer)
         }
         if let anchorInfo {
             clockState.reset(pts: pts, isPaused: anchorInfo.paused, rate: anchorInfo.rate)
+            if !anchorInfo.paused && anchorInfo.awaitingPrebuffer {
+                clockState.setAudioStarved(true, atPTS: pts)
+            }
         }
     }
 
@@ -322,8 +191,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             if paused {
                 self.audioPlayerNode?.pause()
             } else {
-                let rebuffering = self.controlLock.withLock { $0.isRebuffering }
-                if !rebuffering {
+                let blocked = self.controlLock.withLock { $0.isRebuffering || $0.awaitingInitialAudioPrebuffer }
+                if !blocked {
                     self.safePlayAudioNodeIfRunning()
                 }
             }
@@ -358,6 +227,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             f.queuedAudioSamples = 0
             f.audioGeneration &+= 1
             f.isClockAnchored = false
+            f.rebufferCount = 0
+            f.lastDecodedVideoPTS = -1
             f.memoryWarningPausedCaching = false
             return f.speed
         }
@@ -465,7 +336,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         audioQueue.async { [weak self] in
             guard let self else { return }
             self.audioPlayerNode?.stop()
-            let canPlay = self.controlLock.withLock { !$0.paused && !$0.isRebuffering && !$0.stopped }
+            let canPlay = self.controlLock.withLock { !$0.paused && !$0.isRebuffering && !$0.awaitingInitialAudioPrebuffer && !$0.stopped }
             if canPlay {
                 self.safePlayAudioNodeIfRunning()
             }
@@ -609,6 +480,11 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let durSec = openedCtx.pointee.duration > 0 ? Double(openedCtx.pointee.duration) / Double(AV_TIME_BASE) : 0
         self.mediaDurationSeconds = durSec
         clockState.reset(pts: initialSeekSeconds, isPaused: true, rate: initialSpeed, duration: durSec)
+        let hasAudio = hasActiveAudioOutput
+        controlLock.withLock { f in
+            f.awaitingInitialAudioPrebuffer = hasAudio
+            f.rebufferCount = 0
+        }
         updateStreamDiscardFlags()
 
         let vp = vPar.pointee

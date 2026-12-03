@@ -266,7 +266,7 @@ extension FFmpegDemuxDecodeSession {
         var needsSeekPreviewFrame = true
 
         while !isStopped() {
-            if controlLock.withLock({ $0.paused || $0.isRebuffering }) && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
+            if controlLock.withLock({ $0.paused }) && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
                 Thread.sleep(forTimeInterval: 0.015)
                 continue
             }
@@ -334,6 +334,21 @@ extension FFmpegDemuxDecodeSession {
             }
             if let pkt = pktPtr {
                 decodeSingleAudioPacket(pkt, frame: frame, packetSerial: localSerial)
+            }
+        }
+        if !isStopped(), let trailing = audioCoalescer.flush() {
+            let gen = controlLock.withLock { f -> UInt64 in
+                f.queuedAudioSamples += trailing.frameCount
+                return f.audioGeneration
+            }
+            audioQueue.async { [weak self] in
+                self?.scheduleAudioChunk(trailing, generation: gen)
+            }
+        }
+        if !isStopped() {
+            audioQueue.async { [weak self] in
+                self?.tryFinishInitialAudioPrebufferIfReady(forceOnEnd: true)
+                self?.tryResumeFromRebufferingIfReady()
             }
         }
     }

@@ -85,6 +85,8 @@ struct PlaybackHUDMetrics: Equatable, Sendable {
     let droppedFrames: Int64
     let thermalLevel: ThermalLevel
     var resolutionModeBadge: String = ""
+    var qualityPipelineLabel: String = ""
+    var isSpatial2xActive: Bool = false
     var flowAvgMs: Double = 0
     var renderAvgMs: Double = 0
     var queueDepth: Int = 0
@@ -121,6 +123,17 @@ struct PlaybackHUDMetrics: Equatable, Sendable {
 
     var pipelineSummary: String {
         [decoderBadge, interpolationBadge].joined(separator: " · ")
+    }
+
+    var resolutionChainSummary: String {
+        Self.resolveResolutionChainSummary(
+            sourceWidth: width,
+            sourceHeight: height,
+            isInterpolationEnabled: engineBadge != "PASS",
+            backendLabel: decoderBadge,
+            qualityPipelineLabel: qualityPipelineLabel,
+            isSpatial2xActive: isSpatial2xActive
+        )
     }
 
     var performanceSummary: String {

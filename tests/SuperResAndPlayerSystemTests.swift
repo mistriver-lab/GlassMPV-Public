@@ -185,4 +185,82 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
             XCTAssertNotNil(enhancer.anime4KRefinePipeline)
         }
     }
+
+    func testResolutionChainSummaryAndModeBadgeReflectActualUpscalers() {
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionModeBadge(
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1920×816",
+                qualityPipelineLabel: "MetalFX+Anime4K-Full 1920×816→2796×1188·EDR"
+            ),
+            "降采→MetalFX+Anime4K"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionModeBadge(
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1280×544+VTSR 1920×816",
+                qualityPipelineLabel: "原画直绘 1920×816·EDR"
+            ),
+            "降采→VTSR"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionModeBadge(
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1920×816",
+                qualityPipelineLabel: "关闭"
+            ),
+            "降采→未超分"
+        )
+
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionChainSummary(
+                sourceWidth: 3840,
+                sourceHeight: 1632,
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1920×816",
+                qualityPipelineLabel: "MetalFX+Anime4K-Full 1920×816→2796×1188·EDR"
+            ),
+            "原片 3840×1632 → 降采 1920×816(ANE) → MetalFX+Anime4K-Full 2796×1188·EDR"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionChainSummary(
+                sourceWidth: 3840,
+                sourceHeight: 1632,
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1280×544+VTSR 1920×816",
+                qualityPipelineLabel: "原画高刷·MetalFX HDR 1920×816→2796×1188·EDR"
+            ),
+            "原片 3840×1632 → 降采 1280×544(ANE) → Apple VTSR 1920×816 → MetalFX 2796×1188·EDR"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionChainSummary(
+                sourceWidth: 3840,
+                sourceHeight: 1632,
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 1920×816",
+                qualityPipelineLabel: "关闭"
+            ),
+            "原片 3840×1632 → 降采 1920×816(ANE) → 未超分直绘 1920×816"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionChainSummary(
+                sourceWidth: 1920,
+                sourceHeight: 1080,
+                isInterpolationEnabled: true,
+                backendLabel: "ANE神经·LowLatency 960×540+2×",
+                qualityPipelineLabel: "关闭"
+            ),
+            "原片 1920×1080 → 降采 960×540(ANE) → ANE 2×超分 1920×1080"
+        )
+        XCTAssertEqual(
+            PlaybackHUDMetrics.resolveResolutionChainSummary(
+                sourceWidth: 3840,
+                sourceHeight: 1632,
+                isInterpolationEnabled: false,
+                backendLabel: "FFmpeg硬解直通",
+                qualityPipelineLabel: "关闭"
+            ),
+            "原片 3840×1632 → 原画直通"
+        )
+    }
 }

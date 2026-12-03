@@ -105,7 +105,7 @@ struct FFmpegAudioPCMCoalescer: Sendable {
 
 enum FFmpegBackpressurePolicy: Sendable {
     static let audioLowWaterSamples: Int = 14_400   // 300ms @ 48kHz
-    static let audioHighWaterSamples: Int = 38_400  // 800ms @ 48kHz
+    static let audioHighWaterSamples: Int = 57_600  // 1.2s @ 48kHz
     static let audioHardCapSamples: Int = 72_000    // 1.5s @ 48kHz
 
     static func shouldThrottleVideoDecode(

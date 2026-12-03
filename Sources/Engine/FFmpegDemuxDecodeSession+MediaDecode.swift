@@ -147,10 +147,12 @@ extension FFmpegDemuxDecodeSession {
 
     func performSeek(to targetSeconds: Double) {
         guard let ctx = fmtCtx else { return }
-        lastDecodedVideoPTS = -1
         let speed = controlLock.withLock { f -> Double in
             f.isClockAnchored = false
             f.isRebuffering = false
+            f.awaitingInitialAudioPrebuffer = hasActiveAudioOutput
+            f.rebufferCount = 0
+            f.lastDecodedVideoPTS = -1
             return f.speed
         }
         onBufferingStateChanged?(false)
@@ -193,7 +195,7 @@ extension FFmpegDemuxDecodeSession {
             if let pixelBuffer = extractOrConvertPixelBuffer(from: frame) {
                 propagateStreamColorAttachmentsIfNeeded(on: pixelBuffer)
                 anchorClockIfNeeded(at: pts)
-                lastDecodedVideoPTS = pts
+                controlLock.withLock { $0.lastDecodedVideoPTS = pts }
                 hasReportedFirstFrame = true
                 emittedFrames += 1
                 incrementDecodedVideoFrames()
@@ -388,9 +390,16 @@ extension FFmpegDemuxDecodeSession {
                         }
                         for chunk in chunks {
                             anchorClockIfNeeded(at: chunk.startPTS)
-                            while !isStopped()
-                                    && audioPacketQueue.currentSerial() == packetSerial
-                                    && controlLock.withLock({ $0.queuedAudioSamples >= FFmpegBackpressurePolicy.audioHighWaterSamples }) {
+                            while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
+                                let state = controlLock.withLock { (samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS) }
+                                let clockNow = clockState.currentClockSeconds()
+                                if !FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
+                                    queuedAudioSamples: state.samples,
+                                    lastVideoPTS: state.videoPTS,
+                                    clockPTS: clockNow
+                                ) {
+                                    break
+                                }
                                 Thread.sleep(forTimeInterval: 0.005)
                             }
                             guard !isStopped() && audioPacketQueue.currentSerial() == packetSerial else { break }

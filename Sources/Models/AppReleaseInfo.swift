@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.45"
+    static let releaseTag = "0.1.0-beta.46"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.46",
+            date: "2026-12-03",
+            highlights: [
+                "全链路视频分辨率与超分执行方清晰透出 (`PlaybackHUDMetrics.resolveResolutionChainSummary` + `MetalVideoEnhancer`)：左上角展开 HUD 与诊断日志完整显示 `原片 → 降采(ANE) → 超分器(MetalFX / Apple VTSR / ANE 2× / Anime4K) → 目标分辨率`，`Anime4K` 不再覆盖擦除前置 `MetalFX/Bicubic` 超分来源",
+                "精简播放器右上角顶栏按钮 (`LiquidGlassPlayerView` + `PlayerUnifiedSettingsSheet`)：顶栏右上角收束为「时钟电量 + 旋转 + 技术参数角标」，将铺满比例与运行日志中心收拢至长按技术角标快捷菜单与设置面板顶栏",
+                "根治 `beta.45` 云端 4K MKV `bufStalls=9` 锯齿卡顿与起播冻结 (`FFmpegRebufferGate` + `FFmpegBackpressurePolicy` + `ProxyUpstreamRelays`)：音频高水位扩至 `1.2s–1.5s`、新增起播/Seek `0.4s` 音频预攒闸门与连续卡顿自适应滞回、`isRebuffering` 期间不再冻结视频预解码，并将本地代理预取并发限流为有序 `4` 路窗口；同时释放闲置 `Anime4K` FP16 纹理并优化 Pass 1 整数像素直读"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.45",
             date: "2026-12-03",
