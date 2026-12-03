@@ -421,6 +421,7 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         worker.shutdown()
     }
 
+    @MainActor
     func testPiPHDR10PQ420vSubtitlesAndPGSBitmapMerge() throws {
         // 1. 420v 8-bit 携带 SMPTE ST 2084 PQ + BT.2020 附件时，PiP 字幕应按 ~220nit PQ (~145) 映射而非 SDR 235 (10000 nit 泛光)
         var pbOpt: CVPixelBuffer?
