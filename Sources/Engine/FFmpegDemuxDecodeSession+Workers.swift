@@ -52,6 +52,36 @@ extension FFmpegDemuxDecodeSession {
         var didReachEOF = false
         var lastPerfLogHost = CACurrentMediaTime()
         var lastPerfDecodedFrames = snapshotDecodedVideoFrames()
+        var demuxBufferedVideoEndPTS: Double?
+        var demuxBufferedAudioEndPTS: Double?
+        var lastBufferedEmitHost = CACurrentMediaTime()
+        var lastEmittedBufferedSec: Double = -1
+
+        let emitBufferedProgress: (Bool, Bool) -> Void = { [weak self] force, reachedEOF in
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            let buffered = FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+                clockSeconds: self.clockState.currentClockSeconds(),
+                videoEndPTS: demuxBufferedVideoEndPTS,
+                audioEndPTS: demuxBufferedAudioEndPTS,
+                hasActiveAudio: self.hasActiveAudioOutput,
+                didReachEOF: reachedEOF,
+                duration: self.mediaDurationSeconds
+            )
+            let timeElapsed = now - lastBufferedEmitHost >= 0.25
+            let deltaChanged = abs(buffered - lastEmittedBufferedSec) >= 0.15
+            let largeJump = abs(buffered - lastEmittedBufferedSec) >= 1.0
+            if force || (timeElapsed && deltaChanged) || largeJump {
+                lastBufferedEmitHost = now
+                lastEmittedBufferedSec = buffered
+                self.onBufferedTimeUpdate?(buffered)
+            }
+        }
+
+        if initialSeekSeconds > 0.25 {
+            lastEmittedBufferedSec = initialSeekSeconds
+            onBufferedTimeUpdate?(initialSeekSeconds)
+        }
 
         defer {
             var p: UnsafeMutablePointer<AVPacket>? = pkt
@@ -75,6 +105,11 @@ extension FFmpegDemuxDecodeSession {
             if let seekTarget = flags.pendingSeekSeconds {
                 controlLock.withLock { $0.pendingSeekSeconds = nil }
                 performSeek(to: seekTarget)
+                demuxBufferedVideoEndPTS = nil
+                demuxBufferedAudioEndPTS = nil
+                lastEmittedBufferedSec = seekTarget
+                lastBufferedEmitHost = CACurrentMediaTime()
+                onBufferedTimeUpdate?(seekTarget)
                 continue
             }
             if let audioIdx = flags.pendingAudioStreamIndex {
@@ -94,6 +129,7 @@ extension FFmpegDemuxDecodeSession {
                     updateStreamDiscardFlags()
                     audioPacketQueue.flush()
                     flushAudioPlayer()
+                    demuxBufferedAudioEndPTS = nil
                 }
             }
             if flags.disableSubtitleStream {
@@ -105,8 +141,14 @@ extension FFmpegDemuxDecodeSession {
             }
 
             if flags.paused && flags.isClockAnchored {
-                Thread.sleep(forTimeInterval: 0.015)
-                continue
+                let hasVideoSpace = videoPacketQueue.hasHeadroom(reserveCount: 2, reserveBytes: 4 * 1024 * 1024)
+                let hasAudioSpace = !hasActiveAudioOutput
+                    || audioPacketQueue.hasHeadroom(reserveCount: 16, reserveBytes: 512 * 1024)
+                if !hasVideoSpace || !hasAudioSpace {
+                    emitBufferedProgress(false, false)
+                    Thread.sleep(forTimeInterval: 0.025)
+                    continue
+                }
             }
 
             guard let ctx = fmtCtx else { break }
@@ -114,6 +156,7 @@ extension FFmpegDemuxDecodeSession {
             if readRet < 0 {
                 if readRet == ffmpegEOF {
                     didReachEOF = true
+                    emitBufferedProgress(true, true)
                 } else if !isStopped() {
                     onLog?("[ffmpeg][warn] 读取数据包结束/异常 (code=\(readRet))")
                 }
@@ -122,15 +165,43 @@ extension FFmpegDemuxDecodeSession {
 
             let streamIdx = pkt.pointee.stream_index
             if streamIdx == videoStreamIdx {
-                _ = videoPacketQueue.enqueueClone(of: pkt) { [weak self] in
+                let enqueued = videoPacketQueue.enqueueClone(of: pkt) { [weak self] in
                     guard let self else { return true }
                     return self.isStopped() || self.controlLock.withLock { $0.pendingSeekSeconds != nil }
                 }
+                if enqueued, let streamsPtr = ctx.pointee.streams, let vSt = streamsPtr[Int(videoStreamIdx)] {
+                    let tb = rationalToDouble(vSt.pointee.time_base)
+                    let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
+                    if rawTS != ffmpegNoPTS && tb > 0 {
+                        let pktDur = pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 0
+                        let pktEnd = Double(rawTS) * tb + pktDur
+                        if pktEnd.isFinite && pktEnd >= 0 {
+                            demuxBufferedVideoEndPTS = max(demuxBufferedVideoEndPTS ?? pktEnd, pktEnd)
+                            emitBufferedProgress(false, false)
+                        }
+                    }
+                }
             } else if streamIdx == activeAudioStreamIdx {
-                _ = audioPacketQueue.enqueueClone(of: pkt) { [weak self] in
+                let enqueued = audioPacketQueue.enqueueClone(of: pkt) { [weak self] in
                     guard let self else { return true }
                     return self.isStopped()
-                        || self.controlLock.withLock { $0.pendingSeekSeconds != nil || $0.pendingAudioCodecSwitchStreamIdx != nil }
+                        || self.controlLock.withLock {
+                            $0.pendingSeekSeconds != nil
+                                || $0.pendingAudioStreamIndex != nil
+                                || $0.pendingAudioCodecSwitchStreamIdx != nil
+                        }
+                }
+                if enqueued, let streamsPtr = ctx.pointee.streams, let aSt = streamsPtr[Int(activeAudioStreamIdx)] {
+                    let tb = rationalToDouble(aSt.pointee.time_base)
+                    let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
+                    if rawTS != ffmpegNoPTS && tb > 0 {
+                        let pktDur = pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 0
+                        let pktEnd = Double(rawTS) * tb + pktDur
+                        if pktEnd.isFinite && pktEnd >= 0 {
+                            demuxBufferedAudioEndPTS = max(demuxBufferedAudioEndPTS ?? pktEnd, pktEnd)
+                            emitBufferedProgress(false, false)
+                        }
+                    }
                 }
             } else if streamIdx == activeSubtitleStreamIdx {
                 processSubtitlePacket(pkt)

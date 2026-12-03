@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.41"
+    static let releaseTag = "0.1.0-beta.42"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.42",
+            date: "2026-12-03",
+            highlights: [
+                "根治 FFmpeg + ANE 补帧「q=13 / qfull=1038 队头驱逐活锁」：为 `canAcceptMoreVideoFrames` 补齐 `worker.pendingInputCountSnapshot() < 2` 与 `highWater` 双级背压门控，对齐 FFmpeg 前瞻解码量与 `effectiveLag`（音画延迟收敛至 ±35ms），并在 `OpticalFlowFramePacer.enqueueWithHeadPreservation` 拒绝挤掉未过期队头帧，彻底消除 14 秒送显冻结与 `drop(in)/drop(qfull)` 卡顿",
+                "支持暂停态默认后台继续缓存并实时联动进度条：扩容 FFmpeg 压缩缓冲池（视频 `1,500包/72MB`、音频 `36,000包/24MB`），暂停期间持续拉流解封装直至队列水位蓄满，并通过 `FFmpegBufferedProgressCalculator` 与 `AVPlayerItem.loadedTimeRanges` KVO 实时推高 `bufferedDurationSeconds`",
+                "升级进度条缓存可视化 (`CinemaScrubBar`)：采用白青渐变缓冲轨与平滑过渡动画，在长视频小幅预缓存时清晰透出滑块前方已缓存区间"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.41",
             date: "2026-12-03",

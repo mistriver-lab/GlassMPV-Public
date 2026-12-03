@@ -62,10 +62,13 @@ extension OpticalFlowPlayerController {
                 averageInterpolationMs: 0,
                 targetFPS: targetFPS
             )
+            let ffmpegLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
+                pacerLagSeconds: remotePacerLagSeconds
+            )
             bufferLock.lock()
             remoteInterpolationActiveFlag = true
             remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
-            remoteDecodeLeadSnapshotSeconds = 0
+            remoteDecodeLeadSnapshotSeconds = ffmpegLead
             remoteActiveClockSnapshotPTS = startAt > 0.25 ? startAt : -1
             remoteIsSeekPendingSnapshot = false
             bufferLock.unlock()
@@ -92,15 +95,36 @@ extension OpticalFlowPlayerController {
         session.canAcceptMoreVideoFrames = { [weak self] in
             guard let self, self.isTokenValid(token) else { return false }
             self.bufferLock.lock()
-            let interpActive = self.remoteInterpolationActiveFlag && self.remoteFlowWorker != nil
+            let interpActive = self.remoteInterpolationActiveFlag
+            let worker = self.remoteFlowWorker
             let queueCount = self.remoteFrameQueue.count
             let widthSnapshot = self.ffmpegVideoWidthSnapshot
+            let maxQueued = self.maxQueuedFrames
+            let lagSnapshot = self.remoteQueueLagSnapshotSeconds
+            let leadSnapshot = self.remoteDecodeLeadSnapshotSeconds
             self.bufferLock.unlock()
-            if interpActive {
-                return true
+
+            let passthroughCap = widthSnapshot >= 3000 ? 8 : 10
+            guard interpActive, let worker else {
+                return queueCount < passthroughCap
             }
-            let targetCap = widthSnapshot >= 3000 ? 8 : 10
-            return queueCount < targetCap
+            let targetFPSForCap = Double(maxQueued) * 2.0
+            let queueCap = RemoteOpticalFlowBudgetPlanner.recommendedRemoteANEQueueCap(
+                targetFPS: targetFPSForCap,
+                maxQueued: maxQueued,
+                pacerLagSeconds: lagSnapshot,
+                decodeLeadSeconds: leadSnapshot
+            )
+            let batchSize = max(1, Int(ceil(max(24.0, min(120.0, targetFPSForCap)) / 24.0)))
+            let workerPending = worker.pendingInputCountSnapshot()
+            return RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: workerPending,
+                queuedFrames: queueCount,
+                queueCap: queueCap,
+                batchSize: batchSize,
+                passthroughCap: passthroughCap
+            )
         }
         self.ffmpegSession = session
 
@@ -108,6 +132,17 @@ extension OpticalFlowPlayerController {
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token) else { return }
                 self.appendLog(msg)
+            }
+        }
+
+        session.onBufferedTimeUpdate = { [weak self] bufferedEnd in
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token), self.ffmpegSession === session else { return }
+                let validDur = self.duration
+                let clamped = validDur > 0 ? min(validDur, max(0, bufferedEnd)) : max(0, bufferedEnd)
+                if abs(clamped - self.bufferedDurationSeconds) >= 0.05 || (validDur > 0 && clamped >= validDur - 0.1) {
+                    self.bufferedDurationSeconds = clamped
+                }
             }
         }
 
@@ -313,10 +348,13 @@ extension OpticalFlowPlayerController {
         }
 
         let isInterp = isInterpolationEnabled && remoteFlowWorker != nil
+        let ffmpegDecodeLead = isInterp
+            ? RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: remotePacerLagSeconds)
+            : 0
         let effectiveLag = isInterp
             ? RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
                 pacerLagSeconds: remotePacerLagSeconds,
-                decodeLeadSeconds: 0
+                decodeLeadSeconds: ffmpegDecodeLead
             )
             : 0
         let pacerNow = max(0, clockPTS - effectiveLag)
@@ -324,7 +362,7 @@ extension OpticalFlowPlayerController {
         var skippedStaleBurst = false
         bufferLock.lock()
         remoteQueueLagSnapshotSeconds = isInterp ? remotePacerLagSeconds : 0
-        remoteDecodeLeadSnapshotSeconds = 0
+        remoteDecodeLeadSnapshotSeconds = ffmpegDecodeLead
         remoteActiveClockSnapshotPTS = clockPTS
         remoteIsSeekPendingSnapshot = false
         if remoteFrameQueue.count > 2, pacerNow - remoteFrameQueue[0].pts > 0.40 {
@@ -437,6 +475,7 @@ extension OpticalFlowPlayerController {
         guard let session = ffmpegSession else { return }
         let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
         currentTime = clamped
+        bufferedDurationSeconds = clamped
         updateLatestAudioTime(clamped)
         lastCurrentTimePublishTimestamp = CACurrentMediaTime()
 
@@ -525,11 +564,15 @@ extension OpticalFlowPlayerController {
             averageInterpolationMs: 0,
             targetFPS: targetFPS
         )
+        let ffmpegLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
+            pacerLagSeconds: remotePacerLagSeconds
+        )
         clearBufferedFrames()
         remoteCadenceGuard.reset()
         bufferLock.lock()
         remoteInterpolationActiveFlag = true
         remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
+        remoteDecodeLeadSnapshotSeconds = ffmpegLead
         remoteIsSeekPendingSnapshot = false
         bufferLock.unlock()
         remoteFlowWorker = makeRemoteFlowWorker(
@@ -563,8 +606,12 @@ extension OpticalFlowPlayerController {
                 averageInterpolationMs: 0,
                 targetFPS: targetFPS
             )
+            let ffmpegLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
+                pacerLagSeconds: remotePacerLagSeconds
+            )
             bufferLock.lock()
             remoteQueueLagSnapshotSeconds = remotePacerLagSeconds
+            remoteDecodeLeadSnapshotSeconds = ffmpegLead
             bufferLock.unlock()
         }
         clearBufferedFrames()
@@ -580,8 +627,10 @@ extension OpticalFlowPlayerController {
     }
 
     private func updateFFmpegQueueLagSnapshot(_ lag: Double) {
+        let lead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: lag)
         bufferLock.lock()
         remoteQueueLagSnapshotSeconds = lag
+        remoteDecodeLeadSnapshotSeconds = lead
         bufferLock.unlock()
     }
 

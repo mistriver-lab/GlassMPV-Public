@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.42] - 2026-12-03
+
+### 根治 FFmpeg+ANE 队头驱逐活锁卡顿，上线暂停默认后台缓存与进度条实时缓存显示
+- **FFmpeg ↔ ANE 双级零驱逐背压与防活锁 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowSchedulingAndPacing.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 修复 `canAcceptMoreVideoFrames` 在补帧激活时无条件返回 `true` 导致视频无限灌入、触发 `drop(in)` 与 `q=13 / qfull=1038` 挤毁未播队头帧的活锁缺陷：新增 `RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame` 协同约束 `worker.pendingInputCountSnapshot() < 2` 与送显队列高水位；
+  - 对齐 FFmpeg 路径 `decodeLeadSeconds`（取消硬编码 `0`），并新增 `OpticalFlowFramePacer.enqueueWithHeadPreservation` 禁止在队头未过期时覆盖队头，从算法上杜绝 `pres` 冻结与连环卡顿。
+- **暂停态默认后台缓存与全内核缓存进度联动 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession.swift` + `FFmpegDemuxDecodeSession+Workers.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 扩容 FFmpeg 有界压缩环形缓冲（视频 `1,500包/72MB`、音频 `36,000包/24MB`），暂停时只要队列仍有 headroom 即持续拉流解封装缓存；
+  - 新增 `FFmpegBufferedProgressCalculator` 与 `AVPlayerItem.loadedTimeRanges` KVO，暂停及播放期间均实时更新 `bufferedDurationSeconds`。
+- **进度条缓存段清晰可视化 (`CinemaPlayerComponents.swift`)**：
+  - 为 `CinemaScrubBar` 换装白青渐变缓冲轨并支持长片小额缓存前方显式露头与平滑线性过渡。
+
 ## [v0.1.0-beta.41] - 2026-12-03
 
 ### Infuse/mpv 级三线程解耦流水线：根治 `q=6` 驱逐定格与 4K TrueHD 网络抖动卡顿
@@ -705,3 +717,6 @@
 
 - [x] **根治 FFmpegKit 4K TrueHD Atmos 音画双卡、时钟超前丢帧与 10-bit 内存膨胀 (`v0.1.0-beta.40`, Build 118)**：
       - [Sources/Engine/FFmpegAudioCoalescer.swift](Sources/Engine/FFmpegAudioCoalescer.swift)、[Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)：将 40 采样/0.833ms TrueHD 微帧聚合为 40ms（1920 采样）纯异步投递，改用 `.dataPlayedBack`（`endPTS`）修正时钟与 `1.0×` 旁路 `AVAudioUnitTimePitch`、首帧后再锚定主时钟、多闲置流 `AVDISCARD_ALL` 与硬解 `thread_count = 2`。
+
+- [x] **Infuse/mpv 级三线程解耦流水线与零驱逐视频背压 (`v0.1.0-beta.41`, Build 124)**：
+      - [Sources/Engine/FFmpegPacketQueues.swift](Sources/Engine/FFmpegPacketQueues.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+Workers.swift](Sources/Engine/FFmpegDemuxDecodeSession+Workers.swift)、[Sources/Engine/FFmpegDemuxDecodeSession.swift](Sources/Engine/FFmpegDemuxDecodeSession.swift)、[Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift](Sources/Engine/FFmpegDemuxDecodeSession+MediaDecode.swift)、[Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift](Sources/Engine/OpticalFlowPlayerController+FFmpegBackend.swift)、[Sources/Engine/ProxyUpstreamRelays.swift](Sources/Engine/ProxyUpstreamRelays.swift)：拆分为 `demux` / `videoDecode` / `audioDecode` 三线程 + 有界环形压缩包队列（`120包/24MB` 视频、`3,600包/8MB` 音频）；`canAcceptMoreVideoFrames` 零驱逐等待（队列保底 8~10、兜底 16），消除 `q=6` 提前挤毁未播帧导致定格的问题；新增 `setAudioStarved` 断流冻结时钟，代理 `prefetchAheadCount` 提至 8MB。

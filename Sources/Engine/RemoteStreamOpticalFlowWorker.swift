@@ -462,6 +462,26 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         return queuedFrames >= watermark
     }
 
+    static func shouldAcceptFFmpegDecodedVideoFrame(
+        isInterpolationActive: Bool,
+        workerPendingInputs: Int,
+        queuedFrames: Int,
+        queueCap: Int,
+        batchSize: Int,
+        passthroughCap: Int
+    ) -> Bool {
+        if !isInterpolationActive {
+            return queuedFrames < max(1, passthroughCap)
+        }
+        if workerPendingInputs >= 2 {
+            return false
+        }
+        let safeBatch = max(1, batchSize)
+        let safeCap = max(4, queueCap)
+        let highWater = max(2, safeCap - max(3, safeBatch * 2 + 1))
+        return queuedFrames < highWater
+    }
+
     static let isDecodeLookaheadEnabled = true
 
     static func recommendedDecodeLookaheadSeconds(pacerLagSeconds: Double) -> Double {
@@ -898,6 +918,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         let closed = isShutDown
         lock.unlock()
         return closed
+    }
+
+    func pendingInputCountSnapshot() -> Int {
+        lock.lock()
+        let count = pendingInputs.count
+        lock.unlock()
+        return count
     }
 
     private func releaseAllResources() {

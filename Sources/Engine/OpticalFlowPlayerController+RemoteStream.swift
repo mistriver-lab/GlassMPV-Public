@@ -54,7 +54,7 @@ extension OpticalFlowPlayerController {
         }
         let asset = AVURLAsset(url: playbackURL, options: options)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 30.0
+        item.preferredForwardBufferDuration = 45.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let pixelAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
@@ -143,30 +143,26 @@ extension OpticalFlowPlayerController {
             }
         }
 
+        self.remoteLoadedRangesObserver?.invalidate()
+        self.remoteLoadedRangesObserver = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token), self.audioPlayer?.currentItem === observedItem else { return }
+                self.updateBufferedDurationFromAVPlayerItem(observedItem, currentSeconds: self.currentTime)
+            }
+        }
+
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         self.timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             let seconds = time.seconds.isFinite ? time.seconds : 0
             Task { @MainActor [weak self] in
                 guard let self, self.isTokenValid(token) else { return }
                 self.currentTime = seconds
-                let itemDur = self.audioPlayer?.currentItem?.duration.seconds ?? 0
+                let currentItem = self.audioPlayer?.currentItem
+                let itemDur = currentItem?.duration.seconds ?? 0
                 if itemDur.isFinite, itemDur > 0 {
                     self.duration = itemDur
                 }
-                let ranges = self.audioPlayer?.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
-                var maxBufferedEnd = 0.0
-                for range in ranges {
-                    let start = range.start.seconds
-                    let end = start + range.duration.seconds
-                    guard start.isFinite, end.isFinite else { continue }
-                    if seconds >= start - 0.5 && seconds <= end + 0.5 {
-                        maxBufferedEnd = max(maxBufferedEnd, end)
-                    } else if end > maxBufferedEnd && maxBufferedEnd == 0 {
-                        maxBufferedEnd = end
-                    }
-                }
-                let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : self.duration
-                self.bufferedDurationSeconds = validDur > 0 ? min(validDur, max(0, maxBufferedEnd)) : max(0, maxBufferedEnd)
+                self.updateBufferedDurationFromAVPlayerItem(currentItem, currentSeconds: seconds)
                 self.networkBytesPerSecond = LocalHTTPStreamProxy.shared.currentDownloadBytesPerSecond()
             }
         }
@@ -494,19 +490,28 @@ extension OpticalFlowPlayerController {
                 pacerLagSeconds: remoteQueueLagSnapshotSeconds,
                 decodeLeadSeconds: remoteDecodeLeadSnapshotSeconds
             )
-        var overflowDropped = 0
-        for item in frames {
-            if remoteFrameQueue.count >= queueCap {
-                remoteFrameQueue.removeFirst()
-                overflowDropped += 1
-            }
-            remoteFrameQueue.append((pts: item.pts, buffer: item.payload))
-            if item.pts > lastEnqueuedPTS {
-                lastEnqueuedPTS = item.pts
-            }
+        let effectiveLagSnapshot = RemoteOpticalFlowBudgetPlanner.effectivePacerLagSeconds(
+            pacerLagSeconds: remoteQueueLagSnapshotSeconds,
+            decodeLeadSeconds: remoteDecodeLeadSnapshotSeconds
+        )
+        let pacerNowSnapshot: Double? = remoteActiveClockSnapshotPTS >= 0
+            ? max(0, remoteActiveClockSnapshotPTS - effectiveLagSnapshot)
+            : nil
+        let batchSize = max(1, Int(ceil(max(24.0, min(120.0, targetFPSForCap)) / 24.0)))
+        let hardBurstCap = queueCap + max(6, batchSize * 2)
+        let incoming = frames.map { (pts: $0.pts, buffer: $0.payload) }
+        let enqueueResult = OpticalFlowFramePacer.enqueueWithHeadPreservation(
+            incoming,
+            into: &remoteFrameQueue,
+            softCap: queueCap,
+            hardBurstCap: hardBurstCap,
+            pacerNow: pacerNowSnapshot
+        )
+        if let maxEnqueued = enqueueResult.maxEnqueuedPTS, maxEnqueued > lastEnqueuedPTS {
+            lastEnqueuedPTS = maxEnqueued
         }
         bufferLock.unlock()
-        let droppedFromQueue = overflowDropped
+        let droppedFromQueue = enqueueResult.overflowDropped
 
         Task { @MainActor [weak self] in
             guard let self, self.isTokenValid(token), self.isInterpolationEnabled else { return }

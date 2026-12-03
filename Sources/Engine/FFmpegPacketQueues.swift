@@ -37,6 +37,18 @@ struct BoundedPacketRingBuffer<Element> {
         return true
     }
 
+    func hasHeadroom(reserveCount: Int = 2, reserveBytes: Int) -> Bool {
+        let safeReserveCount = max(1, reserveCount)
+        let safeReserveBytes = max(0, reserveBytes)
+        if count + safeReserveCount > maxCount {
+            return false
+        }
+        if !isEmpty && (totalBytes + safeReserveBytes > maxBytes) {
+            return false
+        }
+        return true
+    }
+
     @discardableResult
     mutating func push(_ item: Element, bytes: Int) -> Bool {
         let clampedBytes = max(0, bytes)
@@ -73,6 +85,37 @@ struct BoundedPacketRingBuffer<Element> {
     }
 }
 
+enum FFmpegBufferedProgressCalculator {
+    static func resolvedBufferedEndSeconds(
+        clockSeconds: Double,
+        videoEndPTS: Double?,
+        audioEndPTS: Double?,
+        hasActiveAudio: Bool,
+        didReachEOF: Bool,
+        duration: Double
+    ) -> Double {
+        let safeClock = (clockSeconds.isFinite && clockSeconds > 0) ? clockSeconds : 0
+        let safeDuration = (duration.isFinite && duration > 0) ? duration : 0
+        if didReachEOF && safeDuration > 0 {
+            return safeDuration
+        }
+        let validVideo = videoEndPTS.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        let validAudio = audioEndPTS.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        let rawEnd: Double
+        if hasActiveAudio {
+            if let v = validVideo, let a = validAudio {
+                rawEnd = min(v, a)
+            } else {
+                rawEnd = validVideo ?? validAudio ?? safeClock
+            }
+        } else {
+            rawEnd = validVideo ?? safeClock
+        }
+        let clampedFloor = max(safeClock, rawEnd)
+        return safeDuration > 0 ? min(safeDuration, clampedFloor) : clampedFloor
+    }
+}
+
 #if canImport(FFmpegKit)
 import Libavcodec
 import Libavutil
@@ -105,6 +148,13 @@ final class FFmpegPacketQueue: @unchecked Sendable {
         let stats = (ring.count, ring.totalBytes)
         condition.unlock()
         return stats
+    }
+
+    func hasHeadroom(reserveCount: Int = 2, reserveBytes: Int) -> Bool {
+        condition.lock()
+        let ok = ring.hasHeadroom(reserveCount: reserveCount, reserveBytes: reserveBytes)
+        condition.unlock()
+        return ok
     }
 
     func enqueueClone(of srcPacket: UnsafeMutablePointer<AVPacket>, shouldAbort: () -> Bool) -> Bool {

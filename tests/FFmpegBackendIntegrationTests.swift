@@ -186,4 +186,176 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.030)
         XCTAssertGreaterThan(clock.currentClockSeconds(), 50.135)
     }
+
+    func testPacketRingHeadroomAndBufferedProgressCalculator() throws {
+        var ring = BoundedPacketRingBuffer<Int>(maxCount: 4, maxBytes: 1024)
+        XCTAssertTrue(ring.hasHeadroom(reserveCount: 2, reserveBytes: 512))
+        XCTAssertTrue(ring.push(1, bytes: 400))
+        XCTAssertTrue(ring.push(2, bytes: 400))
+        XCTAssertFalse(ring.hasHeadroom(reserveCount: 2, reserveBytes: 300), "剩余字节不足 300 时不应判定还有 headroom")
+        XCTAssertTrue(ring.hasHeadroom(reserveCount: 2, reserveBytes: 200))
+        XCTAssertTrue(ring.push(3, bytes: 100))
+        XCTAssertFalse(ring.hasHeadroom(reserveCount: 2, reserveBytes: 50), "count=3 + reserve=2 > maxCount=4 应返回 false")
+
+        // 有音轨时取 min(video, audio)，且不低于当前播放时钟、不超过总时长
+        XCTAssertEqual(
+            FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+                clockSeconds: 120.0,
+                videoEndPTS: 145.5,
+                audioEndPTS: 142.0,
+                hasActiveAudio: true,
+                didReachEOF: false,
+                duration: 600.0
+            ),
+            142.0,
+            accuracy: 0.001
+        )
+        // 无音轨取视频末端 PTS
+        XCTAssertEqual(
+            FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+                clockSeconds: 120.0,
+                videoEndPTS: 145.5,
+                audioEndPTS: nil,
+                hasActiveAudio: false,
+                didReachEOF: false,
+                duration: 600.0
+            ),
+            145.5,
+            accuracy: 0.001
+        )
+        // EOF 时直接对齐总时长
+        XCTAssertEqual(
+            FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+                clockSeconds: 590.0,
+                videoEndPTS: 595.0,
+                audioEndPTS: 594.0,
+                hasActiveAudio: true,
+                didReachEOF: true,
+                duration: 600.0
+            ),
+            600.0,
+            accuracy: 0.001
+        )
+        // 滞后或未有包时不低于 clockSeconds
+        XCTAssertEqual(
+            FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+                clockSeconds: 80.0,
+                videoEndPTS: nil,
+                audioEndPTS: nil,
+                hasActiveAudio: true,
+                didReachEOF: false,
+                duration: 600.0
+            ),
+            80.0,
+            accuracy: 0.001
+        )
+    }
+
+    func testFFmpegANEBackpressureAndHeadPreservationGuard() {
+        // 1. Passthrough 模式仅受 passthroughCap 约束
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: false,
+                workerPendingInputs: 4,
+                queuedFrames: 7,
+                queueCap: 13,
+                batchSize: 2,
+                passthroughCap: 8
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: false,
+                workerPendingInputs: 0,
+                queuedFrames: 8,
+                queueCap: 13,
+                batchSize: 2,
+                passthroughCap: 8
+            )
+        )
+
+        // 2. ANE 插帧模式下 workerPendingInputs >= 2 立即拦截，防止 drop(in)
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: 2,
+                queuedFrames: 0,
+                queueCap: 13,
+                batchSize: 2,
+                passthroughCap: 8
+            )
+        )
+        // 2×(batch=2, cap=13 -> highWater=8) 与 120fps(batch=5, cap=28 -> highWater=17) 水位门控
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: 1,
+                queuedFrames: 7,
+                queueCap: 13,
+                batchSize: 2,
+                passthroughCap: 8
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: 0,
+                queuedFrames: 8,
+                queueCap: 13,
+                batchSize: 2,
+                passthroughCap: 8
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: 0,
+                queuedFrames: 16,
+                queueCap: 28,
+                batchSize: 5,
+                passthroughCap: 8
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.shouldAcceptFFmpegDecodedVideoFrame(
+                isInterpolationActive: true,
+                workerPendingInputs: 0,
+                queuedFrames: 17,
+                queueCap: 28,
+                batchSize: 5,
+                passthroughCap: 8
+            )
+        )
+
+        // 3. enqueueWithHeadPreservation：未过期队头绝不被挤掉，突发先入 hardBurstCap，触顶则尾丢新帧
+        var queue: [(pts: Double, buffer: Int)] = [
+            (pts: 10.02, buffer: 1),
+            (pts: 10.04, buffer: 2),
+            (pts: 10.06, buffer: 3),
+            (pts: 10.08, buffer: 4)
+        ]
+        let r1 = OpticalFlowFramePacer.enqueueWithHeadPreservation(
+            [(pts: 10.10, buffer: 5), (pts: 10.12, buffer: 6), (pts: 10.14, buffer: 7)],
+            into: &queue,
+            softCap: 4,
+            hardBurstCap: 6,
+            pacerNow: 10.00
+        )
+        XCTAssertEqual(queue.first?.pts, 10.02, "未过期队头必须保留，防止队头驱逐活锁")
+        XCTAssertEqual(queue.count, 6)
+        XCTAssertEqual(r1.overflowDropped, 1, "触达 hardBurstCap 后应丢弃末尾超额帧而非覆盖队头")
+        XCTAssertEqual(r1.maxEnqueuedPTS ?? -1, 10.12, accuracy: 1e-6)
+
+        // 4. 当队头明显落后 pacerNow - 0.020 时，允许淘汰陈旧队头并压入新帧
+        let r2 = OpticalFlowFramePacer.enqueueWithHeadPreservation(
+            [(pts: 10.20, buffer: 8)],
+            into: &queue,
+            softCap: 4,
+            hardBurstCap: 6,
+            pacerNow: 10.05
+        )
+        XCTAssertEqual(r2.overflowDropped, 1)
+        XCTAssertEqual(queue.first?.pts ?? -1, 10.04, accuracy: 1e-6)
+        XCTAssertEqual(queue.last?.pts ?? -1, 10.20, accuracy: 1e-6)
+    }
 }

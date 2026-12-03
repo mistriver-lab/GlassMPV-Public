@@ -139,6 +139,51 @@ enum OpticalFlowFramePacer {
         }
         return (nil, nil, dropped)
     }
+
+    static func enqueueWithHeadPreservation<Frame>(
+        _ incoming: [(pts: Double, buffer: Frame)],
+        into queue: inout [(pts: Double, buffer: Frame)],
+        softCap: Int,
+        hardBurstCap: Int,
+        pacerNow: Double?
+    ) -> (overflowDropped: Int, maxEnqueuedPTS: Double?) {
+        let safeSoftCap = max(4, softCap)
+        let safeHardCap = max(safeSoftCap, hardBurstCap)
+        var overflowDropped = 0
+        var maxPTS: Double?
+        for item in incoming {
+            if queue.count >= safeSoftCap {
+                let headIsStale: Bool
+                if let now = pacerNow, now.isFinite, now >= 0, let head = queue.first {
+                    headIsStale = head.pts <= now - 0.020
+                } else {
+                    headIsStale = false
+                }
+                if headIsStale {
+                    queue.removeFirst()
+                    overflowDropped += 1
+                    queue.append(item)
+                    if item.pts.isFinite {
+                        maxPTS = max(maxPTS ?? item.pts, item.pts)
+                    }
+                } else if queue.count < safeHardCap {
+                    queue.append(item)
+                    if item.pts.isFinite {
+                        maxPTS = max(maxPTS ?? item.pts, item.pts)
+                    }
+                } else {
+                    // Preserve unpresented head frame to prevent head-eviction livelock; tail-drop incoming
+                    overflowDropped += 1
+                }
+            } else {
+                queue.append(item)
+                if item.pts.isFinite {
+                    maxPTS = max(maxPTS ?? item.pts, item.pts)
+                }
+            }
+        }
+        return (overflowDropped, maxPTS)
+    }
 }
 
 /// 跨平台云端流送显单调时钟守卫：杜绝并发直通与队列插帧相互穿插回跳（防止「切换分辨率闪烁式卡顿」）

@@ -133,6 +133,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     let remoteBufferingDebounceHolder = RemoteWatchdogHolder()
     var remoteStatusObserver: NSKeyValueObservation?
     var remoteTimeControlObserver: NSKeyValueObservation?
+    var remoteLoadedRangesObserver: NSKeyValueObservation?
     var onRemoteCookieRefresh: (@Sendable (String) -> Void)?
     var onRemoteVideoTrackUnplayable: (@MainActor (String) -> Void)?
     var onRemoteStreamFailed: (@MainActor (String) -> Bool)?
@@ -699,6 +700,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 let assetDuration = try await asset.load(.duration)
                 guard self.isTokenValid(token) else { return }
                 self.duration = assetDuration.seconds.isFinite ? assetDuration.seconds : 0
+                self.bufferedDurationSeconds = self.duration
                 self.onLocalAssetReady?(asset, url)
 
                 let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -1223,6 +1225,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         remoteStatusObserver = nil
         remoteTimeControlObserver?.invalidate()
         remoteTimeControlObserver = nil
+        remoteLoadedRangesObserver?.invalidate()
+        remoteLoadedRangesObserver = nil
         remoteVideoOutput = nil
         bufferLock.lock()
         remoteInterpolationActiveFlag = false
@@ -3749,4 +3753,22 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
 #endif
 
+    @MainActor
+    func updateBufferedDurationFromAVPlayerItem(_ item: AVPlayerItem?, currentSeconds: Double) {
+        let ranges = item?.loadedTimeRanges.map(\.timeRangeValue) ?? []
+        var maxBufferedEnd = 0.0
+        for range in ranges {
+            let start = range.start.seconds
+            let end = start + range.duration.seconds
+            guard start.isFinite, end.isFinite else { continue }
+            if currentSeconds >= start - 0.5 && currentSeconds <= end + 0.5 {
+                maxBufferedEnd = max(maxBufferedEnd, end)
+            } else if end > maxBufferedEnd && maxBufferedEnd == 0 {
+                maxBufferedEnd = end
+            }
+        }
+        let itemDur = item?.duration.seconds ?? 0
+        let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : self.duration
+        self.bufferedDurationSeconds = validDur > 0 ? min(validDur, max(0, maxBufferedEnd)) : max(0, maxBufferedEnd)
+    }
 }

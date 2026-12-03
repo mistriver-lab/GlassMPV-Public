@@ -205,6 +205,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var onError: (@Sendable (String) -> Void)?
     var onLog: (@Sendable (String) -> Void)?
     var onEndOfStream: (@Sendable () -> Void)?
+    var onBufferedTimeUpdate: (@Sendable (Double) -> Void)?
 
     var audioEngine: AVAudioEngine?
     var audioPlayerNode: AVAudioPlayerNode?
@@ -220,8 +221,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     static let networkInitOnce: Void = {
         avformat_network_init()
     }()
-    let videoPacketQueue = FFmpegPacketQueue(maxCount: 120, maxBytes: 24 * 1024 * 1024)
-    let audioPacketQueue = FFmpegPacketQueue(maxCount: 3_600, maxBytes: 8 * 1024 * 1024)
+    let videoPacketQueue = FFmpegPacketQueue(maxCount: 1_500, maxBytes: 72 * 1024 * 1024)
+    let audioPacketQueue = FFmpegPacketQueue(maxCount: 36_000, maxBytes: 24 * 1024 * 1024)
     var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
     var videoCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var audioCodecCtx: UnsafeMutablePointer<AVCodecContext>?
@@ -246,6 +247,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var activeSubtitleStreamIdx: Int32 = -1
     var hasReportedFirstFrame = false
     var hasActiveAudioOutput = false
+    var mediaDurationSeconds: Double = 0
     var streamColorPrimaries: Int32 = 0
     var streamColorTRC: Int32 = 0
     var streamColorSpace: Int32 = 0
@@ -560,6 +562,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             : (vStream.pointee.r_frame_rate.den > 0 && vStream.pointee.r_frame_rate.num > 0 ? rationalToDouble(vStream.pointee.r_frame_rate) : 24.0)
         let safeFPS = (rate.isFinite && rate > 1.0 && rate <= 240.0) ? rate : 24.0
         let durSec = openedCtx.pointee.duration > 0 ? Double(openedCtx.pointee.duration) / Double(AV_TIME_BASE) : 0
+        self.mediaDurationSeconds = durSec
         clockState.reset(pts: initialSeekSeconds, isPaused: true, rate: initialSpeed, duration: durSec)
         updateStreamDiscardFlags()
 
