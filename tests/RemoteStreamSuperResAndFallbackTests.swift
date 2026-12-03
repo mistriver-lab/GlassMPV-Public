@@ -120,7 +120,7 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
     }
 
     @MainActor
-    func testSubtitleEncodingFFmpegASSAndThermalSuperResGuards() {
+    func testSubtitleEncodingFFmpegASSAndThermalSuperResGuards() throws {
         // 1. UTF-8 含极少量异常字节时保留可读中文，不整轨落入 GB18030 乱码
         var mixedUTF8 = Data("1\n00:00:01,000 --> 00:00:03,000\n没牙仔带小嗝嗝飞越隐秘之境\n".utf8)
         mixedUTF8.append(0xFF)
