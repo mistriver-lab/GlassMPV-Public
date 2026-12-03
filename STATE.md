@@ -2,15 +2,15 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `2249024` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `2249024` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.43-b126-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.43 (Build 126)：消除 2× MetalFX HDR busy=170 降帧、夸克级 240MB+64MB 深度暂停缓存、3 层进度条与 FFmpeg 断流滞回恢复；CI Run 47017247237 全绿 102/102`
-- **最后活跃时间**：`2026-12-03 10:27:45` | **最近安全快照**：`2249024`（CI Run `47017247237` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `6999c2d` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `6999c2d` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.44-b128-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.44 (Build 128)：上线防闪退「飞行黑匣子 + 崩溃归档导出」、AVAudioEngine.isRunning 护栏与 128MB/850MB Jetsam 内存刹车；CI Run 47022412947 全绿 103/103`
+- **最后活跃时间**：`2026-12-03 10:53:40` | **最近安全快照**：`6999c2d`（CI Run `47022412947` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.43 (Build 126)：解锁 2× MetalFX 双缓冲、夸克级深度暂停缓存、3 层进度条与 FFmpeg 断流滞回恢复；CI Run 47017247237 全绿 102/102`
+`已完成 v0.1.0-beta.44 (Build 128)：飞行黑匣子防闪退抓包体系 + AVAudioEngine.isRunning 安全护栏 + Jetsam 内存刹车；CI Run 47022412947 全绿 103/103`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -31,12 +31,12 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.43`（`mistriver-lab/GlassMPV-Public` @ `2249024`，CI Run `47017247237`，Job 耗时 `18m48s`）iOS 模拟器分模块测试全绿 102/102（`Executed 102 tests, with 0 failures (0 unexpected) in 152.445 (155.411) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.43-b126-unsigned.ipa`（`22,885,776` bytes）；主仓本地 `swift_preflight.py` 0 issues 与 `pytest tests/test_project_integrity.py tests/test_workflow_gates.py -v`（`15 passed in 3.18s`）PASS
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.44`（`mistriver-lab/GlassMPV-Public` @ `6999c2d`，CI Run `47022412947`，Job 耗时 `6m23s`）iOS 模拟器分模块测试全绿 103/103（`Executed 103 tests, with 0 failures (0 unexpected) in 114.262 (116.020) seconds`）且 Release `iphoneos` 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.44-b128-unsigned.ipa`（`22,930,119` bytes）；主仓本地 `swift_preflight.py` 0 issues 与 `pytest tests/test_project_integrity.py tests/test_workflow_gates.py -v`（`15 passed in 3.39s`）PASS
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `pytest 15/15`、远程 macOS `GlassMPVTests 102/102` 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `pytest 15/15`、远程 macOS `GlassMPVTests 103/103` 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.43-b126-unsigned.ipa`（`22,885,776` bytes）。
-  - 最新实机定因日志：`GlassMPV v0.1.0-beta.42 (Build 125) 粘贴诊断摘要（验证 qfull=0/in=0 活锁清零，定位 busy=170 降帧与弱网断流碎卡并修复）`。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.44-b128-unsigned.ipa`（`22,930,119` bytes）。
+  - 最新实机定因日志：`GlassMPV v0.1.0-beta.43` 闪退反馈（上线 `CrashBlackboxRecorder` 闪退黑匣子并加固 `AVAudioEngine.isRunning` 与 Jetsam 内存护栏）。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
