@@ -163,6 +163,7 @@ final class PlayerCoordinator: ObservableObject {
     var memoryWarningObserver: NSObjectProtocol?
     var pipObserverHolders: [NSObjectProtocol] = []
     var didSetupPiP: Bool = false
+    var wasPlayingBeforeBackgroundOrPiP: Bool = false
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()

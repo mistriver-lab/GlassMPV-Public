@@ -249,4 +249,94 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         XCTAssertEqual(balancedMild1080.casStrength, 0, accuracy: 0.0001)
         XCTAssertLessThan(balancedMild1080.clarityStrength, baseLowRes.clarityStrength)
     }
+
+    @MainActor
+    func testPiPReturnPolicyBig5AutoDecodeAndPiPSubtitleCompositor() throws {
+        // 1. 画中画返回 App（无论点击还原或从后台切回前台）不得在 inactive 过渡瞬间误暂停
+        XCTAssertFalse(
+            PictureInPicturePolicy.shouldPauseWhenPiPDismissed(
+                isAppActive: false,
+                isRestoringUserInterface: true
+            )
+        )
+        XCTAssertTrue(
+            PictureInPicturePolicy.shouldPauseWhenPiPDismissed(
+                isAppActive: false,
+                isRestoringUserInterface: false
+            )
+        )
+        XCTAssertTrue(
+            PictureInPicturePolicy.shouldAutoStopPiPOnForegroundReturn(
+                wasAppInBackground: true,
+                isPictureInPictureActive: true
+            )
+        )
+        XCTAssertFalse(
+            PictureInPicturePolicy.shouldAutoStopPiPOnForegroundReturn(
+                wasAppInBackground: false,
+                isPictureInPictureActive: true
+            )
+        )
+
+        // 2. 繁體 Big5 字幕自动识别不得被 GB18030 加分抢占成汉字乱码；切新片重置手动编码锁
+        let big5Sample = "1\n00:00:01,000 --> 00:00:04,000\n沒牙仔與小嗝嗝飛越隱秘之境，這是繁體中文字幕測試！\n"
+        if let big5Enc = SubtitleTextEncodingOption.big5.stringEncoding,
+           let big5Data = big5Sample.data(using: big5Enc) {
+            let decoded = SubtitleTextEncodingOption.auto.decode(big5Data)
+            XCTAssertTrue(decoded.contains("繁體中文字幕測試"), "Big5 被误判为其它编码: \(decoded)")
+        }
+
+        let suiteName = "glassmpv.test.sub.reset.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let mgr = SubtitleManager(defaults: defaults)
+        mgr.style.preferredEncoding = .gb18030
+        mgr.resetForNewMedia()
+        XCTAssertEqual(mgr.style.preferredEncoding, .auto)
+
+        // 3. 画中画纯 CPU 字幕合成器应能安全写入 NV12 像素缓冲区底部的字幕区域且不改变尺寸
+        var pbOpt: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            640,
+            360,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            attrs as CFDictionary,
+            &pbOpt
+        )
+        let srcPB = try XCTUnwrap(pbOpt)
+        CVPixelBufferLockBaseAddress(srcPB, [])
+        if let yPtr = CVPixelBufferGetBaseAddressOfPlane(srcPB, 0)?.assumingMemoryBound(to: UInt8.self) {
+            memset(yPtr, 20, CVPixelBufferGetBytesPerRowOfPlane(srcPB, 0) * 360)
+        }
+        CVPixelBufferUnlockBaseAddress(srcPB, [])
+
+        let compositor = PiPSubtitleCompositor()
+        let snapshot = PiPSubtitleSnapshot(
+            lines: ["没牙仔起飞吧！"],
+            bitmap: nil,
+            style: .default
+        )
+        let composited = compositor.compositeIfNeeded(sourceBuffer: srcPB, snapshot: snapshot)
+        XCTAssertEqual(CVPixelBufferGetWidth(composited), 640)
+        XCTAssertEqual(CVPixelBufferGetHeight(composited), 360)
+
+        CVPixelBufferLockBaseAddress(composited, .readOnly)
+        var maxBottomLuma: UInt8 = 0
+        if let yPtr = CVPixelBufferGetBaseAddressOfPlane(composited, 0)?.assumingMemoryBound(to: UInt8.self) {
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(composited, 0)
+            for row in 220..<355 {
+                let rowOff = row * stride
+                for col in 160..<480 {
+                    let v = yPtr[rowOff + col]
+                    if v > maxBottomLuma { maxBottomLuma = v }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(composited, .readOnly)
+        XCTAssertGreaterThan(maxBottomLuma, 100)
+    }
 }

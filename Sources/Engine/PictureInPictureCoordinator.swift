@@ -23,8 +23,18 @@ enum PictureInPicturePolicy: Sendable {
         )
     }
 
-    static func shouldPauseWhenPiPDismissed(isAppActive: Bool) -> Bool {
-        !isAppActive
+    static func shouldPauseWhenPiPDismissed(
+        isAppActive: Bool,
+        isRestoringUserInterface: Bool = false
+    ) -> Bool {
+        !isAppActive && !isRestoringUserInterface
+    }
+
+    static func shouldAutoStopPiPOnForegroundReturn(
+        wasAppInBackground: Bool,
+        isPictureInPictureActive: Bool
+    ) -> Bool {
+        wasAppInBackground && isPictureInPictureActive
     }
 }
 
@@ -102,6 +112,7 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
     private var callbacks: Callbacks?
     private nonisolated let snapshotBox = PiPSnapshotBox()
     private var pendingManualStartTask: Task<Void, Never>?
+    private var isRestoringUserInterface: Bool = false
 
     func attach(
         to displayLayer: AVSampleBufferDisplayLayer,
@@ -239,6 +250,15 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
         }
     }
 
+    func stopForForegroundReturn() {
+        pendingManualStartTask?.cancel()
+        pendingManualStartTask = nil
+        if let ctrl = pipController, ctrl.isPictureInPictureActive {
+            isRestoringUserInterface = true
+            ctrl.stopPictureInPicture()
+        }
+    }
+
     private nonisolated func readSnapshot() -> PiPSnapshotBox.State {
         snapshotBox.read()
     }
@@ -257,6 +277,7 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         runOnMain { [weak self] in
+            self?.isRestoringUserInterface = false
             self?.callbacks?.onPrepareStart()
             self?.pipController?.invalidatePlaybackState()
         }
@@ -279,6 +300,7 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
         let message = error.localizedDescription
         runOnMain { [weak self] in
             guard let self else { return }
+            self.isRestoringUserInterface = false
             self.isActive = false
             self.callbacks?.onActiveChanged(false)
             self.callbacks?.onLog("[pip][warn] 开启画中画小窗失败: \(message)")
@@ -290,10 +312,15 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
     ) {
         runOnMain { [weak self] in
             guard let self else { return }
+            let restoredToApp = self.isRestoringUserInterface
+            self.isRestoringUserInterface = false
             self.isActive = false
             self.callbacks?.onActiveChanged(false)
             let isAppActive = (UIApplication.shared.applicationState == .active)
-            if PictureInPicturePolicy.shouldPauseWhenPiPDismissed(isAppActive: isAppActive) {
+            if PictureInPicturePolicy.shouldPauseWhenPiPDismissed(
+                isAppActive: isAppActive,
+                isRestoringUserInterface: restoredToApp
+            ) {
                 self.callbacks?.onDismissedInBackground()
             }
         }
@@ -309,6 +336,7 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
                 box.handler(true)
                 return
             }
+            self.isRestoringUserInterface = true
             callbacks.onRestoreUI {
                 box.handler(true)
             }

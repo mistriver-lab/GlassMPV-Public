@@ -2525,7 +2525,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 }
             }
         }
-        guard let sampleBuffer = makeSampleBuffer(from: displayBuffer, ptsSeconds: ptsSeconds) else { return }
+        guard let sampleBuffer = makeSampleBuffer(from: compositePiPSubtitleIfNeeded(displayBuffer), ptsSeconds: ptsSeconds) else { return }
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             let reason = renderer.error?.localizedDescription ?? "requiresFlushToResumeDecoding"

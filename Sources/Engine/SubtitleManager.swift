@@ -64,6 +64,7 @@ final class SubtitleManager: ObservableObject {
     private var activeLegibleOutput: AVPlayerItemLegibleOutput?
     private var legibleBridge: LegibleOutputBridge?
     private var loadGeneration: UInt64 = 0
+    private var isAutoSelectedTrack: Bool = false
 
     init(defaults: UserDefaults = .standard) {
         self.styleDefaults = defaults
@@ -103,34 +104,28 @@ final class SubtitleManager: ObservableObject {
         activePlayerItem = nil
         activeLocalURL = nil
         activeLegibleGroup = nil
-        availableTracks.removeAll()
-        selectedTrackID = nil
-        loadedCues.removeAll()
-        lastLoadedSubtitleRawData = nil
-        lastLoadedSubtitleExtension = ""
-        embeddedLiveLines.removeAll()
-        ffmpegLiveCues.removeAll()
-        ffmpegActiveBitmap = nil
-        isLoadingTrack = false
-        isScanningCloudDirectory = false
-        statusMessage = nil
+        availableTracks.removeAll(); selectedTrackID = nil; isAutoSelectedTrack = false
+        if style.preferredEncoding != .auto { style.preferredEncoding = .auto }
+        loadedCues.removeAll(); lastLoadedSubtitleRawData = nil; lastLoadedSubtitleExtension = ""
+        embeddedLiveLines.removeAll(); ffmpegLiveCues.removeAll(); ffmpegActiveBitmap = nil
+        isLoadingTrack = false; isScanningCloudDirectory = false; statusMessage = nil
     }
 
     func attachFFmpegEmbeddedTracks(_ tracks: [SubtitleTrackOption]) {
         guard !tracks.isEmpty else { return }
-        for opt in tracks where !availableTracks.contains(where: { $0.id == opt.id }) {
-            availableTracks.append(opt)
-        }
-        guard selectedTrackID == nil else { return }
-        let preferred = tracks.first(where: {
-            $0.displayName.localizedCaseInsensitiveContains("chi")
-                || $0.displayName.localizedCaseInsensitiveContains("zho")
-                || $0.displayName.contains("中")
-                || $0.displayName.contains("简")
-        }) ?? tracks.first
-        if let preferred {
-            selectTrack(preferred)
-        }
+        for opt in tracks where !availableTracks.contains(where: { $0.id == opt.id }) { availableTracks.append(opt) }
+        guard selectedTrackID == nil,
+              let preferred = tracks.max(by: { Self.ffmpegEmbeddedTrackScore($0) < Self.ffmpegEmbeddedTrackScore($1) }) else { return }
+        selectTrack(preferred, isAutoSelection: true)
+    }
+
+    private nonisolated static func ffmpegEmbeddedTrackScore(_ track: SubtitleTrackOption) -> Int {
+        var score = track.detail.contains("图形") ? 0 : 20
+        var text = "\(track.displayName) \(track.detail)".lowercased()
+        if case .embedded(_, let lang, _) = track.source { text += " \(lang.lowercased())" }
+        if ["chs", "zh-hans", "zh_hans", "sc", "gb", "简体", "简中"].contains(where: { text.contains($0) }) { score += 200 }
+        else if ["chi", "zho", "zh", "chinese", "中", "繁", "cht", "zh-hant", "tc"].contains(where: { text.contains($0) }) { score += 120 }
+        return score
     }
 
     func updateFFmpegEmbeddedLines(_ lines: [String], startTime: Double, expiresAt: Double) {
@@ -181,18 +176,19 @@ final class SubtitleManager: ObservableObject {
         if let preferredTrackID,
            selectedTrackID != preferredTrackID,
            let preferredTrack = availableTracks.first(where: { $0.id == preferredTrackID }) {
-            selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider)
+            selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider, isAutoSelection: false)
             return
         }
 
-        guard selectedTrackID == nil else { return }
+        let canSupersedeAutoEmbedded = isAutoSelectedTrack && (selectedTrackID?.hasPrefix("ffmpeg-sub:") == true)
+        guard selectedTrackID == nil || canSupersedeAutoEmbedded else { return }
         if let match = SubtitleTrackMatcher.bestAutoSelectTrack(
             from: availableTracks,
             videoTitle: preferredTitle,
             preferredTrackID: preferredTrackID,
             isSingleVideoFolder: isSingleVideoFolder
         ) {
-            selectTrack(match, cloudAccountSecretProvider: cloudAccountSecretProvider)
+            selectTrack(match, cloudAccountSecretProvider: cloudAccountSecretProvider, isAutoSelection: true)
         }
     }
 
@@ -345,7 +341,8 @@ final class SubtitleManager: ObservableObject {
 
     func selectTrack(
         _ track: SubtitleTrackOption?,
-        cloudAccountSecretProvider: ((UUID) -> String)? = nil
+        cloudAccountSecretProvider: ((UUID) -> String)? = nil,
+        isAutoSelection: Bool = false
     ) {
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -353,6 +350,7 @@ final class SubtitleManager: ObservableObject {
 
         guard let track else {
             selectedTrackID = nil
+            isAutoSelectedTrack = false
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
             ffmpegLiveCues.removeAll()
@@ -366,6 +364,7 @@ final class SubtitleManager: ObservableObject {
         }
 
         selectedTrackID = track.id
+        isAutoSelectedTrack = isAutoSelection
         isEnabled = true
 
         switch track.source {

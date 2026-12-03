@@ -157,9 +157,11 @@ enum SubtitleTextEncodingOption: String, CaseIterable, Identifiable, Codable, Se
     }
 
     private func looksLikeBOMlessUTF16(_ data: Data) -> Bool {
-        guard data.count >= 16, data.count % 2 == 0 else { return false }
-        let oddZeros = zeroRatio(in: data, oddOffset: true)
-        let evenZeros = zeroRatio(in: data, oddOffset: false)
+        guard data.count >= 16 else { return false }
+        let evenCount = data.count & ~1
+        let trimmed = data.prefix(evenCount)
+        let oddZeros = zeroRatio(in: trimmed, oddOffset: true)
+        let evenZeros = zeroRatio(in: trimmed, oddOffset: false)
         return (oddZeros >= 0.20 && evenZeros <= 0.05) || (evenZeros >= 0.20 && oddZeros <= 0.05)
     }
 
@@ -180,12 +182,25 @@ enum SubtitleTextEncodingOption: String, CaseIterable, Identifiable, Codable, Se
         return Double(zeros) / Double(pairs)
     }
 
+    private static let commonChineseScalars: Set<UInt32> = Set(
+        "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严龍沒這為來時會對說學國過們嗎啊呢麼個後裡點發開關無見實動長車門間頭面声體視聽世界時間"
+            .unicodeScalars.map(\.value)
+    )
+
+    private static let commonChinesePunctuation: Set<UInt32> = [
+        0xFF0C, 0x3002, 0xFF1F, 0xFF01, 0x3001, 0xFF1A, 0xFF1B, 0x201C, 0x201D, 0xFF08, 0xFF09, 0x300A, 0x300B
+    ]
+
     private func readabilityScore(for text: String, option: SubtitleTextEncodingOption) -> Int {
         var score = 0
         for scalar in text.unicodeScalars.prefix(8192) {
             let v = scalar.value
-            if (0x4E00...0x9FFF).contains(v) {
+            if Self.commonChineseScalars.contains(v) {
+                score += 8
+            } else if Self.commonChinesePunctuation.contains(v) {
                 score += 4
+            } else if (0x4E00...0x9FFF).contains(v) {
+                score += 2
             } else if (0x3000...0x30FF).contains(v) || (0xFF00...0xFFEF).contains(v) {
                 score += 3
             } else if (0xAC00...0xD7AF).contains(v) {
@@ -199,7 +214,7 @@ enum SubtitleTextEncodingOption: String, CaseIterable, Identifiable, Codable, Se
                 score += (option == .isoLatin1 ? 1 : -2)
             }
         }
-        if option == .gb18030 { score += 5 }
+        if option == .gb18030 { score += 2 }
         return score
     }
 

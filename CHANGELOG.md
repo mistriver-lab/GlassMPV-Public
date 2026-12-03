@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.50] - 2026-12-03
+
+### 画中画实时字幕、小窗回 App 自动续播，以及 Big5/切新片乱码修复
+- **画中画实时字幕 (`Sources/Engine/PiPSubtitleCompositor.swift` + `OpticalFlowPlayerController+PlaybackAndPiP.swift` + `PlayerCoordinator+SystemIntegration.swift`)**：
+  - 由于系统 `AVSampleBufferDisplayLayer` 画中画仅显示入队视频缓冲而不渲染 App 上层 SwiftUI 字幕视图，新增 `PiPSubtitleCompositor` 纯 CPU 缓存合成器：只在台词变化时用 CoreGraphics 绘制高对比度圆角字幕条，再将脏矩形行毫秒级合成到 2 缓冲循环 `CVPixelBufferPool`（支持 NV12、10-bit P010 HDR10 与 BGRA，且支持内封图形 PGS 位图），零后台 Metal 提交崩溃风险。
+- **修复画中画回到 App 不能自动回到 App 播放 (`PictureInPictureCoordinator.swift` + `PlayerCoordinator+PictureInPicture.swift`)**：
+  - 修复点击小窗「恢复 App」按钮时因 `UIApplication.applicationState` 仍短暂处于 `.inactive`，导致 `didStopPictureInPicture` 误调 `onDismissedInBackground()` 把视频暂停的问题；
+  - 从后台直接点击桌面 GlassMPV App 图标回到前台时，若后台画中画正在播放，通过 `stopForForegroundReturn()` + `resumeIfNeededFromPiPReturn` 自动收回小窗并立即恢复全屏 Metal 与音视频同步播放。
+- **修复外挂/内封中文字幕首次自动读取仍乱码 (`SubtitleEncodingAndConversion.swift` + `SubtitleManager.swift`)**：
+  - 在 `readabilityScore` 加入常用简繁汉字与中文标点加权（消除 Big5 繁体字幕被 `.gb18030` 汉字集与 `+5` 偏置抢占导致整轨变生僻汉字乱码的顽疾），并支持尾部奇数字节 BOM-less UTF-16 识别；
+  - `SubtitleManager.resetForNewMedia()` 切新片时自动重置手动选择的旧编码回 `.auto`；同时拓展 FFmpeg 中文字幕语言标签匹配（含 `chs`/`cht`/`zh` 与 `detail` 语种识别），并在同目录云盘高匹配字幕就绪时自动取代临时兜底内封轨。
+
 ## [v0.1.0-beta.49] - 2026-12-03
 
 ### 零温控降档、物理视口 1:1 精确超分与 Shader 单点降耗（不损画质/补帧真降温）

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.49"
+    static let releaseTag = "0.1.0-beta.50"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.50",
+            date: "2026-12-03",
+            highlights: [
+                "画中画原生内嵌实时字幕合成 (`PiPSubtitleCompositor` + `OpticalFlowPlayerController+PlaybackAndPiP`)：在小窗/后台停用 Metal 期间自动将文本与图形 PGS 字幕通过缓存纯 CPU 合成器以 <0.5ms 叠加进 `AVSampleBufferDisplayLayer` 视频帧（原生兼容 NV12 / 10-bit P010 HDR10 / BGRA），彻底解决画中画无字幕问题且零后台 GPU 崩溃风险",
+                "修复画中画回到 App 停顿与无法自动回切全屏播放 (`PictureInPictureCoordinator` + `PlayerCoordinator+PictureInPicture`)：新增 `isRestoringUserInterface` 护栏防止点击小窗还原按钮时在 `.inactive` 瞬态误触发 `pause()`；从后台点按桌面 App 图标回切时自动调用 `stopForForegroundReturn()` 退出悬浮窗并无缝续播全屏画面与音频",
+                "根治 Big5/多语言外挂与 MKV 内封字幕初读乱码 (`SubtitleEncodingAndConversion` + `SubtitleManager`)：在编码评分中引入高频简体/繁体汉字与中文标点加权（解决 Big5 被 `.gb18030` 加分抢占为生僻乱码汉字的问题）并支持奇数尾部 BOM-less UTF-16；切新片时自动重置手动编码锁回 `.auto`，并允许同目录云端匹配字幕自动取代 FFmpeg 默认内封兜底轨"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.49",
             date: "2026-12-03",

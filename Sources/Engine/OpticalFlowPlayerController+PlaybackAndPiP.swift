@@ -11,6 +11,8 @@ struct OpticalFlowPiPRuntimeState {
     var isTransitioningToPiP: Bool = false
     var didSeedDisplayLayerForPiP: Bool = false
     var backgroundPiPTimer: DispatchSourceTimer?
+    var pipSubtitleCompositor = PiPSubtitleCompositor()
+    var pipSubtitleSnapshotProvider: (@MainActor (_ mediaTime: Double) -> PiPSubtitleSnapshot?)?
     var onSpatial2xHardwareRejected: (@MainActor (_ reason: String) -> Void)?
     var onPictureInPicturePlaybackStateChanged: (@MainActor () -> Void)?
 }
@@ -158,6 +160,42 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func compositePiPSubtitleIfNeeded(_ buffer: CVPixelBuffer) -> CVPixelBuffer {
+        guard isPictureInPictureActive || pipState.isTransitioningToPiP else {
+            return buffer
+        }
+        let mediaTime = isFFmpegStream
+            ? (ffmpegSession?.currentPlaybackClockSeconds() ?? currentTime)
+            : currentTime
+        let snapshot = pipState.pipSubtitleSnapshotProvider?(mediaTime)
+        return pipState.pipSubtitleCompositor.compositeIfNeeded(sourceBuffer: buffer, snapshot: snapshot)
+    }
+
+    @MainActor
+    func resumeIfNeededFromPiPReturn(shouldPlay: Bool) {
+        pipState.isAppInBackground = false
+        pipState.isTransitioningToPiP = false
+        guard currentURL != nil else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if shouldPlay {
+            if isPaused {
+                togglePlayPause()
+            } else if isFFmpegStream {
+                ffmpegSession?.setPaused(false)
+                ffmpegSession?.setSpeed(Double(playbackSpeed))
+            } else {
+                audioPlayer?.rate = playbackSpeed
+                startActiveClockIfNeeded()
+            }
+        }
+        syncDisplayTimebaseRateForPiPIfNeeded()
+        syncDisplayLinkState()
+        syncBackgroundPiPTimerState()
+        refreshDisplayedFrameForQualityChange()
+    }
+
+    @MainActor
     func updatePictureInPictureActiveState(_ active: Bool) {
         let changed = (isPictureInPictureActive != active)
         isPictureInPictureActive = active
@@ -171,6 +209,11 @@ extension OpticalFlowPlayerController {
             }
         } else {
             pipState.isTransitioningToPiP = false
+            pipState.pipSubtitleCompositor.releaseResources()
+            if let renderer = displayLayer?.sampleBufferRenderer,
+               renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                renderer.flush()
+            }
             if let tb = displayTimebase {
                 CMTimebaseSetRate(tb, rate: 1.0)
             }
@@ -245,10 +288,12 @@ extension OpticalFlowPlayerController {
         pipState.backgroundPiPTimer = nil
         pipState.isTransitioningToPiP = false
         pipState.didSeedDisplayLayerForPiP = false
+        pipState.pipSubtitleCompositor.releaseResources()
         isPictureInPictureActive = false
         if !preservingCallbacks {
             pipState.onSpatial2xHardwareRejected = nil
             pipState.onPictureInPicturePlaybackStateChanged = nil
+            pipState.pipSubtitleSnapshotProvider = nil
         }
     }
 }
