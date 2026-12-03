@@ -28,11 +28,50 @@ enum PictureInPicturePolicy: Sendable {
     }
 }
 
-private final class PiPCompletionBox<T>: @unchecked Sendable {
-    let handler: (T) -> Void
+private final class PiPVoidCompletionBox: @unchecked Sendable {
+    let handler: () -> Void
 
-    init(_ handler: @escaping (T) -> Void) {
+    init(_ handler: @escaping () -> Void) {
         self.handler = handler
+    }
+}
+
+private final class PiPBoolCompletionBox: @unchecked Sendable {
+    let handler: (Bool) -> Void
+
+    init(_ handler: @escaping (Bool) -> Void) {
+        self.handler = handler
+    }
+}
+
+private final class PiPSnapshotBox: @unchecked Sendable {
+    struct State {
+        var isPaused: Bool = true
+        var currentTime: Double = 0
+        var duration: Double = 0
+        var speed: Double = 1.0
+    }
+
+    private let lock = NSLock()
+    private var state = State()
+
+    func read() -> State {
+        lock.lock()
+        let copy = state
+        lock.unlock()
+        return copy
+    }
+
+    func update(isPaused: Bool, currentTime: Double, duration: Double, speed: Double) -> (durationChanged: Bool, pausedChanged: Bool) {
+        lock.lock()
+        let durationChanged = abs(state.duration - duration) > 0.5
+        let pausedChanged = state.isPaused != isPaused
+        state.isPaused = isPaused
+        state.currentTime = currentTime
+        state.duration = duration
+        state.speed = speed
+        lock.unlock()
+        return (durationChanged, pausedChanged)
     }
 }
 
@@ -52,13 +91,6 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
         var onLog: @MainActor (String) -> Void
     }
 
-    private struct PlaybackSnapshot {
-        var isPaused: Bool = true
-        var currentTime: Double = 0
-        var duration: Double = 0
-        var speed: Double = 1.0
-    }
-
     @Published private(set) var isSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
     @Published private(set) var isPossible: Bool = false
     @Published private(set) var isActive: Bool = false
@@ -68,8 +100,7 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
     private var possibleObservation: NSKeyValueObservation?
     private var activeObservation: NSKeyValueObservation?
     private var callbacks: Callbacks?
-    private let snapshotLock = NSLock()
-    private var snapshot = PlaybackSnapshot()
+    private nonisolated let snapshotBox = PiPSnapshotBox()
     private var pendingManualStartTask: Task<Void, Never>?
 
     func attach(
@@ -143,20 +174,18 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
         speed: Double,
         autoStartFromInline: Bool
     ) {
-        snapshotLock.lock()
-        let durationChanged = abs(snapshot.duration - duration) > 0.5
-        let pausedChanged = snapshot.isPaused != isPaused
-        snapshot.isPaused = isPaused
-        snapshot.currentTime = currentTime
-        snapshot.duration = duration
-        snapshot.speed = speed
-        snapshotLock.unlock()
+        let diff = snapshotBox.update(
+            isPaused: isPaused,
+            currentTime: currentTime,
+            duration: duration,
+            speed: speed
+        )
 
         if let pipController {
             if pipController.canStartPictureInPictureAutomaticallyFromInline != autoStartFromInline {
                 pipController.canStartPictureInPictureAutomaticallyFromInline = autoStartFromInline
             }
-            if durationChanged || pausedChanged {
+            if diff.durationChanged || diff.pausedChanged {
                 pipController.invalidatePlaybackState()
             }
         }
@@ -210,11 +239,8 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private nonisolated func readSnapshot() -> PlaybackSnapshot {
-        snapshotLock.lock()
-        let copy = snapshot
-        snapshotLock.unlock()
-        return copy
+    private nonisolated func readSnapshot() -> PiPSnapshotBox.State {
+        snapshotBox.read()
     }
 
     private nonisolated func runOnMain(_ work: @escaping @MainActor () -> Void) {
@@ -288,7 +314,7 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
                 }
             }
         } else {
-            let box = PiPCompletionBox(completionHandler)
+            let box = PiPBoolCompletionBox(completionHandler)
             Task { @MainActor [weak self] in
                 guard let self, let callbacks = self.callbacks else {
                     box.handler(true)
@@ -347,7 +373,7 @@ extension PictureInPictureCoordinator: AVPictureInPictureSampleBufferPlaybackDel
             }
             completionHandler()
         } else {
-            let box = PiPCompletionBox(completionHandler)
+            let box = PiPVoidCompletionBox(completionHandler)
             Task { @MainActor [weak self] in
                 guard let self else {
                     box.handler()

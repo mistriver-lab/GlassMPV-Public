@@ -31,20 +31,6 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
-    func currentQueueScalingTargetFPS() -> Double {
-        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        let baseFPS = isInterpolationEnabled
-            ? effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-            : safeSrc
-        let speedScaled = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
-            baseTargetFPS: baseFPS,
-            playbackSpeed: Double(playbackSpeed),
-            isPictureInPictureActive: isPictureInPictureActive
-        )
-        return max(Double(maxQueuedFrames) * 2.0, speedScaled)
-    }
-
-    @MainActor
     func currentLookaheadLeadSeconds(wantsLookahead: Bool) -> Double {
         guard wantsLookahead else { return 0 }
         let baseLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(

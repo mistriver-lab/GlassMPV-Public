@@ -467,7 +467,7 @@ extension OpticalFlowPlayerController {
             bufferLock.unlock()
             return
         }
-        let targetFPSForCap = currentQueueScalingTargetFPS()
+        let targetFPSForCap = Double(maxQueuedFrames) * 2.0
         let queueCap = hasFlowWarped
             ? RemoteOpticalFlowBudgetPlanner.recommendedFlowQueueCap(
                 targetFPS: targetFPSForCap,
@@ -907,7 +907,7 @@ extension OpticalFlowPlayerController {
         enableSpatial2xUpscale = spatial2x && targetFPS.allowsSpatial2x && !is4K
         let resolvedFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
         interpolatedFPS = resolvedFPS
-        let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedFPS)
+        let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: resolvedFPS))
         updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
         remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
             sourceFPS: safeSrc,
@@ -958,7 +958,7 @@ extension OpticalFlowPlayerController {
         if isRemoteStream {
             if isInterpolationEnabled {
                 let resolvedTargetFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-                let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedTargetFPS)
+                let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: resolvedTargetFPS))
                 updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
                 remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
                     sourceFPS: safeSrc,
