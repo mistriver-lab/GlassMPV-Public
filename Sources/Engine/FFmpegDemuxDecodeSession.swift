@@ -64,6 +64,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var decodedVideoFrames: Int = 0
         var lastDecodedVideoPTS: Double = -1
         var speed: Double = 1.0
+        var subtitleEncoding: SubtitleTextEncodingOption = .auto
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
@@ -94,6 +95,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     static let pauseMemoryCeilingMB = FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB()
     let videoPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.videoMaxCount, maxBytes: queueBudget.videoMaxBytes)
     let audioPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.audioMaxCount, maxBytes: queueBudget.audioMaxBytes)
+    let subtitlePacketCache = FFmpegSubtitlePacketCache()
     var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
     var videoCodecCtx: UnsafeMutablePointer<AVCodecContext>?
     var audioCodecCtx: UnsafeMutablePointer<AVCodecContext>?
@@ -259,6 +261,12 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 #else
         _ = streamIndex
 #endif
+    }
+
+    func setSubtitleEncoding(_ encoding: SubtitleTextEncodingOption) {
+        controlLock.withLock { f in
+            f.subtitleEncoding = encoding
+        }
     }
 
     func currentPlaybackClockSeconds() -> Double {

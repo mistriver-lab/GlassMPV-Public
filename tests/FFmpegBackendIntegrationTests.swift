@@ -528,12 +528,14 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertTrue(signalArchive.fullText.contains("t=1410.0s mem=480.0MB"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.crashSignalURL.path))
 
-        // 4. 归档轮转最多保留 10 份
+        // 4. 归档轮转最多保留 10 份，并支持清空历史归档
         for idx in 0..<12 {
             store.updateActiveSessionMarker("crash-\(idx)", syncFlush: true)
             _ = store.inspectAndArchivePreviousCrashIfNeeded(appVersion: "v0.1.0-beta.44")
         }
         XCTAssertLessThanOrEqual(store.listArchivedCrashReports().count, 10)
+        store.clearArchivedCrashReports()
+        XCTAssertTrue(store.listArchivedCrashReports().isEmpty)
     }
 
     func testDemuxBufferProgressTrackerThrottlingAndSeekReset() {

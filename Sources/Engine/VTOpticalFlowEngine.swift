@@ -1153,6 +1153,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             audioPlayer?.currentItem?.remove(out)
         }
         audioPlayer?.pause()
+        audioPlayer?.currentItem?.cancelPendingSeeks()
+        audioPlayer?.currentItem?.asset.cancelLoading()
         audioPlayer?.replaceCurrentItem(with: nil)
         audioPlayer = nil
         syntheticClock.reset(to: 0)
@@ -1186,24 +1188,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         rawHDRTransferName = nil
         isHDRActive = false
         clearColorFallbackMetadata()
-        droppedFrames = 0
-        interpolatedFrameCount = 0
-        failedInterpolationCount = 0
-        presentedFrameCount = 0
-        skippedInterpolationCount = 0
-        averageInterpolationMs = 0
-        latestAVDeltaMs = nil
-        sceneCutCount = 0
-        flashBypassCount = 0
-        flowCollapseCount = 0
-        flowAnomalyCount = 0
-        bufferStallCount = 0
-        peakOutlierRatio = 0
-        peakFBInconsistentRatio = 0
-        dropLateCount = 0
-        dropBusyCount = 0
-        dropInputOverflowCount = 0
-        dropQueueOverflowCount = 0
+        droppedFrames = 0; interpolatedFrameCount = 0; failedInterpolationCount = 0
+        presentedFrameCount = 0; skippedInterpolationCount = 0
+        averageInterpolationMs = 0; latestAVDeltaMs = nil
+        sceneCutCount = 0; flashBypassCount = 0; flowCollapseCount = 0; flowAnomalyCount = 0; bufferStallCount = 0
+        peakOutlierRatio = 0; peakFBInconsistentRatio = 0
+        dropLateCount = 0; dropBusyCount = 0; dropInputOverflowCount = 0; dropQueueOverflowCount = 0
         activePixelFormatLabel = "--"
         activeColorPipelineLabel = "BT.709 SDR"
         lastInterpolationError = nil
@@ -1282,6 +1272,10 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         previousDistinctPresentedBuffer = nil
         lastCapturedFrameContext = nil
         metalEnhancerStorage?.reset()
+        if !preservingCallbacks {
+            metalEnhancerStorage = nil
+            URLCache.shared.removeAllCachedResponses()
+        }
         isComparingOriginalQuality = false
         qualityCompareMode = .off
         activeQualityPipelineLabel = "关闭"

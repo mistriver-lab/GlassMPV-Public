@@ -22,6 +22,7 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
     private override init() {
         super.init()
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 1800
         config.httpMaximumConnectionsPerHost = 12

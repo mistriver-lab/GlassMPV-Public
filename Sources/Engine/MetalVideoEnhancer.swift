@@ -306,6 +306,9 @@ final class MetalVideoEnhancer {
     }
 
     func reset() {
+        if let pool = outputPool {
+            CVPixelBufferPoolFlush(pool, .excessBuffers)
+        }
         outputPool = nil
         outputPoolSignature = ""
 #if canImport(MetalFX) && !targetEnvironment(simulator)

@@ -234,6 +234,15 @@ final class CrashBlackboxStore: @unchecked Sendable {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    func clearArchivedCrashReports() {
+        flushPendingWrites()
+        let fm = FileManager.default
+        for url in listArchivedCrashReports() {
+            try? fm.removeItem(at: url)
+        }
+        try? fm.removeItem(at: crashSignalURL)
+    }
+
     func inspectAndArchivePreviousCrashIfNeeded(
         appVersion: String,
         persistedLastReportURL: URL? = nil
@@ -402,5 +411,12 @@ final class CrashBlackboxRecorder: @unchecked Sendable {
 
     func archivedCrashFiles() -> [URL] {
         store.listArchivedCrashReports()
+    }
+
+    func clearArchivedCrashReports() {
+        lock.lock()
+        latestArchiveStorage = nil
+        lock.unlock()
+        store.clearArchivedCrashReports()
     }
 }

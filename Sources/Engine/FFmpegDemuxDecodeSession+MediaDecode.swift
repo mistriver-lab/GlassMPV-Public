@@ -110,7 +110,7 @@ extension FFmpegDemuxDecodeSession {
         for i in 0..<count {
             guard let st = streamsPtr[i] else { continue }
             let idx = Int32(i)
-            let keep = (idx == videoStreamIdx || idx == activeAudioStreamIdx || idx == activeSubtitleStreamIdx)
+            let keep = (idx == videoStreamIdx || idx == activeAudioStreamIdx || subtitleStreamIndices.contains(idx))
             st.pointee.discard = keep ? AVDISCARD_DEFAULT : AVDISCARD_ALL
         }
     }
@@ -134,7 +134,13 @@ extension FFmpegDemuxDecodeSession {
         subtitleCodecCtx = ctx
         activeSubtitleStreamIdx = streamIndex
         updateStreamDiscardFlags()
-        onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex)")
+        let cachedPackets = subtitlePacketCache.popPackets(for: streamIndex)
+        for pkt in cachedPackets {
+            processSubtitlePacket(pkt)
+            var tmp: UnsafeMutablePointer<AVPacket>? = pkt
+            av_packet_free(&tmp)
+        }
+        onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex)（已回放缓存 \(cachedPackets.count) 包）")
     }
 
     func closeSubtitleCodec() {
@@ -162,6 +168,7 @@ extension FFmpegDemuxDecodeSession {
         if ret >= 0 {
             _ = videoPacketQueue.flush()
             _ = audioPacketQueue.flush()
+            subtitlePacketCache.flush()
             if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
             flushAudioPlayer()
         }
@@ -443,22 +450,23 @@ extension FFmpegDemuxDecodeSession {
         let count = Int(sub.num_rects)
         if count == 0 {
             if isBitmapSubtitleCodec(sCtx.pointee.codec_id) {
-                onSubtitleBitmap?(nil)
+                onSubtitleBitmap?(FFmpegSubtitleBitmapFrame.clearMarker(atPTS: max(0, basePTS + startOffset)))
             }
             return
         }
 
+        let subEncoding = controlLock.withLock { $0.subtitleEncoding }
         var lines: [String] = []
         for idx in 0..<count {
             guard let rect = sub.rects?[idx]?.pointee else { continue }
             if rect.type == SUBTITLE_ASS, let assPtr = rect.ass {
-                let raw = Self.decodeFFmpegSubtitleCString(assPtr)
+                let raw = Self.decodeFFmpegSubtitleCString(assPtr, encoding: subEncoding)
                 let cleaned = extractDialogueTextFromFFmpegASS(raw)
                 if !cleaned.isEmpty {
                     lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
                 }
             } else if rect.type == SUBTITLE_TEXT, let txtPtr = rect.text {
-                let raw = Self.decodeFFmpegSubtitleCString(txtPtr)
+                let raw = Self.decodeFFmpegSubtitleCString(txtPtr, encoding: subEncoding)
                 let cleaned = SubtitleParser.cleanFormattedText(raw)
                 if !cleaned.isEmpty {
                     lines.append(contentsOf: cleaned.split(separator: "\n").map(String.init))
@@ -526,11 +534,11 @@ extension FFmpegDemuxDecodeSession {
         )
     }
 
-    static func decodeFFmpegSubtitleCString(_ ptr: UnsafePointer<CChar>) -> String {
+    static func decodeFFmpegSubtitleCString(_ ptr: UnsafePointer<CChar>, encoding: SubtitleTextEncodingOption = .auto) -> String {
         let len = strlen(ptr)
         guard len > 0 else { return "" }
         let data = Data(bytes: ptr, count: len)
-        return SubtitleTextEncodingOption.auto.decode(data)
+        return encoding.decode(data)
     }
 
     func extractDialogueTextFromFFmpegASS(_ raw: String) -> String {
@@ -582,6 +590,7 @@ extension FFmpegDemuxDecodeSession {
             stopAudioEngine()
         }
         closeSubtitleCodec()
+        subtitlePacketCache.flush()
         closeAudioCodec()
         if swsCtx != nil {
             sws_freeContext(swsCtx)

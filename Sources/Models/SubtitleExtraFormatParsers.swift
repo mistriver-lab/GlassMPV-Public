@@ -12,6 +12,33 @@ struct FFmpegSubtitleBitmapFrame: Equatable, Sendable {
     let startTime: Double
     let expiresAt: Double
 
+    var isClearCommand: Bool {
+        width <= 0 || height <= 0 || rgbaData.isEmpty
+    }
+
+    static func clearMarker(atPTS pts: Double) -> FFmpegSubtitleBitmapFrame {
+        FFmpegSubtitleBitmapFrame(
+            rgbaData: Data(),
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+            canvasWidth: 1920,
+            canvasHeight: 1080,
+            startTime: pts,
+            expiresAt: pts
+        )
+    }
+
+    func trimmedExpires(at clearPTS: Double) -> FFmpegSubtitleBitmapFrame {
+        guard startTime <= clearPTS, expiresAt > clearPTS else { return self }
+        return FFmpegSubtitleBitmapFrame(
+            rgbaData: rgbaData, width: width, height: height, x: x, y: y,
+            canvasWidth: canvasWidth, canvasHeight: canvasHeight,
+            startTime: startTime, expiresAt: max(startTime + 0.05, clearPTS)
+        )
+    }
+
     func makeUIImage() -> UIImage? {
         guard width > 0, height > 0,
               let provider = CGDataProvider(data: rgbaData as CFData),

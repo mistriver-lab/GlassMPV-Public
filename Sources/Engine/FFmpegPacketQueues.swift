@@ -357,4 +357,65 @@ final class FFmpegPacketQueue: @unchecked Sendable {
         }
     }
 }
+
+/// 为未激活的内封字幕流缓存近期滑窗压缩包，用户切换音轨/字幕时无需退回 Seek 即可秒出当前台词与图形帧
+final class FFmpegSubtitlePacketCache: @unchecked Sendable {
+    private struct Entry {
+        let packet: UnsafeMutablePointer<AVPacket>
+        let endSeconds: Double?
+        let byteCount: Int
+    }
+
+    private let lock = NSLock()
+    private var perStream: [Int32: [Entry]] = [:]
+    private let maxPacketsPerStream = 96
+    private let maxBytesPerStream = 2 * 1024 * 1024
+
+    deinit {
+        flush()
+    }
+
+    func enqueue(cloneOf source: UnsafeMutablePointer<AVPacket>, streamIndex: Int32, endSeconds: Double?, clockSeconds: Double) {
+        guard let cloned = av_packet_clone(source) else { return }
+        let bytes = max(256, Int(source.pointee.size))
+        var evicted: [UnsafeMutablePointer<AVPacket>] = []
+        lock.lock()
+        var list = perStream[streamIndex] ?? []
+        list.append(Entry(packet: cloned, endSeconds: endSeconds, byteCount: bytes))
+        let staleCutoff = clockSeconds - 10.0
+        while list.count > 1, let firstEnd = list.first?.endSeconds, firstEnd < staleCutoff {
+            evicted.append(list.removeFirst().packet)
+        }
+        var totalBytes = list.reduce(0) { $0 + $1.byteCount }
+        while list.count > maxPacketsPerStream || (list.count > 1 && totalBytes > maxBytesPerStream) {
+            let removed = list.removeFirst()
+            totalBytes -= removed.byteCount
+            evicted.append(removed.packet)
+        }
+        perStream[streamIndex] = list
+        lock.unlock()
+        for pkt in evicted {
+            var tmp: UnsafeMutablePointer<AVPacket>? = pkt
+            av_packet_free(&tmp)
+        }
+    }
+
+    func popPackets(for streamIndex: Int32) -> [UnsafeMutablePointer<AVPacket>] {
+        lock.lock()
+        let entries = perStream.removeValue(forKey: streamIndex) ?? []
+        lock.unlock()
+        return entries.map(\.packet)
+    }
+
+    func flush() {
+        lock.lock()
+        let all = perStream.values.flatMap { $0.map(\.packet) }
+        perStream.removeAll()
+        lock.unlock()
+        for pkt in all {
+            var tmp: UnsafeMutablePointer<AVPacket>? = pkt
+            av_packet_free(&tmp)
+        }
+    }
+}
 #endif

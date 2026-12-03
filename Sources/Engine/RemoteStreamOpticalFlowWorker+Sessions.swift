@@ -189,16 +189,25 @@ extension RemoteStreamOpticalFlowWorker {
         )
     }
 
+    static func flushAndClearPool(_ pool: inout CVPixelBufferPool?) {
+        if let existing = pool {
+            CVPixelBufferPoolFlush(existing, .excessBuffers)
+            pool = nil
+        }
+    }
+
     static func performScale(_ job: RemoteScaleJob?) -> RemoteSendablePixelBuffer? {
         guard let job else { return nil }
-        var outOpt: CVPixelBuffer?
-        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, job.pool, &outOpt)
-        guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
-        CVBufferPropagateAttachments(job.source, outBuf)
-        let xferStatus = VTPixelTransferSessionTransferImage(job.session, from: job.source, to: outBuf)
-        guard xferStatus == noErr else { return nil }
-        CVBufferPropagateAttachments(job.source, outBuf)
-        return RemoteSendablePixelBuffer(buffer: outBuf)
+        return autoreleasepool {
+            var outOpt: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, job.pool, &outOpt)
+            guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+            CVBufferPropagateAttachments(job.source, outBuf)
+            let xferStatus = VTPixelTransferSessionTransferImage(job.session, from: job.source, to: outBuf)
+            guard xferStatus == noErr else { return nil }
+            CVBufferPropagateAttachments(job.source, outBuf)
+            return RemoteSendablePixelBuffer(buffer: outBuf)
+        }
     }
 
     func prepareScaledBuffer(
@@ -211,15 +220,17 @@ extension RemoteStreamOpticalFlowWorker {
               let xfer = transferSession else {
             return nil
         }
-        var outOpt: CVPixelBuffer?
-        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
-        guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
-        // 缩放前先写入色彩附件，避免 VTPixelTransferSession 将无附件目标误判为 SDR BT.709 导致二次压暗
-        CVBufferPropagateAttachments(buffer, outBuf)
-        let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: buffer, to: outBuf)
-        guard xferStatus == noErr else { return nil }
-        CVBufferPropagateAttachments(buffer, outBuf)
-        return outBuf
+        return autoreleasepool {
+            var outOpt: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
+            guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+            // 缩放前先写入色彩附件，避免 VTPixelTransferSession 将无附件目标误判为 SDR BT.709 导致二次压暗
+            CVBufferPropagateAttachments(buffer, outBuf)
+            let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: buffer, to: outBuf)
+            guard xferStatus == noErr else { return nil }
+            CVBufferPropagateAttachments(buffer, outBuf)
+            return outBuf
+        }
     }
 
     func ensureVTSRSession(
@@ -337,11 +348,11 @@ extension RemoteStreamOpticalFlowWorker {
     func teardownVTSRSession() {
         vtsrProcessor?.endSession()
         vtsrProcessor = nil
-        vtsrDestPool = nil
+        Self.flushAndClearPool(&vtsrDestPool)
         vtsrSignature = ""
         vtsrOutWidth = 0
         vtsrOutHeight = 0
-        orig1080Pool = nil
+        Self.flushAndClearPool(&orig1080Pool)
         if let xfer = orig1080TransferSession {
             VTPixelTransferSessionInvalidate(xfer)
             orig1080TransferSession = nil
@@ -357,16 +368,16 @@ extension RemoteStreamOpticalFlowWorker {
         isHybridFlowWarpActive = false
         activeFlowWidth = 0
         activeFlowHeight = 0
-        flowDestPool = nil
+        Self.flushAndClearPool(&flowDestPool)
         flowWarpNeedsRandomSubmission = true
         activeCandidate = nil
-        sourceNormPool = nil
-        destPool = nil
+        Self.flushAndClearPool(&sourceNormPool)
+        Self.flushAndClearPool(&destPool)
         if let xfer = sourceTransferSession {
             VTPixelTransferSessionInvalidate(xfer)
             sourceTransferSession = nil
         }
-        origSpatial2xPool = nil
+        Self.flushAndClearPool(&origSpatial2xPool)
         if let xfer = origSpatial2xTransferSession {
             VTPixelTransferSessionInvalidate(xfer)
             origSpatial2xTransferSession = nil

@@ -753,7 +753,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var isProcessing = false
     private var isShutDown = false
     private var wantsReconfigure = false
+    private var wantsSeekReset = false
     private var droppedInputCounter: Int = 0
+    private var sessionMonotonicPTS: Double = 0
 
     private var previousFrame: (
         pts: Double,
@@ -906,8 +908,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.generation &+= 1
         self.pendingInputs.removeAll(keepingCapacity: true)
         self.droppedInputCounter = 0
-        self.wantsReconfigure = true
-        self.warmupPairsRemaining = 8
+        // Seek / 时钟跳变仅刷新帧序缓存，不重建 VTFrameProcessor/CVPixelBufferPool、也不重置已自适应的降档分辨率
+        self.wantsSeekReset = true
+        self.warmupPairsRemaining = max(self.warmupPairsRemaining, 4)
         lock.unlock()
     }
 
@@ -989,6 +992,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         spatial2x: Bool,
         enginePreference: InterpolationEnginePreference,
         needsReconfigure: Bool,
+        needsSeekReset: Bool,
         skippedCount: Int
     )? {
         lock.lock()
@@ -999,10 +1003,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         }
         let next = pendingInputs.removeFirst()
         let reconfig = wantsReconfigure
+        let seekReset = wantsSeekReset
         wantsReconfigure = false
+        wantsSeekReset = false
         let skipped = droppedInputCounter
         droppedInputCounter = 0
-        return (next.pts, next.box, generation, targetFPS, sourceFPS, playbackSpeed, requestedSpatial2x, enginePreference, reconfig, skipped)
+        return (next.pts, next.box, generation, targetFPS, sourceFPS, playbackSpeed, requestedSpatial2x, enginePreference, reconfig, seekReset, skipped)
     }
 
     private func readGeneration() -> UInt64 {
@@ -1030,6 +1036,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         while let job = popNextJob() {
             if job.needsReconfigure {
                 previousFrame = nil
+                sessionMonotonicPTS = 0
                 workingTargetFPS = job.targetFPS
                 phaseScheduler = OpticalFlowPhaseScheduler(targetTier: job.targetFPS, sourceFPS: job.sourceFPS)
                 budgetGuard.reset()
@@ -1062,6 +1069,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 flowCalibration = FlowVectorCalibration()
                 teardownSession()
 #endif
+            } else if job.needsSeekReset {
+                previousFrame = nil
+                phaseScheduler.reset()
             }
             let effectiveTier = workingTargetFPS ?? job.targetFPS
             let updatedTier = await processSingleFrame(
@@ -1271,56 +1281,66 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     && prev.preparedFormat == activePixelFormat)
                     ? prev.preparedBuffer
                     : nil
-                if !step.interpolatedSlots.isEmpty,
-                   let preparedPrev = reusedPrev ?? prepareSourceBuffer(
-                       prev.rawBuffer,
-                       targetWidth: activeCandidate.width,
-                       targetHeight: activeCandidate.height,
-                       targetFormat: activePixelFormat
-                   ),
-                   let preparedCurr = prepareSourceBuffer(
-                       currBuffer,
-                       targetWidth: activeCandidate.width,
-                       targetHeight: activeCandidate.height,
-                       targetFormat: activePixelFormat
-                   ),
-                   let prevFrame = VTFrameProcessorFrame(buffer: preparedPrev, presentationTimeStamp: CMTime(seconds: prev.pts, preferredTimescale: 600)),
-                   let currFrame = VTFrameProcessorFrame(buffer: preparedCurr, presentationTimeStamp: CMTime(seconds: currPTS, preferredTimescale: 600)) {
-
+                let rawDelta = max(1.0 / 120.0, min(0.35, currPTS - prev.pts))
+                let monoPrevPTS = sessionMonotonicPTS
+                let monoCurrPTS = monoPrevPTS + rawDelta
+                let prepBundle: (
+                    preparedCurr: CVPixelBuffer,
+                    destBuffers: [CVPixelBuffer],
+                    params: VTLowLatencyFrameInterpolationParameters
+                )? = autoreleasepool {
+                    guard !step.interpolatedSlots.isEmpty,
+                          let preparedPrev = reusedPrev ?? prepareSourceBuffer(
+                              prev.rawBuffer,
+                              targetWidth: activeCandidate.width,
+                              targetHeight: activeCandidate.height,
+                              targetFormat: activePixelFormat
+                          ),
+                          let preparedCurr = prepareSourceBuffer(
+                              currBuffer,
+                              targetWidth: activeCandidate.width,
+                              targetHeight: activeCandidate.height,
+                              targetFormat: activePixelFormat
+                          ),
+                          let prevFrame = VTFrameProcessorFrame(buffer: preparedPrev, presentationTimeStamp: CMTime(seconds: monoPrevPTS, preferredTimescale: 600)),
+                          let currFrame = VTFrameProcessorFrame(buffer: preparedCurr, presentationTimeStamp: CMTime(seconds: monoCurrPTS, preferredTimescale: 600)) else {
+                        return nil
+                    }
                     var phases: [Float] = []
                     var destBuffers: [CVPixelBuffer] = []
                     var destFrames: [VTFrameProcessorFrame] = []
                     phases.reserveCapacity(step.interpolatedSlots.count)
                     destBuffers.reserveCapacity(step.interpolatedSlots.count)
                     destFrames.reserveCapacity(step.interpolatedSlots.count)
-
-                    var allocOK = true
                     for slot in step.interpolatedSlots {
                         var destOpt: CVPixelBuffer?
                         let st = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, destPool, &destOpt)
-                        guard st == kCVReturnSuccess,
-                              let destBuf = destOpt else {
-                            allocOK = false
-                            break
-                        }
+                        guard st == kCVReturnSuccess, let destBuf = destOpt else { return nil }
                         CVBufferPropagateAttachments(currBuffer, destBuf)
-                        guard let destFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(seconds: slot.pts, preferredTimescale: 600)) else {
-                            allocOK = false
-                            break
+                        let monoDestPTS = monoPrevPTS + rawDelta * Double(slot.phase)
+                        guard let destFrame = VTFrameProcessorFrame(buffer: destBuf, presentationTimeStamp: CMTime(seconds: monoDestPTS, preferredTimescale: 600)) else {
+                            return nil
                         }
                         phases.append(slot.phase)
                         destBuffers.append(destBuf)
                         destFrames.append(destFrame)
                     }
-
-                    if allocOK,
-                       let params = VTLowLatencyFrameInterpolationParameters(
-                           sourceFrame: currFrame,
-                           previousFrame: prevFrame,
-                           interpolationPhase: phases,
-                           destinationFrames: destFrames
-                       ) {
-                        let tAfterPrep = CACurrentMediaTime()
+                    guard let params = VTLowLatencyFrameInterpolationParameters(
+                        sourceFrame: currFrame,
+                        previousFrame: prevFrame,
+                        interpolationPhase: phases,
+                        destinationFrames: destFrames
+                    ) else {
+                        return nil
+                    }
+                    return (preparedCurr, destBuffers, params)
+                }
+                if let prepBundle {
+                    let preparedCurr = prepBundle.preparedCurr
+                    let destBuffers = prepBundle.destBuffers
+                    let params = prepBundle.params
+                    sessionMonotonicPTS = monoCurrPTS
+                    let tAfterPrep = CACurrentMediaTime()
                         let thermalNow = ProcessInfo.processInfo.thermalState
                         let shouldRunVTSR = !activeCandidate.spatial2x
                             && RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
@@ -1637,7 +1657,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
                             teardownSession()
                         }
-                    }
                 } else if step.interpolatedSlots.isEmpty {
                     previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
                     let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0

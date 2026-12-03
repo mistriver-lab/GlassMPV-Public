@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.50"
+    static let releaseTag = "0.1.0-beta.51"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,16 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.51",
+            date: "2026-12-03",
+            highlights: [
+                "根治 Seek/倍速内存暴涨至 1GB+ 与反复重升超预算过热 (`RemoteStreamOpticalFlowWorker` + `VTOpticalFlowEngine` + `MetalVideoEnhancer`)：Seek/时钟跳变 `reset()` 改为轻量刷新队列，不再销毁重建 `VTFrameProcessor`/`CVPixelBufferPool` 也不重置已降档的安全分辨率（消除 2.0× 快进后反复打回 `1080p` 超预算致 `therm=过热`），并引入会话单调内部 PTS 兼容任意回跳",
+                "收紧全链路缓冲与退回首页内存回收：`AVPlayerItem.preferredForwardBufferDuration` 下调至 `35s`，`ProxyUpstreamSessionPool` 禁用内存 `URLCache`，`CVPixelBufferPoolFlush` 与 `autoreleasepool` 清理核心缓冲滞留；退回首页 `stop()` 主动取消资产加载并释放 `MetalVideoEnhancer` 与 `URLCache`",
+                "修复《驯龙高手》等 MKV 切换字幕失效与 PGS 图形字幕被提前抹零 (`FFmpegSubtitlePacketCache` + `FFmpegDemuxDecodeSession` + `SubtitleManager`)：保留内封字幕流不丢包并缓存近期 96 包压缩窗口（切换即重放秒出），将 PGS 图形字幕从单帧覆盖升级为时间滑窗队列，且不再因异步目录扫描覆盖手动字幕选择",
+                "净化一键诊断导出与黑匣子清理 (`PlayerCoordinator+CrashBlackbox` + `PlayerDiagnosticAndSettingsSheets`)：仅本次启动命中异常时才顶置拼入黑匣子报告，避免历史旧版本崩溃文件干扰正常日志，并在日志中心新增「清空历史闪退档案」按钮"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.50",
             date: "2026-12-03",

@@ -60,8 +60,17 @@ extension PlayerCoordinator {
         )
     }
 
+    func clearArchivedCrashReports() {
+        CrashBlackboxRecorder.shared.clearArchivedCrashReports()
+        refreshPendingCrashReportState()
+    }
+
     func appendCrashBlackboxSectionIfAvailable(to report: inout String) {
-        guard let crashText = latestCrashReportText() else { return }
+        // 仅当本次启动确实捕获到上次异常终止时才置顶拼入一键诊断，避免陈年旧版本历史黑匣子干扰正常日志分析
+        guard let crashText = CrashBlackboxRecorder.shared.latestCrashArchive?.fullText,
+              !crashText.isEmpty else {
+            return
+        }
         report = "\(crashText)\n\n\(report)"
     }
 }

@@ -16,6 +16,11 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func setFFmpegSubtitleEncoding(_ encoding: SubtitleTextEncodingOption) {
+        ffmpegSession?.setSubtitleEncoding(encoding)
+    }
+
+    @MainActor
     func setFFmpegInterpolationEnabled(_ enabled: Bool, targetFPS: OpticalFlowTargetFPS, spatial2x: Bool = false) {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         if !enabled {
@@ -141,9 +146,8 @@ extension OpticalFlowPlayerController {
     @MainActor
     func handleMemoryWarning(currentMemoryMB: Double) {
         ffmpegSession?.handleMemoryWarning()
-        if isPaused {
-            metalEnhancerStorage?.releaseScalerResources()
-        }
-        appendLog(String(format: "[mem-warn] 系统内存警告 (appMem=%.1fMB)，已限制后台预缓存", currentMemoryMB))
+        metalEnhancerStorage?.reset()
+        URLCache.shared.removeAllCachedResponses()
+        appendLog(String(format: "[mem-warn] 系统内存警告 (appMem=%.1fMB)，已限制后台预缓存并清理纹理/URL缓存", currentMemoryMB))
     }
 }

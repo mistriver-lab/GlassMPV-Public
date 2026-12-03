@@ -218,6 +218,12 @@ struct DiagnosticLogSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+
+                        Button(role: .destructive) {
+                            coordinator.clearArchivedCrashReports()
+                        } label: {
+                            Label("清空历史闪退档案", systemImage: "trash")
+                        }
                     }
                 }
 

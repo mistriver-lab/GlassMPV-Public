@@ -32,13 +32,15 @@ final class SubtitleManager: ObservableObject {
     @Published var style: SubtitleStyleSettings {
         didSet {
             persistStyle()
-            if oldValue.preferredEncoding != style.preferredEncoding,
-               let rawData = lastLoadedSubtitleRawData {
-                loadedCues = SubtitleParser.parse(
-                    data: rawData,
-                    fileExtension: lastLoadedSubtitleExtension,
-                    preferredEncoding: style.preferredEncoding
-                )
+            if oldValue.preferredEncoding != style.preferredEncoding {
+                ffmpegSubtitleEncodingHandler?(style.preferredEncoding)
+                if let rawData = lastLoadedSubtitleRawData {
+                    loadedCues = SubtitleParser.parse(
+                        data: rawData,
+                        fileExtension: lastLoadedSubtitleExtension,
+                        preferredEncoding: style.preferredEncoding
+                    )
+                }
             }
         }
     }
@@ -47,9 +49,11 @@ final class SubtitleManager: ObservableObject {
     @Published var statusMessage: String?
     @Published private(set) var embeddedLiveLines: [String] = []
     @Published private(set) var ffmpegActiveBitmap: FFmpegSubtitleBitmapFrame?
+    private var ffmpegLiveBitmaps: [FFmpegSubtitleBitmapFrame] = []
     private var ffmpegLiveCues: [(id: Int, start: Double, expiresAt: Double, lines: [String])] = []
     private var ffmpegLiveCueSeq: Int = 0
     var ffmpegSubtitleSelectionHandler: ((Int?) -> Void)?
+    var ffmpegSubtitleEncodingHandler: ((SubtitleTextEncodingOption) -> Void)?
 
     private(set) var loadedCues: [SubtitleCue] = []
     private var lastLoadedSubtitleRawData: Data?
@@ -107,7 +111,7 @@ final class SubtitleManager: ObservableObject {
         availableTracks.removeAll(); selectedTrackID = nil; isAutoSelectedTrack = false
         if style.preferredEncoding != .auto { style.preferredEncoding = .auto }
         loadedCues.removeAll(); lastLoadedSubtitleRawData = nil; lastLoadedSubtitleExtension = ""
-        embeddedLiveLines.removeAll(); ffmpegLiveCues.removeAll(); ffmpegActiveBitmap = nil
+        embeddedLiveLines.removeAll(); ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
         isLoadingTrack = false; isScanningCloudDirectory = false; statusMessage = nil
     }
 
@@ -145,6 +149,14 @@ final class SubtitleManager: ObservableObject {
     }
 
     func updateFFmpegSubtitleBitmap(_ bitmap: FFmpegSubtitleBitmapFrame?) {
+        guard let bitmap else { ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil; return }
+        if bitmap.isClearCommand {
+            ffmpegLiveBitmaps = ffmpegLiveBitmaps.map { $0.trimmedExpires(at: bitmap.startTime) }
+            return
+        }
+        ffmpegLiveBitmaps.removeAll { $0.expiresAt + 0.5 < bitmap.startTime }
+        ffmpegLiveBitmaps.append(bitmap)
+        if ffmpegLiveBitmaps.count > 24 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 24) }
         ffmpegActiveBitmap = bitmap
     }
 
@@ -174,6 +186,7 @@ final class SubtitleManager: ObservableObject {
         guard !appended.isEmpty else { return }
 
         if let preferredTrackID,
+           (selectedTrackID == nil || isAutoSelectedTrack),
            selectedTrackID != preferredTrackID,
            let preferredTrack = availableTracks.first(where: { $0.id == preferredTrackID }) {
             selectTrack(preferredTrack, cloudAccountSecretProvider: cloudAccountSecretProvider, isAutoSelection: false)
@@ -353,8 +366,7 @@ final class SubtitleManager: ObservableObject {
             isAutoSelectedTrack = false
             loadedCues.removeAll()
             embeddedLiveLines.removeAll()
-            ffmpegLiveCues.removeAll()
-            ffmpegActiveBitmap = nil
+            ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
             ffmpegSubtitleSelectionHandler?(nil)
             detachLegibleOutput()
             if let item = activePlayerItem, let group = activeLegibleGroup {
@@ -369,12 +381,12 @@ final class SubtitleManager: ObservableObject {
 
         switch track.source {
         case .embedded(let optionIndex, _, _):
-            loadedCues.removeAll()
+            loadedCues.removeAll(); lastLoadedSubtitleRawData = nil; lastLoadedSubtitleExtension = ""
             embeddedLiveLines.removeAll()
-            ffmpegLiveCues.removeAll()
-            ffmpegActiveBitmap = nil
+            ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
             if track.id.hasPrefix("ffmpeg-sub:") {
                 detachLegibleOutput()
+                ffmpegSubtitleEncodingHandler?(style.preferredEncoding)
                 ffmpegSubtitleSelectionHandler?(optionIndex)
                 statusMessage = "已启用 FFmpeg 内封字幕：\(track.displayName)"
                 return
@@ -403,8 +415,7 @@ final class SubtitleManager: ObservableObject {
 
         case .externalLocal(let url, let name):
             ffmpegSubtitleSelectionHandler?(nil)
-            ffmpegLiveCues.removeAll()
-            ffmpegActiveBitmap = nil
+            ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -436,8 +447,7 @@ final class SubtitleManager: ObservableObject {
 
         case .externalCloud(let candidate):
             ffmpegSubtitleSelectionHandler?(nil)
-            ffmpegLiveCues.removeAll()
-            ffmpegActiveBitmap = nil
+            ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
             detachLegibleOutput()
             embeddedLiveLines.removeAll()
             isLoadingTrack = true
@@ -524,15 +534,9 @@ final class SubtitleManager: ObservableObject {
     }
 
     func displayBitmap(at mediaTime: Double) -> FFmpegSubtitleBitmapFrame? {
-        guard isEnabled, let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:"),
-              let bitmap = ffmpegActiveBitmap else {
-            return nil
-        }
+        guard isEnabled, let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:") else { return nil }
         let query = mediaTime + (style.timeOffsetSeconds.isFinite ? style.timeOffsetSeconds : 0)
-        guard (bitmap.startTime - 0.15) <= query && query <= bitmap.expiresAt else {
-            return nil
-        }
-        return bitmap
+        return ffmpegLiveBitmaps.last { !$0.isClearCommand && ($0.startTime - 0.15) <= query && query <= $0.expiresAt }
     }
 
     private func attachLegibleOutputIfNeeded(to item: AVPlayerItem) {

@@ -339,4 +339,66 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(composited, .readOnly)
         XCTAssertGreaterThan(maxBottomLuma, 100)
     }
+
+    @MainActor
+    func testSubtitlePGSSlidingQueueManualTrackGuardAndSeekWorkerReset() throws {
+        // 1. PGS 图形字幕队列不应因超前解封装的清屏包或下句提前抹零
+        let suiteName = "glassmpv.test.pgs.queue.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let mgr = SubtitleManager(defaults: defaults)
+
+        var receivedEncodings: [SubtitleTextEncodingOption] = []
+        mgr.ffmpegSubtitleEncodingHandler = { receivedEncodings.append($0) }
+
+        let sub4 = SubtitleTrackOption(
+            id: "ffmpeg-sub:4",
+            displayName: "简体 PGS",
+            detail: "FFmpeg 内封图形(PGS/VobSub) · chs",
+            source: .embedded(optionIndex: 4, languageCode: "chs", displayName: "简体 PGS")
+        )
+        mgr.attachFFmpegEmbeddedTracks([sub4])
+
+        let rgba = Data(repeating: 255, count: 16 * 8 * 4)
+        let bmp1 = FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba, width: 16, height: 8, x: 100, y: 800,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 10.0, expiresAt: 14.5
+        )
+        let clear1 = FFmpegSubtitleBitmapFrame.clearMarker(atPTS: 12.2)
+        let bmp2 = FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba, width: 16, height: 8, x: 120, y: 820,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 15.0, expiresAt: 19.0
+        )
+        mgr.updateFFmpegSubtitleBitmap(bmp1)
+        mgr.updateFFmpegSubtitleBitmap(clear1)
+        mgr.updateFFmpegSubtitleBitmap(bmp2)
+
+        XCTAssertEqual(mgr.displayBitmap(at: 11.0)?.startTime, 10.0)
+        XCTAssertNil(mgr.displayBitmap(at: 13.0))
+        XCTAssertEqual(mgr.displayBitmap(at: 16.5)?.startTime, 15.0)
+
+        // 2. 用户手动切换字幕后，异步云盘目录扫完携带的旧 preferredTrackID 不得覆盖手动选择
+        mgr.selectTrack(sub4, isAutoSelection: false)
+        XCTAssertEqual(receivedEncodings.last, .auto)
+        let cloudOld = CloudSubtitleCandidate(
+            id: "old-cloud-id",
+            name: "old.srt",
+            fileExtension: "srt",
+            sourceKind: .quark,
+            directURL: URL(string: "https://example.com/old.srt")
+        )
+        mgr.attachCloudCandidates([cloudOld], preferredTitle: "驯龙高手", preferredTrackID: "cloud:old-cloud-id")
+        XCTAssertEqual(mgr.selectedTrackID, "ffmpeg-sub:4")
+
+        // 3. RemoteStreamOpticalFlowWorker Seek 轻量 reset 不应中断或触发异常状态
+        let worker = RemoteStreamOpticalFlowWorker(
+            targetFPS: .fps60,
+            sourceFPS: 25.0,
+            playbackSpeed: 1.5,
+            onBatch: { _, _, _, _ in }
+        )
+        worker.reset()
+        XCTAssertEqual(worker.pendingInputCountSnapshot(), 0)
+        worker.shutdown()
+    }
 }

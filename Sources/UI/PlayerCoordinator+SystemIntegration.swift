@@ -139,6 +139,9 @@ extension PlayerCoordinator {
         subtitleManager.ffmpegSubtitleSelectionHandler = { [weak self] in
             self?.opticalFlowController.selectFFmpegSubtitleTrack(streamIndex: $0)
         }
+        subtitleManager.ffmpegSubtitleEncodingHandler = { [weak self] in
+            self?.opticalFlowController.setFFmpegSubtitleEncoding($0)
+        }
         opticalFlowController.pipState.pipSubtitleSnapshotProvider = { [weak self] mediaTime in
             guard let self else { return nil }
             let mgr = self.subtitleManager

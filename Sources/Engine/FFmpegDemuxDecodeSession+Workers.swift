@@ -232,7 +232,25 @@ extension FFmpegDemuxDecodeSession {
                     }
                 }
             } else if streamIdx == activeSubtitleStreamIdx {
-                processSubtitlePacket(pkt)
+                autoreleasepool {
+                    processSubtitlePacket(pkt)
+                }
+            } else if subtitleStreamIndices.contains(streamIdx),
+                      let streamsPtr = ctx.pointee.streams,
+                      Int(streamIdx) >= 0,
+                      Int(streamIdx) < nbStreams,
+                      let sSt = streamsPtr[Int(streamIdx)] {
+                let tb = rationalToDouble(sSt.pointee.time_base)
+                let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
+                let pktEnd: Double? = (rawTS != ffmpegNoPTS && tb > 0)
+                    ? (Double(rawTS) * tb + (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 4.5))
+                    : nil
+                subtitlePacketCache.enqueue(
+                    cloneOf: pkt,
+                    streamIndex: streamIdx,
+                    endSeconds: pktEnd,
+                    clockSeconds: clockState.currentClockSeconds()
+                )
             }
             av_packet_unref(pkt)
 
@@ -285,7 +303,9 @@ extension FFmpegDemuxDecodeSession {
                 needsSeekPreviewFrame = true
             }
             if let pkt = pktPtr {
-                let decodedCount = decodeSingleVideoPacket(pkt, frame: frame, packetSerial: localSerial)
+                let decodedCount = autoreleasepool {
+                    decodeSingleVideoPacket(pkt, frame: frame, packetSerial: localSerial)
+                }
                 if decodedCount > 0 {
                     needsSeekPreviewFrame = false
                 }
@@ -333,7 +353,9 @@ extension FFmpegDemuxDecodeSession {
                 localSerial = item.serial
             }
             if let pkt = pktPtr {
-                decodeSingleAudioPacket(pkt, frame: frame, packetSerial: localSerial)
+                autoreleasepool {
+                    decodeSingleAudioPacket(pkt, frame: frame, packetSerial: localSerial)
+                }
             }
         }
         if !isStopped(), let trailing = audioCoalescer.flush() {

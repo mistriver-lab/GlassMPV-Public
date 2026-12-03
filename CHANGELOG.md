@@ -2,6 +2,21 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.51] - 2026-12-03
+
+### 根治 Seek/退首页内存暴涨与快进过热、修复 MKV/PGS 切字幕失效、净化诊断日志
+- **Seek 轻量刷新与持续内存/散热治理 (`RemoteStreamOpticalFlowWorker.swift` + `RemoteStreamOpticalFlowWorker+Sessions.swift`)**：
+  - 将 Seek/时钟跳变调用的 `reset()` 从 `wantsReconfigure = true` 改为轻量 `wantsSeekReset = true`：保留已预热好的 `VTFrameProcessor` 与 `CVPixelBufferPool`（彻底消除长按快进反复毁建 ANE/Espresso 会话造成的内存阶梯式暴涨），同时保留预算守卫已降格的自适应分辨率（不再每 Seek 一次就强制升回 `1080p` 超预算诱发 `therm=过热`）；新增会话内部单调时间戳保障向后 Seek 不触发 `-19730`；
+  - 在工作线程缓冲池分配、缩放与释放路径引入 `autoreleasepool` 与 `CVPixelBufferPoolFlush(..., .excessBuffers)`。
+- **全链路缓冲收紧与停播/退首页真释放 (`OpticalFlowPlayerController+RemoteStream.swift` + `VTOpticalFlowEngine.swift` + `MetalVideoEnhancer.swift` + `ProxyUpstreamRelays.swift`)**：
+  - 将 `AVPlayerItem.preferredForwardBufferDuration` 从 `120.0` 下调至 `35.0`，并在 `ProxyUpstreamSessionPool` 显式禁用 `config.urlCache = nil`；
+  - `stopInternal(preservingCallbacks:)` 主动调用 `cancelPendingSeeks()` / `asset.cancelLoading()`，停播退首页时释放 `metalEnhancerStorage = nil` 并清理 `URLCache.shared`；`MetalVideoEnhancer.reset()` 与内存告警同步执行 `CVPixelBufferPoolFlush`。
+- **修复《驯龙高手》等 MKV 切字幕失效与 PGS 图形字幕闪灭 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession*.swift` + `SubtitleExtraFormatParsers.swift` + `SubtitleManager.swift`)**：
+  - `updateStreamDiscardFlags()` 不再对未选中的内封字幕流设 `AVDISCARD_ALL`，新增有界 `FFmpegSubtitlePacketCache`（每轨最多 96 包 / 2MB），切换 `ffmpeg-sub:*` 时立即重放窗口缓存包秒出当前字幕，且支持 `preferredEncoding` 实时传透至 FFmpeg；
+  - 将 `SubtitleManager` 图形字幕从单变量 `ffmpegActiveBitmap` 升级为时间滑窗队列 `ffmpegLiveBitmaps` + `FFmpegSubtitleBitmapFrame.clearMarker(atPTS:)`，解决解封装超前读取到 PGS 清屏包或下句时提前抹零的问题；同时阻止异步云盘扫描结束后用旧历史 `preferredTrackID` 覆盖用户手动选择的轨道。
+- **诊断日志净化 (`CrashBlackboxRecorder.swift` + `PlayerCoordinator+CrashBlackbox.swift` + `PlayerDiagnosticAndSettingsSheets.swift`)**：
+  - `appendCrashBlackboxSectionIfAvailable` 仅在本轮启动确实捕获到上次异常时才顶置拼入黑匣子报告，消除 `beta.44` 旧档案长期占满后续版本正常导出日志开头的问题，并在日志中心新增「清空历史闪退档案」按钮。
+
 ## [v0.1.0-beta.50] - 2026-12-03
 
 ### 画中画实时字幕、小窗回 App 自动续播，以及 Big5/切新片乱码修复
