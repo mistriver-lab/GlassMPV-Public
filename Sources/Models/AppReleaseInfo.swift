@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.44"
+    static let releaseTag = "0.1.0-beta.45"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.45",
+            date: "2026-12-03",
+            highlights: [
+                "根治 `beta.44` 黑匣子捕获的 `SIGBUS (10)` 开播闪退（`FFmpegDemuxDecodeSession.runDemuxLoop` 首包触发 `emitBufferedProgress` 局部逃逸闭包 Release `-O` 特化越界）：彻底移除该局部可变捕获闭包，替换为纯值类型 `FFmpegDemuxBufferProgressTracker` 与普通实例方法，并增加 `streamsPtr` 索引边界校验"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.44",
             date: "2026-12-03",

@@ -2,6 +2,13 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.45] - 2026-12-03
+
+### 精准定位并根治 `runDemuxLoop` 首包 `SIGBUS (10)` 闪退
+- **黑匣子直击根因并彻底修复 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession+Workers.swift`)**：
+  - 由 `v0.1.0-beta.44` 上线的 `CrashBlackboxRecorder` 现场栈直接定位崩溃点：`FFmpegDemuxDecodeSession.runDemuxLoop()` 内局部逃逸闭包 `emitBufferedProgress`（捕获 `[weak self]` 与 4 个可变局部 `var`）在 Swift 6.0 Release `-O` 编译优化后于 ARM64e 首包入队时触发 `SIGBUS (10)`。
+  - 删除局部逃逸闭包，改用纯值类型 `FFmpegDemuxBufferProgressTracker` 与普通实例方法 `emitBufferedProgressIfNeeded`，并为 `streamsPtr` 下标访问补充流索引边界校验。
+
 ## [v0.1.0-beta.44] - 2026-12-03
 
 ### 上线防闪退「飞行黑匣子 + 崩溃归档导出」，并修复音频引擎/Jetsam 闪退隐患

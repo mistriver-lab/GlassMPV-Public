@@ -116,6 +116,51 @@ enum FFmpegBufferedProgressCalculator {
     }
 }
 
+struct FFmpegDemuxBufferProgressTracker: Sendable {
+    var videoEndPTS: Double?
+    var audioEndPTS: Double?
+    var lastEmitHostTime: Double
+    var lastEmittedBufferedSeconds: Double = -1
+
+    init(nowHostTime: Double) {
+        self.lastEmitHostTime = nowHostTime
+    }
+
+    mutating func resetForSeek(to targetSeconds: Double, nowHostTime: Double) {
+        videoEndPTS = nil
+        audioEndPTS = nil
+        lastEmitHostTime = nowHostTime
+        lastEmittedBufferedSeconds = targetSeconds
+    }
+
+    mutating func nextBufferedEndToEmit(
+        nowHostTime: Double,
+        clockSeconds: Double,
+        hasActiveAudio: Bool,
+        didReachEOF: Bool,
+        duration: Double,
+        force: Bool
+    ) -> Double? {
+        let buffered = FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
+            clockSeconds: clockSeconds,
+            videoEndPTS: videoEndPTS,
+            audioEndPTS: audioEndPTS,
+            hasActiveAudio: hasActiveAudio,
+            didReachEOF: didReachEOF,
+            duration: duration
+        )
+        let timeElapsed = nowHostTime - lastEmitHostTime >= 0.25
+        let deltaChanged = abs(buffered - lastEmittedBufferedSeconds) >= 0.15
+        let largeJump = abs(buffered - lastEmittedBufferedSeconds) >= 1.0
+        if force || (timeElapsed && deltaChanged) || largeJump {
+            lastEmitHostTime = nowHostTime
+            lastEmittedBufferedSeconds = buffered
+            return buffered
+        }
+        return nil
+    }
+}
+
 struct FFmpegPacketQueueBudget: Equatable, Sendable {
     let videoMaxCount: Int
     let videoMaxBytes: Int

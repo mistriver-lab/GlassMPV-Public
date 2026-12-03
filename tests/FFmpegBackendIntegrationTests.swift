@@ -492,4 +492,60 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(store.listArchivedCrashReports().count, 10)
     }
+
+    func testDemuxBufferProgressTrackerThrottlingAndSeekReset() {
+        var tracker = FFmpegDemuxBufferProgressTracker(nowHostTime: 100.0)
+        tracker.videoEndPTS = 10.2
+        tracker.audioEndPTS = 10.1
+
+        // 大跨度跳变 (>= 1.0s) 立即放行
+        let first = tracker.nextBufferedEndToEmit(
+            nowHostTime: 100.05,
+            clockSeconds: 0,
+            hasActiveAudio: true,
+            didReachEOF: false,
+            duration: 600.0,
+            force: false
+        )
+        XCTAssertEqual(first ?? -1, 10.1, accuracy: 0.001)
+
+        // 0.1s 内小增量 (0.3s) 应被节流
+        tracker.videoEndPTS = 10.5
+        tracker.audioEndPTS = 10.4
+        XCTAssertNil(
+            tracker.nextBufferedEndToEmit(
+                nowHostTime: 100.15,
+                clockSeconds: 0,
+                hasActiveAudio: true,
+                didReachEOF: false,
+                duration: 600.0,
+                force: false
+            )
+        )
+
+        // 超过 0.25s 后增量 >= 0.15s 放行
+        let second = tracker.nextBufferedEndToEmit(
+            nowHostTime: 100.35,
+            clockSeconds: 0,
+            hasActiveAudio: true,
+            didReachEOF: false,
+            duration: 600.0,
+            force: false
+        )
+        XCTAssertEqual(second ?? -1, 10.4, accuracy: 0.001)
+
+        // Seek 重置后按目标点重新基准化，EOF 强制对齐总时长
+        tracker.resetForSeek(to: 250.0, nowHostTime: 101.0)
+        XCTAssertNil(tracker.videoEndPTS)
+        XCTAssertNil(tracker.audioEndPTS)
+        let eofEnd = tracker.nextBufferedEndToEmit(
+            nowHostTime: 101.01,
+            clockSeconds: 250.0,
+            hasActiveAudio: true,
+            didReachEOF: true,
+            duration: 600.0,
+            force: true
+        )
+        XCTAssertEqual(eofEnd ?? -1, 600.0, accuracy: 0.001)
+    }
 }

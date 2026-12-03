@@ -14,6 +14,23 @@ import Libswresample
 import Libswscale
 
 extension FFmpegDemuxDecodeSession {
+    private func emitBufferedProgressIfNeeded(
+        tracker: inout FFmpegDemuxBufferProgressTracker,
+        force: Bool,
+        reachedEOF: Bool
+    ) {
+        if let buffered = tracker.nextBufferedEndToEmit(
+            nowHostTime: CACurrentMediaTime(),
+            clockSeconds: clockState.currentClockSeconds(),
+            hasActiveAudio: hasActiveAudioOutput,
+            didReachEOF: reachedEOF,
+            duration: mediaDurationSeconds,
+            force: force
+        ) {
+            onBufferedTimeUpdate?(buffered)
+        }
+    }
+
     func runDemuxLoop() {
         guard openInputAndDiscoverStreams() else {
             teardownResources()
@@ -53,34 +70,10 @@ extension FFmpegDemuxDecodeSession {
         var didLogPauseMemoryGuard = false
         var lastPerfLogHost = CACurrentMediaTime()
         var lastPerfDecodedFrames = snapshotDecodedVideoFrames()
-        var demuxBufferedVideoEndPTS: Double?
-        var demuxBufferedAudioEndPTS: Double?
-        var lastBufferedEmitHost = CACurrentMediaTime()
-        var lastEmittedBufferedSec: Double = -1
-
-        let emitBufferedProgress: (Bool, Bool) -> Void = { [weak self] force, reachedEOF in
-            guard let self else { return }
-            let now = CACurrentMediaTime()
-            let buffered = FFmpegBufferedProgressCalculator.resolvedBufferedEndSeconds(
-                clockSeconds: self.clockState.currentClockSeconds(),
-                videoEndPTS: demuxBufferedVideoEndPTS,
-                audioEndPTS: demuxBufferedAudioEndPTS,
-                hasActiveAudio: self.hasActiveAudioOutput,
-                didReachEOF: reachedEOF,
-                duration: self.mediaDurationSeconds
-            )
-            let timeElapsed = now - lastBufferedEmitHost >= 0.25
-            let deltaChanged = abs(buffered - lastEmittedBufferedSec) >= 0.15
-            let largeJump = abs(buffered - lastEmittedBufferedSec) >= 1.0
-            if force || (timeElapsed && deltaChanged) || largeJump {
-                lastBufferedEmitHost = now
-                lastEmittedBufferedSec = buffered
-                self.onBufferedTimeUpdate?(buffered)
-            }
-        }
+        var progressTracker = FFmpegDemuxBufferProgressTracker(nowHostTime: CACurrentMediaTime())
 
         if initialSeekSeconds > 0.25 {
-            lastEmittedBufferedSec = initialSeekSeconds
+            progressTracker.lastEmittedBufferedSeconds = initialSeekSeconds
             onBufferedTimeUpdate?(initialSeekSeconds)
         }
 
@@ -106,10 +99,7 @@ extension FFmpegDemuxDecodeSession {
             if let seekTarget = flags.pendingSeekSeconds {
                 controlLock.withLock { $0.pendingSeekSeconds = nil }
                 performSeek(to: seekTarget)
-                demuxBufferedVideoEndPTS = nil
-                demuxBufferedAudioEndPTS = nil
-                lastEmittedBufferedSec = seekTarget
-                lastBufferedEmitHost = CACurrentMediaTime()
+                progressTracker.resetForSeek(to: seekTarget, nowHostTime: CACurrentMediaTime())
                 onBufferedTimeUpdate?(seekTarget)
                 continue
             }
@@ -130,7 +120,7 @@ extension FFmpegDemuxDecodeSession {
                     updateStreamDiscardFlags()
                     audioPacketQueue.flush()
                     flushAudioPlayer()
-                    demuxBufferedAudioEndPTS = nil
+                    progressTracker.audioEndPTS = nil
                 }
             }
             if flags.disableSubtitleStream {
@@ -157,7 +147,7 @@ extension FFmpegDemuxDecodeSession {
                     onLog?(String(format: "[ffmpeg][mem-guard] 内存达安全水位(%.1fMB)，暂缓暂停预缓存", memNowMB))
                 }
                 if !hasVideoSpace || !hasAudioSpace || memGuarded {
-                    emitBufferedProgress(false, false)
+                    emitBufferedProgressIfNeeded(tracker: &progressTracker, force: false, reachedEOF: false)
                     Thread.sleep(forTimeInterval: memGuarded ? 0.050 : 0.025)
                     continue
                 }
@@ -170,7 +160,7 @@ extension FFmpegDemuxDecodeSession {
             if readRet < 0 {
                 if readRet == ffmpegEOF {
                     didReachEOF = true
-                    emitBufferedProgress(true, true)
+                    emitBufferedProgressIfNeeded(tracker: &progressTracker, force: true, reachedEOF: true)
                     if flags.isRebuffering {
                         audioQueue.async { [weak self] in
                             self?.tryResumeFromRebufferingIfReady()
@@ -183,20 +173,25 @@ extension FFmpegDemuxDecodeSession {
             }
 
             let streamIdx = pkt.pointee.stream_index
+            let nbStreams = Int(ctx.pointee.nb_streams)
             if streamIdx == videoStreamIdx {
                 let enqueued = videoPacketQueue.enqueueClone(of: pkt) { [weak self] in
                     guard let self else { return true }
                     return self.isStopped() || self.controlLock.withLock { $0.pendingSeekSeconds != nil }
                 }
-                if enqueued, let streamsPtr = ctx.pointee.streams, let vSt = streamsPtr[Int(videoStreamIdx)] {
+                if enqueued,
+                   let streamsPtr = ctx.pointee.streams,
+                   Int(videoStreamIdx) >= 0,
+                   Int(videoStreamIdx) < nbStreams,
+                   let vSt = streamsPtr[Int(videoStreamIdx)] {
                     let tb = rationalToDouble(vSt.pointee.time_base)
                     let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
                     if rawTS != ffmpegNoPTS && tb > 0 {
                         let pktDur = pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 0
                         let pktEnd = Double(rawTS) * tb + pktDur
                         if pktEnd.isFinite && pktEnd >= 0 {
-                            demuxBufferedVideoEndPTS = max(demuxBufferedVideoEndPTS ?? pktEnd, pktEnd)
-                            emitBufferedProgress(false, false)
+                            progressTracker.videoEndPTS = max(progressTracker.videoEndPTS ?? pktEnd, pktEnd)
+                            emitBufferedProgressIfNeeded(tracker: &progressTracker, force: false, reachedEOF: false)
                         }
                     }
                     if flags.isRebuffering {
@@ -215,15 +210,19 @@ extension FFmpegDemuxDecodeSession {
                                 || $0.pendingAudioCodecSwitchStreamIdx != nil
                         }
                 }
-                if enqueued, let streamsPtr = ctx.pointee.streams, let aSt = streamsPtr[Int(activeAudioStreamIdx)] {
+                if enqueued,
+                   let streamsPtr = ctx.pointee.streams,
+                   Int(activeAudioStreamIdx) >= 0,
+                   Int(activeAudioStreamIdx) < nbStreams,
+                   let aSt = streamsPtr[Int(activeAudioStreamIdx)] {
                     let tb = rationalToDouble(aSt.pointee.time_base)
                     let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
                     if rawTS != ffmpegNoPTS && tb > 0 {
                         let pktDur = pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 0
                         let pktEnd = Double(rawTS) * tb + pktDur
                         if pktEnd.isFinite && pktEnd >= 0 {
-                            demuxBufferedAudioEndPTS = max(demuxBufferedAudioEndPTS ?? pktEnd, pktEnd)
-                            emitBufferedProgress(false, false)
+                            progressTracker.audioEndPTS = max(progressTracker.audioEndPTS ?? pktEnd, pktEnd)
+                            emitBufferedProgressIfNeeded(tracker: &progressTracker, force: false, reachedEOF: false)
                         }
                     }
                     if flags.isRebuffering {
