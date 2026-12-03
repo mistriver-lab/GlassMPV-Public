@@ -373,6 +373,11 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         mgr.updateFFmpegSubtitleBitmap(clear1)
         mgr.updateFFmpegSubtitleBitmap(bmp2)
 
+        mgr.updateFFmpegEmbeddedLines(["第一句内封字幕"], startTime: 10.0, expiresAt: 14.0)
+        mgr.updateFFmpegEmbeddedLines(["第二句提前解封装"], startTime: 25.0, expiresAt: 29.0)
+        XCTAssertEqual(mgr.displayLines(at: 11.5), ["第一句内封字幕"])
+        XCTAssertEqual(mgr.displayLines(at: 26.5), ["第二句提前解封装"])
+
         XCTAssertEqual(mgr.displayBitmap(at: 11.0)?.startTime, 10.0)
         XCTAssertNil(mgr.displayBitmap(at: 13.0))
         XCTAssertEqual(mgr.displayBitmap(at: 16.5)?.startTime, 15.0)

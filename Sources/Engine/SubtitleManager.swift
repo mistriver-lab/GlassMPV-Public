@@ -138,12 +138,12 @@ final class SubtitleManager: ObservableObject {
             return
         }
         let nowPTS = startTime
-        ffmpegLiveCues.removeAll { $0.expiresAt + 0.5 < nowPTS }
+        ffmpegLiveCues.removeAll { $0.expiresAt + 90.0 < nowPTS }
         if !ffmpegLiveCues.contains(where: { $0.lines == lines && abs($0.start - startTime) < 0.05 }) {
             ffmpegLiveCueSeq &+= 1
             ffmpegLiveCues.append((id: ffmpegLiveCueSeq, start: startTime, expiresAt: expiresAt, lines: lines))
-            if ffmpegLiveCues.count > 16 {
-                ffmpegLiveCues.removeFirst(ffmpegLiveCues.count - 16)
+            if ffmpegLiveCues.count > 96 {
+                ffmpegLiveCues.removeFirst(ffmpegLiveCues.count - 96)
             }
         }
     }
@@ -154,9 +154,9 @@ final class SubtitleManager: ObservableObject {
             ffmpegLiveBitmaps = ffmpegLiveBitmaps.map { $0.trimmedExpires(at: bitmap.startTime) }
             return
         }
-        ffmpegLiveBitmaps.removeAll { $0.expiresAt + 0.5 < bitmap.startTime }
+        ffmpegLiveBitmaps.removeAll { $0.expiresAt + 90.0 < bitmap.startTime }
         ffmpegLiveBitmaps.append(bitmap)
-        if ffmpegLiveBitmaps.count > 24 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 24) }
+        if ffmpegLiveBitmaps.count > 48 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 48) }
         ffmpegActiveBitmap = bitmap
     }
 
