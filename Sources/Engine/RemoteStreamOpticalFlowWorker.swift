@@ -744,7 +744,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
+    private var playbackSpeed: Double = 1.0
     private var requestedSpatial2x: Bool
+    var spatial2xHardwareUnsupported: Bool = false
     private var enginePreference: InterpolationEnginePreference
     private var generation: UInt64 = 0
     private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
@@ -825,6 +827,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     init(
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        playbackSpeed: Double = 1.0,
         spatial2x: Bool = false,
         enginePreference: InterpolationEnginePreference = .aneNeural,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
@@ -837,6 +840,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.targetFPS = targetFPS
         let clamped = max(12.0, sourceFPS)
         self.sourceFPS = clamped
+        self.playbackSpeed = playbackSpeed.isFinite ? max(0.25, min(3.0, playbackSpeed)) : 1.0
         self.requestedSpatial2x = spatial2x && targetFPS.allowsSpatial2x
         self.enginePreference = enginePreference
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
@@ -887,6 +891,14 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         vtsrRetryRequested = false
         lock.unlock()
         return requested
+    }
+
+    func updatePlaybackSpeed(_ speed: Double) {
+        let clamped = speed.isFinite ? max(0.25, min(3.0, speed)) : 1.0
+        lock.lock()
+        self.playbackSpeed = clamped
+        self.warmupPairsRemaining = max(self.warmupPairsRemaining, 4)
+        lock.unlock()
     }
 
     func reset() {
@@ -973,6 +985,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         generation: UInt64,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        playbackSpeed: Double,
         spatial2x: Bool,
         enginePreference: InterpolationEnginePreference,
         needsReconfigure: Bool,
@@ -989,7 +1002,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         wantsReconfigure = false
         let skipped = droppedInputCounter
         droppedInputCounter = 0
-        return (next.pts, next.box, generation, targetFPS, sourceFPS, requestedSpatial2x, enginePreference, reconfig, skipped)
+        return (next.pts, next.box, generation, targetFPS, sourceFPS, playbackSpeed, requestedSpatial2x, enginePreference, reconfig, skipped)
     }
 
     private func readGeneration() -> UInt64 {
@@ -1057,6 +1070,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 jobGeneration: job.generation,
                 targetFPS: effectiveTier,
                 sourceFPS: job.sourceFPS,
+                playbackSpeed: job.playbackSpeed,
                 requestedSpatial2x: job.spatial2x && effectiveTier.allowsSpatial2x,
                 enginePreference: job.enginePreference,
                 skippedInputs: job.skippedCount
@@ -1076,6 +1090,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         jobGeneration: UInt64,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
+        playbackSpeed: Double,
         requestedSpatial2x: Bool,
         enginePreference: InterpolationEnginePreference,
         skippedInputs: Int
@@ -1198,7 +1213,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                         return nil
                     }
 
-                    let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
+                    let sourceIntervalMs = OpticalFlowResolutionPlanner.effectiveWallClockSourceIntervalMs(
+                        sourceFPS: sourceFPS,
+                        playbackSpeed: playbackSpeed
+                    )
                     let canDowngradeFPS = false
                     let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                         skippedInputs: skippedInputs,
@@ -1402,7 +1420,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             totalInterpolationMs += elapsedMs
                             batchCount += 1
                             let avgMs = totalInterpolationMs / Double(max(1, batchCount))
-                            let sourceIntervalMs = 1000.0 / max(12.0, sourceFPS)
+                            let sourceIntervalMs = OpticalFlowResolutionPlanner.effectiveWallClockSourceIntervalMs(
+                                sourceFPS: sourceFPS,
+                                playbackSpeed: playbackSpeed
+                            )
 
                             stagePrepMs += max(0, (tAfterPrep - pairStartHost) * 1000.0)
                             stageANEMs += max(0, (tAfterANE - tAfterPrep) * 1000.0)
@@ -1581,22 +1602,38 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
                             return nil
                         } catch {
-                            consecutiveLowLatencyErrors += 1
                             let now = CACurrentMediaTime()
-                            if consecutiveLowLatencyErrors >= 2 {
+                            if activeCandidate.spatial2x {
                                 let prevLabel = activeCandidate.displayLabel
-                                if candidateIndex + 1 < candidates.count {
-                                    candidateIndex += 1
-                                    let nextLabel = candidates[candidateIndex].displayLabel
-                                    consecutiveLowLatencyErrors = 0
-                                    onLog?("[remote][warn] 远程光流推理异常 (\(prevLabel))，自动降档切换 -> \(nextLabel): \(error.localizedDescription)")
+                                spatial2xHardwareUnsupported = true
+                                consecutiveLowLatencyErrors = 0
+                                if let nonSpatialIndex = candidates.indices.first(where: { $0 >= candidateIndex && !candidates[$0].spatial2x }) {
+                                    candidateIndex = nonSpatialIndex
+                                    let nextLabel = candidates[nonSpatialIndex].displayLabel
+                                    onSpatial2xChange?(false)
+                                    onLog?("[remote][warn] 当前机型硬件不支持时空联合 2× 超分 (\(prevLabel): \(error.localizedDescription))，已自动切回标准 ANE 光流 \(nextLabel)")
                                 } else {
                                     lowLatencyFailedForSession = true
-                                    onLog?("[remote][warn] 远程光流候选耗尽 (\(prevLabel))，已熔断切回原画直通: \(error.localizedDescription)")
+                                    onSpatial2xChange?(false)
+                                    onLog?("[remote][warn] 硬件不支持时空联合 2× 超分且无可用降级候选 (\(prevLabel))，已切回原画直通: \(error.localizedDescription)")
                                 }
-                            } else if now - lastErrorLogTime > 2.0 {
-                                lastErrorLogTime = now
-                                onLog?("[remote][warn] 远程光流推理异常 (\(activeCandidate.displayLabel)): \(error.localizedDescription)")
+                            } else {
+                                consecutiveLowLatencyErrors += 1
+                                if consecutiveLowLatencyErrors >= 2 {
+                                    let prevLabel = activeCandidate.displayLabel
+                                    if candidateIndex + 1 < candidates.count {
+                                        candidateIndex += 1
+                                        let nextLabel = candidates[candidateIndex].displayLabel
+                                        consecutiveLowLatencyErrors = 0
+                                        onLog?("[remote][warn] 远程光流推理异常 (\(prevLabel))，自动降档切换 -> \(nextLabel): \(error.localizedDescription)")
+                                    } else {
+                                        lowLatencyFailedForSession = true
+                                        onLog?("[remote][warn] 远程光流候选耗尽 (\(prevLabel))，已熔断切回原画直通: \(error.localizedDescription)")
+                                    }
+                                } else if now - lastErrorLogTime > 2.0 {
+                                    lastErrorLogTime = now
+                                    onLog?("[remote][warn] 远程光流推理异常 (\(activeCandidate.displayLabel)): \(error.localizedDescription)")
+                                }
                             }
                             teardownSession()
                         }

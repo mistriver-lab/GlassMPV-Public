@@ -189,7 +189,8 @@ extension OpticalFlowPlayerController {
                     ? tier.effectiveTargetFPS(sourceFPS: safeFPS)
                     : safeFPS
                 if let worker = self.remoteFlowWorker {
-                    let nextLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: self.interpolatedFPS)
+                    let displayRate = self.resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: self.interpolatedFPS)
+                    let nextLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: displayRate)
                     self.updateQueueLimits(maxQueued: nextLimits.maxQueued, prebuffer: nextLimits.prebuffer)
                     self.remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
                         sourceFPS: safeFPS,
@@ -197,6 +198,7 @@ extension OpticalFlowPlayerController {
                         targetFPS: tier
                     )
                     self.updateFFmpegQueueLagSnapshot(self.remotePacerLagSeconds)
+                    worker.updatePlaybackSpeed(Double(self.playbackSpeed))
                     worker.reconfigure(
                         targetFPS: tier,
                         sourceFPS: safeFPS,
@@ -389,7 +391,7 @@ extension OpticalFlowPlayerController {
             from: &remoteFrameQueue,
             now: pacerNow,
             isInterpolationEnabled: isInterp,
-            maxLateGraceSeconds: isInterp ? 0.120 : 0.250,
+            maxLateGraceSeconds: isInterp ? currentRemoteLateGraceSeconds() : 0.250,
             gentleCatchupLagSeconds: gentleLag
         )
         bufferLock.unlock()
@@ -483,6 +485,7 @@ extension OpticalFlowPlayerController {
     func setFFmpegSpeed(_ speed: Double) {
         playbackSpeed = Float(speed)
         ffmpegSession?.setSpeed(speed)
+        applySpeedChangeToPipeline(speed)
     }
 
     @MainActor

@@ -468,18 +468,22 @@ struct PlayerGestureFeedbackOverlay: View {
 
             case .brightness(let level):
                 meterCapsule(
-                    icon: level > 0.5 ? "sun.max.fill" : "sun.min.fill",
+                    icon: level > 0.65 ? "sun.max.fill" : (level > 0.25 ? "sun.min.fill" : "moon.stars.fill"),
                     title: "亮度",
                     level: level,
-                    tint: .yellow
+                    accentStart: Color(red: 1.0, green: 0.88, blue: 0.42),
+                    accentEnd: Color(red: 1.0, green: 0.64, blue: 0.16)
                 )
 
             case .volume(let level):
                 meterCapsule(
-                    icon: level <= 0.01 ? "speaker.slash.fill" : (level > 0.5 ? "speaker.wave.3.fill" : "speaker.wave.1.fill"),
+                    icon: level <= 0.01
+                        ? "speaker.slash.fill"
+                        : (level > 0.65 ? "speaker.wave.3.fill" : (level > 0.25 ? "speaker.wave.2.fill" : "speaker.wave.1.fill")),
                     title: "音量",
                     level: level,
-                    tint: .cyan
+                    accentStart: level <= 0.01 ? Color.white.opacity(0.45) : Color(red: 0.35, green: 0.90, blue: 1.0),
+                    accentEnd: level <= 0.01 ? Color.white.opacity(0.28) : Color(red: 0.22, green: 0.72, blue: 0.98)
                 )
 
             case .zoom(let isFill):
@@ -503,44 +507,81 @@ struct PlayerGestureFeedbackOverlay: View {
         .allowsHitTesting(false)
     }
 
-    private func meterCapsule(icon: String, title: String, level: Double, tint: Color) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 22)
+    private func meterCapsule(
+        icon: String,
+        title: String,
+        level: Double,
+        accentStart: Color,
+        accentEnd: Color
+    ) -> some View {
+        let clamped = min(1.0, max(0.0, level))
+        let pct = Int((clamped * 100).rounded())
+        return VStack {
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle()
+                        .fill(accentStart.opacity(0.20))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(accentStart)
+                        .contentTransition(.symbolEffect(.replace))
+                }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(title)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Spacer()
-                    Text("\(Int((level * 100).rounded()))%")
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.white)
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.22))
-                        Capsule()
-                            .fill(tint)
-                            .frame(width: max(3, geo.size.width * min(1, max(0, level))))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.84))
+                        Spacer(minLength: 8)
+                        Text("\(pct)%")
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
                     }
+
+                    GeometryReader { geo in
+                        let fillWidth = clamped <= 0.005 ? 0 : max(6, geo.size.width * clamped)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.18))
+                            if fillWidth > 0 {
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [accentStart, accentEnd],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: fillWidth)
+                                    .shadow(color: accentEnd.opacity(0.45), radius: 4, y: 0)
+                            }
+                        }
+                    }
+                    .frame(width: 138, height: 5.5)
                 }
-                .frame(width: 128, height: 4)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .glassEffect(.regular, in: .capsule)
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.32), Color.white.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.7
+                    )
+            )
+            .shadow(color: .black.opacity(0.30), radius: 14, y: 5)
+            .padding(.top, 54)
+
+            Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.black.opacity(0.75))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                )
-        )
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     private func formatClock(_ seconds: Double) -> String {

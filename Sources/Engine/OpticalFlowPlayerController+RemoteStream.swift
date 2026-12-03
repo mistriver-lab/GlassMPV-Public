@@ -352,31 +352,20 @@ extension OpticalFlowPlayerController {
         RemoteStreamOpticalFlowWorker(
             targetFPS: targetFPS,
             sourceFPS: sourceFPS,
+            playbackSpeed: Double(playbackSpeed),
             spatial2x: enableSpatial2xUpscale,
             enginePreference: interpolationEnginePreference,
             onTargetDowngrade: { [weak self] lowerTier, reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.isTokenValid(token) else { return }
-                    let safeSrc = self.sourceFPS > 1.0 ? self.sourceFPS : 24.0
-                    self.effectiveTargetFPS = lowerTier
-                    self.interpolatedFPS = lowerTier.effectiveTargetFPS(sourceFPS: safeSrc)
-                    let nextLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
-                        targetFPS: self.interpolatedFPS
-                    )
-                    self.updateQueueLimits(maxQueued: nextLimits.maxQueued, prebuffer: nextLimits.prebuffer)
-                    self.remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
-                        sourceFPS: safeSrc,
-                        averageInterpolationMs: 0,
-                        targetFPS: lowerTier
-                    )
-                    self.syncDisplayLinkState()
-                    self.appendLog("[remote][perf] \(reason)")
+                    self.handleRemoteTargetDowngrade(lowerTier: lowerTier, reason: reason)
                 }
             },
             onSpatial2xChange: { [weak self] active in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isTokenValid(token), self.enableSpatial2xUpscale != active else { return }
-                    self.enableSpatial2xUpscale = active
+                    guard let self, self.isTokenValid(token) else { return }
+                    if self.enableSpatial2xUpscale != active { self.enableSpatial2xUpscale = active }
+                    if !active { self.pipState.onSpatial2xHardwareRejected?("当前机型硬件不支持 ANE 时空联合 2× 超分") }
                 }
             },
             onAnomaly: { [weak self] event in
@@ -478,7 +467,7 @@ extension OpticalFlowPlayerController {
             bufferLock.unlock()
             return
         }
-        let targetFPSForCap = Double(maxQueuedFrames) * 2.0
+        let targetFPSForCap = currentQueueScalingTargetFPS()
         let queueCap = hasFlowWarped
             ? RemoteOpticalFlowBudgetPlanner.recommendedFlowQueueCap(
                 targetFPS: targetFPSForCap,
@@ -578,12 +567,9 @@ extension OpticalFlowPlayerController {
             && isInterpolationEnabled
             && remoteFlowWorker != nil
             && !remoteClockGuard.isSeekPending
-        let lookaheadLead = wantsLookahead
-            ? RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(pacerLagSeconds: remotePacerLagSeconds)
-            : 0
+        let lookaheadLead = currentLookaheadLeadSeconds(wantsLookahead: wantsLookahead)
         let safeSrcForCap = sourceFPS > 1.0 ? sourceFPS : 24.0
-        let targetFPSForPullCap = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrcForCap)
-        let batchEstimate = max(1, Int(ceil(targetFPSForPullCap / safeSrcForCap)))
+        let batchEstimate = currentEstimatedOutputBatchSize(sourceFPS: safeSrcForCap)
         bufferLock.lock()
         let preTickQueuedCount = remoteFrameQueue.count
         let preTickMaxQueued = maxQueuedFrames
@@ -726,7 +712,8 @@ extension OpticalFlowPlayerController {
             activeClockPTS = resolvedClockPTS
         }
         if didSubmitSample && wantsLookahead && mediaClock.isFinite {
-            let achieved = max(0, min(0.25, samplePTS - mediaClock))
+            let maxLeadCap = 0.25 * max(1.0, min(3.0, Double(playbackSpeed)))
+            let achieved = max(0, min(maxLeadCap, samplePTS - mediaClock))
             remoteDecodeLeadSeconds = remoteDecodeLeadSeconds <= 0
                 ? achieved
                 : (remoteDecodeLeadSeconds * 0.85 + achieved * 0.15)
@@ -749,7 +736,7 @@ extension OpticalFlowPlayerController {
                 skippedStaleBurst = true
             }
         }
-        let lateGraceSeconds: Double = (effectiveTargetFPS == .fps120) ? 0.115 : 0.120
+        let lateGraceSeconds = currentRemoteLateGraceSeconds()
         let gentleCatchupLag: Double? = (effectiveTargetFPS == .fps120) ? 0.045 : nil
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,

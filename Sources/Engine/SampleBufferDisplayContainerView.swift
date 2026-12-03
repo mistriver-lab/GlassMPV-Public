@@ -304,7 +304,7 @@ final class SampleBufferDisplayContainerView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.isHidden = !active
-        displayLayer.isHidden = active
+        displayLayer.isHidden = false
         CATransaction.commit()
     }
 

@@ -54,7 +54,9 @@ extension OpticalFlowPlayerController {
         let is4K = SuperResolutionPolicy.isAlready4K(width: videoWidth, height: videoHeight)
         enableSpatial2xUpscale = spatial2x && targetFPS.allowsSpatial2x && !is4K
         interpolatedFPS = targetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-        let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: interpolatedFPS)
+        let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
+            targetFPS: resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: interpolatedFPS)
+        )
         updateQueueLimits(maxQueued: limits.maxQueued, prebuffer: limits.prebuffer)
         remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
             sourceFPS: safeSrc,
@@ -96,7 +98,9 @@ extension OpticalFlowPlayerController {
             : safeSrc
         syncDisplayLinkState()
         if isInterpolationEnabled {
-            let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: interpolatedFPS)
+            let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(
+                targetFPS: resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: interpolatedFPS)
+            )
             updateQueueLimits(maxQueued: limits.maxQueued, prebuffer: limits.prebuffer)
             remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
                 sourceFPS: safeSrc,

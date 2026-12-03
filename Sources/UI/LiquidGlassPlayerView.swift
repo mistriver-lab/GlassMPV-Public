@@ -356,6 +356,7 @@ struct LiquidGlassPlayerView: View {
         }
         .onAppear {
             showStatsHUD = preferencesStore.showDeveloperHUD
+            coordinator.ensurePictureInPictureAttachedIfPossible()
             if coordinator.interpolationEnginePreference == .gpu4KNative {
                 coordinator.setInterpolationEnginePreference(.aneNeural)
             }
@@ -377,6 +378,7 @@ struct LiquidGlassPlayerView: View {
                 gestureFeedback = .none
                 showHUD = true
                 scheduleHUDAutoHide()
+                coordinator.ensurePictureInPictureAttachedIfPossible()
             } else {
                 isScreenLocked = false
                 showUnlockPill = false
@@ -385,6 +387,7 @@ struct LiquidGlassPlayerView: View {
                 gestureFeedback = .none
                 hudAutoHideTask?.cancel()
             }
+            coordinator.refreshPictureInPicturePolicy()
         }
         .onChange(of: optical.isPaused) { _, paused in
             if paused {
@@ -397,6 +400,7 @@ struct LiquidGlassPlayerView: View {
             } else if showHUD {
                 scheduleHUDAutoHide()
             }
+            coordinator.refreshPictureInPicturePolicy()
         }
         .onChange(of: showEnhancementSheet) { _, presented in
             if !presented && showHUD {
@@ -424,13 +428,10 @@ struct LiquidGlassPlayerView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background && coordinator.currentURL != nil {
-                coordinator.saveWatchProgressNow(forceThumbnail: true)
-            } else if newPhase == .active {
-                Task.detached(priority: .utility) {
-                    LocalHTTPStreamProxy.shared.refreshListenerIfNeeded()
-                }
-            }
+            coordinator.handleScenePhaseChange(newPhase)
+        }
+        .onChange(of: preferencesStore.autoPictureInPicture) { _, _ in
+            coordinator.refreshPictureInPicturePolicy()
         }
         .alert("打开网络视频流", isPresented: $showURLPrompt) {
             TextField("https:// 视频地址", text: $streamURLInput)
@@ -1267,18 +1268,35 @@ struct LiquidGlassPlayerView: View {
     }
 
     private var toolbarActionButtons: some View {
-        Button {
-            OrientationController.shared.toggleVideoOrientation()
-            scheduleHUDAutoHide()
-        } label: {
-            Image(systemName: "rotate.right")
-                .font(.body.weight(.semibold))
-                .frame(width: 34, height: 34)
+        HStack(spacing: 8) {
+            if coordinator.isPictureInPictureSupported {
+                Button {
+                    coordinator.togglePictureInPicture()
+                    scheduleHUDAutoHide()
+                } label: {
+                    Image(systemName: coordinator.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
                 .contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("后台画中画小窗")
+            }
+            Button {
+                OrientationController.shared.toggleVideoOrientation()
+                scheduleHUDAutoHide()
+            } label: {
+                Image(systemName: "rotate.right")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
-        .contentShape(Circle())
-        .glassEffect(.regular.interactive(), in: .circle)
     }
 
     private var topRightMetricsBadge: some View {

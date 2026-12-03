@@ -200,6 +200,38 @@ enum OpticalFlowResolutionPlanner: Sendable {
         return (maxQueued: maxQueued, prebuffer: prebuffer)
     }
 
+    static func effectiveDisplayRefreshTargetFPS(
+        baseTargetFPS: Double,
+        playbackSpeed: Double,
+        isPictureInPictureActive: Bool = false
+    ) -> Double {
+        let safeBase = (baseTargetFPS.isFinite && baseTargetFPS > 1.0) ? baseTargetFPS : 48.0
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(1.0, playbackSpeed)) : 1.0
+        let scaled = safeBase * safeSpeed
+        if isPictureInPictureActive {
+            return min(60.0, scaled)
+        }
+        return scaled
+    }
+
+    static func speedAdjustedMaxLateGraceSeconds(
+        baseGraceSeconds: Double = 0.120,
+        playbackSpeed: Double
+    ) -> Double {
+        let safeBase = max(0.040, baseGraceSeconds.isFinite ? baseGraceSeconds : 0.120)
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(1.0, playbackSpeed)) : 1.0
+        return safeBase * safeSpeed
+    }
+
+    static func effectiveWallClockSourceIntervalMs(
+        sourceFPS: Double,
+        playbackSpeed: Double
+    ) -> Double {
+        let safeFPS = max(12.0, sourceFPS.isFinite ? sourceFPS : 24.0)
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(1.0, playbackSpeed)) : 1.0
+        return (1000.0 / safeFPS) / safeSpeed
+    }
+
     static func recommendedDisplayFrameRateRange(
         targetFPS: Double,
         isInterpolationEnabled: Bool = true,

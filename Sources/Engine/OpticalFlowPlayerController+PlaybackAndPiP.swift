@@ -1,0 +1,268 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import QuartzCore
+import UIKit
+
+@MainActor
+struct OpticalFlowPiPRuntimeState {
+    var isAppInBackground: Bool = false
+    var isTransitioningToPiP: Bool = false
+    var didSeedDisplayLayerForPiP: Bool = false
+    var backgroundPiPTimer: DispatchSourceTimer?
+    var onSpatial2xHardwareRejected: (@MainActor (_ reason: String) -> Void)?
+    var onPictureInPicturePlaybackStateChanged: (@MainActor () -> Void)?
+}
+
+extension OpticalFlowPlayerController {
+    @MainActor
+    var shouldBypassMetalForBackgroundOrPiP: Bool {
+        isPictureInPictureActive || pipState.isAppInBackground || pipState.isTransitioningToPiP
+    }
+
+    @MainActor
+    func resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: Double) -> Double {
+        OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: baseTargetRate,
+            playbackSpeed: Double(playbackSpeed),
+            isPictureInPictureActive: isPictureInPictureActive
+        )
+    }
+
+    @MainActor
+    func currentQueueScalingTargetFPS() -> Double {
+        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+        let baseFPS = isInterpolationEnabled
+            ? effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
+            : safeSrc
+        let speedScaled = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: baseFPS,
+            playbackSpeed: Double(playbackSpeed),
+            isPictureInPictureActive: isPictureInPictureActive
+        )
+        return max(Double(maxQueuedFrames) * 2.0, speedScaled)
+    }
+
+    @MainActor
+    func currentLookaheadLeadSeconds(wantsLookahead: Bool) -> Double {
+        guard wantsLookahead else { return 0 }
+        let baseLead = RemoteOpticalFlowBudgetPlanner.recommendedDecodeLookaheadSeconds(
+            pacerLagSeconds: remotePacerLagSeconds
+        )
+        let speedFactor = max(1.0, min(3.0, Double(playbackSpeed)))
+        return min(0.20, baseLead * speedFactor)
+    }
+
+    @MainActor
+    func currentEstimatedOutputBatchSize(sourceFPS safeSrc: Double) -> Int {
+        let baseTargetFPS = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
+        let speedFactor = max(1.0, min(3.0, Double(playbackSpeed)))
+        return max(1, Int(ceil((baseTargetFPS * speedFactor) / max(12.0, safeSrc))))
+    }
+
+    @MainActor
+    func currentRemoteLateGraceSeconds() -> Double {
+        let base: Double = (effectiveTargetFPS == .fps120) ? 0.115 : 0.120
+        return OpticalFlowResolutionPlanner.speedAdjustedMaxLateGraceSeconds(
+            baseGraceSeconds: base,
+            playbackSpeed: Double(playbackSpeed)
+        )
+    }
+
+    @MainActor
+    func currentEffectiveSourceIntervalMs(sourceFPS safeSrc: Double) -> Double {
+        OpticalFlowResolutionPlanner.effectiveWallClockSourceIntervalMs(
+            sourceFPS: safeSrc,
+            playbackSpeed: Double(playbackSpeed)
+        )
+    }
+
+    @MainActor
+    func applySpeedChangeToPipeline(_ speed: Double) {
+        remoteFlowWorker?.updatePlaybackSpeed(speed)
+        if isInterpolationEnabled {
+            let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+            let baseTarget = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
+            let displayRate = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+                baseTargetFPS: baseTarget,
+                playbackSpeed: speed,
+                isPictureInPictureActive: isPictureInPictureActive
+            )
+            let newLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: displayRate)
+            updateQueueLimits(maxQueued: newLimits.maxQueued, prebuffer: newLimits.prebuffer)
+        }
+        syncDisplayLinkState()
+        syncBackgroundPiPTimerState()
+        syncDisplayTimebaseRateForPiPIfNeeded()
+        pipState.onPictureInPicturePlaybackStateChanged?()
+    }
+
+    @MainActor
+    func handleRemoteTargetDowngrade(lowerTier: OpticalFlowTargetFPS, reason: String) {
+        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+        effectiveTargetFPS = lowerTier
+        interpolatedFPS = lowerTier.effectiveTargetFPS(sourceFPS: safeSrc)
+        let displayRate = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: interpolatedFPS,
+            playbackSpeed: Double(playbackSpeed),
+            isPictureInPictureActive: isPictureInPictureActive
+        )
+        let nextLimits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: displayRate)
+        updateQueueLimits(maxQueued: nextLimits.maxQueued, prebuffer: nextLimits.prebuffer)
+        remotePacerLagSeconds = RemoteOpticalFlowBudgetPlanner.recommendedPacerLagSeconds(
+            sourceFPS: safeSrc,
+            averageInterpolationMs: 0,
+            targetFPS: lowerTier
+        )
+        syncDisplayLinkState()
+        appendLog("[remote][perf] \(reason)")
+    }
+
+    @MainActor
+    func seedDisplayLayerForPiPIfNeeded(_ pixelBuffer: CVPixelBuffer) {
+        guard !pipState.didSeedDisplayLayerForPiP, let layer = displayLayer else { return }
+        guard let sampleBuffer = makeSampleBuffer(from: pixelBuffer, ptsSeconds: max(0, currentTime)) else { return }
+        let renderer = layer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+        }
+        guard renderer.isReadyForMoreMediaData else { return }
+        renderer.enqueue(sampleBuffer)
+        pipState.didSeedDisplayLayerForPiP = true
+        pipState.onPictureInPicturePlaybackStateChanged?()
+    }
+
+    @MainActor
+    func prepareForPictureInPictureTransition() {
+        guard currentURL != nil else { return }
+        pipState.isTransitioningToPiP = true
+        displayContainer?.setMetalOverlayActive(false)
+        syncDisplayTimebaseForPiP(flushRenderer: true)
+        if let layer = displayLayer,
+           let frame = lastRawPresentedBuffer ?? lastRemoteRawSourceBuffer {
+            presentFrame(frame, ptsSeconds: max(0, currentTime), on: layer, isRefresh: true)
+            pipState.didSeedDisplayLayerForPiP = true
+        }
+        syncDisplayLinkState()
+        syncBackgroundPiPTimerState()
+        pipState.onPictureInPicturePlaybackStateChanged?()
+    }
+
+    @MainActor
+    func updateAppBackgroundState(_ isBackground: Bool) {
+        pipState.isAppInBackground = isBackground
+        if isBackground {
+            if currentURL != nil {
+                displayContainer?.setMetalOverlayActive(false)
+                if let layer = displayLayer,
+                   let frame = lastRawPresentedBuffer ?? lastRemoteRawSourceBuffer {
+                    presentFrame(frame, ptsSeconds: max(0, currentTime), on: layer, isRefresh: true)
+                }
+            }
+        } else if !isPictureInPictureActive {
+            pipState.isTransitioningToPiP = false
+            syncDisplayTimebaseRateForPiPIfNeeded()
+            if currentURL != nil {
+                refreshDisplayedFrameForQualityChange()
+            }
+        }
+        syncDisplayLinkState()
+        syncBackgroundPiPTimerState()
+    }
+
+    @MainActor
+    func updatePictureInPictureActiveState(_ active: Bool) {
+        let changed = (isPictureInPictureActive != active)
+        isPictureInPictureActive = active
+        if active {
+            pipState.isTransitioningToPiP = false
+            displayContainer?.setMetalOverlayActive(false)
+            syncDisplayTimebaseForPiP(flushRenderer: true)
+            if let layer = displayLayer,
+               let frame = lastRawPresentedBuffer ?? lastRemoteRawSourceBuffer {
+                presentFrame(frame, ptsSeconds: max(0, currentTime), on: layer, isRefresh: true)
+            }
+        } else {
+            pipState.isTransitioningToPiP = false
+            if let tb = displayTimebase {
+                CMTimebaseSetRate(tb, rate: 1.0)
+            }
+            if !pipState.isAppInBackground && currentURL != nil {
+                refreshDisplayedFrameForQualityChange()
+            }
+        }
+        if changed {
+            appendLog(active ? "[pip] 已进入系统画中画悬浮窗（渲染切换至 AVSampleBufferDisplayLayer）" : "[pip] 已退出画中画，恢复主播放器视图")
+        }
+        syncDisplayLinkState()
+        syncBackgroundPiPTimerState()
+        pipState.onPictureInPicturePlaybackStateChanged?()
+    }
+
+    @MainActor
+    func syncDisplayTimebaseForPiP(flushRenderer: Bool) {
+        if flushRenderer, let renderer = displayLayer?.sampleBufferRenderer {
+            renderer.flush(removingDisplayedImage: false, completionHandler: nil)
+        }
+        guard let tb = displayTimebase else { return }
+        let safeCurrent = max(0, currentTime.isFinite ? currentTime : 0)
+        CMTimebaseSetTime(tb, time: CMTime(seconds: safeCurrent, preferredTimescale: 600))
+        let targetRate: Float64 = isPaused ? 0.0 : Float64(max(0.25, min(3.0, Double(playbackSpeed))))
+        CMTimebaseSetRate(tb, rate: targetRate)
+    }
+
+    @MainActor
+    func syncDisplayTimebaseRateForPiPIfNeeded() {
+        guard let tb = displayTimebase else { return }
+        if isPictureInPictureActive || pipState.isTransitioningToPiP {
+            let targetRate: Float64 = isPaused ? 0.0 : Float64(max(0.25, min(3.0, Double(playbackSpeed))))
+            CMTimebaseSetRate(tb, rate: targetRate)
+        } else {
+            CMTimebaseSetRate(tb, rate: 1.0)
+        }
+    }
+
+    @MainActor
+    func syncBackgroundPiPTimerState() {
+        let needsFallbackTimer = (
+            currentURL != nil
+            && !isPaused
+            && isPictureInPictureActive
+            && (pipState.isAppInBackground || displayContainer?.isProMotionLinkActive != true)
+        )
+        guard needsFallbackTimer else {
+            pipState.backgroundPiPTimer?.cancel()
+            pipState.backgroundPiPTimer = nil
+            return
+        }
+        if pipState.backgroundPiPTimer != nil {
+            return
+        }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isPaused, self.currentURL != nil, self.isPictureInPictureActive else { return }
+                if CACurrentMediaTime() - self.lastDisplayTickHostTime >= 0.014 {
+                    self.onDisplayTick()
+                }
+            }
+        }
+        pipState.backgroundPiPTimer = timer
+        timer.resume()
+    }
+
+    @MainActor
+    func resetBackgroundAndPiPState(preservingCallbacks: Bool) {
+        pipState.backgroundPiPTimer?.cancel()
+        pipState.backgroundPiPTimer = nil
+        pipState.isTransitioningToPiP = false
+        pipState.didSeedDisplayLayerForPiP = false
+        isPictureInPictureActive = false
+        if !preservingCallbacks {
+            pipState.onSpatial2xHardwareRejected = nil
+            pipState.onPictureInPicturePlaybackStateChanged = nil
+        }
+    }
+}

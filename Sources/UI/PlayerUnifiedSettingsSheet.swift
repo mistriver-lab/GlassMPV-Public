@@ -266,7 +266,23 @@ struct PlayerUnifiedSettingsSheet: View {
             }
         }
 
-        Section("手势、方向与诊断") {
+        Section("小窗、手势与诊断") {
+            Toggle("切后台自动开启小窗 (画中画)", isOn: $preferencesStore.autoPictureInPicture)
+
+            if coordinator.isPictureInPictureSupported {
+                Button {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        coordinator.togglePictureInPicture()
+                    }
+                } label: {
+                    Label(
+                        coordinator.isPictureInPictureActive ? "退出后台小窗播放" : "开启后台小窗播放",
+                        systemImage: coordinator.isPictureInPictureActive ? "pip.exit" : "pip.enter"
+                    )
+                }
+            }
+
             Toggle("启用播放触摸手势（滑动/捏合/长按）", isOn: $preferencesStore.gesturesEnabled)
 
             Button {

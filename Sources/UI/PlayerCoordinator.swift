@@ -137,8 +137,10 @@ final class PlayerCoordinator: ObservableObject {
     @Published var isHoldFastForwarding: Bool = false
     @Published var hasPendingCrashReport: Bool = false
     @Published var pendingCrashSummary: String = ""
+    @Published var isPictureInPictureActive: Bool = false
 
     let opticalFlowController = OpticalFlowPlayerController()
+    let pipCoordinator = PictureInPictureCoordinator()
     let mediaSourceStore = MediaSourceStore()
     let subtitleManager = SubtitleManager()
     let watchHistoryStore = WatchHistoryStore()
@@ -159,6 +161,8 @@ final class PlayerCoordinator: ObservableObject {
     private var isStreamFallbackInFlight: Bool = false
     private var didRetryLocalProxyAfter1004: Bool = false
     var memoryWarningObserver: NSObjectProtocol?
+    var pipObserverHolders: [NSObjectProtocol] = []
+    var didSetupPiP: Bool = false
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -182,6 +186,7 @@ final class PlayerCoordinator: ObservableObject {
             }
         }
         configureNowPlayingRemoteControls()
+        setupPictureInPictureIntegration()
         setupCrashBlackboxIntegration()
 
         thermalToken.observer = NotificationCenter.default.addObserver(
@@ -824,6 +829,7 @@ final class PlayerCoordinator: ObservableObject {
             persistLastSessionReport()
         }
         recordUISwitch("closeToHome interp=\(interpolationMode.rawValue) target=\(opticalFlowTargetFPS.shortBadge)")
+        stopPictureInPictureIfActive()
         clearNowPlayingInfo()
         stopRuntimeTelemetrySampling()
         resumeToastTask?.cancel()

@@ -65,6 +65,9 @@ final class UserPreferencesStore: ObservableObject {
     @Published var defaultAspectFill: Bool {
         didSet { defaults.set(defaultAspectFill, forKey: Keys.defaultAspectFill) }
     }
+    @Published var autoPictureInPicture: Bool {
+        didSet { defaults.set(autoPictureInPicture, forKey: Keys.autoPictureInPicture) }
+    }
     @Published var showDeveloperHUD: Bool {
         didSet { defaults.set(showDeveloperHUD, forKey: Keys.showDeveloperHUD) }
     }
@@ -83,6 +86,7 @@ final class UserPreferencesStore: ObservableObject {
         static let defaultSkipIntroSeconds = "glassmpv.pref.defaultSkipIntroSeconds"
         static let autoShowUpNextCard = "glassmpv.pref.autoShowUpNextCard"
         static let defaultAspectFill = "glassmpv.pref.defaultAspectFill"
+        static let autoPictureInPicture = "glassmpv.pref.autoPictureInPicture.v1"
         static let showDeveloperHUD = "glassmpv.pref.showDeveloperHUD"
         static let interpolationEnginePreference = "glassmpv.pref.interpolationEngine.v1"
         static let pinnedFolders = "glassmpv.pref.pinnedFolders.v1"
@@ -111,6 +115,11 @@ final class UserPreferencesStore: ObservableObject {
             self.autoShowUpNextCard = true
         }
         self.defaultAspectFill = defaults.bool(forKey: Keys.defaultAspectFill)
+        if defaults.object(forKey: Keys.autoPictureInPicture) != nil {
+            self.autoPictureInPicture = defaults.bool(forKey: Keys.autoPictureInPicture)
+        } else {
+            self.autoPictureInPicture = true
+        }
         self.showDeveloperHUD = defaults.bool(forKey: Keys.showDeveloperHUD)
         if let rawEngine = defaults.string(forKey: Keys.interpolationEnginePreference),
            let decodedEngine = InterpolationEnginePreference(rawValue: rawEngine) {

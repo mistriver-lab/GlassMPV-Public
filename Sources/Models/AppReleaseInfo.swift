@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.46"
+    static let releaseTag = "0.1.0-beta.47"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.47",
+            date: "2026-12-03",
+            highlights: [
+                "新增系统级「后台画中画小窗」播放 (`PictureInPictureCoordinator` + `AVPictureInPictureController` + `SampleBufferDisplayContainerView`)：右上角顶栏与设置面板支持一键切换悬浮小窗，支持「切后台自动开启小窗」及小窗内暂停/继续/快进退 15s/恢复全屏；切小窗与退后台期间自动平滑移交至 `AVSampleBufferDisplayLayer` 直绘与后台定时器驱动，彻底避免 Metal 后台崩溃并支持三内核全格式无缝小窗续播",
+                "重绘顶部「Liquid Glass」亮度/音量滑动调节指示器 (`PlayerGestureOverlay`)：由居中黑底旧卡片升级为位于顶部安全区上方的悬浮液态玻璃胶囊（图标渐变光晕 + 顺滑梯度进度条 + 等宽数值），调节过程不再遮挡字幕与画面主体",
+                "根治 `beta.46` 实机日志两大隐患 — `1.5×/2.0×` 高倍速卡顿掉帧与 `spatial2x` `-19730` 报错循环 (`OpticalFlowPlanningAndBudget` + `RemoteStreamOpticalFlowWorker`)：`UIUpdateLink`/队列/Pacer 宽限期与墙钟预算按倍速联动放开 `120Hz` 刷新（消除 25fps×2×@1.5× 锁 60Hz 引发的每秒 15 帧 `drop(late=27986)` 与 `avDelta=-156.9ms`）；硬件不支持 `spatialScaleFactor: 2` 时首帧即熔断回退标准 ANE 光流并同步关闭 UI 开关，消除重复 `Processor is not initialized` 告警"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.46",
             date: "2026-12-03",

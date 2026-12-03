@@ -263,4 +263,35 @@ final class SuperResAndPlayerSystemTests: XCTestCase {
             "原片 3840×1632 → 原画直通"
         )
     }
+
+    func testPictureInPicturePolicyAndPreferenceDefaults() {
+        XCTAssertTrue(
+            PictureInPicturePolicy.canAutoStartFromInline(
+                autoPreferenceEnabled: true,
+                hasActiveMedia: true,
+                isPaused: false
+            )
+        )
+        XCTAssertFalse(
+            PictureInPicturePolicy.canAutoStartFromInline(
+                autoPreferenceEnabled: false,
+                hasActiveMedia: true,
+                isPaused: false
+            )
+        )
+        XCTAssertFalse(
+            PictureInPicturePolicy.canAutoStartFromInline(
+                autoPreferenceEnabled: true,
+                hasActiveMedia: true,
+                isPaused: true
+            )
+        )
+        XCTAssertTrue(PictureInPicturePolicy.shouldPauseWhenPiPDismissed(isAppActive: false))
+        XCTAssertFalse(PictureInPicturePolicy.shouldPauseWhenPiPDismissed(isAppActive: true))
+
+        let vodRange = PictureInPicturePolicy.playbackTimeRange(durationSeconds: 1800)
+        XCTAssertEqual(vodRange.duration.seconds, 1800, accuracy: 0.01)
+        let liveRange = PictureInPicturePolicy.playbackTimeRange(durationSeconds: 0)
+        XCTAssertEqual(liveRange.duration, .positiveInfinity)
+    }
 }

@@ -163,6 +163,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
     let endObserverHolder = EndObserverHolder()
     var activeActivityIncludesLatencyCritical: Bool = false
+    @Published var isPictureInPictureActive: Bool = false
+    @MainActor var pipState = OpticalFlowPiPRuntimeState()
 
     @MainActor
     var metalEnhancer: MetalVideoEnhancer {
@@ -942,6 +944,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         if !isPaused && isPipelineReadyToPlay {
             audioPlayer?.rate = playbackSpeed
         }
+        applySpeedChangeToPipeline(speed)
     }
 
     @MainActor
@@ -1217,6 +1220,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         _ = displayContainer?.configureMetalEDR(isHDRContent: false, isEDREnabled: false)
         metalEnhancerStorage?.releaseScalerResources()
         updatePlaybackActivity(isActive: false)
+        resetBackgroundAndPiPState(preservingCallbacks: preservingCallbacks)
         remoteBufferingDebounceHolder.task?.cancel()
         remoteBufferingDebounceHolder.task = nil
         remoteWatchdogHolder.task?.cancel()
@@ -1341,11 +1345,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         } else {
             targetRate = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: sourceFPS)
         }
+        let scaledTargetRate = resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: targetRate)
         let maxScreenFPS = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.screen.maximumFramesPerSecond ?? 120
         let range = OpticalFlowResolutionPlanner.recommendedDisplayFrameRateRange(
-            targetFPS: targetRate,
+            targetFPS: scaledTargetRate,
             isInterpolationEnabled: isInterpolationEnabled,
             maxScreenFPS: maxScreenFPS,
             isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -1363,6 +1368,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             displayLink.isPaused = isPaused || (displayContainer?.isProMotionLinkActive == true)
             displayLink.preferredFrameRateRange = caRange
         }
+        syncBackgroundPiPTimerState()
+        syncDisplayTimebaseRateForPiPIfNeeded()
     }
 
     @MainActor
@@ -2050,7 +2057,8 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &frameQueue,
             now: now,
-            isInterpolationEnabled: interpolationActive
+            isInterpolationEnabled: interpolationActive,
+            maxLateGraceSeconds: currentRemoteLateGraceSeconds()
         )
         frameToPresent = paceResult.frame
         presentedPTS = paceResult.presentedPTS
@@ -2142,11 +2150,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             activeCompareMode = qualityCompareMode
         }
 
-        if Self.canUseMetalDirectPath(
-            isDolbyVision: isDolbyVisionContent,
-            isHDRContent: isHDRContent,
-            pixelFormat: CVPixelBufferGetPixelFormatType(currBuffer)
-        ),
+        if !shouldBypassMetalForBackgroundOrPiP,
+           Self.canUseMetalDirectPath(
+               isDolbyVision: isDolbyVisionContent,
+               isHDRContent: isHDRContent,
+               pixelFormat: CVPixelBufferGetPixelFormatType(currBuffer)
+           ),
            let container = displayContainer {
             let liveOutputFPS = max(rawActualOutputFPS, interpolatedFPS > 0 ? interpolatedFPS : 60.0)
             let metalCap = SampleBufferDisplayContainerView.recommendedFlowWarpMetalMaxLongSide(
@@ -2246,11 +2255,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             activeCompareMode = qualityCompareMode
         }
 
-        if Self.canUseMetalDirectPath(
-            isDolbyVision: isDolbyVisionContent,
-            isHDRContent: isHDRContent,
-            pixelFormat: CVPixelBufferGetPixelFormatType(currBuffer)
-        ),
+        if !shouldBypassMetalForBackgroundOrPiP,
+           Self.canUseMetalDirectPath(
+               isDolbyVision: isDolbyVisionContent,
+               isHDRContent: isHDRContent,
+               pixelFormat: CVPixelBufferGetPixelFormatType(currBuffer)
+           ),
            let container = displayContainer {
             let liveOutputFPS = max(rawActualOutputFPS, interpolatedFPS > 0 ? interpolatedFPS : 60.0)
             let metalCap = SampleBufferDisplayContainerView.recommendedFlowWarpMetalMaxLongSide(
@@ -2398,11 +2408,12 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         let origLong = max(videoWidth, videoHeight)
         let isDownsampledOpticalFlow = isInterpolationEnabled && origLong > 0 && (bufLong * 100 < origLong * 85)
 
-        let allowMetalBuffer = Self.canUseMetalDirectPath(
+        let allowMetalBuffer = !shouldBypassMetalForBackgroundOrPiP && Self.canUseMetalDirectPath(
             isDolbyVision: isDolbyVisionContent,
             isHDRContent: isHDRContent,
             pixelFormat: CVPixelBufferGetPixelFormatType(buffer)
         )
+        if allowMetalBuffer { seedDisplayLayerForPiPIfNeeded(buffer) }
         let wantsHighFPSMetalPassthrough = allowMetalBuffer
             && isInterpolationEnabled
             && (isDownsampledOpticalFlow
@@ -3477,7 +3488,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                                 )
                             } else if let nextActivated = activateCandidate(
                                 in: state.candidates,
-                                startingAt: state.candidateIndex + 1,
+                                startingAt: state.activeCandidate.spatial2x
+                                    ? (state.candidates.indices.first(where: { $0 >= state.candidateIndex && !state.candidates[$0].spatial2x }) ?? (state.candidateIndex + 1))
+                                    : (state.candidateIndex + 1),
                                 prefer10Bit: state.prefer10Bit
                             ) {
                                 logAsync("[ane][fallback] 候选 \(state.activeCandidate.displayLabel) 运行期失败（\(detailed)），自动切换至 \(nextActivated.candidate.displayLabel)")

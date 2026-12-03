@@ -78,4 +78,44 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         XCTAssertFalse(StreamContainerMagicProbe.shouldSkipOriginalStreamFallback(fileName: "movie.mov"))
         XCTAssertFalse(StreamContainerMagicProbe.shouldSkipOriginalStreamFallback(fileName: "stream.m3u8"))
     }
+
+    func testPlaybackSpeedDisplayRefreshScalingAndLateGrace() {
+        let baseRate = OpticalFlowTargetFPS.x2.effectiveTargetFPS(sourceFPS: 25.0)
+        XCTAssertEqual(baseRate, 50.0, accuracy: 0.01)
+
+        // 25fps × 2× @ 1.5x 倍速需 75fps 屏幕输出，必须突破 60Hz 上探至 120Hz ProMotion
+        let scaled15x = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: baseRate,
+            playbackSpeed: 1.5
+        )
+        XCTAssertEqual(scaled15x, 75.0, accuracy: 0.01)
+        let range15x = OpticalFlowResolutionPlanner.recommendedDisplayFrameRateRange(
+            targetFPS: scaled15x,
+            isInterpolationEnabled: true,
+            maxScreenFPS: 120,
+            isLowPowerMode: false
+        )
+        XCTAssertEqual(range15x.maximum, 120)
+        XCTAssertEqual(range15x.preferred, 120)
+
+        // PiP 小窗态收束至 ≤60Hz 节能保稳
+        let pipRate = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: baseRate,
+            playbackSpeed: 1.5,
+            isPictureInPictureActive: true
+        )
+        XCTAssertEqual(pipRate, 60.0, accuracy: 0.01)
+
+        // 高倍速媒体时钟宽限期与墙钟帧预算同步缩放
+        XCTAssertEqual(
+            OpticalFlowResolutionPlanner.speedAdjustedMaxLateGraceSeconds(baseGraceSeconds: 0.120, playbackSpeed: 1.5),
+            0.180,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            OpticalFlowResolutionPlanner.effectiveWallClockSourceIntervalMs(sourceFPS: 25.0, playbackSpeed: 2.0),
+            20.0,
+            accuracy: 0.01
+        )
+    }
 }

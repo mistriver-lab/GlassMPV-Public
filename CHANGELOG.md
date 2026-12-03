@@ -2,6 +2,19 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.47] - 2026-12-03
+
+### 后台画中画小窗、液态玻璃亮度/音量胶囊重构与高倍速/超分日志根治
+- **系统级「后台画中画小窗」(`PictureInPictureCoordinator.swift` + `OpticalFlowPlayerController+PlaybackAndPiP.swift` + `PlayerCoordinator+PictureInPicture.swift`)**：
+  - 基于 `AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer:playbackDelegate:)` 与 `SampleBufferDisplayContainerView` 打通本地、`AVPlayer+ANE` 及 `FFmpegKSPlayer` 全链路后台小窗悬浮播放，支持播放/暂停/快进退/关闭自动暂停及一键恢复全屏；
+  - 进入小窗与后台过渡期自动将 `displayLayer` 保持非隐藏并以首帧预热、`shouldBypassMetalForBackgroundOrPiP` 旁路 Metal 显存/着色器避免后台 GPU 中止，并通过主队列后台 60Hz 兜底定时器保活三内核送显；
+  - 播放器右上角顶栏新增 `pip.enter`/`pip.exit` 快捷按钮，设置面板新增「切后台自动开启小窗 (画中画)」开关（默认开启，持久化于 `UserPreferencesStore`）。
+- **重绘「Liquid Glass」亮度与音量滑动调节悬浮胶囊 (`PlayerGestureOverlay.swift`)**：
+  - 移除居中黑底旧方框，重设计为悬浮于顶部区域的 `.glassEffect(.regular, in: .capsule)` 液态玻璃胶囊（图标渐变光圈 + `.symbolEffect(.replace)` + 渐变进度条与阴影 + 等宽数字百分比 + `.move(edge: .top)` 动效），调节时不再遮挡画面中心与字幕。
+- **修复 `v0.1.0-beta.46` 真机日志高倍速掉帧与 `spatial2x` `-19730` 告警循环**：
+  - **高倍速 `120Hz` 联动调度 (`OpticalFlowPlanningAndBudget.swift` + `VTOpticalFlowEngine.swift` + `OpticalFlowPlayerController+RemoteStream.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：`syncDisplayLinkState` 与队列上限按 `playbackSpeed` 缩放目标刷新率，解除 `25fps×2×@1.5×=75fps` 被锁在 `60Hz` 导致的 `drop(late=27986)` 与 `avDelta=-156.9ms`；Pacer 迟帧宽限期、前瞻解码窗口与 Worker 墙钟预算同步按倍速动态适配，且 `setSpeed` 实时触发 `syncDisplayLinkState()`。
+  - **硬件 `spatial2x` (`-19730`) 单次熔断回退 (`RemoteStreamOpticalFlowWorker*.swift` + `VTOpticalFlowEngine.swift`)**：检测到机型不支持 `VTLowLatencyFrameInterpolationConfiguration(spatialScaleFactor: 2)` 抛出 `Processor is not initialized` 时，首次失败即锁定 `spatial2xHardwareUnsupported` 并直接跳过所有 `+2×` 候选恢复标准 ANE 光流，同时回写关闭 `vtSpatial2x` 状态与轻提示。
+
 ## [v0.1.0-beta.46] - 2026-12-03
 
 ### 全链路分辨率/超分透出、顶栏精简与消除 `bufStalls=9` 断流震荡

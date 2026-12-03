@@ -1,0 +1,209 @@
+import AVFoundation
+import Foundation
+import SwiftUI
+import UIKit
+
+@MainActor
+extension PlayerCoordinator {
+    var isPictureInPictureSupported: Bool {
+        pipCoordinator.isSupported
+    }
+
+    func setupPictureInPictureIntegration() {
+        guard !didSetupPiP else { return }
+        didSetupPiP = true
+
+        opticalFlowController.pipState.onSpatial2xHardwareRejected = { [weak self] reason in
+            guard let self else { return }
+            if self.vtSpatial2x {
+                self.vtSpatial2x = false
+                self.recordUISwitch("autoDisableSpatial2x(\(reason))")
+                self.showStreamNotice("当前机型 ANE 不支持 2× 空间超分，建议使用低清超分 (MetalFX)")
+            }
+        }
+
+        opticalFlowController.pipState.onPictureInPicturePlaybackStateChanged = { [weak self] in
+            self?.ensurePictureInPictureAttachedIfPossible()
+            self?.refreshPictureInPicturePolicy()
+        }
+
+        let center = NotificationCenter.default
+        let resignObs = center.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppWillResignActiveForPiP()
+            }
+        }
+        let bgObs = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidEnterBackgroundForPiP()
+            }
+        }
+        let activeObs = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidBecomeActiveForPiP()
+            }
+        }
+        pipObserverHolders = [resignObs, bgObs, activeObs]
+    }
+
+    func ensurePictureInPictureAttachedIfPossible() {
+        guard let displayLayer = opticalFlowController.displayLayer else { return }
+        let autoStart = PictureInPicturePolicy.canAutoStartFromInline(
+            autoPreferenceEnabled: preferencesStore.autoPictureInPicture,
+            hasActiveMedia: currentURL != nil,
+            isPaused: activePaused
+        )
+        pipCoordinator.attach(
+            to: displayLayer,
+            autoStartEnabled: autoStart,
+            callbacks: PictureInPictureCoordinator.Callbacks(
+                isPaused: { [weak self] in
+                    self?.activePaused ?? true
+                },
+                currentTime: { [weak self] in
+                    self?.activeCurrentTime ?? 0
+                },
+                duration: { [weak self] in
+                    self?.activeDuration ?? 0
+                },
+                playbackSpeed: { [weak self] in
+                    self?.speed ?? 1.0
+                },
+                onSetPlaying: { [weak self] playing in
+                    guard let self, self.currentURL != nil else { return }
+                    if playing {
+                        if self.activePaused {
+                            self.togglePlayPause()
+                        }
+                    } else if !self.activePaused {
+                        self.togglePlayPause()
+                    }
+                    self.opticalFlowController.syncDisplayTimebaseForPiP(flushRenderer: false)
+                    self.refreshPictureInPicturePolicy()
+                    self.syncNowPlayingInfo(force: true)
+                },
+                onSkipBySeconds: { [weak self] delta in
+                    guard let self, self.currentURL != nil, abs(delta) > 0.1 else { return }
+                    self.seekRelative(delta)
+                    self.opticalFlowController.syncDisplayTimebaseForPiP(flushRenderer: true)
+                    self.refreshPictureInPicturePolicy()
+                    self.syncNowPlayingInfo(force: true)
+                },
+                onPrepareStart: { [weak self] in
+                    self?.opticalFlowController.prepareForPictureInPictureTransition()
+                    self?.refreshPictureInPicturePolicy()
+                },
+                onActiveChanged: { [weak self] active in
+                    guard let self else { return }
+                    self.isPictureInPictureActive = active
+                    self.opticalFlowController.updatePictureInPictureActiveState(active)
+                    self.recordUISwitch("pictureInPictureActive(\(active))")
+                    self.refreshPictureInPicturePolicy()
+                },
+                onDismissedInBackground: { [weak self] in
+                    guard let self, self.currentURL != nil, !self.activePaused else { return }
+                    self.opticalFlowController.pause()
+                    self.saveWatchProgressNow(forceThumbnail: true)
+                    self.syncNowPlayingInfo(force: true)
+                    self.refreshPictureInPicturePolicy()
+                },
+                onRestoreUI: { [weak self] complete in
+                    guard let self else {
+                        complete()
+                        return
+                    }
+                    self.opticalFlowController.updateAppBackgroundState(false)
+                    self.refreshPictureInPicturePolicy()
+                    complete()
+                },
+                onLog: { [weak self] msg in
+                    self?.opticalFlowController.appendLog(msg)
+                }
+            )
+        )
+    }
+
+    func refreshPictureInPicturePolicy() {
+        let autoStart = PictureInPicturePolicy.canAutoStartFromInline(
+            autoPreferenceEnabled: preferencesStore.autoPictureInPicture,
+            hasActiveMedia: currentURL != nil,
+            isPaused: activePaused
+        )
+        pipCoordinator.updatePlaybackSnapshot(
+            isPaused: activePaused,
+            currentTime: activeCurrentTime,
+            duration: activeDuration,
+            speed: speed,
+            autoStartFromInline: autoStart
+        )
+    }
+
+    func togglePictureInPicture() {
+        ensurePictureInPictureAttachedIfPossible()
+        refreshPictureInPicturePolicy()
+        recordUISwitch("togglePictureInPicture(active=\(isPictureInPictureActive))")
+        pipCoordinator.togglePictureInPicture()
+    }
+
+    func stopPictureInPictureIfActive() {
+        pipCoordinator.stopIfActive()
+        isPictureInPictureActive = false
+    }
+
+    func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        switch newPhase {
+        case .background:
+            if currentURL != nil {
+                saveWatchProgressNow(forceThumbnail: true)
+            }
+            opticalFlowController.updateAppBackgroundState(true)
+        case .inactive:
+            handleAppWillResignActiveForPiP()
+        case .active:
+            opticalFlowController.updateAppBackgroundState(false)
+            Task.detached(priority: .utility) {
+                LocalHTTPStreamProxy.shared.refreshListenerIfNeeded()
+            }
+        @unknown default:
+            break
+        }
+        refreshPictureInPicturePolicy()
+    }
+
+    private func handleAppWillResignActiveForPiP() {
+        ensurePictureInPictureAttachedIfPossible()
+        refreshPictureInPicturePolicy()
+        if PictureInPicturePolicy.canAutoStartFromInline(
+            autoPreferenceEnabled: preferencesStore.autoPictureInPicture,
+            hasActiveMedia: currentURL != nil,
+            isPaused: activePaused
+        ) {
+            opticalFlowController.prepareForPictureInPictureTransition()
+            pipCoordinator.invalidatePlaybackState()
+        }
+    }
+
+    private func handleAppDidEnterBackgroundForPiP() {
+        opticalFlowController.updateAppBackgroundState(true)
+        if currentURL != nil {
+            saveWatchProgressNow(forceThumbnail: true)
+        }
+    }
+
+    private func handleAppDidBecomeActiveForPiP() {
+        opticalFlowController.updateAppBackgroundState(false)
+        refreshPictureInPicturePolicy()
+    }
+}
