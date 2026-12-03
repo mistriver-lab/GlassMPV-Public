@@ -186,6 +186,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var stopped: Bool = false
         var paused: Bool = true
         var isRebuffering: Bool = false
+        var memoryWarningPausedCaching: Bool = false
         var pendingSeekSeconds: Double?
         var pendingAudioStreamIndex: Int?
         var pendingAudioCodecSwitchStreamIdx: Int32?
@@ -224,6 +225,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         avformat_network_init()
     }()
     private static let queueBudget = FFmpegPacketQueueBudget.recommended()
+    static let pauseMemoryCeilingMB = FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB()
     let videoPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.videoMaxCount, maxBytes: queueBudget.videoMaxBytes)
     let audioPacketQueue = FFmpegPacketQueue(maxCount: queueBudget.audioMaxCount, maxBytes: queueBudget.audioMaxBytes)
     var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
@@ -304,6 +306,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             let cleared = paused && f.isRebuffering
             if paused {
                 f.isRebuffering = false
+            } else {
+                f.memoryWarningPausedCaching = false
             }
             return (paused || f.isClockAnchored, cleared)
         }
@@ -320,10 +324,20 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             } else {
                 let rebuffering = self.controlLock.withLock { $0.isRebuffering }
                 if !rebuffering {
-                    self.ensureAudioEngineStarted()
-                    self.audioPlayerNode?.play()
+                    self.safePlayAudioNodeIfRunning()
                 }
             }
+        }
+    }
+
+    func handleMemoryWarning() {
+        let shouldLog = controlLock.withLock { f -> Bool in
+            let first = !f.memoryWarningPausedCaching
+            f.memoryWarningPausedCaching = true
+            return first
+        }
+        if shouldLog {
+            onLog?("[ffmpeg][mem-warn] 收到系统内存警告，暂停后台缓存扩充")
         }
     }
 
@@ -344,6 +358,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             f.queuedAudioSamples = 0
             f.audioGeneration &+= 1
             f.isClockAnchored = false
+            f.memoryWarningPausedCaching = false
             return f.speed
         }
         clockState.reset(pts: target, isPaused: true, rate: speed)
@@ -417,15 +432,28 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     func ensureAudioEngineStarted() {
         setupAudioEngineIfNeeded()
-        guard let engine = audioEngine, !isAudioEngineStarted else { return }
+        guard let engine = audioEngine else { return }
+        if isAudioEngineStarted && engine.isRunning {
+            return
+        }
         do {
             try engine.start()
-            isAudioEngineStarted = true
-            if !controlLock.withLock({ $0.paused }) {
-                audioPlayerNode?.play()
-            }
+            isAudioEngineStarted = engine.isRunning
         } catch {
             isAudioEngineStarted = false
+        }
+    }
+
+    func safePlayAudioNodeIfRunning() {
+        ensureAudioEngineStarted()
+        guard let engine = audioEngine,
+              engine.isRunning,
+              let node = audioPlayerNode,
+              node.engine === engine else {
+            return
+        }
+        if !node.isPlaying {
+            node.play()
         }
     }
 
@@ -437,8 +465,9 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         audioQueue.async { [weak self] in
             guard let self else { return }
             self.audioPlayerNode?.stop()
-            if self.isAudioEngineStarted, !self.controlLock.withLock({ $0.paused }) {
-                self.audioPlayerNode?.play()
+            let canPlay = self.controlLock.withLock { !$0.paused && !$0.isRebuffering && !$0.stopped }
+            if canPlay {
+                self.safePlayAudioNodeIfRunning()
             }
         }
     }

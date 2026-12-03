@@ -361,13 +361,40 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
 
     func testPacketQueueBudgetAndRebufferHysteresisGate() {
         let highMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 7_500_000_000)
-        XCTAssertEqual(highMemBudget.videoMaxBytes, 240 * 1024 * 1024)
-        XCTAssertEqual(highMemBudget.audioMaxBytes, 64 * 1024 * 1024)
-        XCTAssertEqual(highMemBudget.videoMaxCount, 12_000)
+        XCTAssertEqual(highMemBudget.videoMaxBytes, 128 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.audioMaxBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.videoMaxCount, 4_800)
 
         let lowMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 4_000_000_000)
-        XCTAssertEqual(lowMemBudget.videoMaxBytes, 112 * 1024 * 1024)
-        XCTAssertEqual(lowMemBudget.audioMaxBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.videoMaxBytes, 72 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.audioMaxBytes, 20 * 1024 * 1024)
+
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 850.0)
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 580.0)
+        XCTAssertFalse(
+            FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
+                currentMemoryMB: 600.0,
+                ceilingMB: 850.0,
+                queuedVideoPackets: 100,
+                memoryWarningActive: false
+            )
+        )
+        XCTAssertTrue(
+            FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
+                currentMemoryMB: 860.0,
+                ceilingMB: 850.0,
+                queuedVideoPackets: 100,
+                memoryWarningActive: false
+            )
+        )
+        XCTAssertTrue(
+            FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
+                currentMemoryMB: 300.0,
+                ceilingMB: 850.0,
+                queuedVideoPackets: 0,
+                memoryWarningActive: true
+            )
+        )
 
         // 1. 音频或视频任一未达到恢复阈值时保持缓冲等待
         XCTAssertFalse(
@@ -418,5 +445,51 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
                 isAudioEOF: true
             )
         )
+    }
+
+    func testCrashBlackboxRecorderDetectsSignalAndJetsamAndArchives() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CrashBlackboxTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = CrashBlackboxStore(directoryURL: tempDir)
+
+        // 1. 正常退出后再次启动不应产生闪退告警
+        store.updateActiveSessionMarker("version=0.1.0-beta.44 | state=playing", syncFlush: true)
+        store.appendBreadcrumb(category: "ui", message: "openCloudStream", syncFlush: true)
+        store.clearActiveSessionMarker(syncFlush: true)
+        XCTAssertNil(store.inspectAndArchivePreviousCrashIfNeeded(appVersion: "v0.1.0-beta.44"))
+
+        // 2. 遗留 active-session.marker 且无 crash-signal.txt -> 判定为 Jetsam / 非正常强杀并归档
+        store.appendBreadcrumb(category: "engine", message: "ffmpeg started 3840x1632", syncFlush: true)
+        store.updateActiveSessionMarker("version=v0.1.0-beta.44 | state=playing | mem=720.5MB", syncFlush: true)
+        let jetsamArchive = try XCTUnwrap(
+            store.inspectAndArchivePreviousCrashIfNeeded(appVersion: "v0.1.0-beta.44")
+        )
+        XCTAssertFalse(jetsamArchive.isSignalOrExceptionCrash)
+        XCTAssertTrue(jetsamArchive.fullText.contains("Jetsam"))
+        XCTAssertTrue(jetsamArchive.fullText.contains("ffmpeg started 3840x1632"))
+        XCTAssertTrue(jetsamArchive.fullText.contains("mem=720.5MB"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: jetsamArchive.fileURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.activeMarkerURL.path))
+
+        // 3. 写入 crash-signal.txt -> 判定为异常/信号闪退，归档包含栈并清理 crash-signal.txt
+        let fakeSignal = "CrashType: POSIX Signal\nSignal: SIGABRT (6)\nNativeBacktrace:\n0 GlassMPV 0x00001234"
+        try fakeSignal.write(to: store.crashSignalURL, atomically: true, encoding: .utf8)
+        store.appendBreadcrumb(category: "telemetry", message: "t=1410.0s mem=480.0MB", syncFlush: true)
+        let signalArchive = try XCTUnwrap(
+            store.inspectAndArchivePreviousCrashIfNeeded(appVersion: "v0.1.0-beta.44")
+        )
+        XCTAssertTrue(signalArchive.isSignalOrExceptionCrash)
+        XCTAssertTrue(signalArchive.fullText.contains("SIGABRT (6)"))
+        XCTAssertTrue(signalArchive.fullText.contains("t=1410.0s mem=480.0MB"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.crashSignalURL.path))
+
+        // 4. 归档轮转最多保留 10 份
+        for idx in 0..<12 {
+            store.updateActiveSessionMarker("crash-\(idx)", syncFlush: true)
+            _ = store.inspectAndArchivePreviousCrashIfNeeded(appVersion: "v0.1.0-beta.44")
+        }
+        XCTAssertLessThanOrEqual(store.listArchivedCrashReports().count, 10)
     }
 }

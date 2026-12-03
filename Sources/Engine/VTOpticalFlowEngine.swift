@@ -1372,6 +1372,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         if diagnosticLogs.count > 500 {
             diagnosticLogs.removeFirst(diagnosticLogs.count - 500)
         }
+        CrashBlackboxRecorder.shared.record(category: "engine", message: line)
     }
 
     func logAsync(_ line: String) {

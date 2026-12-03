@@ -91,6 +91,34 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
+                    if coordinator.hasPendingCrashReport {
+                        Button {
+                            showDiagnosticSheet = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("检测到上次播放异常闪退（黑匣子已记录）")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                    Text(coordinator.pendingCrashSummary.isEmpty ? "点击立即查看 / 一键复制或导出闪退日志" : coordinator.pendingCrashSummary)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.orange.opacity(0.14)))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     if !watchHistoryStore.entries.isEmpty {
                         continueWatchingSection
                     }
@@ -125,6 +153,11 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             showDiagnosticSheet = true
                         } label: {
                             Image(systemName: "waveform.path.ecg")
+                                .overlay(alignment: .topTrailing) {
+                                    if coordinator.hasPendingCrashReport {
+                                        Circle().fill(.red).frame(width: 7, height: 7).offset(x: 2, y: -2)
+                                    }
+                                }
                         }
                     }
                 }

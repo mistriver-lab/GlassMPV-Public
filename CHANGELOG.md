@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.44] - 2026-12-03
+
+### 上线防闪退「飞行黑匣子 + 崩溃归档导出」，并修复音频引擎/Jetsam 闪退隐患
+- **闪退黑匣子与崩溃现场持久化 (`CrashBlackboxRecorder.swift` + `GlassMPVApp.swift` + `PlayerCoordinator+CrashBlackbox.swift` + `InfuseHomeShellView.swift` + `PlayerDiagnosticAndSettingsSheets.swift`)**：
+  - 实时将引擎日志、UI 操作与每 2s 遥测面包屑追加写入 `Documents/CrashLogs/live-flight-recorder.log`（支持 iOS「文件」App 直接拷贝）；
+  - 挂载 `NSSetUncaughtExceptionHandler` 与零堆分配 POSIX 信号处理器（`SIGABRT`/`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP`/`SIGFPE`）写入 `crash-signal.txt`，并通过 `active-session.marker` 自动识别 iOS Jetsam 内存强杀；
+  - 重启后自动归档为 `Crash-YYYYMMDD-HHmmss.txt`（保留最新 10 份），首页弹出醒目闪退提醒卡片，运行日志中心顶置「🚨 闪退黑匣子日志」支持一键复制与导出 `.txt`。
+- **`AVAudioEngine.isRunning` 安全启动护栏 (`FFmpegDemuxDecodeSession.swift` + `FFmpegDemuxDecodeSession+AudioRebuffer.swift`)**：
+  - 新增 `safePlayAudioNodeIfRunning()`，每次 `play()` 前校验 `engine.isRunning` 与连接归属并在必要时重拉 `engine.start()`，消除音频路由切换/断流重蓄期触发 `_engine->IsRunning()` `NSException` 闪退。
+- **Jetsam 防爆内存安全水位刹车 (`FFmpegPacketQueues.swift` + `FFmpegDemuxDecodeSession+Workers.swift` + `OpticalFlowPlayerController+FFmpegControls.swift`)**：
+  - 将暂停预缓存上限调优至 Jetsam 安全值（≥6GB 机型 `4,800包/128MB` 视频 + `96,000包/32MB` 音频；<6GB 机型 `2,400包/72MB` + `48,000包/20MB`），并增加 `850MB`/`580MB` 动态内存水位上限与 `didReceiveMemoryWarning` 响应。
+
 ## [v0.1.0-beta.43] - 2026-12-03
 
 ### 消除 `busy=170` 降帧、升级夸克级暂停深度缓存与 3 层进度条并修复断流碎卡

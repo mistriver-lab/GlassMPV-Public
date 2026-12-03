@@ -32,10 +32,7 @@ extension FFmpegDemuxDecodeSession {
         guard transitioned else { return }
 
         clockState.setAudioStarved(false)
-        ensureAudioEngineStarted()
-        if isAudioEngineStarted, !(audioPlayerNode?.isPlaying ?? true) {
-            audioPlayerNode?.play()
-        }
+        safePlayAudioNodeIfRunning()
         onBufferingStateChanged?(false)
     }
 
@@ -103,8 +100,8 @@ extension FFmpegDemuxDecodeSession {
         }
         if isRebufferingNow {
             tryResumeFromRebufferingIfReady()
-        } else if !controlLock.withLock({ $0.paused }) && !node.isPlaying && isAudioEngineStarted {
-            node.play()
+        } else if !controlLock.withLock({ $0.paused || $0.stopped }) {
+            safePlayAudioNodeIfRunning()
         }
     }
 }

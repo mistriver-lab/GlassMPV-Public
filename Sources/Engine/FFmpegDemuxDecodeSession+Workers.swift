@@ -50,6 +50,7 @@ extension FFmpegDemuxDecodeSession {
         }
 
         var didReachEOF = false
+        var didLogPauseMemoryGuard = false
         var lastPerfLogHost = CACurrentMediaTime()
         var lastPerfDecodedFrames = snapshotDecodedVideoFrames()
         var demuxBufferedVideoEndPTS: Double?
@@ -144,11 +145,24 @@ extension FFmpegDemuxDecodeSession {
                 let hasVideoSpace = videoPacketQueue.hasHeadroom(reserveCount: 2, reserveBytes: 4 * 1024 * 1024)
                 let hasAudioSpace = !hasActiveAudioOutput
                     || audioPacketQueue.hasHeadroom(reserveCount: 16, reserveBytes: 512 * 1024)
-                if !hasVideoSpace || !hasAudioSpace {
+                let memNowMB = DeviceDiagnosticsSampler.currentMemoryFootprintMB()
+                let memGuarded = FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
+                    currentMemoryMB: memNowMB,
+                    ceilingMB: Self.pauseMemoryCeilingMB,
+                    queuedVideoPackets: videoPacketQueue.snapshotStats().count,
+                    memoryWarningActive: flags.memoryWarningPausedCaching
+                )
+                if memGuarded && !didLogPauseMemoryGuard {
+                    didLogPauseMemoryGuard = true
+                    onLog?(String(format: "[ffmpeg][mem-guard] 内存达安全水位(%.1fMB)，暂缓暂停预缓存", memNowMB))
+                }
+                if !hasVideoSpace || !hasAudioSpace || memGuarded {
                     emitBufferedProgress(false, false)
-                    Thread.sleep(forTimeInterval: 0.025)
+                    Thread.sleep(forTimeInterval: memGuarded ? 0.050 : 0.025)
                     continue
                 }
+            } else {
+                didLogPauseMemoryGuard = false
             }
 
             guard let ctx = fmtCtx else { break }

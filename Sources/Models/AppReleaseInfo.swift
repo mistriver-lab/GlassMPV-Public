@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.43"
+    static let releaseTag = "0.1.0-beta.44"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.44",
+            date: "2026-12-03",
+            highlights: [
+                "上线防闪退「飞行黑匣子 + 崩溃现场归档」(`CrashBlackboxRecorder`)：全链路播放/UI/遥测面包屑实时落盘至 `Documents/CrashLogs/`（同步暴露于系统「文件」App），并挂载 `NSSetUncaughtExceptionHandler` 与无堆分配 POSIX 信号处理器（`SIGABRT`/`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP`）及 `active-session.marker` Jetsam 强杀识别；二次启动后首页顶部直接弹出橙色告警横幅与运行日志顶置一键复制/导出入口",
+                "根治 `beta.43` 潜在闪退风险 1 — `AVAudioEngine.isRunning` 安全护栏：新增 `safePlayAudioNodeIfRunning()`，杜绝系统音频路由中断/引擎未启状态下调用 `audioPlayerNode.play()` 抛出未捕获 `NSException` 闪退",
+                "根治 `beta.43` 潜在闪退风险 2 — iOS Jetsam 内存护栏：将高内存机型暂停预缓存池精准收束至 `128MB` 视频 + `32MB` 音频（<6GB 机型 `72MB + 20MB`），并新增 `850MB`（<6GB `580MB`）实时内存水位刹车与系统 `didReceiveMemoryWarning` 联动响应"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.43",
             date: "2026-12-03",

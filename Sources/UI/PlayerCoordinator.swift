@@ -135,6 +135,8 @@ final class PlayerCoordinator: ObservableObject {
     @Published var activePlaylistIndex: Int? = nil
     @Published var activeDirectorySubtitles: [CloudMediaItem] = []
     @Published var isHoldFastForwarding: Bool = false
+    @Published var hasPendingCrashReport: Bool = false
+    @Published var pendingCrashSummary: String = ""
 
     let opticalFlowController = OpticalFlowPlayerController()
     let mediaSourceStore = MediaSourceStore()
@@ -156,6 +158,7 @@ final class PlayerCoordinator: ObservableObject {
     private var streamSwitchGeneration: UInt64 = 0
     private var isStreamFallbackInFlight: Bool = false
     private var didRetryLocalProxyAfter1004: Bool = false
+    var memoryWarningObserver: NSObjectProtocol?
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -179,6 +182,7 @@ final class PlayerCoordinator: ObservableObject {
             }
         }
         configureNowPlayingRemoteControls()
+        setupCrashBlackboxIntegration()
 
         thermalToken.observer = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
@@ -213,6 +217,7 @@ final class PlayerCoordinator: ObservableObject {
         if uiAuditLogs.count > 500 {
             uiAuditLogs.removeFirst(uiAuditLogs.count - 500)
         }
+        CrashBlackboxRecorder.shared.record(category: "ui", message: detail)
     }
 
     var orderedStreamVariantsForPicker: [StreamVariantOption] {
@@ -863,6 +868,7 @@ final class PlayerCoordinator: ObservableObject {
         autoFallbackAttemptedVariantIDs.removeAll()
         qualityCompareMode = .off
         isImportingFile = false
+        CrashBlackboxRecorder.shared.markCleanExit()
         OrientationController.shared.returnToHomeOrientation()
     }
 
@@ -1306,6 +1312,7 @@ final class PlayerCoordinator: ObservableObject {
 
     func startRuntimeTelemetrySampling() {
         telemetryLoopToken.task?.cancel()
+        updateBlackboxSessionMarker(memMB: DeviceDiagnosticsSampler.currentMemoryFootprintMB(), syncFlush: true)
         let loopTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
@@ -1357,8 +1364,10 @@ final class PlayerCoordinator: ObservableObject {
         }
         if currentURL != nil {
             lastSessionSummary = buildCurrentSessionSummary()
+            CrashBlackboxRecorder.shared.record(category: "telemetry", message: sample.formatLogLine())
+            updateBlackboxSessionMarker(memMB: memMB)
+            persistLastSessionReport()
             if runtimeTimeline.count == 1 || runtimeTimeline.count % 3 == 0 {
-                persistLastSessionReport()
                 saveWatchProgressNow()
             }
         }
@@ -1421,6 +1430,9 @@ final class PlayerCoordinator: ObservableObject {
            let persisted = try? String(contentsOf: Self.persistedLastReportURL, encoding: .utf8),
            !persisted.isEmpty {
             report += "\n\n--- Previous Session Backup (Before Relaunch) ---\n\(persisted)"
+        }
+        if includePersistedFallback {
+            appendCrashBlackboxSectionIfAvailable(to: &report)
         }
         return report
     }

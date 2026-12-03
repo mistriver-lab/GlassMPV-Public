@@ -133,4 +133,13 @@ extension OpticalFlowPlayerController {
         didNotifyFFmpegFirstFrame = false
         bufferLock.unlock()
     }
+
+    @MainActor
+    func handleMemoryWarning(currentMemoryMB: Double) {
+        ffmpegSession?.handleMemoryWarning()
+        if isPaused {
+            metalEnhancerStorage?.releaseScalerResources()
+        }
+        appendLog(String(format: "[mem-warn] 系统内存警告 (appMem=%.1fMB)，已限制后台预缓存", currentMemoryMB))
+    }
 }

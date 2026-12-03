@@ -166,6 +166,8 @@ struct DiagnosticLogSheet: View {
     @State private var copiedFeedback: Bool = false
     @State private var exportedFeedback: Bool = false
     @State private var snapshotExportedFeedback: Bool = false
+    @State private var crashCopiedFeedback: Bool = false
+    @State private var crashExportedFeedback: Bool = false
     @State private var exportErrorMessage: String?
 
     init(coordinator: PlayerCoordinator) {
@@ -176,6 +178,53 @@ struct DiagnosticLogSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if let crashText = coordinator.latestCrashReportText() {
+                    Section("🚨 闪退黑匣子日志") {
+                        Text(coordinator.pendingCrashSummary.isEmpty ? "已保留上次异常终止诊断日志（支持「文件」App → GlassMPV/CrashLogs 查看）" : coordinator.pendingCrashSummary)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+
+                        Button {
+                            UIPasteboard.general.string = crashText
+                            crashCopiedFeedback = true
+                        } label: {
+                            Label(
+                                crashCopiedFeedback ? "已复制闪退黑匣子日志" : "一键复制闪退黑匣子",
+                                systemImage: crashCopiedFeedback ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                            )
+                            .foregroundStyle(.red)
+                        }
+
+                        Button {
+                            exportErrorMessage = nil
+                            do {
+                                let fileURL = try DiagnosticLogExporter.writeLogFile(content: crashText)
+                                NativeShareSheetPresenter.present(fileURL: fileURL) { err in
+                                    exportErrorMessage = err
+                                }
+                                crashExportedFeedback = true
+                            } catch {
+                                exportErrorMessage = "导出闪退日志失败：\(error.localizedDescription)"
+                            }
+                        } label: {
+                            Label(
+                                crashExportedFeedback ? "已生成闪退日志 (.txt)" : "导出闪退日志 (.txt)",
+                                systemImage: crashExportedFeedback ? "checkmark.circle.fill" : "square.and.arrow.up"
+                            )
+                        }
+
+                        if coordinator.hasPendingCrashReport {
+                            Button {
+                                coordinator.dismissCrashReportBanner()
+                            } label: {
+                                Label("已读并隐藏首页提醒", systemImage: "eye.slash")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("核心运行状态") {
                     let activeW = coordinator.activeVideoWidth
                     let activeH = coordinator.activeVideoHeight
