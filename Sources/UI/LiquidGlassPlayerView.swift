@@ -56,7 +56,7 @@ struct LiquidGlassPlayerView: View {
         self._preferencesStore = ObservedObject(wrappedValue: coordinator.preferencesStore)
     }
 
-    var body: some View {
+    private var rootStack: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -271,6 +271,10 @@ struct LiquidGlassPlayerView: View {
                 showStatsHUD: showStatsHUD
             )
         }
+    }
+
+    private var lifecycleBase: some View {
+        rootStack
         .onAppear {
             showStatsHUD = preferencesStore.showDeveloperHUD
             updateLightweightHUD(
@@ -322,7 +326,11 @@ struct LiquidGlassPlayerView: View {
             }
             coordinator.refreshPictureInPicturePolicy()
         }
-        .onReceive(optical.$isPaused.removeDuplicates()) { paused in
+    }
+
+    private var lifecycleObservers: some View {
+        lifecycleBase
+        .onReceive(optical.$isPaused.removeDuplicates()) { (paused: Bool) in
             isPausedMirror = paused
             if paused {
                 hudAutoHideTask?.cancel()
@@ -336,32 +344,41 @@ struct LiquidGlassPlayerView: View {
             }
             coordinator.refreshPictureInPicturePolicy()
         }
-        .onReceive(
-            Publishers.CombineLatest3(
-                optical.$isInterpolationEnabled,
-                optical.$isPaused,
-                optical.$effectiveTargetFPS
-            )
-            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2 }
-        ) { isInterp, isPaused, targetFPS in
+        .onReceive(optical.$isInterpolationEnabled.removeDuplicates()) { (isInterp: Bool) in
             updateLightweightHUD(
                 isInterp: isInterp,
-                isPaused: isPaused,
+                isPaused: isPausedMirror,
+                targetFPS: optical.effectiveTargetFPS,
+                preset: coordinator.videoEnhancementPreset
+            )
+        }
+        .onReceive(optical.$effectiveTargetFPS.removeDuplicates()) { (targetFPS: OpticalFlowTargetFPS) in
+            updateLightweightHUD(
+                isInterp: optical.isInterpolationEnabled,
+                isPaused: isPausedMirror,
                 targetFPS: targetFPS,
                 preset: coordinator.videoEnhancementPreset
             )
         }
-        .onChange(of: anySheetPresented) { _, presented in
-            if !presented && showHUD {
-                scheduleHUDAutoHide()
+    }
+
+    private var generalObservers: some View {
+        lifecycleObservers
+            .onChange(of: anySheetPresented) { _, presented in
+                if !presented && showHUD {
+                    scheduleHUDAutoHide()
+                }
             }
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            coordinator.handleScenePhaseChange(newPhase)
-        }
-        .onChange(of: preferencesStore.autoPictureInPicture) { _, _ in
-            coordinator.refreshPictureInPicturePolicy()
-        }
+            .onChange(of: scenePhase) { _, newPhase in
+                coordinator.handleScenePhaseChange(newPhase)
+            }
+            .onChange(of: preferencesStore.autoPictureInPicture) { _, _ in
+                coordinator.refreshPictureInPicturePolicy()
+            }
+    }
+
+    var body: some View {
+        generalObservers
         .alert("打开网络视频流", isPresented: $showURLPrompt) {
             TextField("https:// 视频地址", text: $streamURLInput)
                 .textInputAutocapitalization(.never)
