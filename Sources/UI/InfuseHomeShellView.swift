@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct LocalOfflineVideoItem: Identifiable, Hashable {
+struct LocalOfflineVideoItem: Identifiable, Hashable, Sendable {
     var id: String { url.path }
     let url: URL
     let name: String
@@ -58,30 +58,27 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            homeTab
-                .tabItem {
-                    Label("首页", systemImage: "house.fill")
-                }
-                .tag(0)
+            Tab("首页", systemImage: "house.fill", value: 0) {
+                homeTab
+            }
 
-            sourcesTab
-                .tabItem {
-                    Label("片源", systemImage: "folder.fill")
-                }
-                .tag(1)
+            Tab("片源", systemImage: "folder.fill", value: 1) {
+                sourcesTab
+            }
 
-            settingsTab
-                .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
-                }
-                .tag(2)
+            Tab("设置", systemImage: "gearshape.fill", value: 2) {
+                settingsTab
+            }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
         .tint(.cyan)
         .onAppear {
             reloadOfflineFiles()
         }
-        .onChange(of: selectedTab) { _, _ in
-            reloadOfflineFiles()
+        .onChange(of: selectedTab) { _, newValue in
+            if newValue == 0 {
+                reloadOfflineFiles()
+            }
         }
     }
 
@@ -260,56 +257,46 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 .buttonStyle(.plain)
             } else {
                 let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(preferencesStore.pinnedFolders) { pin in
-                        if let account = mediaSourceStore.accounts.first(where: { $0.id == pin.accountID }) {
-                            NavigationLink {
-                                CloudDirectoryBrowserView(
-                                    account: account,
-                                    store: mediaSourceStore,
-                                    watchHistoryStore: watchHistoryStore,
-                                    preferencesStore: preferencesStore,
-                                    initialFolderKey: pin.folderKey,
-                                    initialFolderTitle: pin.folderTitle,
-                                    showsCloseButton: false,
-                                    onPlay: { request, seekTo in
-                                        coordinator.openCloudStream(request, seekTo: seekTo)
-                                    },
-                                    onDownloadLocal: { localURL in
-                                        coordinator.open(url: localURL, isSecurityScoped: false)
-                                    }
-                                )
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "folder.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(pin.sourceKind == .emby ? .green : (pin.sourceKind == .quark ? .cyan : .indigo))
-                                        .frame(width: 36, height: 36)
-                                        .background(
-                                            (pin.sourceKind == .emby ? Color.green : (pin.sourceKind == .quark ? Color.cyan : Color.indigo)).opacity(0.16),
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        )
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(pin.folderTitle)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text("\(pin.sourceKind.shortBadge) · \(pin.accountName)")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(12)
-                                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    preferencesStore.removePin(id: pin.id)
+                GlassEffectContainer(spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(preferencesStore.pinnedFolders) { pin in
+                            if let account = mediaSourceStore.accounts.first(where: { $0.id == pin.accountID }) {
+                                NavigationLink {
+                                    CloudDirectoryBrowserView(
+                                        account: account,
+                                        store: mediaSourceStore,
+                                        watchHistoryStore: watchHistoryStore,
+                                        preferencesStore: preferencesStore,
+                                        initialFolderKey: pin.folderKey,
+                                        initialFolderTitle: pin.folderTitle,
+                                        showsCloseButton: false,
+                                        onPlay: { request, seekTo in coordinator.openCloudStream(request, seekTo: seekTo) },
+                                        onDownloadLocal: { localURL in coordinator.open(url: localURL, isSecurityScoped: false) }
+                                    )
                                 } label: {
-                                    Label("取消首页收藏", systemImage: "star.slash")
+                                    let accent: Color = pin.sourceKind == .emby ? .green : (pin.sourceKind == .quark ? .cyan : .indigo)
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "folder.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(accent)
+                                            .frame(width: 36, height: 36)
+                                            .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(pin.folderTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                            Text("\(pin.sourceKind.shortBadge) · \(pin.accountName)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(12)
+                                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        preferencesStore.removePin(id: pin.id)
+                                    } label: {
+                                        Label("取消首页收藏", systemImage: "star.slash")
+                                    }
                                 }
                             }
                         }
@@ -324,42 +311,44 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             Text("快速打开")
                 .font(.title3.bold())
 
-            HStack(spacing: 10) {
-                Button {
-                    coordinator.presentLocalVideoPicker()
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "folder.fill")
-                            .font(.title3)
-                            .foregroundStyle(.cyan)
-                        Text("本地文件")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button {
+                        coordinator.presentLocalVideoPicker()
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "folder.fill")
+                                .font(.title3)
+                                .foregroundStyle(.cyan)
+                            Text("本地文件")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
 
-                photosPickerTile()
+                    photosPickerTile()
 
-                Button {
-                    showURLPrompt = true
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "link")
-                            .font(.title3)
-                            .foregroundStyle(.green)
-                        Text("网络串流")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
+                    Button {
+                        showURLPrompt = true
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "link")
+                                .font(.title3)
+                                .foregroundStyle(.green)
+                            Text("网络串流")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
             }
         }
     }
@@ -626,13 +615,21 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
     private func reloadOfflineFiles() {
         let dir = LocalMediaImporter.importsDirectory
+        Task {
+            let items = await Task.detached(priority: .utility) {
+                Self.scanOfflineFiles(in: dir)
+            }.value
+            offlineFiles = items
+        }
+    }
+
+    nonisolated static func scanOfflineFiles(in dir: URL) -> [LocalOfflineVideoItem] {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
-            offlineFiles = []
-            return
+            return []
         }
         let parsed: [LocalOfflineVideoItem] = urls.compactMap { url in
             let ext = url.pathExtension.lowercased()
@@ -645,7 +642,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 modifiedAt: values?.contentModificationDate ?? Date.distantPast
             )
         }
-        offlineFiles = parsed.sorted { $0.modifiedAt > $1.modifiedAt }
+        return parsed.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
     private func clearOfflineCache() {

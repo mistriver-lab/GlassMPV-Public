@@ -1,0 +1,49 @@
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parent.parent
+UI_DIR = ROOT / "Sources" / "UI"
+
+
+def test_player_root_does_not_observe_high_frequency_models():
+    src = (UI_DIR / "LiquidGlassPlayerView.swift").read_text(encoding="utf-8")
+    assert "@ObservedObject private var optical" not in src
+    assert "@ObservedObject private var subtitleManager" not in src
+    assert not re.search(r"showFPSPicker|showQualityPicker|showSpeedPicker", src)
+
+
+def test_unified_settings_sheet_does_not_observe_optical():
+    src = (UI_DIR / "PlayerUnifiedSettingsSheet.swift").read_text(encoding="utf-8")
+    assert "@ObservedObject private var optical" not in src
+
+
+def test_ui_sheets_use_system_liquid_glass_not_ultra_thin_material():
+    for path in sorted(UI_DIR.glob("*.swift")):
+        src = path.read_text(encoding="utf-8")
+        assert "presentationBackground(.ultraThinMaterial)" not in src, f"Found ultraThinMaterial in {path.name}"
+
+
+def test_player_motion_and_hud_components_contracts():
+    motion_path = UI_DIR / "PlayerMotion.swift"
+    assert motion_path.is_file()
+    motion_src = motion_path.read_text(encoding="utf-8")
+    for sym in ("enum PlayerMotion", "enum PlayerDrawer", "PlayerChipButtonStyle"):
+        assert sym in motion_src, f"Missing {sym} in PlayerMotion.swift"
+
+    hud_path = UI_DIR / "PlayerHUDComponents.swift"
+    assert hud_path.is_file()
+    hud_src = hud_path.read_text(encoding="utf-8")
+    for sym in ("struct PlayerTimelineRow", "struct PlayerCenterTransportControls", "struct PlayerSubtitleLayer"):
+        assert sym in hud_src, f"Missing {sym} in PlayerHUDComponents.swift"
+
+
+def test_home_shell_uses_ios26_tab_and_detached_offline_scan():
+    home_src = (UI_DIR / "InfuseHomeShellView.swift").read_text(encoding="utf-8")
+    assert "Task.detached" in home_src
+    assert "tabBarMinimizeBehavior" in home_src
+
+
+def test_player_hud_has_zero_animated_shadows():
+    for fname in ("LiquidGlassPlayerView.swift", "PlayerHUDComponents.swift", "PlayerHUDOverlayCards.swift"):
+        src = (UI_DIR / fname).read_text(encoding="utf-8")
+        assert ".shadow(" not in src, f"Found .shadow( in {fname}"

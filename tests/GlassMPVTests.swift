@@ -1121,4 +1121,10 @@ final class GlassMPVTests: XCTestCase {
         XCTAssertNil(coordinator.unplayableVariantReasons["quark-original"])
         coordinator.opticalFlowController.stop()
     }
+
+    func testPlayerDrawerToggleTransitions() {
+        XCTAssertEqual(PlayerDrawer.toggled(current: nil, target: .frameRate), .frameRate)
+        XCTAssertNil(PlayerDrawer.toggled(current: .frameRate, target: .frameRate))
+        XCTAssertEqual(PlayerDrawer.toggled(current: .frameRate, target: .quality), .quality)
+    }
 }

@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.54] - 2026-12-04
+
+### UI 入口重组与二级菜单现代 Liquid Glass 改版 + 消除高频重绘与动画卡顿
+- **UI 入口重组 (`LiquidGlassPlayerView.swift` + `PlayerHUDComponents.swift` + `InfuseHomeShellView.swift`)**：
+  - 顶栏右侧聚合为 `GlassEffectContainer` 组合，原先隐藏于 `(i)` 长按菜单的「画面铺满全屏」「默认展开参数面板」「实时技术参数」及「运行日志与硬件体检」整合进显式「更多 (`ellipsis`)」原生 `Menu`；
+  - 底部倍速抽屉升级为原生 `Menu` + `Picker`，片源清晰度切换胶囊补充分组 `Section`，底部各功能胶囊统一接入 `PlayerChipButtonStyle` 按压弹性缩放；
+  - 首页重构为系统 iOS 26 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`，快速打开与收藏夹磁贴接入 `GlassEffectContainer`。
+- **叶子视图拆分与主线程解耦 (`PlayerMotion.swift` + `PlayerHUDComponents.swift` + `PlayerHUDOverlayCards.swift` + `PlayerGestureOverlay.swift` + `PlayerUnifiedSettingsSheet.swift`)**：
+  - `LiquidGlassPlayerView` 与 `PlayerUnifiedSettingsSheet` 解除对高频 `OpticalFlowPlayerController` / `SubtitleManager` 的直接 `@ObservedObject` 订阅，改由 `PlayerTopInfoBar`、`PlayerTimelineRow`、`PlayerCenterTransportControls`、`PlayerStatusOverlayLayer`、`PlayerEpisodeOverlayCards`、`PlayerSubtitleLayer`、`PlayerAudioTrackMenu`、`PlayerStatsHUDLayer` 等独立 `struct View` 叶子视图各自吸收更新；
+  - 统一 `PlayerMotion` 动画曲线（`.smooth` / `.snappy`）与 `accessibilityReduceMotion` 降级，合并互斥抽屉枚举 `PlayerDrawer`，移除 HUD/浮卡 `.shadow` 改用 0.8pt 描边，保留高帧率 `usesLightweightHighFPSHUD` 轻量实底保护，移除所有弹窗 `.presentationBackground(.ultraThinMaterial)` 改用系统 Liquid Glass；
+  - `InfuseHomeShellView` 离线片库目录扫描移入 `Task.detached(priority: .utility)` 消除切 Tab 卡顿。
+
 ## [v0.1.0-beta.53] - 2026-12-04
 
 ### 根治在线切帧率 `SIGSEGV` 闪退、攻克 `4K -> 120fps` 满帧障碍、精修画中画 HDR 清晰字幕与 MKV 字幕切换闭环

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.53"
+    static let releaseTag = "0.1.0-beta.54"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.54",
+            date: "2026-12-04",
+            highlights: [
+                "UI 入口重组（顶栏更多菜单 / 倍速原生菜单 / 统一抽屉）+ 叶子视图拆分消除高频重绘 + 系统 Liquid Glass sheet + 首页离线扫描异步化",
+                "播放器根节点与统一设置页解除对高频 `OpticalFlowPlayerController` / `SubtitleManager` 的整树 `@ObservedObject` 观察，拆分为 `PlayerTimelineRow`、`PlayerCenterTransportControls`、`PlayerTopInfoBar`、`PlayerSubtitleLayer`、`PlayerEpisodeOverlayCards` 等独立叶子视图，消除动画与滚动卡顿",
+                "统一 `PlayerMotion` 动效与 Reduce Motion 降级，移除动画控件 `.shadow` 改用 0.8pt 描边并保留高帧轻量 HUD，首页升级为 iOS 26 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.53",
             date: "2026-12-04",

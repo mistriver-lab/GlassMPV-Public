@@ -12,7 +12,7 @@ enum PlayerSettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 struct PlayerUnifiedSettingsSheet: View {
     @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject private var optical: OpticalFlowPlayerController
+    private let optical: OpticalFlowPlayerController
     @ObservedObject private var subtitleManager: SubtitleManager
     @ObservedObject private var preferencesStore: UserPreferencesStore
     @Environment(\.dismiss) private var dismiss
@@ -26,7 +26,7 @@ struct PlayerUnifiedSettingsSheet: View {
         onOpenDiagnostics: @escaping () -> Void
     ) {
         self.coordinator = coordinator
-        self._optical = ObservedObject(wrappedValue: coordinator.opticalFlowController)
+        self.optical = coordinator.opticalFlowController
         self._subtitleManager = ObservedObject(wrappedValue: coordinator.subtitleManager)
         self._preferencesStore = ObservedObject(wrappedValue: coordinator.preferencesStore)
         self._selectedTab = State(initialValue: initialTab)
@@ -51,7 +51,7 @@ struct PlayerUnifiedSettingsSheet: View {
                     case .video:
                         videoSectionContent
                     case .audio:
-                        audioSectionContent
+                        AudioTrackSection(coordinator: coordinator, optical: optical)
                     case .subtitles:
                         SubtitleSettingsSections(
                             coordinator: coordinator,
@@ -63,14 +63,12 @@ struct PlayerUnifiedSettingsSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             }
             .navigationTitle("播放选项")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
@@ -100,24 +98,11 @@ struct PlayerUnifiedSettingsSheet: View {
                 .listRowBackground(Color.white.opacity(0.06))
         }
 
-        Section("画面与色彩") {
-            Picker("缩放模式", selection: Binding(
-                get: { coordinator.isAspectFill },
-                set: { coordinator.setAspectFill($0) }
-            )) {
-                Text("原始比例 (适应)").tag(false)
-                Text("充满屏幕 (裁边)").tag(true)
-            }
-
-            if optical.isHDRContent {
-                Toggle("HDR / EDR 峰值亮度渲染", isOn: Binding(
-                    get: { coordinator.isEDREnabled },
-                    set: { coordinator.setEDREnabled($0) }
-                ))
-            }
-
-            Toggle("在播放顶部显示技术参数角标", isOn: $preferencesStore.showDeveloperHUD)
-        }
+        VideoPictureSection(
+            coordinator: coordinator,
+            optical: optical,
+            preferencesStore: preferencesStore
+        )
 
         if coordinator.currentStreamVariants.count > 1 {
             Section("片源画质流") {
@@ -145,39 +130,6 @@ struct PlayerUnifiedSettingsSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             if isCurrent {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.cyan)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var audioSectionContent: some View {
-        Section("内嵌音轨") {
-            if optical.availableAudioTracks.isEmpty {
-                LabeledContent("当前音轨", value: "默认主音轨")
-            } else {
-                ForEach(optical.availableAudioTracks) { track in
-                    let isSelected = (optical.selectedAudioTrackIndex == track.id)
-                    Button {
-                        coordinator.selectAudioTrack(at: track.id)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.displayName)
-                                    .foregroundStyle(.primary)
-                                if !track.languageCode.isEmpty && track.languageCode != "und" {
-                                    Text(track.languageCode)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.cyan)
                             }
@@ -295,6 +247,70 @@ struct PlayerUnifiedSettingsSheet: View {
                 }
             } label: {
                 Label("打开运行日志中心", systemImage: "waveform.path.ecg")
+            }
+        }
+    }
+}
+
+private struct VideoPictureSection: View {
+    @ObservedObject var coordinator: PlayerCoordinator
+    @ObservedObject var optical: OpticalFlowPlayerController
+    @ObservedObject var preferencesStore: UserPreferencesStore
+
+    var body: some View {
+        Section("画面与色彩") {
+            Picker("缩放模式", selection: Binding(
+                get: { coordinator.isAspectFill },
+                set: { coordinator.setAspectFill($0) }
+            )) {
+                Text("原始比例 (适应)").tag(false)
+                Text("充满屏幕 (裁边)").tag(true)
+            }
+
+            if optical.isHDRContent {
+                Toggle("HDR / EDR 峰值亮度渲染", isOn: Binding(
+                    get: { coordinator.isEDREnabled },
+                    set: { coordinator.setEDREnabled($0) }
+                ))
+            }
+
+            Toggle("在播放顶部显示技术参数角标", isOn: $preferencesStore.showDeveloperHUD)
+        }
+    }
+}
+
+private struct AudioTrackSection: View {
+    @ObservedObject var coordinator: PlayerCoordinator
+    @ObservedObject var optical: OpticalFlowPlayerController
+
+    var body: some View {
+        Section("内嵌音轨") {
+            if optical.availableAudioTracks.isEmpty {
+                LabeledContent("当前音轨", value: "默认主音轨")
+            } else {
+                ForEach(optical.availableAudioTracks) { track in
+                    let isSelected = (optical.selectedAudioTrackIndex == track.id)
+                    Button {
+                        coordinator.selectAudioTrack(at: track.id)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.displayName)
+                                    .foregroundStyle(.primary)
+                                if !track.languageCode.isEmpty && track.languageCode != "und" {
+                                    Text(track.languageCode)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.cyan)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

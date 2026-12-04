@@ -5,7 +5,7 @@ struct SpeedPresetStrip: View {
     @ObservedObject var coordinator: PlayerCoordinator
     var onSelectSpeed: () -> Void = {}
 
-    private static let presets: [(rate: Double, title: String, subtitle: String)] = [
+    static let presets: [(rate: Double, title: String, subtitle: String)] = [
         (0.5, "0.5×", "慢放"),
         (0.75, "0.75×", "细品"),
         (1.0, "1.0×", "原速"),

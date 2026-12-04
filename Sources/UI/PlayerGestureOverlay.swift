@@ -79,8 +79,8 @@ struct PlayerGestureOverlay: UIViewRepresentable {
     let isGesturesEnabled: Bool
     let skipIntervalSeconds: Int
     let isAspectFill: Bool
-    let currentTime: Double
-    let duration: Double
+    let currentTimeProvider: @MainActor () -> Double
+    let durationProvider: @MainActor () -> Double
     let onSingleTap: () -> Void
     let onTogglePlayPause: () -> Void
     let onDoubleTapSkip: (Double) -> Void
@@ -269,8 +269,8 @@ struct PlayerGestureOverlay: UIViewRepresentable {
             switch recognizer.state {
             case .began:
                 panMode = .undecided
-                startTime = parent.currentTime
-                lastScrubTarget = parent.currentTime
+                startTime = parent.currentTimeProvider()
+                lastScrubTarget = startTime
                 let loc = recognizer.location(in: view)
                 startLevel = (loc.x < view.bounds.width * 0.5)
                     ? currentBrightness(in: view)
@@ -299,12 +299,13 @@ struct PlayerGestureOverlay: UIViewRepresentable {
                 case .undecided:
                     break
                 case .horizontalScrub:
+                    let currentDuration = parent.durationProvider()
                     let delta = PlayerGestureMath.seekDeltaSeconds(
                         translationX: Double(translation.x),
                         viewWidth: Double(view.bounds.width),
-                        duration: parent.duration
+                        duration: currentDuration
                     )
-                    let maxDur = parent.duration > 1 ? parent.duration : (startTime + 600)
+                    let maxDur = currentDuration > 1 ? currentDuration : (startTime + 600)
                     let target = min(maxDur, max(0, startTime + delta))
                     lastScrubTarget = target
                     parent.onScrubChanged(target, target - startTime)

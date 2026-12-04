@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -6,18 +7,19 @@ import UniformTypeIdentifiers
 
 struct LiquidGlassPlayerView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject private var optical: OpticalFlowPlayerController
+    private let optical: OpticalFlowPlayerController
     @ObservedObject private var mediaSourceStore: MediaSourceStore
-    @ObservedObject private var subtitleManager: SubtitleManager
+    private let subtitleManager: SubtitleManager
     @ObservedObject private var watchHistoryStore: WatchHistoryStore
     @ObservedObject private var preferencesStore: UserPreferencesStore
 
     @State private var showHUD: Bool = true
     @State private var showStatsHUD: Bool = false
-    @State private var showFPSPicker: Bool = false
-    @State private var showQualityPicker: Bool = false
-    @State private var showSpeedPicker: Bool = false
+    @State private var activeDrawer: PlayerDrawer?
+    @State private var lightweightHUD: Bool = false
+    @State private var isPausedMirror: Bool = true
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showURLPrompt: Bool = false
     @State private var streamURLInput: String = ""
@@ -47,9 +49,9 @@ struct LiquidGlassPlayerView: View {
 
     init(coordinator: PlayerCoordinator) {
         self.coordinator = coordinator
-        self._optical = ObservedObject(wrappedValue: coordinator.opticalFlowController)
+        self.optical = coordinator.opticalFlowController
         self._mediaSourceStore = ObservedObject(wrappedValue: coordinator.mediaSourceStore)
-        self._subtitleManager = ObservedObject(wrappedValue: coordinator.subtitleManager)
+        self.subtitleManager = coordinator.subtitleManager
         self._watchHistoryStore = ObservedObject(wrappedValue: coordinator.watchHistoryStore)
         self._preferencesStore = ObservedObject(wrappedValue: coordinator.preferencesStore)
     }
@@ -67,26 +69,24 @@ struct LiquidGlassPlayerView: View {
                     isGesturesEnabled: preferencesStore.gesturesEnabled,
                     skipIntervalSeconds: preferencesStore.skipIntervalSeconds,
                     isAspectFill: coordinator.isAspectFill,
-                    currentTime: coordinator.activeCurrentTime,
-                    duration: coordinator.activeDuration,
+                    currentTimeProvider: { coordinator.activeCurrentTime },
+                    durationProvider: { coordinator.activeDuration },
                     onSingleTap: {
                         if isScreenLocked {
                             triggerUnlockPill()
                             return
                         }
-                        if showFPSPicker || showQualityPicker || showSpeedPicker {
+                        if activeDrawer != nil {
                             optical.notifyHUDTransitioning()
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                showFPSPicker = false
-                                showQualityPicker = false
-                                showSpeedPicker = false
+                            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                activeDrawer = nil
                             }
                             fpsAutoCloseTask?.cancel()
                             scheduleHUDAutoHide()
                             return
                         }
                         optical.notifyHUDTransitioning()
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                             showHUD.toggle()
                         }
                         if showHUD {
@@ -98,7 +98,7 @@ struct LiquidGlassPlayerView: View {
                     onTogglePlayPause: {
                         coordinator.togglePlayPause()
                         optical.notifyHUDTransitioning()
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                             showHUD = true
                         }
                         if coordinator.activePaused {
@@ -112,7 +112,7 @@ struct LiquidGlassPlayerView: View {
                         triggerSkipFeedback(delta: Int(delta))
                     },
                     onHoldSpeedChanged: { active in
-                        withAnimation(.easeInOut(duration: 0.15)) {
+                        withAnimation(PlayerMotion.resolved(PlayerMotion.feedback, reduceMotion: reduceMotion)) {
                             if active {
                                 coordinator.beginHoldFastForward()
                             } else {
@@ -151,7 +151,7 @@ struct LiquidGlassPlayerView: View {
                     onPinchZoomChanged: { targetFill in
                         coordinator.setAspectFill(targetFill)
                         gestureFeedbackTask?.cancel()
-                        withAnimation(.easeOut(duration: 0.15)) {
+                        withAnimation(PlayerMotion.resolved(PlayerMotion.feedback, reduceMotion: reduceMotion)) {
                             gestureFeedback = .zoom(isFill: targetFill)
                         }
                         scheduleGestureFeedbackClear(delay: 0.9)
@@ -186,94 +186,25 @@ struct LiquidGlassPlayerView: View {
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
                 }
             } else {
-                if optical.qualityCompareMode != .off {
-                    VStack {
-                        Button {
-                            coordinator.setQualityCompareMode(.off)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: optical.qualityCompareMode == .split ? "rectangle.split.2x1" : "eye")
-                                Text(optical.qualityCompareMode == .split ? "左 原画 ｜ 右 增强 · 点击退出分屏" : "全屏原画对比中 · 点击恢复增强")
-                            }
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(optical.qualityCompareMode == .split ? Color.cyan : Color.yellow))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 14)
-                        Spacer()
-                    }
-                }
-                if subtitleManager.isEnabled, subtitleManager.selectedTrackID != nil {
-                    SubtitleOverlayView(
-                        subtitleManager: subtitleManager,
-                        optical: optical,
-                        bottomInset: (showHUD && !isScreenLocked) ? (hasOpenBottomDrawer ? 196.0 : 108.0) : 0.0
-                    )
-                    .allowsHitTesting(false)
-                }
+                PlayerSubtitleLayer(
+                    subtitleManager: subtitleManager,
+                    optical: optical,
+                    bottomInset: (showHUD && !isScreenLocked) ? (hasOpenBottomDrawer ? 196.0 : 108.0) : 0.0
+                )
 
                 PlayerGestureFeedbackOverlay(
                     feedback: gestureFeedback,
                     isHoldFastForwarding: coordinator.isHoldFastForwarding
                 )
 
-                let topBannerOffset = PlayerOverlayLayoutPolicy.topBannerPaddingTop(
-                    showHUD: showHUD,
-                    showStatsHUD: showStatsHUD
-                )
-                if let notice = coordinator.streamNoticeText, coordinator.resumeToastText == nil {
-                    VStack {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.cyan)
-                            Text(notice)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.78)))
-                        .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.8))
-                        .padding(.top, topBannerOffset)
-                        Spacer()
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                if let toast = coordinator.resumeToastText, optical.presentedFrameCount > 0 {
-                    VStack {
-                        HStack(spacing: 10) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.cyan)
-                            Text(toast)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                            Button("从头播放") {
-                                coordinator.seek(to: 0)
-                                coordinator.resumeToastText = nil
-                            }
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.cyan)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.75)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                        .padding(.top, topBannerOffset)
-                        Spacer()
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
                 if showStatsHUD {
                     VStack {
                         HStack {
-                            compactStatsHUD(metrics: coordinator.hudMetrics)
+                            PlayerStatsHUDLayer(
+                                optical: optical,
+                                coordinator: coordinator,
+                                lightweightBackground: usesLightweightHighFPSHUD
+                            )
                             Spacer()
                         }
                         Spacer()
@@ -281,7 +212,7 @@ struct LiquidGlassPlayerView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, showHUD ? 60 : 14)
                     .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.2), value: showHUD)
+                    .animation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion), value: showHUD)
                     .transition(.opacity)
                 }
 
@@ -289,7 +220,7 @@ struct LiquidGlassPlayerView: View {
                     if showUnlockPill {
                         HStack {
                             Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                                     isScreenLocked = false
                                     showUnlockPill = false
                                     showHUD = true
@@ -307,9 +238,9 @@ struct LiquidGlassPlayerView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
                                 .background(Capsule().fill(Color.cyan))
-                                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PlayerChipButtonStyle())
                             .padding(.leading, 18)
                             Spacer()
                         }
@@ -321,43 +252,33 @@ struct LiquidGlassPlayerView: View {
                         .allowsHitTesting(showHUD)
                         .accessibilityHidden(!showHUD)
 
-                    skipIntroOverlayCard
-                    upNextEpisodeOverlayCard
+                    PlayerEpisodeOverlayCards(
+                        optical: optical,
+                        coordinator: coordinator,
+                        preferencesStore: preferencesStore,
+                        dismissedSkipIntro: $dismissedSkipIntro,
+                        dismissedUpNext: $dismissedUpNext,
+                        showHUD: showHUD,
+                        hasOpenBottomDrawer: hasOpenBottomDrawer
+                    )
                 }
             }
 
-            if let loadingMessage = PlayerOverlayLayoutPolicy.activeCenterLoadingMessage(
-                isImportingFile: coordinator.isImportingFile,
-                isResolvingHistoryResume: coordinator.isResolvingHistoryResume,
-                hasActiveURL: coordinator.currentURL != nil,
-                hasError: optical.errorMessage != nil,
-                isLoadingPipeline: optical.isLoadingPipeline,
-                presentedFrameCount: optical.presentedFrameCount,
-                pipelineStatusText: optical.pipelineStatusText
-            ) {
-                loadingStatusPill(
-                    PlayerOverlayLayoutPolicy.loadingMessageWithSpeed(
-                        baseMessage: loadingMessage,
-                        networkBytesPerSecond: optical.networkBytesPerSecond
-                    )
-                )
-            } else if coordinator.currentURL != nil,
-                      let bufferingText = PlayerOverlayLayoutPolicy.activeBufferingBannerText(
-                        isRemoteBuffering: optical.isRemoteBuffering,
-                        isLoadingPipeline: optical.isLoadingPipeline,
-                        hasError: optical.errorMessage != nil,
-                        networkBytesPerSecond: optical.networkBytesPerSecond
-                      ) {
-                BufferingSpeedPill(text: bufferingText)
-                    .transition(.opacity)
-            }
-
-            if let error = optical.errorMessage {
-                playbackErrorBanner(error)
-            }
+            PlayerStatusOverlayLayer(
+                coordinator: coordinator,
+                optical: optical,
+                showHUD: showHUD,
+                showStatsHUD: showStatsHUD
+            )
         }
         .onAppear {
             showStatsHUD = preferencesStore.showDeveloperHUD
+            updateLightweightHUD(
+                isInterp: optical.isInterpolationEnabled,
+                isPaused: optical.isPaused,
+                targetFPS: optical.effectiveTargetFPS,
+                preset: coordinator.videoEnhancementPreset
+            )
             coordinator.ensurePictureInPictureAttachedIfPossible()
             if coordinator.interpolationEnginePreference == .gpu4KNative {
                 coordinator.setInterpolationEnginePreference(.aneNeural)
@@ -365,6 +286,14 @@ struct LiquidGlassPlayerView: View {
         }
         .onChange(of: preferencesStore.showDeveloperHUD) { _, val in
             showStatsHUD = val
+        }
+        .onChange(of: coordinator.videoEnhancementPreset) { _, preset in
+            updateLightweightHUD(
+                isInterp: optical.isInterpolationEnabled,
+                isPaused: isPausedMirror,
+                targetFPS: optical.effectiveTargetFPS,
+                preset: preset
+            )
         }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
@@ -377,6 +306,7 @@ struct LiquidGlassPlayerView: View {
                 showUnlockPill = false
                 dismissedSkipIntro = false
                 dismissedUpNext = false
+                activeDrawer = nil
                 gestureFeedback = .none
                 showHUD = true
                 scheduleHUDAutoHide()
@@ -386,16 +316,18 @@ struct LiquidGlassPlayerView: View {
                 showUnlockPill = false
                 dismissedSkipIntro = false
                 dismissedUpNext = false
+                activeDrawer = nil
                 gestureFeedback = .none
                 hudAutoHideTask?.cancel()
             }
             coordinator.refreshPictureInPicturePolicy()
         }
-        .onChange(of: optical.isPaused) { _, paused in
+        .onReceive(optical.$isPaused.removeDuplicates()) { paused in
+            isPausedMirror = paused
             if paused {
                 hudAutoHideTask?.cancel()
                 if !isScreenLocked {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                         showHUD = true
                     }
                 }
@@ -404,27 +336,22 @@ struct LiquidGlassPlayerView: View {
             }
             coordinator.refreshPictureInPicturePolicy()
         }
-        .onChange(of: showEnhancementSheet) { _, presented in
-            if !presented && showHUD {
-                scheduleHUDAutoHide()
-            }
+        .onReceive(
+            Publishers.CombineLatest3(
+                optical.$isInterpolationEnabled,
+                optical.$isPaused,
+                optical.$effectiveTargetFPS
+            )
+            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2 }
+        ) { isInterp, isPaused, targetFPS in
+            updateLightweightHUD(
+                isInterp: isInterp,
+                isPaused: isPaused,
+                targetFPS: targetFPS,
+                preset: coordinator.videoEnhancementPreset
+            )
         }
-        .onChange(of: showDiagnosticSheet) { _, presented in
-            if !presented && showHUD {
-                scheduleHUDAutoHide()
-            }
-        }
-        .onChange(of: showSubtitleSheet) { _, presented in
-            if !presented && showHUD {
-                scheduleHUDAutoHide()
-            }
-        }
-        .onChange(of: showPlaylistSheet) { _, presented in
-            if !presented && showHUD {
-                scheduleHUDAutoHide()
-            }
-        }
-        .onChange(of: showUnifiedSettingsSheet) { _, presented in
+        .onChange(of: anySheetPresented) { _, presented in
             if !presented && showHUD {
                 scheduleHUDAutoHide()
             }
@@ -450,37 +377,37 @@ struct LiquidGlassPlayerView: View {
         .sheet(isPresented: $showEnhancementSheet) {
             EnhancementControlSheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showChangelogSheet) {
             ReleaseNotesSheet()
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDiagnosticSheet) {
             DiagnosticLogSheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAddMediaSourceSheet) {
             AddMediaSourceSheet(store: mediaSourceStore)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSubtitleSheet) {
             SubtitleControlSheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showPlaylistSheet) {
             EpisodePlaylistSheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showHistorySheet) {
             WatchHistorySheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showUnifiedSettingsSheet) {
             PlayerUnifiedSettingsSheet(
@@ -490,7 +417,27 @@ struct LiquidGlassPlayerView: View {
                 showDiagnosticSheet = true
             }
             .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var anySheetPresented: Bool {
+        showEnhancementSheet
+            || showSubtitleSheet
+            || showPlaylistSheet
+            || showUnifiedSettingsSheet
+            || showDiagnosticSheet
+    }
+
+    private func updateLightweightHUD(
+        isInterp: Bool,
+        isPaused: Bool,
+        targetFPS: OpticalFlowTargetFPS,
+        preset: VideoEnhancementPreset
+    ) {
+        let next = isInterp && !isPaused && (targetFPS == .fps120 || preset != .off)
+        if lightweightHUD != next {
+            lightweightHUD = next
         }
     }
 
@@ -500,13 +447,8 @@ struct LiquidGlassPlayerView: View {
               !isScreenLocked,
               !coordinator.activePaused,
               !isScrubbing,
-              !showFPSPicker,
-              !showQualityPicker,
-              !showEnhancementSheet,
-              !showSubtitleSheet,
-              !showPlaylistSheet,
-              !showUnifiedSettingsSheet,
-              !showDiagnosticSheet else {
+              activeDrawer == nil,
+              !anySheetPresented else {
             return
         }
         hudAutoHideTask = Task { @MainActor in
@@ -516,17 +458,12 @@ struct LiquidGlassPlayerView: View {
                   !isScreenLocked,
                   !coordinator.activePaused,
                   !isScrubbing,
-                  !showFPSPicker,
-                  !showQualityPicker,
-                  !showEnhancementSheet,
-                  !showSubtitleSheet,
-                  !showPlaylistSheet,
-                  !showUnifiedSettingsSheet,
-                  !showDiagnosticSheet else {
+                  activeDrawer == nil,
+                  !anySheetPresented else {
                 return
             }
             optical.notifyHUDTransitioning()
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                 showHUD = false
             }
         }
@@ -534,13 +471,13 @@ struct LiquidGlassPlayerView: View {
 
     private func triggerUnlockPill() {
         unlockPillTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
             showUnlockPill = true
         }
         unlockPillTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                 showUnlockPill = false
             }
         }
@@ -554,7 +491,7 @@ struct LiquidGlassPlayerView: View {
             skipAccumulatedSeconds = delta
             skipIsRight = isRight
         }
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(PlayerMotion.resolved(PlayerMotion.feedback, reduceMotion: reduceMotion)) {
             gestureFeedback = .skip(seconds: skipAccumulatedSeconds, isRight: isRight)
         }
         scheduleGestureFeedbackClear(delay: 0.75)
@@ -565,7 +502,7 @@ struct LiquidGlassPlayerView: View {
         gestureFeedbackTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                 gestureFeedback = .none
             }
             skipAccumulatedSeconds = 0
@@ -577,23 +514,23 @@ struct LiquidGlassPlayerView: View {
         fpsAutoCloseTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.65))
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                showFPSPicker = false
+            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                if activeDrawer == .frameRate {
+                    activeDrawer = nil
+                }
             }
             scheduleHUDAutoHide()
         }
     }
 
-    // MARK: - Minimalist Infuse 8 Floating Player HUD
+    // MARK: - Minimalist Floating Player HUD
 
     private var usesLightweightHighFPSHUD: Bool {
-        optical.isInterpolationEnabled
-            && !optical.isPaused
-            && (optical.effectiveTargetFPS == .fps120 || coordinator.videoEnhancementPreset != .off)
+        lightweightHUD
     }
 
     private var hasOpenBottomDrawer: Bool {
-        showFPSPicker || showQualityPicker || showSpeedPicker
+        activeDrawer != nil
     }
 
     @ViewBuilder
@@ -647,7 +584,6 @@ struct LiquidGlassPlayerView: View {
             .allowsHitTesting(false)
 
             VStack {
-                // 顶栏：关闭 + 片名/元数据胶囊 + 系统时钟电量 + 屏幕工具 + 可选开发者角标
                 HStack(spacing: 10) {
                     Button {
                         PlayerHaptics.light()
@@ -661,48 +597,9 @@ struct LiquidGlassPlayerView: View {
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlayerChipButtonStyle())
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(optical.displayTitle.isEmpty ? (coordinator.currentURL?.lastPathComponent ?? "GlassMPV") : optical.displayTitle)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .layoutPriority(1)
-                        HStack(spacing: 5) {
-                            if !optical.activeStreamLabel.isEmpty {
-                                Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                            if coordinator.activeVideoWidth > 0 {
-                                Text(activeResolutionText)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                            if optical.hdrLabel != "SDR" {
-                                Text(optical.hdrLabel)
-                                    .foregroundStyle(optical.isHDRActive ? .yellow : .orange)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background((optical.isHDRActive ? Color.yellow : Color.orange).opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                            if let speedBadge = NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: optical.networkBytesPerSecond) {
-                                Text(speedBadge)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.cyan)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.cyan.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                        }
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .lineLimit(1)
-                    }
+                    PlayerTopInfoBar(optical: optical, coordinator: coordinator)
 
                     Spacer(minLength: 8)
 
@@ -715,171 +612,58 @@ struct LiquidGlassPlayerView: View {
                 Spacer()
 
                 VStack(spacing: 8) {
-                    if showQualityPicker {
+                    if let drawer = activeDrawer {
                         hudPanelSurface(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Label(
-                                        optical.isDolbyVisionContent
-                                            ? "杜比视界原片自动保留原厂映射"
-                                            : "Metal + MetalFX 实时画质增强（\(optical.activeQualityPipelineLabel)）",
-                                        systemImage: "wand.and.stars"
-                                    )
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(optical.isDolbyVisionContent ? .yellow : .secondary)
-                                    Spacer()
-                                    Button {
-                                        optical.notifyHUDTransitioning()
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            showQualityPicker = false
-                                        }
-                                        scheduleHUDAutoHide()
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                QualityPresetStrip(
-                                    coordinator: coordinator,
+                            switch drawer {
+                            case .quality:
+                                PlayerQualityDrawerContent(
                                     optical: optical,
-                                    compact: true
-                                )
-                            }
-                            .padding(12)
-                        }
-                        .frame(maxWidth: 700)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if showFPSPicker {
-                        hudPanelSurface(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Label(
-                                        coordinator.isLowPowerModeEnabled
-                                            ? "源帧率 \(PlaybackHUDMetrics.formatSourceFPS(optical.sourceFPS)) fps · 低电量 60Hz 上限"
-                                            : "源帧率 \(PlaybackHUDMetrics.formatSourceFPS(optical.sourceFPS)) fps · ProMotion 智能锁频",
-                                        systemImage: coordinator.isLowPowerModeEnabled ? "battery.25" : "sparkles"
-                                    )
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(coordinator.isLowPowerModeEnabled ? .yellow : .secondary)
-                                    Spacer()
-                                    Button {
-                                        fpsAutoCloseTask?.cancel()
-                                        optical.notifyHUDTransitioning()
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            showFPSPicker = false
-                                        }
-                                        scheduleHUDAutoHide()
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                FrameRatePresetStrip(
-                                    coordinator: coordinator,
-                                    optical: optical,
-                                    compact: true
+                                    coordinator: coordinator
                                 ) {
-                                    scheduleFPSPickerAutoClose()
-                                }
-                            }
-                            .padding(12)
-                        }
-                        .frame(maxWidth: 700)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if showSpeedPicker {
-                        hudPanelSurface(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Label("播放倍速调节", systemImage: "speedometer")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    if abs(coordinator.speed - 1.0) >= 0.01 {
-                                        Button("恢复 1.0×") {
-                                            PlayerHaptics.selection()
-                                            coordinator.setSpeed(1.0)
-                                            withAnimation(.easeOut(duration: 0.16)) {
-                                                showSpeedPicker = false
-                                            }
-                                            scheduleHUDAutoHide()
-                                        }
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.cyan)
-                                        .buttonStyle(.plain)
-                                    }
-                                    Button {
-                                        optical.notifyHUDTransitioning()
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            showSpeedPicker = false
-                                        }
-                                        scheduleHUDAutoHide()
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                SpeedPresetStrip(coordinator: coordinator) {
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                        showSpeedPicker = false
+                                    optical.notifyHUDTransitioning()
+                                    withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                        activeDrawer = nil
                                     }
                                     scheduleHUDAutoHide()
                                 }
+                            case .frameRate:
+                                PlayerFrameRateDrawerContent(
+                                    optical: optical,
+                                    coordinator: coordinator,
+                                    onClose: {
+                                        fpsAutoCloseTask?.cancel()
+                                        optical.notifyHUDTransitioning()
+                                        withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                            activeDrawer = nil
+                                        }
+                                        scheduleHUDAutoHide()
+                                    },
+                                    onSelectPreset: {
+                                        scheduleFPSPickerAutoClose()
+                                    }
+                                )
                             }
-                            .padding(12)
                         }
                         .frame(maxWidth: 700)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .id(drawer)
+                        .transition(PlayerMotion.drawerTransition)
                     }
 
                     hudPanelSurface(cornerRadius: 22) {
                         VStack(spacing: 10) {
-                            HStack(spacing: 10) {
-                                Text(formatTime(displayTime))
-                                    .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .frame(width: 48, alignment: .leading)
-
-                                CinemaScrubBar(
-                                    currentTime: displayTime,
-                                    bufferedTime: optical.bufferedDurationSeconds,
-                                    duration: coordinator.activeDuration,
-                                    onScrubChanged: { newVal in
-                                        isScrubbing = true
-                                        scrubTime = newVal
-                                        hudAutoHideTask?.cancel()
-                                    },
-                                    onScrubEnded: { target in
-                                        coordinator.seek(to: target)
-                                        isScrubbing = false
-                                        scheduleHUDAutoHide()
-                                    }
-                                )
-
-                                Button {
-                                    PlayerHaptics.selection()
-                                    showRemainingTime.toggle()
+                            PlayerTimelineRow(
+                                optical: optical,
+                                coordinator: coordinator,
+                                isScrubbing: $isScrubbing,
+                                scrubTime: $scrubTime,
+                                showRemainingTime: $showRemainingTime,
+                                onScrubBegin: {
+                                    hudAutoHideTask?.cancel()
+                                },
+                                onInteraction: {
                                     scheduleHUDAutoHide()
-                                } label: {
-                                    Text(trailingDurationText)
-                                        .font(.caption2.monospacedDigit().weight(.medium))
-                                        .foregroundStyle(.white.opacity(0.85))
-                                        .frame(width: 54, alignment: .trailing)
                                 }
-                                .buttonStyle(.plain)
-                            }
+                            )
 
                             bottomActionControlRow
                         }
@@ -895,12 +679,10 @@ struct LiquidGlassPlayerView: View {
             // 左侧独立防误触锁屏键
             HStack {
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                         isScreenLocked = true
                         showHUD = false
-                        showFPSPicker = false
-                        showQualityPicker = false
-                        showSpeedPicker = false
+                        activeDrawer = nil
                     }
                     hudAutoHideTask?.cancel()
                     triggerUnlockPill()
@@ -912,225 +694,24 @@ struct LiquidGlassPlayerView: View {
                         .background(Color.black.opacity(0.55), in: Circle())
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PlayerChipButtonStyle())
                 .padding(.leading, 18)
                 Spacer()
             }
 
-            // 正中 Infuse 风格盲按播控中心（弹层打开、加载预热中或报错时自动避让防重叠）
-            if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
-                showFPSPicker: showFPSPicker || showSpeedPicker,
-                showQualityPicker: showQualityPicker,
-                isLoadingPipeline: optical.isLoadingPipeline,
-                presentedFrameCount: optical.presentedFrameCount,
-                hasError: optical.errorMessage != nil
-            ) {
-                let skipStep = preferencesStore.skipIntervalSeconds
-                HStack(spacing: 24) {
-                    if coordinator.activePlaylist.count > 1 {
-                        Button {
-                            coordinator.playPreviousEpisode()
-                            scheduleHUDAutoHide()
-                        } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(coordinator.hasPreviousEpisode ? .white : .white.opacity(0.35))
-                                .frame(width: 42, height: 42)
-                                .background(Color.black.opacity(0.48), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!coordinator.hasPreviousEpisode)
-                    }
-
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.seekRelative(-Double(skipStep))
-                        triggerSkipFeedback(delta: -skipStep)
-                        scheduleHUDAutoHide()
-                    } label: {
-                        Image(systemName: "gobackward.\(skipStep)")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .background(Color.black.opacity(0.46), in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.togglePlayPause()
-                        scheduleHUDAutoHide()
-                    } label: {
-                        Image(systemName: coordinator.activePaused ? "play.fill" : "pause.fill")
-                            .font(.title.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 66, height: 66)
-                            .background(
-                                Circle()
-                                    .fill(Color.black.opacity(0.48))
-                                    .overlay(Circle().fill(Color.white.opacity(0.14)))
-                            )
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0))
-                            .shadow(color: .black.opacity(0.38), radius: 10, y: 3)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.seekRelative(Double(skipStep))
-                        triggerSkipFeedback(delta: skipStep)
-                        scheduleHUDAutoHide()
-                    } label: {
-                        Image(systemName: "goforward.\(skipStep)")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .background(Color.black.opacity(0.46), in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-
-                    if coordinator.activePlaylist.count > 1 {
-                        Button {
-                            coordinator.playNextEpisode()
-                            scheduleHUDAutoHide()
-                        } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(coordinator.hasNextEpisode ? .white : .white.opacity(0.35))
-                                .frame(width: 42, height: 42)
-                                .background(Color.black.opacity(0.48), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!coordinator.hasNextEpisode)
-                    }
+            PlayerCenterTransportControls(
+                optical: optical,
+                preferencesStore: preferencesStore,
+                coordinator: coordinator,
+                activeDrawer: activeDrawer,
+                lightweightHUD: usesLightweightHighFPSHUD,
+                onTriggerSkipFeedback: { delta in
+                    triggerSkipFeedback(delta: delta)
+                },
+                onInteraction: {
+                    scheduleHUDAutoHide()
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var skipIntroOverlayCard: some View {
-        let introSec = coordinator.currentFolderIntroSeconds
-        if introSec >= 15,
-           !dismissedSkipIntro,
-           coordinator.activeCurrentTime >= 1.5,
-           coordinator.activeCurrentTime < Double(introSec) - 2.0,
-           (coordinator.activeDuration <= 0 || Double(introSec) < coordinator.activeDuration - 10.0),
-           (coordinator.activePlaylist.count > 1 || coordinator.activeMediaRequest?.cloudItem != nil) {
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    HStack(spacing: 8) {
-                        Button {
-                            coordinator.skipIntro()
-                            dismissedSkipIntro = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "forward.end.fill")
-                                    .font(.caption.weight(.bold))
-                                Text("跳过片头 · \(WatchHistoryEntry.formatClock(Double(introSec)))")
-                                    .font(.caption.monospacedDigit().weight(.bold))
-                            }
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(Color.white.opacity(0.94)))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            dismissedSkipIntro = true
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 28, height: 28)
-                                .background(Color.black.opacity(0.58), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .shadow(color: .black.opacity(0.4), radius: 8, y: 2)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: showHUD, hasBottomDrawer: hasOpenBottomDrawer))
-                }
-            }
-            .transition(.move(edge: .trailing).combined(with: .opacity))
-        }
-    }
-
-    @ViewBuilder
-    private var upNextEpisodeOverlayCard: some View {
-        let duration = coordinator.activeDuration
-        let remaining = max(0, duration - coordinator.activeCurrentTime)
-        if let nextItem = coordinator.nextEpisodeItem,
-           !coordinator.isLooping,
-           preferencesStore.autoShowUpNextCard,
-           !dismissedUpNext,
-           duration > 30,
-           remaining <= 15.0,
-           remaining > 0.5 {
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("即将播放下一集 · \(Int(ceil(remaining)))s")
-                                .font(.caption2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(.cyan)
-                            Text(nextItem.name)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: 190, alignment: .leading)
-
-                        Button {
-                            coordinator.playNextEpisode()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "play.fill")
-                                    .font(.caption2.weight(.bold))
-                                Text("立即播放")
-                                    .font(.caption.weight(.bold))
-                            }
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.cyan))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            dismissedUpNext = true
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .frame(width: 26, height: 26)
-                                .background(Color.white.opacity(0.14), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color.black.opacity(0.82))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, PlayerOverlayLayoutPolicy.bottomRightCardBottomPadding(showHUD: showHUD, hasBottomDrawer: hasOpenBottomDrawer))
-                }
-            }
-            .transition(.move(edge: .trailing).combined(with: .opacity))
+            )
         }
     }
 
@@ -1154,54 +735,27 @@ struct LiquidGlassPlayerView: View {
 
     @ViewBuilder
     private var bottomLeftPrimaryControls: some View {
-        let fpsSummary = OpticalFlowTargetFPS.activeCapsuleSummary(
-            isOff: coordinator.interpolationMode == .off,
-            requested: coordinator.opticalFlowTargetFPS,
-            effective: optical.effectiveTargetFPS,
-            sourceFPS: optical.sourceFPS,
-            spatial2x: coordinator.vtSpatial2x
-        )
-        let isInterpActive = (coordinator.interpolationMode == .vtOpticalFlow)
-        Button {
+        PlayerFPSChipButton(optical: optical, coordinator: coordinator) {
             fpsAutoCloseTask?.cancel()
             optical.notifyHUDTransitioning()
-            withAnimation(.easeOut(duration: 0.16)) {
-                showQualityPicker = false
-                showSpeedPicker = false
-                showFPSPicker.toggle()
+            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                activeDrawer = PlayerDrawer.toggled(current: activeDrawer, target: .frameRate)
             }
-            if showFPSPicker {
+            if activeDrawer != nil {
                 hudAutoHideTask?.cancel()
             } else {
                 scheduleHUDAutoHide()
             }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: coordinator.interpolationMode == .off ? "film" : "sparkles")
-                    .font(.caption2.weight(.bold))
-                Text(fpsSummary.title)
-                    .font(.caption2.monospacedDigit().weight(.bold))
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(isInterpActive ? .black : .white)
-            .padding(.horizontal, 11)
-            .frame(height: 32)
-            .background(
-                Capsule().fill(isInterpActive ? Color.cyan : Color.white.opacity(0.14))
-            )
         }
-        .buttonStyle(.plain)
 
         let isQualityActive = (coordinator.videoEnhancementPreset != .off)
         Button {
             fpsAutoCloseTask?.cancel()
             optical.notifyHUDTransitioning()
-            withAnimation(.easeOut(duration: 0.16)) {
-                showFPSPicker = false
-                showSpeedPicker = false
-                showQualityPicker.toggle()
+            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                activeDrawer = PlayerDrawer.toggled(current: activeDrawer, target: .quality)
             }
-            if showQualityPicker {
+            if activeDrawer != nil {
                 hudAutoHideTask?.cancel()
             } else {
                 scheduleHUDAutoHide()
@@ -1221,74 +775,41 @@ struct LiquidGlassPlayerView: View {
                 Capsule().fill(isQualityActive ? Color.purple.opacity(0.90) : Color.white.opacity(0.14))
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerChipButtonStyle())
 
-        if coordinator.currentStreamVariants.count > 1 {
-            Menu {
-                ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
-                    let isCurrent = coordinator.isCurrentStreamVariant(variant)
-                    let badReason = coordinator.unplayableVariantReasons[variant.id]
-                    let menuTitle = badReason.map { "\(variant.label)（\($0)）" } ?? variant.label
-                    Button {
-                        coordinator.switchStreamVariant(variant)
-                        scheduleHUDAutoHide()
-                    } label: {
-                        if isCurrent {
-                            Label(menuTitle, systemImage: "checkmark")
-                        } else if badReason != nil {
-                            Label(menuTitle, systemImage: "exclamationmark.triangle")
-                        } else {
-                            Text(menuTitle)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "4k.tv")
-                        .font(.caption2.weight(.bold))
-                    Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
-                        .font(.caption2.weight(.bold))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(Capsule().fill(Color.white.opacity(0.14)))
-            }
+        PlayerStreamVariantMenu(optical: optical, coordinator: coordinator) {
+            scheduleHUDAutoHide()
         }
     }
 
     @ViewBuilder
     private var bottomRightUtilityControls: some View {
         let isSpeedModified = abs(coordinator.speed - 1.0) >= 0.01
-        let isSpeedHighlighted = showSpeedPicker || isSpeedModified
-        Button {
-            fpsAutoCloseTask?.cancel()
-            optical.notifyHUDTransitioning()
-            withAnimation(.easeOut(duration: 0.16)) {
-                showFPSPicker = false
-                showQualityPicker = false
-                showSpeedPicker.toggle()
-            }
-            if showSpeedPicker {
-                hudAutoHideTask?.cancel()
-            } else {
-                scheduleHUDAutoHide()
+        Menu {
+            Picker("播放倍速", selection: Binding(
+                get: { coordinator.speed },
+                set: { newSpeed in
+                    PlayerHaptics.selection()
+                    coordinator.setSpeed(newSpeed)
+                    scheduleHUDAutoHide()
+                }
+            )) {
+                ForEach(SpeedPresetStrip.presets, id: \.rate) { item in
+                    Text(item.title).tag(item.rate)
+                }
             }
         } label: {
             Text(String(format: "%.2g×", coordinator.speed))
                 .font(.caption2.monospacedDigit().weight(.bold))
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(isSpeedHighlighted ? .black : .white.opacity(0.92))
+                .foregroundStyle(isSpeedModified ? .black : .white.opacity(0.92))
                 .padding(.horizontal, 10)
                 .frame(height: 32)
                 .background(
-                    Capsule().fill(isSpeedHighlighted ? Color.cyan : Color.white.opacity(0.14))
+                    Capsule().fill(isSpeedModified ? Color.cyan : Color.white.opacity(0.14))
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerChipButtonStyle())
 
         if coordinator.activePlaylist.count > 1 {
             Button {
@@ -1307,67 +828,33 @@ struct LiquidGlassPlayerView: View {
                 .frame(height: 32)
                 .background(Capsule().fill(Color.white.opacity(0.14)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerChipButtonStyle())
         }
 
-        if optical.availableAudioTracks.count > 1 {
-            Menu {
-                ForEach(optical.availableAudioTracks) { track in
-                    Button {
-                        coordinator.selectAudioTrack(at: track.id)
-                        scheduleHUDAutoHide()
-                    } label: {
-                        if optical.selectedAudioTrackIndex == track.id {
-                            Label(track.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(track.displayName)
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    hudAutoHideTask?.cancel()
-                    showFPSPicker = false
-                    showQualityPicker = false
-                    showSpeedPicker = false
-                    unifiedSettingsInitialTab = .audio
-                    showUnifiedSettingsSheet = true
-                } label: {
-                    Label("更多音频设置...", systemImage: "slider.horizontal.3")
-                }
-            } label: {
-                Image(systemName: "speaker.wave.2.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(Color.white.opacity(0.14)))
+        PlayerAudioTrackMenu(
+            optical: optical,
+            onSelectTrack: { trackID in
+                coordinator.selectAudioTrack(at: trackID)
+                scheduleHUDAutoHide()
+            },
+            onOpenAudioSettings: {
+                hudAutoHideTask?.cancel()
+                activeDrawer = nil
+                unifiedSettingsInitialTab = .audio
+                showUnifiedSettingsSheet = true
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换音轨")
-        }
+        )
 
-        let isSubActive = subtitleManager.isEnabled && subtitleManager.selectedTrackID != nil
-        Button {
+        PlayerSubtitleChipButton(subtitleManager: subtitleManager) {
             hudAutoHideTask?.cancel()
-            showFPSPicker = false
-            showQualityPicker = false
-            showSpeedPicker = false
+            activeDrawer = nil
             unifiedSettingsInitialTab = .subtitles
             showUnifiedSettingsSheet = true
-        } label: {
-            Image(systemName: isSubActive ? "captions.bubble.fill" : "captions.bubble")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(isSubActive ? .black : .white)
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
         }
-        .buttonStyle(.plain)
 
         Button {
             hudAutoHideTask?.cancel()
-            showFPSPicker = false
-            showQualityPicker = false
-            showSpeedPicker = false
+            activeDrawer = nil
             unifiedSettingsInitialTab = .video
             showUnifiedSettingsSheet = true
         } label: {
@@ -1377,25 +864,33 @@ struct LiquidGlassPlayerView: View {
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(Color.white.opacity(0.16)))
         }
-        .buttonStyle(.plain)
-    }
-
-    private var trailingDurationText: String {
-        if showRemainingTime && coordinator.activeDuration > 0 {
-            let rem = max(0, coordinator.activeDuration - displayTime)
-            return "-\(formatTime(rem))"
-        }
-        return formatTime(coordinator.activeDuration)
+        .buttonStyle(PlayerChipButtonStyle())
     }
 
     private var toolbarActionButtons: some View {
-        HStack(spacing: 8) {
-            if coordinator.isPictureInPictureSupported {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if coordinator.isPictureInPictureSupported {
+                    Button {
+                        coordinator.togglePictureInPicture()
+                        scheduleHUDAutoHide()
+                    } label: {
+                        Image(systemName: coordinator.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("后台画中画小窗")
+                }
+
                 Button {
-                    coordinator.togglePictureInPicture()
+                    OrientationController.shared.toggleVideoOrientation()
                     scheduleHUDAutoHide()
                 } label: {
-                    Image(systemName: coordinator.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                    Image(systemName: "rotate.right")
                         .font(.body.weight(.semibold))
                         .frame(width: 34, height: 34)
                         .contentShape(Circle())
@@ -1403,187 +898,57 @@ struct LiquidGlassPlayerView: View {
                 .buttonStyle(.plain)
                 .contentShape(Circle())
                 .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("后台画中画小窗")
-            }
+                .accessibilityLabel("切换横竖屏")
 
-            Button {
-                OrientationController.shared.toggleVideoOrientation()
-                scheduleHUDAutoHide()
-            } label: {
-                Image(systemName: "rotate.right")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .contentShape(Circle())
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("切换横竖屏")
+                Menu {
+                    Section("画面") {
+                        Toggle("画面铺满全屏", isOn: Binding(
+                            get: { coordinator.isAspectFill },
+                            set: {
+                                coordinator.setAspectFill($0)
+                                scheduleHUDAutoHide()
+                            }
+                        ))
+                    }
 
-            Button {
-                PlayerHaptics.selection()
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showStatsHUD.toggle()
-                }
-                scheduleHUDAutoHide()
-            } label: {
-                Image(systemName: showStatsHUD ? "info.circle.fill" : "info.circle")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(showStatsHUD ? Color.cyan : Color.white)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .contentShape(Circle())
-            .glassEffect(
-                showStatsHUD ? .regular.tint(.cyan.opacity(0.28)).interactive() : .regular.interactive(),
-                in: .circle
-            )
-            .accessibilityLabel("实时技术参数")
-            .contextMenu {
-                Button {
-                    coordinator.setAspectFill(!coordinator.isAspectFill)
-                    scheduleHUDAutoHide()
-                } label: {
-                    Label(
-                        coordinator.isAspectFill ? "恢复原始比例" : "画面铺满全屏",
-                        systemImage: coordinator.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                    )
-                }
+                    Section("信息") {
+                        Toggle("实时技术参数", isOn: Binding(
+                            get: { showStatsHUD },
+                            set: { newVal in
+                                PlayerHaptics.selection()
+                                withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
+                                    showStatsHUD = newVal
+                                }
+                                scheduleHUDAutoHide()
+                            }
+                        ))
 
-                Button {
-                    preferencesStore.showDeveloperHUD.toggle()
-                } label: {
-                    Label(
-                        preferencesStore.showDeveloperHUD ? "默认收起参数面板" : "默认展开参数面板",
-                        systemImage: preferencesStore.showDeveloperHUD ? "eye.slash" : "eye"
-                    )
-                }
-            }
-        }
-    }
+                        Toggle("默认展开参数面板", isOn: $preferencesStore.showDeveloperHUD)
+                    }
 
-    private func compactStatsHUD(metrics: PlaybackHUDMetrics) -> some View {
-        PlayerCompactStatsHUD(
-            metrics: metrics,
-            enhancementPreset: optical.videoEnhancementPreset,
-            enhancementStrength: optical.videoEnhancementStrength,
-            lightweightBackground: usesLightweightHighFPSHUD
-        )
-    }
-
-    private func loadingStatusPill(_ state: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text(state)
-                .font(.caption.monospacedDigit().weight(.medium))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
-    }
-
-    private func playbackErrorBanner(_ message: String) -> some View {
-        let alternateVariant = coordinator.orderedStreamVariantsForPicker.first { !coordinator.isCurrentStreamVariant($0) }
-        let hasCloudRefresh = coordinator.activeMediaRequest?.cloudItem != nil
-
-        return VStack(spacing: 12) {
-            Label("播放遇到异常", systemImage: "exclamationmark.triangle.fill")
-                .font(.headline)
-                .foregroundStyle(.yellow)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            if alternateVariant != nil || hasCloudRefresh {
-                HStack(spacing: 10) {
-                    if let alt = alternateVariant {
+                    Section("诊断") {
                         Button {
-                            coordinator.switchStreamVariant(alt)
+                            hudAutoHideTask?.cancel()
+                            showDiagnosticSheet = true
                         } label: {
-                            Text("切换 \(alt.label)")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
+                            Label("运行日志与硬件体检", systemImage: "waveform.path.ecg")
                         }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.tint(.cyan).interactive(), in: .capsule)
                     }
-
-                    if hasCloudRefresh {
-                        Button {
-                            coordinator.reResolveCurrentCloudStream(preferTranscode: false)
-                        } label: {
-                            Text("刷新直链重试")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                    }
-                }
-            }
-
-            HStack(spacing: 10) {
-                if coordinator.interpolationMode != .off {
-                    Button {
-                        coordinator.retryWithoutInterpolation()
-                    } label: {
-                        Text("原帧率直通重试")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(
-                        alternateVariant == nil
-                            ? .regular.tint(.cyan).interactive()
-                            : .regular.interactive(),
-                        in: .capsule
-                    )
-                }
-
-                Button {
-                    coordinator.closeToHome()
                 } label: {
-                    Text("返回")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(showStatsHUD ? Color.cyan : Color.white)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .contentShape(Circle())
+                .glassEffect(
+                    showStatsHUD ? .regular.tint(.cyan.opacity(0.28)).interactive() : .regular.interactive(),
+                    in: .circle
+                )
+                .accessibilityLabel("更多画面与参数选项")
             }
         }
-        .padding(20)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
-        .padding()
-    }
-
-    private var displayTime: Double {
-        isScrubbing ? scrubTime : coordinator.activeCurrentTime
-    }
-
-    private var activeResolutionText: String {
-        let m = coordinator.hudMetrics
-        if m.width > 0 && m.height > 0 {
-            return "\(m.width)×\(m.height)"
-        }
-        if coordinator.interpolationMode == .off {
-            return "原帧率"
-        }
-        return "ANE 光流"
-    }
-
-    private func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
-        let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 }
