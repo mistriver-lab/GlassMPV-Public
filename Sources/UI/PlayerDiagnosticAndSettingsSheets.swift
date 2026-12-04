@@ -109,13 +109,11 @@ struct EnhancementControlSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("播控与画质设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
@@ -142,13 +140,11 @@ struct ReleaseNotesSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("版本与更新日志")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
@@ -408,8 +404,6 @@ struct DiagnosticLogSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .onAppear {
                 coordinator.runRealDeviceSelfCheck()
             }
@@ -417,7 +411,7 @@ struct DiagnosticLogSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }

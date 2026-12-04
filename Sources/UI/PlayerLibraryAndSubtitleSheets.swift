@@ -254,8 +254,6 @@ struct WatchHistorySheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("观看记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -267,7 +265,7 @@ struct WatchHistorySheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
@@ -691,13 +689,13 @@ struct SubtitleSettingsSections: View {
 }
 
 struct SubtitleControlSheet: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject private var subtitleManager: SubtitleManager
+    let coordinator: PlayerCoordinator
+    private let subtitleManager: SubtitleManager
     @Environment(\.dismiss) private var dismiss
 
     init(coordinator: PlayerCoordinator) {
         self.coordinator = coordinator
-        self._subtitleManager = ObservedObject(wrappedValue: coordinator.subtitleManager)
+        self.subtitleManager = coordinator.subtitleManager
     }
 
     var body: some View {
@@ -710,13 +708,11 @@ struct SubtitleControlSheet: View {
                 )
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("字幕设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
@@ -724,7 +720,7 @@ struct SubtitleControlSheet: View {
 }
 
 struct EpisodePlaylistSheet: View {
-    @ObservedObject var coordinator: PlayerCoordinator
+    let coordinator: PlayerCoordinator
     @ObservedObject private var watchHistoryStore: WatchHistoryStore
     @Environment(\.dismiss) private var dismiss
 
@@ -789,13 +785,11 @@ struct EpisodePlaylistSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.06, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("剧集选集 (\(coordinator.activePlaylist.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(role: .close) { dismiss() }
                 }
             }
         }

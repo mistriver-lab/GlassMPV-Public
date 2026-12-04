@@ -387,32 +387,35 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         screenMaxLongSide: Int = 2304,
         screenMaxShortSide: Int = 1296,
         preferQualityEnhancementCoop: Bool = false,
-        useArchivedLowResHighFPS: Bool = false
+        useArchivedLowResHighFPS: Bool = true
     ) -> [(Int, Int)] {
-        if useArchivedLowResHighFPS {
-            switch targetFPS {
-            case .x2:
-                break
-            case .fps60:
-                return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
-            case .fps120:
-                if preferQualityEnhancementCoop {
-                    return [(960, 540), (854, 480)]
-                }
-                return [(1280, 720), (960, 540), (854, 480)]
+        switch targetFPS {
+        case .x2:
+            if preferQualityEnhancementCoop {
+                return [(1440, 810), (1280, 720)]
             }
+            let topLong = min(1920, max(1440, screenMaxLongSide))
+            let topShort = min(1080, max(810, screenMaxShortSide))
+            var caps: [(Int, Int)] = []
+            if topLong > 1440 && topShort > 810 {
+                caps.append((topLong, topShort))
+            }
+            caps.append((1440, 810))
+            return caps
+        case .fps60:
+            if !useArchivedLowResHighFPS {
+                return preferQualityEnhancementCoop ? [(1440, 810), (1280, 720)] : [(1920, 1080), (1440, 810)]
+            }
+            return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
+        case .fps120:
+            if !useArchivedLowResHighFPS {
+                return preferQualityEnhancementCoop ? [(1440, 810), (1280, 720)] : [(1920, 1080), (1440, 810)]
+            }
+            if preferQualityEnhancementCoop {
+                return [(960, 540), (854, 480)]
+            }
+            return [(1280, 720), (960, 540), (854, 480)]
         }
-        if preferQualityEnhancementCoop {
-            return [(1440, 810), (1280, 720)]
-        }
-        let topLong = min(1920, max(1440, screenMaxLongSide))
-        let topShort = min(1080, max(810, screenMaxShortSide))
-        var caps: [(Int, Int)] = []
-        if topLong > 1440 && topShort > 810 {
-            caps.append((topLong, topShort))
-        }
-        caps.append((1440, 810))
-        return caps
     }
 
     static func shouldForceNormalizeSourceBuffer(hasNormPool: Bool) -> Bool {
@@ -653,7 +656,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         screenMaxShortSide: Int = 1296,
         requestedSpatial2x: Bool = false,
         preferQualityEnhancementCoop: Bool = false,
-        useArchivedLowResHighFPS: Bool = false
+        useArchivedLowResHighFPS: Bool = true
     ) -> [OpticalFlowCandidate] {
         let caps = resolutionCaps(
             forTargetFPS: targetFPS,
@@ -873,7 +876,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         playbackSpeed: Double = 1.0,
         spatial2x: Bool = false,
         preferQualityEnhancementCoop: Bool = false,
-        useArchivedLowResHighFPS: Bool = false,
+        useArchivedLowResHighFPS: Bool = true,
         enginePreference: InterpolationEnginePreference = .aneNeural,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
         onSpatial2xChange: (@Sendable (_ active: Bool) -> Void)? = nil,

@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.56] - 2026-12-04
+
+### 恢复 60/120fps 稳帧分辨率阶梯、Apple TV 化夸克网盘与首页、全量清理 HUD 阴影与二级 Sheet 统一 Liquid Glass
+- **60/120fps 补帧策略回退稳帧方案 (`RemoteStreamOpticalFlowWorker.swift` + `UserPreferencesStore.swift`)**：
+  - 针对 `iPhone16,2` 实机 `1440×810 [×4]/[×5]` 超越 `41.7ms` 帧预算导致冻屏的问题，默认恢复经过验证的 `60fps`（`810p/720p`）与 `120fps`（`720p/540p/480p`）阶梯；实验室开关调整为「强制 60/120fps 保持 2× 高清分辨率」。
+- **对标 Apple TV 改造夸克网盘目录与首页 (`CloudMediaGridCard.swift` + `CloudMediaLibraryView.swift` + `InfuseHomeShellView.swift`)**：
+  - 去除夸克/网盘目录网页感面包屑横条，默认启用 Apple TV 风格 **海报/文件夹玻璃网格 (`CloudMediaGridCard`)**（支持一键切换列表/网格、回到根目录）；
+  - 首页新增 `HomeQuickSourcesStrip`（已挂载夸克/Emby/WebDAV 片源一键直达）并将顶栏 `+` 升级为快速打开菜单。
+- **全量清理 HUD 阴影、4Hz 重绘与二级弹窗统一 (`PlayerHUDComponents.swift` + `CinemaPlayerComponents.swift` + `PlayerGestureOverlay.swift` + `PlayerDiagnosticAndSettingsSheets.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
+  - 清除 `CinemaScrubBar`、`BufferingSpeedPill`、`PlayerCompactStatsHUD`、`PlayerGestureFeedbackOverlay` 全部 10 处 `.shadow(` 离屏渲染，解除 `PlayerTopInfoBar` 与 `PlayerCenterTransportControls` 对 4Hz `optical` 的直接订阅；
+  - 全部 6 个二级弹窗移除 `.scrollContentBackground(.hidden)` 与深色硬背景，统一为 iOS 26 原生 Liquid Glass 与 `Button(role: .close)`。
+
 ## [v0.1.0-beta.55] - 2026-12-04
 
 ### 消除设置二级菜单滑动卡顿、60/120fps 默认沿用 2× 高清分辨率（旧方案归入实验室）、夸克网盘目录浏览优化

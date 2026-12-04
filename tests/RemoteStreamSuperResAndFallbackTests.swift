@@ -490,24 +490,19 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
 
     @MainActor
     func testFPS120FallbackCapsMetalFXCapAndWorkerReconfigureSerialization() async throws {
-        // 1. 默认 60/120fps 保持 2× 同级高清分辨率上限；开启实验室备案开关 (useArchivedLowResHighFPS: true) 后恢复 720p->540p->480p 阶梯
-        let default120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
-            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false
-        )
-        XCTAssertEqual(default120Raw.map(\.0), [1920, 1440])
-        let default60Coop = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
-            forTargetFPS: .fps60, maxInterpolatedFrames: 2, preferQualityEnhancementCoop: true
-        )
-        XCTAssertEqual(default60Coop.map(\.0), [1440, 1280])
-
+        // 1. 默认恢复 60/120fps 稳帧分辨率阶梯（720p->540p->480p，协同 540p->480p）；开启实验室强制高分辨率 (useArchivedLowResHighFPS: false) 时保持 2× 上限
         let caps120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
-            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false, useArchivedLowResHighFPS: true
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false
         )
         XCTAssertEqual(caps120Raw.map(\.0), [1280, 960, 854])
         let caps120Coop = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
-            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: true, useArchivedLowResHighFPS: true
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: true
         )
         XCTAssertEqual(caps120Coop.map(\.0), [960, 854])
+        let labHighRes120 = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false, useArchivedLowResHighFPS: false
+        )
+        XCTAssertEqual(labHighRes120.map(\.0), [1920, 1440])
 
         // 2. FFmpeg 120fps pacer 缓冲裕度与严格超载门限 + MetalFX 120fps 1080p 封顶
         let ffLag120 = RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(pacerLagSeconds: 0.125, targetFPS: .fps120)

@@ -74,3 +74,19 @@ def test_lab_fallback_and_quark_directory_optimization_present():
     cloud = (UI_DIR / "CloudMediaLibraryView.swift").read_text(encoding="utf-8")
     assert "directoryCache" in cloud
     assert "lastQuarkFolder" in cloud
+
+
+def test_zero_animated_shadows_and_system_sheet_glass_everywhere():
+    for fname in ("CinemaPlayerComponents.swift", "PlayerControlDrawers.swift", "PlayerGestureOverlay.swift"):
+        src = (UI_DIR / fname).read_text(encoding="utf-8")
+        assert ".shadow(" not in src, f"Found .shadow( in {fname}"
+
+    for path in sorted(UI_DIR.glob("*.swift")):
+        src = path.read_text(encoding="utf-8")
+        assert ".scrollContentBackground(.hidden)" not in src, f"Found .scrollContentBackground(.hidden) in {path.name}"
+
+    grid_card = UI_DIR / "CloudMediaGridCard.swift"
+    assert grid_card.is_file()
+    grid_src = grid_card.read_text(encoding="utf-8")
+    assert "struct CloudMediaGridCard" in grid_src
+    assert "struct HomeQuickSourcesStrip" in grid_src

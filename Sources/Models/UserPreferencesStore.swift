@@ -74,6 +74,7 @@ final class UserPreferencesStore: ObservableObject {
     @Published var interpolationEnginePreference: InterpolationEnginePreference {
         didSet { defaults.set(interpolationEnginePreference.rawValue, forKey: Keys.interpolationEnginePreference) }
     }
+    /// 实验室开发功能：强制 60/120fps 保持 2× 高清分辨率上限（关闭时使用稳定的 720p/540p/480p 阶梯）
     @Published var labHighFPSLowResFallbackEnabled: Bool {
         didSet { defaults.set(labHighFPSLowResFallbackEnabled, forKey: Keys.labHighFPSLowResFallbackEnabled) }
     }

@@ -120,6 +120,15 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                         continueWatchingSection
                     }
 
+                    if !mediaSourceStore.accounts.isEmpty {
+                        HomeQuickSourcesStrip(
+                            coordinator: coordinator,
+                            mediaSourceStore: mediaSourceStore,
+                            watchHistoryStore: watchHistoryStore,
+                            preferencesStore: preferencesStore
+                        )
+                    }
+
                     pinnedFoldersSection
 
                     quickOpenSection
@@ -139,8 +148,10 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddMediaSourceSheet = true
+                    Menu {
+                        Button { showAddMediaSourceSheet = true } label: { Label("添加云端片源", systemImage: "externaldrive.badge.plus") }
+                        Button { coordinator.presentLocalVideoPicker() } label: { Label("打开本地文件", systemImage: "folder") }
+                        Button { showURLPrompt = true } label: { Label("打开网络串流", systemImage: "link") }
                     } label: {
                         Image(systemName: "plus.circle")
                     }
@@ -313,38 +324,24 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 10) {
-                    Button {
-                        coordinator.presentLocalVideoPicker()
-                    } label: {
+                    Button { coordinator.presentLocalVideoPicker() } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: "folder.fill")
-                                .font(.title3)
-                                .foregroundStyle(.cyan)
-                            Text("本地文件")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
+                            Image(systemName: "folder.fill").font(.title3).foregroundStyle(.cyan)
+                            Text("本地文件").font(.caption.weight(.semibold)).foregroundStyle(.primary)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
 
                     photosPickerTile()
 
-                    Button {
-                        showURLPrompt = true
-                    } label: {
+                    Button { showURLPrompt = true } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: "link")
-                                .font(.title3)
-                                .foregroundStyle(.green)
-                            Text("网络串流")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
+                            Image(systemName: "link").font(.title3).foregroundStyle(.green)
+                            Text("网络串流").font(.caption.weight(.semibold)).foregroundStyle(.primary)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
@@ -549,11 +546,11 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
 
                 Section("实验室开发功能") {
-                    Toggle("60 / 120fps 低分辨率稳帧（旧版备案）", isOn: Binding(
+                    Toggle("强制 60 / 120fps 保持 2× 高清分辨率", isOn: Binding(
                         get: { preferencesStore.labHighFPSLowResFallbackEnabled },
                         set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
                     ))
-                    Text("默认关闭：60/120fps 保持 2× 高清分辨率上限 (1080p/810p)；开启后恢复旧版 720p/540p/480p 降档方案。")
+                    Text("默认关闭：60/120fps 使用稳定的 720p/540p/480p 阶梯；开启后强制保持 1080p/810p（算力不足自动回落 2×）。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
 

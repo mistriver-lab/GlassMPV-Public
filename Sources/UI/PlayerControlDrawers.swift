@@ -1,9 +1,11 @@
+import Combine
 import SwiftUI
 
 /// 播放器底部可折叠倍速抽屉（Liquid Glass 风格）
 struct SpeedPresetStrip: View {
-    @ObservedObject var coordinator: PlayerCoordinator
+    let coordinator: PlayerCoordinator
     var onSelectSpeed: () -> Void = {}
+    @State private var currentSpeed: Double = 1.0
 
     static let presets: [(rate: Double, title: String, subtitle: String)] = [
         (0.5, "0.5×", "慢放"),
@@ -19,7 +21,7 @@ struct SpeedPresetStrip: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(Self.presets, id: \.rate) { item in
-                    let isSelected = abs(coordinator.speed - item.rate) < 0.01
+                    let isSelected = abs(currentSpeed - item.rate) < 0.01
                     Button {
                         PlayerHaptics.selection()
                         coordinator.setSpeed(item.rate)
@@ -50,6 +52,8 @@ struct SpeedPresetStrip: View {
             }
             .padding(.horizontal, 2)
         }
+        .onAppear { currentSpeed = coordinator.speed }
+        .onReceive(coordinator.$speed.removeDuplicates()) { currentSpeed = $0 }
     }
 }
 
@@ -185,6 +189,5 @@ struct PlayerCompactStatsHUD: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
         )
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
     }
 }

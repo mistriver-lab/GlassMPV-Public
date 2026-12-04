@@ -67,7 +67,7 @@ struct CinemaScrubBar: View {
                 Circle()
                     .fill(.white)
                     .frame(width: thumbSize, height: thumbSize)
-                    .shadow(color: .black.opacity(0.42), radius: 3, y: 1)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 0.7))
                     .offset(x: min(max(0, thumbX - thumbSize * 0.5), width - thumbSize))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -126,7 +126,6 @@ struct CinemaScrubBar: View {
                 .fill(Color.black.opacity(0.84))
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
         )
-        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
     }
 }
 
@@ -221,6 +220,5 @@ struct BufferingSpeedPill: View {
                 .fill(Color.black.opacity(0.76))
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8))
         )
-        .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
     }
 }

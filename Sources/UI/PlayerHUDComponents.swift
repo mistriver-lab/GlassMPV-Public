@@ -1,39 +1,48 @@
+import Combine
 import SwiftUI
 
-/// 顶栏片名与流媒体/HDR/网速参数胶囊（独立观察 optical，避免整树重绘）
+/// 顶栏片名与流媒体/HDR/网速参数胶囊（精确订阅字段，脱离 4Hz currentTime 刷新）
 struct PlayerTopInfoBar: View {
-    @ObservedObject var optical: OpticalFlowPlayerController
+    let optical: OpticalFlowPlayerController
     let coordinator: PlayerCoordinator
+
+    @State private var displayTitle: String = ""
+    @State private var activeStreamLabel: String = ""
+    @State private var videoWidth: Int = 0
+    @State private var videoHeight: Int = 0
+    @State private var hdrLabel: String = "SDR"
+    @State private var isHDRActive: Bool = false
+    @State private var speedBadgeText: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(optical.displayTitle.isEmpty ? (coordinator.currentURL?.lastPathComponent ?? "GlassMPV") : optical.displayTitle)
+            Text(displayTitle.isEmpty ? (coordinator.currentURL?.lastPathComponent ?? "GlassMPV") : displayTitle)
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .layoutPriority(1)
             HStack(spacing: 5) {
-                if !optical.activeStreamLabel.isEmpty {
-                    Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: optical.activeStreamLabel))
+                if !activeStreamLabel.isEmpty {
+                    Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: activeStreamLabel))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
-                if optical.videoWidth > 0 {
+                if videoWidth > 0 {
                     Text(activeResolutionText)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
-                if optical.hdrLabel != "SDR" {
-                    Text(optical.hdrLabel)
-                        .foregroundStyle(optical.isHDRActive ? .yellow : .orange)
+                if hdrLabel != "SDR" {
+                    Text(hdrLabel)
+                        .foregroundStyle(isHDRActive ? .yellow : .orange)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background((optical.isHDRActive ? Color.yellow : Color.orange).opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background((isHDRActive ? Color.yellow : Color.orange).opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
-                if let speedBadge = NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: optical.networkBytesPerSecond) {
+                if let speedBadge = speedBadgeText {
                     Text(speedBadge)
                         .monospacedDigit()
                         .foregroundStyle(.cyan)
@@ -46,11 +55,29 @@ struct PlayerTopInfoBar: View {
             .foregroundStyle(.white.opacity(0.86))
             .lineLimit(1)
         }
+        .onAppear {
+            displayTitle = optical.displayTitle
+            activeStreamLabel = optical.activeStreamLabel
+            videoWidth = optical.videoWidth
+            videoHeight = optical.videoHeight
+            hdrLabel = optical.hdrLabel
+            isHDRActive = optical.isHDRActive
+            speedBadgeText = NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: optical.networkBytesPerSecond)
+        }
+        .onReceive(optical.$displayTitle.removeDuplicates()) { displayTitle = $0 }
+        .onReceive(optical.$activeStreamLabel.removeDuplicates()) { activeStreamLabel = $0 }
+        .onReceive(optical.$videoWidth.removeDuplicates()) { videoWidth = $0 }
+        .onReceive(optical.$videoHeight.removeDuplicates()) { videoHeight = $0 }
+        .onReceive(optical.$hdrLabel.removeDuplicates()) { hdrLabel = $0 }
+        .onReceive(optical.$isHDRActive.removeDuplicates()) { isHDRActive = $0 }
+        .onReceive(optical.$networkBytesPerSecond.map { NetworkSpeedFormatter.compactBadgeText(bytesPerSecond: $0) }.removeDuplicates()) {
+            speedBadgeText = $0
+        }
     }
 
     private var activeResolutionText: String {
-        if optical.videoWidth > 0 && optical.videoHeight > 0 {
-            return "\(optical.videoWidth)×\(optical.videoHeight)"
+        if videoWidth > 0 && videoHeight > 0 {
+            return "\(videoWidth)×\(videoHeight)"
         }
         if coordinator.interpolationMode == .off {
             return "原帧率"
@@ -128,9 +155,9 @@ struct PlayerTimelineRow: View {
     }
 }
 
-/// 屏幕中央盲按播控中心（零阴影玻璃胶囊 + 图标平滑替换动效）
+/// 屏幕中央盲按播控中心（零阴影玻璃胶囊 + 图标平滑替换动效 + 脱离 4Hz 刷新）
 struct PlayerCenterTransportControls: View {
-    @ObservedObject var optical: OpticalFlowPlayerController
+    let optical: OpticalFlowPlayerController
     @ObservedObject var preferencesStore: UserPreferencesStore
     let coordinator: PlayerCoordinator
     let activeDrawer: PlayerDrawer?
@@ -138,92 +165,109 @@ struct PlayerCenterTransportControls: View {
     let onTriggerSkipFeedback: (Int) -> Void
     let onInteraction: () -> Void
 
+    @State private var isPaused: Bool = true
+    @State private var isLoadingPipeline: Bool = false
+    @State private var hasPresentedFrame: Bool = false
+    @State private var hasError: Bool = false
+
     var body: some View {
-        if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
-            showFPSPicker: activeDrawer == .frameRate,
-            showQualityPicker: activeDrawer == .quality,
-            isLoadingPipeline: optical.isLoadingPipeline,
-            presentedFrameCount: optical.presentedFrameCount,
-            hasError: optical.errorMessage != nil
-        ) {
-            let skipStep = preferencesStore.skipIntervalSeconds
-            GlassEffectContainer(spacing: 24) {
-                HStack(spacing: 24) {
-                    if coordinator.activePlaylist.count > 1 {
+        Group {
+            if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
+                showFPSPicker: activeDrawer == .frameRate,
+                showQualityPicker: activeDrawer == .quality,
+                isLoadingPipeline: isLoadingPipeline,
+                presentedFrameCount: hasPresentedFrame ? 1 : 0,
+                hasError: hasError
+            ) {
+                let skipStep = preferencesStore.skipIntervalSeconds
+                GlassEffectContainer(spacing: 24) {
+                    HStack(spacing: 24) {
+                        if coordinator.activePlaylist.count > 1 {
+                            Button {
+                                coordinator.playPreviousEpisode()
+                                onInteraction()
+                            } label: {
+                                Image(systemName: "backward.end.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(coordinator.hasPreviousEpisode ? .white : .white.opacity(0.35))
+                                    .frame(width: 42, height: 42)
+                                    .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                            }
+                            .buttonStyle(PlayerChipButtonStyle())
+                            .disabled(!coordinator.hasPreviousEpisode)
+                        }
+
                         Button {
-                            coordinator.playPreviousEpisode()
+                            PlayerHaptics.light()
+                            coordinator.seekRelative(-Double(skipStep))
+                            onTriggerSkipFeedback(-skipStep)
                             onInteraction()
                         } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(coordinator.hasPreviousEpisode ? .white : .white.opacity(0.35))
-                                .frame(width: 42, height: 42)
-                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                            Image(systemName: "gobackward.\(skipStep)")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 52, height: 52)
+                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
                         }
                         .buttonStyle(PlayerChipButtonStyle())
-                        .disabled(!coordinator.hasPreviousEpisode)
-                    }
 
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.seekRelative(-Double(skipStep))
-                        onTriggerSkipFeedback(-skipStep)
-                        onInteraction()
-                    } label: {
-                        Image(systemName: "gobackward.\(skipStep)")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
-                    }
-                    .buttonStyle(PlayerChipButtonStyle())
-
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.togglePlayPause()
-                        onInteraction()
-                    } label: {
-                        Image(systemName: optical.isPaused ? "play.fill" : "pause.fill")
-                            .font(.title.weight(.bold))
-                            .contentTransition(.symbolEffect(.replace))
-                            .foregroundStyle(.white)
-                            .frame(width: 66, height: 66)
-                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.56)
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
-                    }
-                    .buttonStyle(PlayerChipButtonStyle())
-
-                    Button {
-                        PlayerHaptics.light()
-                        coordinator.seekRelative(Double(skipStep))
-                        onTriggerSkipFeedback(skipStep)
-                        onInteraction()
-                    } label: {
-                        Image(systemName: "goforward.\(skipStep)")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
-                    }
-                    .buttonStyle(PlayerChipButtonStyle())
-
-                    if coordinator.activePlaylist.count > 1 {
                         Button {
-                            coordinator.playNextEpisode()
+                            PlayerHaptics.light()
+                            coordinator.togglePlayPause()
                             onInteraction()
                         } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(coordinator.hasNextEpisode ? .white : .white.opacity(0.35))
-                                .frame(width: 42, height: 42)
-                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                            Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                                .font(.title.weight(.bold))
+                                .contentTransition(.symbolEffect(.replace))
+                                .foregroundStyle(.white)
+                                .frame(width: 66, height: 66)
+                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.56)
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
                         }
                         .buttonStyle(PlayerChipButtonStyle())
-                        .disabled(!coordinator.hasNextEpisode)
+
+                        Button {
+                            PlayerHaptics.light()
+                            coordinator.seekRelative(Double(skipStep))
+                            onTriggerSkipFeedback(skipStep)
+                            onInteraction()
+                        } label: {
+                            Image(systemName: "goforward.\(skipStep)")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 52, height: 52)
+                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
+                        }
+                        .buttonStyle(PlayerChipButtonStyle())
+
+                        if coordinator.activePlaylist.count > 1 {
+                            Button {
+                                coordinator.playNextEpisode()
+                                onInteraction()
+                            } label: {
+                                Image(systemName: "forward.end.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(coordinator.hasNextEpisode ? .white : .white.opacity(0.35))
+                                    .frame(width: 42, height: 42)
+                                    .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                            }
+                            .buttonStyle(PlayerChipButtonStyle())
+                            .disabled(!coordinator.hasNextEpisode)
+                        }
                     }
                 }
             }
         }
+        .onAppear {
+            isPaused = optical.isPaused
+            isLoadingPipeline = optical.isLoadingPipeline
+            hasPresentedFrame = optical.presentedFrameCount > 0
+            hasError = optical.errorMessage != nil
+        }
+        .onReceive(optical.$isPaused.removeDuplicates()) { isPaused = $0 }
+        .onReceive(optical.$isLoadingPipeline.removeDuplicates()) { isLoadingPipeline = $0 }
+        .onReceive(optical.$presentedFrameCount.map { $0 > 0 }.removeDuplicates()) { hasPresentedFrame = $0 }
+        .onReceive(optical.$errorMessage.map { $0 != nil }.removeDuplicates()) { hasError = $0 }
     }
 }
 

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.55"
+    static let releaseTag = "0.1.0-beta.56"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.56",
+            date: "2026-12-04",
+            highlights: [
+                "恢复 60/120fps 默认稳帧分辨率阶梯（720p/540p/480p）解决高分辨率超算力冻屏，并将「强制 60/120fps 保持 2× 高清分辨率」收归实验室开关",
+                "对标 Apple TV 重塑夸克网盘与首页：去除网页感面包屑，默认启用海报/文件夹玻璃网格 (`CloudMediaGridCard`)，首页新增「片源直达」横向玻璃入口条",
+                "全量清除进度条/手势浮层 10 处 `.shadow(` 离屏渲染、解除播控中心/顶栏 4Hz 刷新牵连，并统一全 App 二级弹窗为系统 iOS 26 Liquid Glass"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.55",
             date: "2026-12-04",

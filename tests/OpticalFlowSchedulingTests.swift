@@ -626,22 +626,22 @@ final class OpticalFlowSchedulingTests: XCTestCase {
         )
         XCTAssertEqual(plan2x.map(\.height), [1080, 810])
 
-        let plan60From24Default = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+        let plan60From24 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
             sourceHeight: 2160,
             targetFPS: .fps60,
             maxInterpolatedFrames: 3
         )
-        XCTAssertEqual(plan60From24Default.map(\.height), [1080, 810])
+        XCTAssertEqual(plan60From24.map(\.height), [720])
 
-        let plan60From24 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+        let plan60LabHighRes = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
             sourceHeight: 2160,
             targetFPS: .fps60,
             maxInterpolatedFrames: 3,
-            useArchivedLowResHighFPS: true
+            useArchivedLowResHighFPS: false
         )
-        XCTAssertEqual(plan60From24.map(\.height), [720])
+        XCTAssertEqual(plan60LabHighRes.map(\.height), [1080, 810])
 
         XCTAssertTrue(
             RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
@@ -712,8 +712,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             sourceWidth: 3840,
             sourceHeight: 2160,
             targetFPS: .fps60,
-            maxInterpolatedFrames: 2,
-            useArchivedLowResHighFPS: true
+            maxInterpolatedFrames: 2
         )
         XCTAssertEqual(plan60From30.map(\.height), [810, 720])
 
@@ -721,8 +720,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             sourceWidth: 3840,
             sourceHeight: 2160,
             targetFPS: .fps120,
-            maxInterpolatedFrames: 4,
-            useArchivedLowResHighFPS: true
+            maxInterpolatedFrames: 4
         )
         XCTAssertEqual(plan120.map(\.height), [720, 540, 480])
         XCTAssertEqual(plan120.last?.height, 480)
@@ -731,8 +729,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             sourceHeight: 2160,
             targetFPS: .fps120,
             maxInterpolatedFrames: 4,
-            preferQualityEnhancementCoop: true,
-            useArchivedLowResHighFPS: true
+            preferQualityEnhancementCoop: true
         )
         XCTAssertEqual(plan120Coop.map(\.height), [540, 480])
 

@@ -86,7 +86,7 @@ struct PlayerUnifiedSettingsSheet: View {
                 LabeledContent("补帧内核", value: InterpolationEnginePreference.aneNeural.shortBadge)
                     .font(.subheadline)
 
-                Text("默认 60 / 120fps 均保持 2× 高清分辨率阶梯再补帧；如需体验极限低清高帧方案，可在下方实验室开关中开启。")
+                Text("2× 模式以 1080p/810p 高清稳帧驱动；60/120fps 默认采用适配高帧算力的分辨率阶梯。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -183,11 +183,11 @@ private struct LabExperimentalSection: View {
 
     var body: some View {
         Section("实验室开发功能") {
-            Toggle("60 / 120fps 低分辨率稳帧方案（旧版备案）", isOn: Binding(
+            Toggle("强制 60 / 120fps 保持 2× 高清分辨率", isOn: Binding(
                 get: { preferencesStore.labHighFPSLowResFallbackEnabled },
                 set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
             ))
-            Text("关闭时（推荐）：60 / 120fps 沿用 2× 高清分辨率上限 (1080p/810p)；开启后启用备案的 720p/540p/480p 极限降档策略供测试体验。")
+            Text("默认关闭：60/120fps 采用稳定的 720p/540p/480p 阶梯；开启后强制保持 1080p/810p，若芯片算力不足将自动回落 2×。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

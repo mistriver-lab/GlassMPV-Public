@@ -412,7 +412,6 @@ struct PlayerGestureFeedbackOverlay: View {
                                 lineWidth: 0.75
                             )
                     )
-                    .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
                     .padding(.top, 54)
                     Spacer()
                 }
@@ -440,7 +439,6 @@ struct PlayerGestureFeedbackOverlay: View {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
                     )
-                    .shadow(color: .black.opacity(0.30), radius: 14, y: 5)
                     .padding(.horizontal, 44)
                     if !isRight { Spacer() }
                 }
@@ -484,7 +482,6 @@ struct PlayerGestureFeedbackOverlay: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
                 )
-                .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
 
             case .brightness(let level):
                 verticalEdgeMeter(
@@ -519,7 +516,6 @@ struct PlayerGestureFeedbackOverlay: View {
                 .padding(.vertical, 11)
                 .glassEffect(.regular, in: .capsule)
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
             }
         }
         .allowsHitTesting(false)
@@ -557,7 +553,6 @@ struct PlayerGestureFeedbackOverlay: View {
                                     )
                                 )
                                 .frame(height: fillHeight)
-                                .shadow(color: accentEnd.opacity(0.45), radius: 5, y: 0)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -583,7 +578,6 @@ struct PlayerGestureFeedbackOverlay: View {
                         lineWidth: 0.75
                     )
             )
-            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
             .padding(.horizontal, 22)
             if isLeading { Spacer() }
         }

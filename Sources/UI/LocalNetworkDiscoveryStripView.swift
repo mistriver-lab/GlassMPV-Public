@@ -45,7 +45,7 @@ struct LocalNetworkDiscoveryStripView: View {
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 10))
                             }
                             .buttonStyle(.plain)
                         }

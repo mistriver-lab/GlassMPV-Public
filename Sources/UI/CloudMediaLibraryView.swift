@@ -766,6 +766,7 @@ struct CloudDirectoryBrowserView: View {
     @State private var crumbs: [CloudFolderCrumb]
     @State private var items: [CloudMediaItem] = []
     @State private var directoryCache: [String: [CloudMediaItem]] = [:]
+    @State private var isGridMode: Bool = true
     @State private var sortMode: Int = 0 // 0=默认(文件夹优先), 1=名称, 2=大小
     @State private var filterMode: Int = 0 // 0=全部, 1=仅文件夹, 2=仅视频
     @State private var searchText: String = ""
@@ -833,119 +834,90 @@ struct CloudDirectoryBrowserView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if crumbs.count > 1 {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
-                                Button {
-                                    navigateToCrumb(at: index)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(crumb.title)
-                                            .font(.caption.weight(index == crumbs.count - 1 ? .bold : .medium))
-                                            .foregroundStyle(index == crumbs.count - 1 ? .cyan : .primary)
-                                        if index < crumbs.count - 1 {
-                                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        Capsule().fill(index == crumbs.count - 1 ? Color.cyan.opacity(0.14) : Color.white.opacity(0.06))
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .id(crumb.id)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                    }
-                    .onChange(of: crumbs.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(currentCrumb.id, anchor: .trailing) }
-                    }
-                }
-            }
-
-            List {
-                if let errorMessage {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("加载失败", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption.weight(.semibold))
+        Group {
+            if isGridMode {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(.orange)
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .glassEffect(.regular, in: .rect(cornerRadius: 14))
                         }
-                    }
-                }
 
-                if account.kind == .quark, currentCrumb.folderKey == "0",
-                   let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
-                    Section {
-                        Button {
-                            crumbs.append(CloudFolderCrumb(id: lastFolder.folderKey, title: lastFolder.folderTitle, folderKey: lastFolder.folderKey))
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.cyan)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("继续浏览上次目录").font(.caption2).foregroundStyle(.secondary)
-                                    Text(lastFolder.folderTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        if account.kind == .quark, currentCrumb.folderKey == "0",
+                           let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
+                            lastQuarkFolderButton(lastFolder)
+                                .padding(12)
+                                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                        }
+
+                        if !directorySubtitleItems.isEmpty {
+                            Label("已自动发现 \(directorySubtitleItems.count) 个外挂字幕", systemImage: "captions.bubble.fill")
+                                .font(.caption.weight(.medium)).foregroundStyle(.cyan).padding(.horizontal, 4)
+                        }
+
+                        if filteredItems.isEmpty && !isLoading && errorMessage == nil {
+                            emptyDirectoryPlaceholder.padding(.top, 40)
+                        } else {
+                            let columns = [GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 14)]
+                            GlassEffectContainer(spacing: 14) {
+                                LazyVGrid(columns: columns, spacing: 14) {
+                                    ForEach(filteredItems) { item in
+                                        let h = item.isDirectory ? nil : watchHistoryStore.entry(forCloudItemID: item.id, accountID: account.id)
+                                        let seek = resumePosition(for: h)
+                                        CloudMediaGridCard(
+                                            item: item, historyEntry: h,
+                                            isPinnedFolder: item.isDirectory && preferencesStore.isPinned(accountID: account.id, folderKey: item.id),
+                                            onTap: { handleItemTap(item, seekTo: seek) },
+                                            onPlayFromBeginning: { handleItemTap(item, seekTo: 0) },
+                                            onPlayPreferringAlt: { handleItemTap(item, preferAlternate: true, seekTo: seek) },
+                                            onCacheOffline: { cacheItemOffline(item) },
+                                            onTogglePinFolder: item.isDirectory ? { preferencesStore.togglePin(account: account, folderKey: item.id, folderTitle: item.name) } : nil
+                                        )
+                                    }
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-
-                if !directorySubtitleItems.isEmpty {
-                    Section {
-                        Label("当前目录已自动发现 \(directorySubtitleItems.count) 个外挂字幕，播放影片将自动匹配加载", systemImage: "captions.bubble.fill")
-                            .font(.caption)
-                            .foregroundStyle(.cyan)
+                .refreshable { await loadCurrentDirectory(forceRefresh: true) }
+            } else {
+                List {
+                    if let errorMessage {
+                        Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                    }
+                    if account.kind == .quark, currentCrumb.folderKey == "0",
+                       let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
+                        Section { lastQuarkFolderButton(lastFolder) }
+                    }
+                    if !directorySubtitleItems.isEmpty {
+                        Section { Label("当前目录已自动发现 \(directorySubtitleItems.count) 个外挂字幕", systemImage: "captions.bubble.fill").font(.caption).foregroundStyle(.cyan) }
+                    }
+                    if filteredItems.isEmpty && !isLoading && errorMessage == nil {
+                        emptyDirectoryPlaceholder
+                    } else {
+                        ForEach(filteredItems) { item in
+                            let h = item.isDirectory ? nil : watchHistoryStore.entry(forCloudItemID: item.id, accountID: account.id)
+                            let seek = resumePosition(for: h)
+                            CloudMediaRowView(
+                                item: item, historyEntry: h,
+                                isPinnedFolder: item.isDirectory && preferencesStore.isPinned(accountID: account.id, folderKey: item.id),
+                                onTap: { handleItemTap(item, seekTo: seek) },
+                                onPlayFromBeginning: { handleItemTap(item, seekTo: 0) },
+                                onPlayPreferringAlt: { handleItemTap(item, preferAlternate: true, seekTo: seek) },
+                                onCacheOffline: { cacheItemOffline(item) },
+                                onTogglePinFolder: item.isDirectory ? { preferencesStore.togglePin(account: account, folderKey: item.id, folderTitle: item.name) } : nil
+                            )
+                        }
                     }
                 }
-
-                if filteredItems.isEmpty && !isLoading && errorMessage == nil {
-                    ContentUnavailableView(
-                        searchText.isEmpty ? "当前目录暂无支持视频" : "无匹配结果",
-                        systemImage: account.kind.iconName,
-                        description: Text("支持 mp4 / mov / mkv / ts / avi 等主流封装")
-                    )
-                } else {
-                    ForEach(filteredItems) { item in
-                        let history = item.isDirectory ? nil : watchHistoryStore.entry(forCloudItemID: item.id, accountID: account.id)
-                        let folderPinned = item.isDirectory && preferencesStore.isPinned(accountID: account.id, folderKey: item.id)
-                        CloudMediaRowView(
-                            item: item,
-                            historyEntry: history,
-                            isPinnedFolder: folderPinned,
-                            onTap: {
-                                let seekPos = (history != nil && history?.isCompleted == false && (history?.positionSeconds ?? 0) >= 5.0)
-                                    ? max(0, (history?.positionSeconds ?? 0) - 2.0) : 0
-                                handleItemTap(item, seekTo: seekPos)
-                            },
-                            onPlayFromBeginning: { handleItemTap(item, seekTo: 0) },
-                            onPlayPreferringAlt: {
-                                let seekPos = (history != nil && history?.isCompleted == false && (history?.positionSeconds ?? 0) >= 5.0)
-                                    ? max(0, (history?.positionSeconds ?? 0) - 2.0) : 0
-                                handleItemTap(item, preferAlternate: true, seekTo: seekPos)
-                            },
-                            onCacheOffline: { cacheItemOffline(item) },
-                            onTogglePinFolder: item.isDirectory ? {
-                                preferencesStore.togglePin(account: account, folderKey: item.id, folderTitle: item.name)
-                            } : nil
-                        )
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .refreshable {
-                await loadCurrentDirectory(forceRefresh: true)
+                .listStyle(.insetGrouped)
+                .refreshable { await loadCurrentDirectory(forceRefresh: true) }
             }
         }
         .overlay {
@@ -956,7 +928,7 @@ struct CloudDirectoryBrowserView: View {
                         .font(.caption.weight(.medium))
                 }
                 .padding(18)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .glassEffect(.regular, in: .rect(cornerRadius: 18))
             } else if isLoading && items.isEmpty {
                 ProgressView("正在读取目录...")
             }
@@ -981,11 +953,20 @@ struct CloudDirectoryBrowserView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
                     Menu {
+                        Picker("视图模式", selection: $isGridMode) {
+                            Label("海报网格", systemImage: "square.grid.2x2").tag(true)
+                            Label("紧凑列表", systemImage: "list.bullet").tag(false)
+                        }
                         Picker("排序方式", selection: $sortMode) {
                             Text("默认排序").tag(0); Text("按名称").tag(1); Text("按大小").tag(2)
                         }
                         Picker("目录筛选", selection: $filterMode) {
                             Text("全部内容").tag(0); Text("仅看文件夹").tag(1); Text("仅看视频").tag(2)
+                        }
+                        if crumbs.count > 1 {
+                            Button { navigateToCrumb(at: 0) } label: {
+                                Label("回到根目录", systemImage: "house")
+                            }
                         }
                     } label: {
                         Image(systemName: (sortMode == 0 && filterMode == 0) ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
@@ -1007,6 +988,36 @@ struct CloudDirectoryBrowserView: View {
     private func navigateToCrumb(at index: Int) {
         guard index >= 0 && index < crumbs.count else { return }
         crumbs = Array(crumbs.prefix(index + 1))
+    }
+
+    private func resumePosition(for history: WatchHistoryEntry?) -> Double {
+        guard let history, !history.isCompleted, history.positionSeconds >= 5.0 else { return 0 }
+        return max(0, history.positionSeconds - 2.0)
+    }
+
+    private var emptyDirectoryPlaceholder: some View {
+        ContentUnavailableView(
+            searchText.isEmpty ? "当前目录暂无支持视频" : "无匹配结果",
+            systemImage: account.kind.iconName,
+            description: Text("支持 mp4 / mov / mkv / ts / avi 等主流封装")
+        )
+    }
+
+    private func lastQuarkFolderButton(_ lastFolder: (folderKey: String, folderTitle: String)) -> some View {
+        Button {
+            crumbs.append(CloudFolderCrumb(id: lastFolder.folderKey, title: lastFolder.folderTitle, folderKey: lastFolder.folderKey))
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("继续浏览上次目录").font(.caption2).foregroundStyle(.secondary)
+                    Text(lastFolder.folderTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func loadCurrentDirectory(forceRefresh: Bool = false) async {
@@ -1231,44 +1242,26 @@ private struct CloudMediaRowView: View {
                     .foregroundStyle(.primary)
 
                 HStack(spacing: 6) {
-                    if !item.subtitle.isEmpty {
-                        Text(item.subtitle)
-                    }
+                    if !item.subtitle.isEmpty { Text(item.subtitle) }
                     let dur = item.formattedDurationString
-                    if !dur.isEmpty {
-                        Text("· \(dur)")
-                    }
+                    if !dur.isEmpty { Text("· \(dur)") }
                 }
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
 
                 if let historyEntry {
                     if historyEntry.isCompleted {
-                        HStack(spacing: 4) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.caption2)
-                            Text("已看完")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(.green)
+                        Label("已看完", systemImage: "checkmark.circle.fill").font(.caption2.weight(.semibold)).foregroundStyle(.green)
                     } else if historyEntry.positionSeconds >= 3.0 {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text("续播 \(WatchHistoryEntry.formatClock(historyEntry.positionSeconds))")
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.cyan)
-                                Text(historyEntry.remainingText)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                Text("续播 \(WatchHistoryEntry.formatClock(historyEntry.positionSeconds))").font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.cyan)
+                                Text(historyEntry.remainingText).font(.caption2).foregroundStyle(.secondary)
                             }
                             if historyEntry.durationSeconds > 1.0 {
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
                                         Capsule().fill(Color.white.opacity(0.14))
-                                        Capsule()
-                                            .fill(Color.cyan)
-                                            .frame(width: max(4, geo.size.width * historyEntry.progress))
+                                        Capsule().fill(Color.cyan).frame(width: max(4, geo.size.width * historyEntry.progress))
                                     }
                                 }
                                 .frame(height: 3)
