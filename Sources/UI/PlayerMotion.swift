@@ -6,9 +6,9 @@ enum PlayerMotion {
     static let drawer: Animation = .snappy(duration: 0.24, extraBounce: 0)
     static let feedback: Animation = .easeOut(duration: 0.12)
 
-    static let drawerTransition: AnyTransition = .opacity.combined(
-        with: .scale(scale: 0.96, anchor: .bottom)
-    )
+    static var drawerTransition: AnyTransition {
+        .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom))
+    }
 
     static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? .linear(duration: 0.01) : animation
