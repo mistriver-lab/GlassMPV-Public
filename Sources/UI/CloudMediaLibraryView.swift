@@ -825,7 +825,7 @@ struct CloudDirectoryBrowserView: View {
         case 2:
             return base.sorted {
                 if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
-                return $0.sizeBytes > $1.sizeBytes
+                return ($0.sizeBytes ?? 0) > ($1.sizeBytes ?? 0)
             }
         default:
             return base
