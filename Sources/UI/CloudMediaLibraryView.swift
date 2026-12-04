@@ -765,6 +765,9 @@ struct CloudDirectoryBrowserView: View {
 
     @State private var crumbs: [CloudFolderCrumb]
     @State private var items: [CloudMediaItem] = []
+    @State private var directoryCache: [String: [CloudMediaItem]] = [:]
+    @State private var sortMode: Int = 0 // 0=默认(文件夹优先), 1=名称, 2=大小
+    @State private var filterMode: Int = 0 // 0=全部, 1=仅文件夹, 2=仅视频
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var busyMessage: String?
@@ -809,40 +812,61 @@ struct CloudDirectoryBrowserView: View {
     }
 
     private var filteredItems: [CloudMediaItem] {
-        let base = items.filter { !$0.isSubtitle }
+        var base = items.filter { !$0.isSubtitle }
+        if filterMode == 1 { base = base.filter(\.isDirectory) }
+        else if filterMode == 2 { base = base.filter { !$0.isDirectory } }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return base }
-        return base.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        if !query.isEmpty {
+            base = base.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        }
+        switch sortMode {
+        case 1:
+            return base.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case 2:
+            return base.sorted {
+                if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+                return $0.sizeBytes > $1.sizeBytes
+            }
+        default:
+            return base
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if crumbs.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
-                            Button {
-                                navigateToCrumb(at: index)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(crumb.title)
-                                        .font(.caption.weight(index == crumbs.count - 1 ? .bold : .medium))
-                                    if index < crumbs.count - 1 {
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
+                                Button {
+                                    navigateToCrumb(at: index)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(crumb.title)
+                                            .font(.caption.weight(index == crumbs.count - 1 ? .bold : .medium))
+                                            .foregroundStyle(index == crumbs.count - 1 ? .cyan : .primary)
+                                        if index < crumbs.count - 1 {
+                                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                        }
                                     }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule().fill(index == crumbs.count - 1 ? Color.cyan.opacity(0.14) : Color.white.opacity(0.06))
+                                    )
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .buttonStyle(.plain)
+                                .id(crumb.id)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .onChange(of: crumbs.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(currentCrumb.id, anchor: .trailing) }
+                    }
                 }
-                .background(.ultraThinMaterial)
             }
 
             List {
@@ -855,6 +879,25 @@ struct CloudDirectoryBrowserView: View {
                             Text(errorMessage)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if account.kind == .quark, currentCrumb.folderKey == "0",
+                   let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
+                    Section {
+                        Button {
+                            crumbs.append(CloudFolderCrumb(id: lastFolder.folderKey, title: lastFolder.folderTitle, folderKey: lastFolder.folderKey))
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.cyan)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("继续浏览上次目录").font(.caption2).foregroundStyle(.secondary)
+                                    Text(lastFolder.folderTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -882,22 +925,14 @@ struct CloudDirectoryBrowserView: View {
                             historyEntry: history,
                             isPinnedFolder: folderPinned,
                             onTap: {
-                                let seekPos: Double
-                                if let history, !history.isCompleted, history.positionSeconds >= 5.0 {
-                                    seekPos = max(0, history.positionSeconds - 2.0)
-                                } else {
-                                    seekPos = 0
-                                }
+                                let seekPos = (history != nil && history?.isCompleted == false && (history?.positionSeconds ?? 0) >= 5.0)
+                                    ? max(0, (history?.positionSeconds ?? 0) - 2.0) : 0
                                 handleItemTap(item, seekTo: seekPos)
                             },
                             onPlayFromBeginning: { handleItemTap(item, seekTo: 0) },
                             onPlayPreferringAlt: {
-                                let seekPos: Double
-                                if let history, !history.isCompleted, history.positionSeconds >= 5.0 {
-                                    seekPos = max(0, history.positionSeconds - 2.0)
-                                } else {
-                                    seekPos = 0
-                                }
+                                let seekPos = (history != nil && history?.isCompleted == false && (history?.positionSeconds ?? 0) >= 5.0)
+                                    ? max(0, (history?.positionSeconds ?? 0) - 2.0) : 0
                                 handleItemTap(item, preferAlternate: true, seekTo: seekPos)
                             },
                             onCacheOffline: { cacheItemOffline(item) },
@@ -910,7 +945,7 @@ struct CloudDirectoryBrowserView: View {
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await loadCurrentDirectory()
+                await loadCurrentDirectory(forceRefresh: true)
             }
         }
         .overlay {
@@ -945,28 +980,28 @@ struct CloudDirectoryBrowserView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    Menu {
+                        Picker("排序方式", selection: $sortMode) {
+                            Text("默认排序").tag(0); Text("按名称").tag(1); Text("按大小").tag(2)
+                        }
+                        Picker("目录筛选", selection: $filterMode) {
+                            Text("全部内容").tag(0); Text("仅看文件夹").tag(1); Text("仅看视频").tag(2)
+                        }
+                    } label: {
+                        Image(systemName: (sortMode == 0 && filterMode == 0) ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    }
                     let isCurPinned = preferencesStore.isPinned(accountID: account.id, folderKey: currentCrumb.folderKey)
                     Button {
-                        preferencesStore.togglePin(
-                            account: account,
-                            folderKey: currentCrumb.folderKey,
-                            folderTitle: currentCrumb.title
-                        )
+                        preferencesStore.togglePin(account: account, folderKey: currentCrumb.folderKey, folderTitle: currentCrumb.title)
                     } label: {
-                        Image(systemName: isCurPinned ? "star.fill" : "star")
-                            .foregroundStyle(isCurPinned ? .yellow : .primary)
+                        Image(systemName: isCurPinned ? "star.fill" : "star").foregroundStyle(isCurPinned ? .yellow : .primary)
                     }
                     .accessibilityLabel(isCurPinned ? "取消首页收藏" : "钉选到首页收藏")
-
-                    if showsCloseButton {
-                        Button("关闭") { dismiss() }
-                    }
+                    if showsCloseButton { Button("关闭") { dismiss() } }
                 }
             }
         }
-        .task(id: currentCrumb.folderKey) {
-            await loadCurrentDirectory()
-        }
+        .task(id: currentCrumb.folderKey) { await loadCurrentDirectory() }
     }
 
     private func navigateToCrumb(at index: Int) {
@@ -974,40 +1009,35 @@ struct CloudDirectoryBrowserView: View {
         crumbs = Array(crumbs.prefix(index + 1))
     }
 
-    private func loadCurrentDirectory() async {
-        isLoading = true
-        errorMessage = nil
-        let secret = store.secret(for: account.id)
+    private func loadCurrentDirectory(forceRefresh: Bool = false) async {
         let key = currentCrumb.folderKey
+        if account.kind == .quark && key != "0" {
+            preferencesStore.recordQuarkFolder(accountID: account.id, folderKey: key, folderTitle: currentCrumb.title)
+        }
+        if !forceRefresh, let cached = directoryCache[key] {
+            items = cached; errorMessage = nil; isLoading = false; return
+        }
+        if directoryCache[key] == nil { items = [] }
+        isLoading = true; errorMessage = nil
+        let secret = store.secret(for: account.id)
         do {
             let fetched: [CloudMediaItem]
             switch account.kind {
             case .quark:
-                let storeRef = store
-                let accRef = account
-                fetched = try await QuarkDriveClient.listDirectory(
-                    parentFid: key,
-                    cookie: secret,
-                    onCookieRefresh: { refreshed in
-                        Task { @MainActor in
-                            storeRef.addOrUpdate(account: accRef, secret: refreshed)
-                        }
-                    }
-                )
-            case .emby:
-                if key.isEmpty {
-                    fetched = try await EmbyClient.listLibraries(account: account, token: secret)
-                } else {
-                    fetched = try await EmbyClient.listItems(account: account, token: secret, parentId: key)
+                let storeRef = store; let accRef = account
+                fetched = try await QuarkDriveClient.listDirectory(parentFid: key, cookie: secret) { refreshed in
+                    Task { @MainActor in storeRef.addOrUpdate(account: accRef, secret: refreshed) }
                 }
+            case .emby:
+                fetched = key.isEmpty
+                    ? try await EmbyClient.listLibraries(account: account, token: secret)
+                    : try await EmbyClient.listItems(account: account, token: secret, parentId: key)
             case .webdav:
                 let urlString = key.isEmpty ? account.baseURL : key
-                guard let url = URL(string: urlString) else {
-                    throw MediaSourceClientError.invalidURL("WebDAV 路径无效")
-                }
+                guard let url = URL(string: urlString) else { throw MediaSourceClientError.invalidURL("WebDAV 路径无效") }
                 fetched = try await WebDAVClient.listDirectory(url: url, username: account.username, password: secret)
             }
-            items = fetched
+            directoryCache[key] = fetched; items = fetched
         } catch {
             errorMessage = error.localizedDescription
         }

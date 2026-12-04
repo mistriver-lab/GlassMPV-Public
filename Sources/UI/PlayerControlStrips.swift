@@ -1,30 +1,37 @@
+import Combine
 import SwiftUI
 
 // MARK: - Smart Source-Adaptive Frame-Rate Preset Strip
 
 struct FrameRatePresetStrip: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject var optical: OpticalFlowPlayerController
+    let coordinator: PlayerCoordinator
+    let optical: OpticalFlowPlayerController
     var compact: Bool = false
     var onSelectPreset: () -> Void = {}
 
+    @State private var sourceFPS: Double = 0
+    @State private var effectiveTargetFPS: OpticalFlowTargetFPS = .x2
+    @State private var interpolationMode: InterpolationMode = .vtOpticalFlow
+    @State private var requestedTargetFPS: OpticalFlowTargetFPS = .x2
+    @State private var hasCurrentURL: Bool = false
+
     var body: some View {
-        let presets = OpticalFlowTargetFPS.smartPresets(forSourceFPS: optical.sourceFPS)
+        let presets = OpticalFlowTargetFPS.smartPresets(forSourceFPS: sourceFPS)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: compact ? 8 : 10) {
                 ForEach(presets) { preset in
                     let isSelected: Bool = {
                         if let target = preset.target {
-                            return coordinator.interpolationMode == .vtOpticalFlow && coordinator.opticalFlowTargetFPS == target
+                            return interpolationMode == .vtOpticalFlow && requestedTargetFPS == target
                         }
-                        return coordinator.interpolationMode == .off
+                        return interpolationMode == .off
                     }()
                     let isEffectiveLower = isSelected
                         && preset.target != nil
-                        && coordinator.currentURL != nil
-                        && optical.effectiveTargetFPS != preset.target
+                        && hasCurrentURL
+                        && effectiveTargetFPS != preset.target
                     let titleText = isEffectiveLower
-                        ? "\(preset.primaryTitle)→\(Int(optical.effectiveTargetFPS.effectiveTargetFPS(sourceFPS: optical.sourceFPS).rounded()))"
+                        ? "\(preset.primaryTitle)→\(Int(effectiveTargetFPS.effectiveTargetFPS(sourceFPS: sourceFPS).rounded()))"
                         : preset.primaryTitle
                     let subtitleText = isEffectiveLower
                         ? "已自动稳帧"
@@ -43,6 +50,18 @@ struct FrameRatePresetStrip: View {
             }
             .padding(.vertical, 2)
         }
+        .onAppear {
+            sourceFPS = optical.sourceFPS
+            effectiveTargetFPS = optical.effectiveTargetFPS
+            interpolationMode = coordinator.interpolationMode
+            requestedTargetFPS = coordinator.opticalFlowTargetFPS
+            hasCurrentURL = coordinator.currentURL != nil
+        }
+        .onReceive(optical.$sourceFPS.removeDuplicates()) { sourceFPS = $0 }
+        .onReceive(optical.$effectiveTargetFPS.removeDuplicates()) { effectiveTargetFPS = $0 }
+        .onReceive(coordinator.$interpolationMode.removeDuplicates()) { interpolationMode = $0 }
+        .onReceive(coordinator.$opticalFlowTargetFPS.removeDuplicates()) { requestedTargetFPS = $0 }
+        .onReceive(coordinator.$currentURL.map { $0 != nil }.removeDuplicates()) { hasCurrentURL = $0 }
     }
 
     private func presetCardButton(
@@ -82,16 +101,21 @@ struct FrameRatePresetStrip: View {
 // MARK: - Quality Enhancement Preset & Comparison Strip
 
 struct QualityPresetStrip: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject var optical: OpticalFlowPlayerController
+    let coordinator: PlayerCoordinator
+    let optical: OpticalFlowPlayerController
     var compact: Bool = false
+
+    @State private var activePreset: VideoEnhancementPreset = .off
+    @State private var activeStrength: VideoEnhancementStrength = .standard
+    @State private var compareMode: VideoEnhancementCompareMode = .off
+    @State private var hasCurrentURL: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: compact ? 8 : 10) {
                     ForEach(VideoEnhancementPreset.allCases) { preset in
-                        let isSelected = (coordinator.videoEnhancementPreset == preset)
+                        let isSelected = (activePreset == preset)
                         Button {
                             coordinator.setVideoEnhancementPreset(preset)
                         } label: {
@@ -124,11 +148,11 @@ struct QualityPresetStrip: View {
                 .padding(.vertical, 2)
             }
 
-            if coordinator.videoEnhancementPreset != .off {
+            if activePreset != .off {
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
                         ForEach(VideoEnhancementStrength.allCases) { strength in
-                            let selected = (coordinator.videoEnhancementStrength == strength)
+                            let selected = (activeStrength == strength)
                             Button {
                                 coordinator.setVideoEnhancementStrength(strength)
                             } label: {
@@ -147,9 +171,9 @@ struct QualityPresetStrip: View {
 
                     Spacer(minLength: 4)
 
-                    if coordinator.currentURL != nil {
+                    if hasCurrentURL {
                         HStack(spacing: 6) {
-                            let isSplit = (coordinator.qualityCompareMode == .split)
+                            let isSplit = (compareMode == .split)
                             Button {
                                 coordinator.setQualityCompareMode(isSplit ? .off : .split)
                             } label: {
@@ -168,7 +192,7 @@ struct QualityPresetStrip: View {
                             }
                             .buttonStyle(.plain)
 
-                            let isOriginal = (coordinator.qualityCompareMode == .original)
+                            let isOriginal = (compareMode == .original)
                             Button {
                                 coordinator.setQualityCompareMode(isOriginal ? .off : .original)
                             } label: {
@@ -191,5 +215,15 @@ struct QualityPresetStrip: View {
                 }
             }
         }
+        .onAppear {
+            activePreset = coordinator.videoEnhancementPreset
+            activeStrength = coordinator.videoEnhancementStrength
+            compareMode = coordinator.qualityCompareMode
+            hasCurrentURL = coordinator.currentURL != nil
+        }
+        .onReceive(coordinator.$videoEnhancementPreset.removeDuplicates()) { activePreset = $0 }
+        .onReceive(coordinator.$videoEnhancementStrength.removeDuplicates()) { activeStrength = $0 }
+        .onReceive(coordinator.$qualityCompareMode.removeDuplicates()) { compareMode = $0 }
+        .onReceive(coordinator.$currentURL.map { $0 != nil }.removeDuplicates()) { hasCurrentURL = $0 }
     }
 }

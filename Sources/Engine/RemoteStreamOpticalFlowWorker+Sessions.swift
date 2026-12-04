@@ -31,7 +31,8 @@ extension RemoteStreamOpticalFlowWorker {
         let exponent = OpticalFlowResolutionPlanner.lowLatencyExponent(forInterpolatedFrames: maxInterp)
         let effectiveSpatial2x = requestedSpatial2x && !spatial2xHardwareUnsupported
         let effectiveQualityCoop = readPreferQualityEnhancementCoop() && max(srcWidth, srcHeight) >= 3000
-        let planSig = "\(srcWidth)x\(srcHeight):\(targetFPS.rawValue):\(maxInterp):\(effectiveSpatial2x ? "s2x" : "s1x"):\(effectiveQualityCoop ? "qcoop" : "raw")"
+        let archivedLowRes = readUseArchivedLowResHighFPS()
+        let planSig = "\(srcWidth)x\(srcHeight):\(targetFPS.rawValue):\(maxInterp):\(effectiveSpatial2x ? "s2x" : "s1x"):\(effectiveQualityCoop ? "qcoop" : "raw"):\(archivedLowRes ? "lab" : "2xcap")"
         if planSig != candidatePlanSignature {
             candidates = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
                 sourceWidth: srcWidth,
@@ -39,7 +40,8 @@ extension RemoteStreamOpticalFlowWorker {
                 targetFPS: targetFPS,
                 maxInterpolatedFrames: maxInterp,
                 requestedSpatial2x: effectiveSpatial2x,
-                preferQualityEnhancementCoop: effectiveQualityCoop
+                preferQualityEnhancementCoop: effectiveQualityCoop,
+                useArchivedLowResHighFPS: archivedLowRes
             )
             candidatePlanSignature = planSig
             candidateIndex = 0

@@ -163,7 +163,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     }
     let endObserverHolder = EndObserverHolder()
     var activeActivityIncludesLatencyCritical: Bool = false
+    var labHighFPSLowResFallbackEnabled: Bool = false
     @Published var isPictureInPictureActive: Bool = false
+
+    @MainActor
+    func setLabHighFPSLowResFallbackEnabled(_ enabled: Bool) {
+        labHighFPSLowResFallbackEnabled = enabled
+        remoteFlowWorker?.updateLabHighFPSLowResFallback(enabled)
+    }
     @MainActor var pipState = OpticalFlowPiPRuntimeState()
 
     @MainActor

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.54"
+    static let releaseTag = "0.1.0-beta.55"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.55",
+            date: "2026-12-04",
+            highlights: [
+                "消除设置二级菜单滑动卡顿：解除设置页、字幕页与帧率/画质条对高频 `optical` / `coordinator` / `subtitleManager` 的整树观察，改用精确 `onReceive` 与 `.drawingGroup()` 预览缓存",
+                "60/120fps 默认沿用 2× 高清分辨率阶梯（1080p/810p），将旧版 720p/540p/480p 低分辨率稳帧方案完整备案并收归「实验室开发功能」开关",
+                "夸克网盘目录浏览优化：新增目录内存缓存（返回上一级秒开）、自动滚动胶囊面包屑、排序/筛选菜单与根目录一键「继续浏览上次目录」"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.54",
             date: "2026-12-04",

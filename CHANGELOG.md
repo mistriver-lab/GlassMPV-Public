@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.55] - 2026-12-04
+
+### 消除设置二级菜单滑动卡顿、60/120fps 默认沿用 2× 高清分辨率（旧方案归入实验室）、夸克网盘目录浏览优化
+- **消除播放选项二级菜单滚动卡顿 (`PlayerUnifiedSettingsSheet.swift` + `PlayerControlStrips.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
+  - `PlayerUnifiedSettingsSheet` 与 `SubtitleSettingsSections` 解除对 `coordinator` 和 `subtitleManager` 的整页 `@ObservedObject` 观察，改由 `onReceive` 精确订阅所需属性，彻底屏蔽播放中 `runtimeTimeline` 与逐句 `embeddedLiveLines` / `ffmpegActiveBitmap` 引发的整表重建；
+  - `FrameRatePresetStrip` 与 `QualityPresetStrip` 解除 4Hz `optical` `@ObservedObject` 订阅，并在字幕预览卡片启用 `.drawingGroup()` 离屏缓存。
+- **60/120fps 保留 2× 高清分辨率上限 + 实验室备案 (`RemoteStreamOpticalFlowWorker*.swift` + `UserPreferencesStore.swift` + `InfuseHomeShellView.swift`)**：
+  - 默认关闭实验室开关时，60fps 与 120fps 均沿用 2× 同级高清分辨率阶梯（`1080p/810p`，协同画质增强时为 `810p/720p`）；
+  - 将此前备案的 60/120fps 低分辨率稳帧降档方案（`720p/540p/480p`）收纳至「设置 → 实验室开发功能」开关（`labHighFPSLowResFallbackEnabled`）。
+- **夸克网盘进入目录优化 (`CloudMediaLibraryView.swift` + `UserPreferencesStore.swift`)**：
+  - 新增 `directoryCache` 目录内存缓存实现返回上一级与重复进入秒开、胶囊式自动滚动面包屑导航、顶栏排序（默认/名称/大小）与筛选（全部/仅文件夹/仅视频）菜单，以及夸克根目录一键「继续浏览上次目录」快捷直达。
+
 ## [v0.1.0-beta.54] - 2026-12-04
 
 ### UI 入口重组与二级菜单现代 Liquid Glass 改版 + 消除高频重绘与动画卡顿

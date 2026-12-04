@@ -47,3 +47,30 @@ def test_player_hud_has_zero_animated_shadows():
     for fname in ("LiquidGlassPlayerView.swift", "PlayerHUDComponents.swift", "PlayerHUDOverlayCards.swift"):
         src = (UI_DIR / fname).read_text(encoding="utf-8")
         assert ".shadow(" not in src, f"Found .shadow( in {fname}"
+
+
+def test_settings_sheets_and_strips_avoid_high_freq_observed_object():
+    strips = (UI_DIR / "PlayerControlStrips.swift").read_text(encoding="utf-8")
+    assert "@ObservedObject var optical" not in strips
+    assert "@ObservedObject var coordinator" not in strips
+
+    unified = (UI_DIR / "PlayerUnifiedSettingsSheet.swift").read_text(encoding="utf-8")
+    assert "@ObservedObject var coordinator" not in unified
+    assert "@ObservedObject private var subtitleManager" not in unified
+    assert "LabExperimentalSection" in unified
+
+    sub_sheets = (UI_DIR / "PlayerLibraryAndSubtitleSheets.swift").read_text(encoding="utf-8")
+    assert "struct SubtitleSettingsSections" in sub_sheets
+    sub_section = sub_sheets.split("struct SubtitleSettingsSections", 1)[1].split("struct SubtitleControlSheet", 1)[0]
+    assert "@ObservedObject var coordinator" not in sub_section
+    assert "@ObservedObject var subtitleManager" not in sub_section
+
+
+def test_lab_fallback_and_quark_directory_optimization_present():
+    prefs = (ROOT / "Sources" / "Models" / "UserPreferencesStore.swift").read_text(encoding="utf-8")
+    assert "labHighFPSLowResFallbackEnabled" in prefs
+    assert "lastQuarkFolder" in prefs
+
+    cloud = (UI_DIR / "CloudMediaLibraryView.swift").read_text(encoding="utf-8")
+    assert "directoryCache" in cloud
+    assert "lastQuarkFolder" in cloud

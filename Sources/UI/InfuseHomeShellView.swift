@@ -538,21 +538,23 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
 
                 Section("画质增强与 ANE 光流") {
-                    Button {
-                        showEnhancementSheet = true
-                    } label: {
+                    Button { showEnhancementSheet = true } label: {
                         HStack {
-                            Label("默认光流档位与超分增强", systemImage: "sparkles")
-                                .foregroundStyle(.primary)
+                            Label("默认光流档位与超分增强", systemImage: "sparkles").foregroundStyle(.primary)
                             Spacer()
-                            Text("\(coordinator.currentEnhancementSummary) · \(coordinator.videoEnhancementPreset.shortBadge)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                            Text("\(coordinator.currentEnhancementSummary) · \(coordinator.videoEnhancementPreset.shortBadge)").font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         }
                     }
+                }
+
+                Section("实验室开发功能") {
+                    Toggle("60 / 120fps 低分辨率稳帧（旧版备案）", isOn: Binding(
+                        get: { preferencesStore.labHighFPSLowResFallbackEnabled },
+                        set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
+                    ))
+                    Text("默认关闭：60/120fps 保持 2× 高清分辨率上限 (1080p/810p)；开启后恢复旧版 720p/540p/480p 降档方案。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
 
                 Section("本地缓存与历史") {

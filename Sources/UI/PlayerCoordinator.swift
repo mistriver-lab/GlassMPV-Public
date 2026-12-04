@@ -181,6 +181,7 @@ final class PlayerCoordinator: ObservableObject {
         isAspectFill = preferencesStore.defaultAspectFill
         interpolationEnginePreference = preferencesStore.interpolationEnginePreference
         opticalFlowController.setInterpolationEnginePreference(interpolationEnginePreference)
+        opticalFlowController.setLabHighFPSLowResFallbackEnabled(preferencesStore.labHighFPSLowResFallbackEnabled)
         opticalFlowController.setEDREnabled(isEDREnabled)
         opticalFlowController.setAspectFill(isAspectFill)
         opticalFlowController.isLoopingEnabled = isLooping
@@ -1744,6 +1745,12 @@ final class PlayerCoordinator: ObservableObject {
         opticalFlowController.seekRelative(delta)
     }
 
+    func setLabHighFPSLowResFallbackEnabled(_ enabled: Bool) {
+        preferencesStore.labHighFPSLowResFallbackEnabled = enabled
+        opticalFlowController.setLabHighFPSLowResFallbackEnabled(enabled)
+        recordUISwitch("labHighFPSLowRes=\(enabled)")
+    }
+
     var activeCurrentTime: Double {
         opticalFlowController.currentTime
     }
@@ -1758,6 +1765,7 @@ final class PlayerCoordinator: ObservableObject {
 
     private func startPlayback(seekTo: Double = 0, autoPlay: Bool = true) {
         guard let url = currentURL else { return }
+        opticalFlowController.setLabHighFPSLowResFallbackEnabled(preferencesStore.labHighFPSLowResFallbackEnabled)
         opticalFlowController.setEDREnabled(isEDREnabled)
         opticalFlowController.setAspectFill(isAspectFill)
         opticalFlowController.isLoopingEnabled = isLooping

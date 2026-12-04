@@ -74,8 +74,12 @@ final class UserPreferencesStore: ObservableObject {
     @Published var interpolationEnginePreference: InterpolationEnginePreference {
         didSet { defaults.set(interpolationEnginePreference.rawValue, forKey: Keys.interpolationEnginePreference) }
     }
+    @Published var labHighFPSLowResFallbackEnabled: Bool {
+        didSet { defaults.set(labHighFPSLowResFallbackEnabled, forKey: Keys.labHighFPSLowResFallbackEnabled) }
+    }
     @Published private(set) var pinnedFolders: [PinnedFolder]
     @Published private(set) var folderIntroDurations: [String: Int]
+    @Published private(set) var lastQuarkFolders: [String: [String: String]]
 
     private let defaults: UserDefaults
 
@@ -89,8 +93,10 @@ final class UserPreferencesStore: ObservableObject {
         static let autoPictureInPicture = "glassmpv.pref.autoPictureInPicture.v1"
         static let showDeveloperHUD = "glassmpv.pref.showDeveloperHUD"
         static let interpolationEnginePreference = "glassmpv.pref.interpolationEngine.v1"
+        static let labHighFPSLowResFallbackEnabled = "glassmpv.pref.labHighFPSLowResFallback.v1"
         static let pinnedFolders = "glassmpv.pref.pinnedFolders.v1"
         static let folderIntroDurations = "glassmpv.pref.folderIntroDurations.v1"
+        static let lastQuarkFolders = "glassmpv.pref.lastQuarkFolders.v1"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -121,6 +127,7 @@ final class UserPreferencesStore: ObservableObject {
             self.autoPictureInPicture = true
         }
         self.showDeveloperHUD = defaults.bool(forKey: Keys.showDeveloperHUD)
+        self.labHighFPSLowResFallbackEnabled = defaults.bool(forKey: Keys.labHighFPSLowResFallbackEnabled)
         if let rawEngine = defaults.string(forKey: Keys.interpolationEnginePreference),
            let decodedEngine = InterpolationEnginePreference(rawValue: rawEngine) {
             self.interpolationEnginePreference = decodedEngine
@@ -140,6 +147,30 @@ final class UserPreferencesStore: ObservableObject {
             self.folderIntroDurations = decoded
         } else {
             self.folderIntroDurations = [:]
+        }
+
+        if let data = defaults.data(forKey: Keys.lastQuarkFolders),
+           let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
+            self.lastQuarkFolders = decoded
+        } else {
+            self.lastQuarkFolders = [:]
+        }
+    }
+
+    func lastQuarkFolder(for accountID: UUID) -> (folderKey: String, folderTitle: String)? {
+        guard let info = lastQuarkFolders[accountID.uuidString],
+              let key = info["key"], !key.isEmpty, key != "0",
+              let title = info["title"], !title.isEmpty else {
+            return nil
+        }
+        return (key, title)
+    }
+
+    func recordQuarkFolder(accountID: UUID, folderKey: String, folderTitle: String) {
+        guard !folderKey.isEmpty, folderKey != "0", !folderTitle.isEmpty else { return }
+        lastQuarkFolders[accountID.uuidString] = ["key": folderKey, "title": folderTitle]
+        if let data = try? JSONEncoder().encode(lastQuarkFolders) {
+            defaults.set(data, forKey: Keys.lastQuarkFolders)
         }
     }
 

@@ -490,13 +490,22 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
 
     @MainActor
     func testFPS120FallbackCapsMetalFXCapAndWorkerReconfigureSerialization() async throws {
-        // 1. .fps120 分辨率阶梯：原画带 720p->540p->480p，4K超分协同直起 540p->480p 防止 ANE >41.7ms 卡死
-        let caps120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+        // 1. 默认 60/120fps 保持 2× 同级高清分辨率上限；开启实验室备案开关 (useArchivedLowResHighFPS: true) 后恢复 720p->540p->480p 阶梯
+        let default120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
             forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false
+        )
+        XCTAssertEqual(default120Raw.map(\.0), [1920, 1440])
+        let default60Coop = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+            forTargetFPS: .fps60, maxInterpolatedFrames: 2, preferQualityEnhancementCoop: true
+        )
+        XCTAssertEqual(default60Coop.map(\.0), [1440, 1280])
+
+        let caps120Raw = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false, useArchivedLowResHighFPS: true
         )
         XCTAssertEqual(caps120Raw.map(\.0), [1280, 960, 854])
         let caps120Coop = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
-            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: true
+            forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: true, useArchivedLowResHighFPS: true
         )
         XCTAssertEqual(caps120Coop.map(\.0), [960, 854])
 

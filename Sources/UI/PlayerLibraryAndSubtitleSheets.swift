@@ -452,15 +452,27 @@ struct SubtitleOverlayView: View {
 }
 
 struct SubtitleSettingsSections: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject var subtitleManager: SubtitleManager
+    let coordinator: PlayerCoordinator
+    let subtitleManager: SubtitleManager
     let onDismissForFilePicker: () -> Void
 
-    var body: some View {
-        Section("字幕轨道") {
-            Toggle("显示字幕", isOn: $subtitleManager.isEnabled)
+    @State private var isEnabled: Bool = true
+    @State private var availableTracks: [SubtitleTrackOption] = []
+    @State private var selectedTrackID: String?
+    @State private var isLoadingTrack: Bool = false
+    @State private var isScanningCloudDirectory: Bool = false
+    @State private var statusMessage: String?
+    @State private var styleMirror: SubtitleStyleSettings = .default
 
-            if subtitleManager.isScanningCloudDirectory {
+    var body: some View {
+        Group {
+        Section("字幕轨道") {
+            Toggle("显示字幕", isOn: Binding(
+                get: { isEnabled },
+                set: { isEnabled = $0; subtitleManager.isEnabled = $0 }
+            ))
+
+            if isScanningCloudDirectory {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在扫描原云盘目录字幕...")
@@ -469,7 +481,7 @@ struct SubtitleSettingsSections: View {
                 }
             }
 
-            if subtitleManager.isLoadingTrack {
+            if isLoadingTrack {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在加载并解析字幕...")
@@ -478,14 +490,14 @@ struct SubtitleSettingsSections: View {
                 }
             }
 
-            if let status = subtitleManager.statusMessage {
+            if let status = statusMessage {
                 Text(status)
                     .font(.caption2)
                     .foregroundStyle(.cyan)
             }
 
-            if subtitleManager.availableTracks.isEmpty {
-                if !subtitleManager.isScanningCloudDirectory {
+            if availableTracks.isEmpty {
+                if !isScanningCloudDirectory {
                     Text("未发现内嵌或同目录字幕，可点击下方按钮导入外挂字幕（支持 SRT/ASS/SSA/VTT/SUB/SUP/SMI/LRC/SBV/TXT 等）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -498,14 +510,14 @@ struct SubtitleSettingsSections: View {
                     HStack {
                         Text("关闭字幕")
                         Spacer()
-                        if subtitleManager.selectedTrackID == nil {
+                        if selectedTrackID == nil {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.cyan)
                         }
                     }
                 }
 
-                ForEach(subtitleManager.availableTracks) { track in
+                ForEach(availableTracks) { track in
                     Button {
                         let storeRef = coordinator.mediaSourceStore
                         subtitleManager.selectTrack(track) { accountID in
@@ -523,7 +535,7 @@ struct SubtitleSettingsSections: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if subtitleManager.selectedTrackID == track.id {
+                            if selectedTrackID == track.id {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.cyan)
                             }
@@ -563,20 +575,21 @@ struct SubtitleSettingsSections: View {
                 CinematicSubtitleBlock(
                     lines: SubtitleTextLayout.classifyLines(
                         ["这就是我想让你看到的画面\nThis is what I wanted you to see"],
-                        bilingualHierarchy: subtitleManager.style.bilingualHierarchy
+                        bilingualHierarchy: styleMirror.bilingualHierarchy
                     ),
-                    style: subtitleManager.style
+                    style: styleMirror
                 )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
             }
+            .drawingGroup()
             .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
 
             HStack(spacing: 8) {
                 ForEach(SubtitleAppearancePreset.allCases) { preset in
-                    let isSelected = subtitleManager.style.appearancePreset == preset
+                    let isSelected = styleMirror.appearancePreset == preset
                     Button {
-                        subtitleManager.style.applyPreset(preset)
+                        styleMirror.applyPreset(preset)
                     } label: {
                         Text(preset.rawValue)
                             .font(.caption.weight(.semibold))
@@ -599,22 +612,22 @@ struct SubtitleSettingsSections: View {
             }
             .padding(.vertical, 4)
 
-            Toggle("双语自动分层 (中文主 / 英文次)", isOn: $subtitleManager.style.bilingualHierarchy)
-            Toggle("繁体转简体 (零依赖)", isOn: $subtitleManager.style.convertTraditionalToSimplified)
-            Picker("文本编码", selection: $subtitleManager.style.preferredEncoding) {
+            Toggle("双语自动分层 (中文主 / 英文次)", isOn: $styleMirror.bilingualHierarchy)
+            Toggle("繁体转简体 (零依赖)", isOn: $styleMirror.convertTraditionalToSimplified)
+            Picker("文本编码", selection: $styleMirror.preferredEncoding) {
                 ForEach(SubtitleTextEncodingOption.allCases) { opt in
                     Text(opt.rawValue).tag(opt)
                 }
             }
 
-            Picker("字体风格", selection: $subtitleManager.style.fontDesign) {
+            Picker("字体风格", selection: $styleMirror.fontDesign) {
                 ForEach(SubtitleFontDesign.allCases) { design in
                     Text(design.rawValue).tag(design)
                 }
             }
             .pickerStyle(.segmented)
 
-            Picker("字体颜色", selection: $subtitleManager.style.colorPreset) {
+            Picker("字体颜色", selection: $styleMirror.colorPreset) {
                 ForEach(SubtitleColorPreset.allCases) { preset in
                     Text(preset.rawValue).tag(preset)
                 }
@@ -624,104 +637,56 @@ struct SubtitleSettingsSections: View {
 
         Section("样式与同步微调") {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("字号大小")
-                    Spacer()
-                    Text("\(Int(subtitleManager.style.fontSize)) pt")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.fontSize, in: 14...34, step: 1)
-                    .tint(.cyan)
+                HStack { Text("字号大小"); Spacer(); Text("\(Int(styleMirror.fontSize)) pt").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.fontSize, in: 14...34, step: 1).tint(.cyan)
             }
-
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("柔边描边粗细")
-                    Spacer()
-                    Text(String(format: "%.1f px", subtitleManager.style.outlineWidth))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.outlineWidth, in: 0...3.0, step: 0.2)
-                    .tint(.cyan)
+                HStack { Text("柔边描边粗细"); Spacer(); Text(String(format: "%.1f px", styleMirror.outlineWidth)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.outlineWidth, in: 0...3.0, step: 0.2).tint(.cyan)
             }
-
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("画面融合透明度")
-                    Spacer()
-                    Text("\(Int((subtitleManager.style.textOpacity * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.textOpacity, in: 0.65...1.0, step: 0.02)
-                    .tint(.cyan)
+                HStack { Text("画面融合透明度"); Spacer(); Text("\(Int((styleMirror.textOpacity * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.textOpacity, in: 0.65...1.0, step: 0.02).tint(.cyan)
             }
-
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("阴影深度")
-                    Spacer()
-                    Text("\(Int((subtitleManager.style.shadowStrength * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.shadowStrength, in: 0...1.0, step: 0.05)
-                    .tint(.cyan)
+                HStack { Text("阴影深度"); Spacer(); Text("\(Int((styleMirror.shadowStrength * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.shadowStrength, in: 0...1.0, step: 0.05).tint(.cyan)
             }
-
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("背景底衬 (0% 即无框)")
-                    Spacer()
-                    Text("\(Int((subtitleManager.style.backgroundOpacity * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.backgroundOpacity, in: 0...0.85, step: 0.05)
-                    .tint(.cyan)
+                HStack { Text("背景底衬 (0% 即无框)"); Spacer(); Text("\(Int((styleMirror.backgroundOpacity * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.backgroundOpacity, in: 0...0.85, step: 0.05).tint(.cyan)
             }
-
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("底部边距")
-                    Spacer()
-                    Text("\(Int(subtitleManager.style.bottomPadding)) pt")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $subtitleManager.style.bottomPadding, in: 8...90, step: 2)
-                    .tint(.cyan)
+                HStack { Text("底部边距"); Spacer(); Text("\(Int(styleMirror.bottomPadding)) pt").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                Slider(value: $styleMirror.bottomPadding, in: 8...90, step: 2).tint(.cyan)
             }
 
             HStack {
                 Text("时间偏移")
                 Spacer()
-                Button("-0.25s") {
-                    subtitleManager.style.timeOffsetSeconds -= 0.25
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Text(String(format: "%+.2fs", subtitleManager.style.timeOffsetSeconds))
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .frame(minWidth: 56)
-
-                Button("+0.25s") {
-                    subtitleManager.style.timeOffsetSeconds += 0.25
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if abs(subtitleManager.style.timeOffsetSeconds) > 0.01 {
-                    Button("归零") {
-                        subtitleManager.style.timeOffsetSeconds = 0
-                    }
-                    .font(.caption2)
+                Button("-0.25s") { styleMirror.timeOffsetSeconds -= 0.25 }.buttonStyle(.bordered).controlSize(.small)
+                Text(String(format: "%+.2fs", styleMirror.timeOffsetSeconds)).font(.caption.monospacedDigit().weight(.semibold)).frame(minWidth: 56)
+                Button("+0.25s") { styleMirror.timeOffsetSeconds += 0.25 }.buttonStyle(.bordered).controlSize(.small)
+                if abs(styleMirror.timeOffsetSeconds) > 0.01 {
+                    Button("归零") { styleMirror.timeOffsetSeconds = 0 }.font(.caption2)
                 }
             }
         }
+        }
+        .onAppear {
+            isEnabled = subtitleManager.isEnabled; availableTracks = subtitleManager.availableTracks
+            selectedTrackID = subtitleManager.selectedTrackID; isLoadingTrack = subtitleManager.isLoadingTrack
+            isScanningCloudDirectory = subtitleManager.isScanningCloudDirectory; statusMessage = subtitleManager.statusMessage
+            styleMirror = subtitleManager.style
+        }
+        .onReceive(subtitleManager.$isEnabled.removeDuplicates()) { isEnabled = $0 }
+        .onReceive(subtitleManager.$availableTracks) { availableTracks = $0 }
+        .onReceive(subtitleManager.$selectedTrackID.removeDuplicates()) { selectedTrackID = $0 }
+        .onReceive(subtitleManager.$isLoadingTrack.removeDuplicates()) { isLoadingTrack = $0 }
+        .onReceive(subtitleManager.$isScanningCloudDirectory.removeDuplicates()) { isScanningCloudDirectory = $0 }
+        .onReceive(subtitleManager.$statusMessage.removeDuplicates()) { statusMessage = $0 }
+        .onReceive(subtitleManager.$style.removeDuplicates()) { if styleMirror != $0 { styleMirror = $0 } }
+        .onChange(of: styleMirror) { _, next in if subtitleManager.style != next { subtitleManager.style = next } }
     }
 }
 

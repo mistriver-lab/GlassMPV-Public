@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum PlayerSettingsTab: String, CaseIterable, Identifiable {
@@ -11,10 +12,10 @@ enum PlayerSettingsTab: String, CaseIterable, Identifiable {
 
 @MainActor
 struct PlayerUnifiedSettingsSheet: View {
-    @ObservedObject var coordinator: PlayerCoordinator
+    let coordinator: PlayerCoordinator
     private let optical: OpticalFlowPlayerController
-    @ObservedObject private var subtitleManager: SubtitleManager
-    @ObservedObject private var preferencesStore: UserPreferencesStore
+    private let subtitleManager: SubtitleManager
+    private let preferencesStore: UserPreferencesStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: PlayerSettingsTab
@@ -27,8 +28,8 @@ struct PlayerUnifiedSettingsSheet: View {
     ) {
         self.coordinator = coordinator
         self.optical = coordinator.opticalFlowController
-        self._subtitleManager = ObservedObject(wrappedValue: coordinator.subtitleManager)
-        self._preferencesStore = ObservedObject(wrappedValue: coordinator.preferencesStore)
+        self.subtitleManager = coordinator.subtitleManager
+        self.preferencesStore = coordinator.preferencesStore
         self._selectedTab = State(initialValue: initialTab)
         self.onOpenDiagnostics = onOpenDiagnostics
     }
@@ -85,7 +86,7 @@ struct PlayerUnifiedSettingsSheet: View {
                 LabeledContent("补帧内核", value: InterpolationEnginePreference.aneNeural.shortBadge)
                     .font(.subheadline)
 
-                Text("统一由 Apple ANE 神经网络插帧 + 硬件超分驱动，兼顾零撕裂鲁棒性与流畅能效（已下线易撕裂的 4K 粗网格 GPU 光流）。")
+                Text("默认 60 / 120fps 均保持 2× 高清分辨率阶梯再补帧；如需体验极限低清高帧方案，可在下方实验室开关中开启。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -104,32 +105,175 @@ struct PlayerUnifiedSettingsSheet: View {
             preferencesStore: preferencesStore
         )
 
-        if coordinator.currentStreamVariants.count > 1 {
-            Section("片源画质流") {
-                ForEach(coordinator.orderedStreamVariantsForPicker) { variant in
-                    let isCurrent = coordinator.isCurrentStreamVariant(variant)
-                    let badReason = coordinator.unplayableVariantReasons[variant.id]
+        LabExperimentalSection(
+            coordinator: coordinator,
+            preferencesStore: preferencesStore
+        )
+
+        VideoStreamVariantsSection(coordinator: coordinator) {
+            dismiss()
+        }
+    }
+
+    @ViewBuilder
+    private var playbackSectionContent: some View {
+        PlaybackSpeedSection(coordinator: coordinator)
+        PlaybackChaseSection(
+            coordinator: coordinator,
+            preferencesStore: preferencesStore,
+            onDismiss: { dismiss() }
+        )
+        PlaybackSystemSection(
+            coordinator: coordinator,
+            preferencesStore: preferencesStore,
+            onDismiss: { dismiss() },
+            onOpenDiagnostics: onOpenDiagnostics
+        )
+    }
+}
+
+private struct VideoPictureSection: View {
+    let coordinator: PlayerCoordinator
+    let optical: OpticalFlowPlayerController
+    @ObservedObject var preferencesStore: UserPreferencesStore
+
+    @State private var isAspectFill: Bool = false
+    @State private var isHDRContent: Bool = false
+    @State private var isEDREnabled: Bool = true
+
+    var body: some View {
+        Section("画面与色彩") {
+            Picker("缩放模式", selection: Binding(
+                get: { isAspectFill },
+                set: {
+                    isAspectFill = $0
+                    coordinator.setAspectFill($0)
+                }
+            )) {
+                Text("原始比例 (适应)").tag(false)
+                Text("充满屏幕 (裁边)").tag(true)
+            }
+
+            if isHDRContent {
+                Toggle("HDR / EDR 峰值亮度渲染", isOn: Binding(
+                    get: { isEDREnabled },
+                    set: {
+                        isEDREnabled = $0
+                        coordinator.setEDREnabled($0)
+                    }
+                ))
+            }
+
+            Toggle("在播放顶部显示技术参数角标", isOn: $preferencesStore.showDeveloperHUD)
+        }
+        .onAppear {
+            isAspectFill = coordinator.isAspectFill
+            isHDRContent = optical.isHDRContent
+            isEDREnabled = coordinator.isEDREnabled
+        }
+        .onReceive(coordinator.$isAspectFill.removeDuplicates()) { isAspectFill = $0 }
+        .onReceive(optical.$isHDRContent.removeDuplicates()) { isHDRContent = $0 }
+        .onReceive(coordinator.$isEDREnabled.removeDuplicates()) { isEDREnabled = $0 }
+    }
+}
+
+private struct LabExperimentalSection: View {
+    let coordinator: PlayerCoordinator
+    @ObservedObject var preferencesStore: UserPreferencesStore
+
+    var body: some View {
+        Section("实验室开发功能") {
+            Toggle("60 / 120fps 低分辨率稳帧方案（旧版备案）", isOn: Binding(
+                get: { preferencesStore.labHighFPSLowResFallbackEnabled },
+                set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
+            ))
+            Text("关闭时（推荐）：60 / 120fps 沿用 2× 高清分辨率上限 (1080p/810p)；开启后启用备案的 720p/540p/480p 极限降档策略供测试体验。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct VideoStreamVariantsSection: View {
+    let coordinator: PlayerCoordinator
+    let onSwitch: () -> Void
+
+    @State private var variants: [StreamVariantOption] = []
+
+    var body: some View {
+        Group {
+            if variants.count > 1 {
+                Section("片源画质流") {
+                    ForEach(variants) { variant in
+                        let isCurrent = coordinator.isCurrentStreamVariant(variant)
+                        let badReason = coordinator.unplayableVariantReasons[variant.id]
+                        Button {
+                            coordinator.switchStreamVariant(variant)
+                            onSwitch()
+                        } label: {
+                            HStack {
+                                Text(variant.label)
+                                    .foregroundStyle(badReason == nil ? .primary : .secondary)
+                                Spacer()
+                                if let badReason {
+                                    Text(badReason)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.15), in: Capsule())
+                                } else if variant.isHLS {
+                                    Text("HLS")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if isCurrent {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.cyan)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { variants = coordinator.orderedStreamVariantsForPicker }
+        .onReceive(coordinator.$currentStreamVariants) { _ in
+            variants = coordinator.orderedStreamVariantsForPicker
+        }
+    }
+}
+
+private struct AudioTrackSection: View {
+    let coordinator: PlayerCoordinator
+    let optical: OpticalFlowPlayerController
+
+    @State private var tracks: [AudioTrackOption] = []
+    @State private var selectedIndex: Int?
+
+    var body: some View {
+        Section("内嵌音轨") {
+            if tracks.isEmpty {
+                LabeledContent("当前音轨", value: "默认主音轨")
+            } else {
+                ForEach(tracks) { track in
+                    let isSelected = (selectedIndex == track.id)
                     Button {
-                        coordinator.switchStreamVariant(variant)
-                        dismiss()
+                        selectedIndex = track.id
+                        coordinator.selectAudioTrack(at: track.id)
                     } label: {
                         HStack {
-                            Text(variant.label)
-                                .foregroundStyle(badReason == nil ? .primary : .secondary)
-                            Spacer()
-                            if let badReason {
-                                Text(badReason)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.orange.opacity(0.15), in: Capsule())
-                            } else if variant.isHLS {
-                                Text("HLS")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.displayName)
+                                    .foregroundStyle(.primary)
+                                if !track.languageCode.isEmpty && track.languageCode != "und" {
+                                    Text(track.languageCode)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            if isCurrent {
+                            Spacer()
+                            if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.cyan)
                             }
@@ -138,15 +282,26 @@ struct PlayerUnifiedSettingsSheet: View {
                 }
             }
         }
+        .onAppear {
+            tracks = optical.availableAudioTracks
+            selectedIndex = optical.selectedAudioTrackIndex
+        }
+        .onReceive(optical.$availableAudioTracks) { tracks = $0 }
+        .onReceive(optical.$selectedAudioTrackIndex.removeDuplicates()) { selectedIndex = $0 }
     }
+}
 
-    @ViewBuilder
-    private var playbackSectionContent: some View {
+private struct PlaybackSpeedSection: View {
+    let coordinator: PlayerCoordinator
+    @State private var speed: Double = 1.0
+
+    var body: some View {
         Section("倍速调节") {
             HStack(spacing: 6) {
                 ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5], id: \.self) { rate in
-                    let selected = abs(coordinator.speed - rate) < 0.01
+                    let selected = abs(speed - rate) < 0.01
                     Button {
+                        speed = rate
                         coordinator.setSpeed(rate)
                     } label: {
                         Text("\(rate, specifier: "%.2g")×")
@@ -167,11 +322,26 @@ struct PlayerUnifiedSettingsSheet: View {
                 }
             }
         }
+        .onAppear { speed = coordinator.speed }
+        .onReceive(coordinator.$speed.removeDuplicates()) { speed = $0 }
+    }
+}
 
+private struct PlaybackChaseSection: View {
+    let coordinator: PlayerCoordinator
+    @ObservedObject var preferencesStore: UserPreferencesStore
+    let onDismiss: () -> Void
+
+    @State private var isLooping: Bool = true
+
+    var body: some View {
         Section("追剧与片头跳过") {
             Toggle("单集循环播放", isOn: Binding(
-                get: { coordinator.isLooping },
-                set: { coordinator.setLooping($0) }
+                get: { isLooping },
+                set: {
+                    isLooping = $0
+                    coordinator.setLooping($0)
+                }
             ))
 
             Toggle("片尾自动显示「下一集」倒计时", isOn: $preferencesStore.autoShowUpNextCard)
@@ -187,7 +357,7 @@ struct PlayerUnifiedSettingsSheet: View {
 
             Button {
                 coordinator.skipIntro()
-                dismiss()
+                onDismiss()
             } label: {
                 Label("立即跳过片头至 \(WatchHistoryEntry.formatClock(Double(introSec)))", systemImage: "forward.end.fill")
             }
@@ -213,20 +383,33 @@ struct PlayerUnifiedSettingsSheet: View {
                 }
             }
         }
+        .onAppear { isLooping = coordinator.isLooping }
+        .onReceive(coordinator.$isLooping.removeDuplicates()) { isLooping = $0 }
+    }
+}
 
+private struct PlaybackSystemSection: View {
+    let coordinator: PlayerCoordinator
+    @ObservedObject var preferencesStore: UserPreferencesStore
+    let onDismiss: () -> Void
+    let onOpenDiagnostics: () -> Void
+
+    @State private var isPiPActive: Bool = false
+
+    var body: some View {
         Section("小窗、手势与诊断") {
             Toggle("切后台自动开启小窗 (画中画)", isOn: $preferencesStore.autoPictureInPicture)
 
             if coordinator.isPictureInPictureSupported {
                 Button {
-                    dismiss()
+                    onDismiss()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         coordinator.togglePictureInPicture()
                     }
                 } label: {
                     Label(
-                        coordinator.isPictureInPictureActive ? "退出后台小窗播放" : "开启后台小窗播放",
-                        systemImage: coordinator.isPictureInPictureActive ? "pip.exit" : "pip.enter"
+                        isPiPActive ? "退出后台小窗播放" : "开启后台小窗播放",
+                        systemImage: isPiPActive ? "pip.exit" : "pip.enter"
                     )
                 }
             }
@@ -241,7 +424,7 @@ struct PlayerUnifiedSettingsSheet: View {
             }
 
             Button {
-                dismiss()
+                onDismiss()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     onOpenDiagnostics()
                 }
@@ -249,69 +432,7 @@ struct PlayerUnifiedSettingsSheet: View {
                 Label("打开运行日志中心", systemImage: "waveform.path.ecg")
             }
         }
-    }
-}
-
-private struct VideoPictureSection: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject var optical: OpticalFlowPlayerController
-    @ObservedObject var preferencesStore: UserPreferencesStore
-
-    var body: some View {
-        Section("画面与色彩") {
-            Picker("缩放模式", selection: Binding(
-                get: { coordinator.isAspectFill },
-                set: { coordinator.setAspectFill($0) }
-            )) {
-                Text("原始比例 (适应)").tag(false)
-                Text("充满屏幕 (裁边)").tag(true)
-            }
-
-            if optical.isHDRContent {
-                Toggle("HDR / EDR 峰值亮度渲染", isOn: Binding(
-                    get: { coordinator.isEDREnabled },
-                    set: { coordinator.setEDREnabled($0) }
-                ))
-            }
-
-            Toggle("在播放顶部显示技术参数角标", isOn: $preferencesStore.showDeveloperHUD)
-        }
-    }
-}
-
-private struct AudioTrackSection: View {
-    @ObservedObject var coordinator: PlayerCoordinator
-    @ObservedObject var optical: OpticalFlowPlayerController
-
-    var body: some View {
-        Section("内嵌音轨") {
-            if optical.availableAudioTracks.isEmpty {
-                LabeledContent("当前音轨", value: "默认主音轨")
-            } else {
-                ForEach(optical.availableAudioTracks) { track in
-                    let isSelected = (optical.selectedAudioTrackIndex == track.id)
-                    Button {
-                        coordinator.selectAudioTrack(at: track.id)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.displayName)
-                                    .foregroundStyle(.primary)
-                                if !track.languageCode.isEmpty && track.languageCode != "und" {
-                                    Text(track.languageCode)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if isSelected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.cyan)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        .onAppear { isPiPActive = coordinator.isPictureInPictureActive }
+        .onReceive(coordinator.$isPictureInPictureActive.removeDuplicates()) { isPiPActive = $0 }
     }
 }
