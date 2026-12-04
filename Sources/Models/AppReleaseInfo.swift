@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.56"
+    static let releaseTag = "0.1.0-beta.57"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.57",
+            date: "2026-12-04",
+            highlights: [
+                "合并顶栏 `...` 与底栏齿轮为唯一右侧半屏设置抽屉，倍速升级为进度条上方横向药丸条，新增「画质与音效」右侧卡片抽屉（含 SVIP 角标）",
+                "超分按场景拆分为 2D 动画 (`Anime4K`)、3D 动画（关闭黑线加深且 `2×` 保持 `1080p` ANE 清晰度）、真人电影与科幻暗场",
+                "收紧 FFmpeg 音视频包队列与 `520MB` 缓存水线大幅降低播放内存；原生 `AVAudioUnitEQ` 接入清晰人声 / 立体环绕 / 超重低音 4 档影院音效"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.56",
             date: "2026-12-04",

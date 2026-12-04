@@ -15,10 +15,12 @@ enum PlayerMotion {
     }
 }
 
-/// 播放器底部互斥抽屉（仅保留需要水平卡片条的插帧与画质增强）
+/// 播放器互斥浮层抽屉（补帧 / 画质音效 / 倍速条 / 右侧总设置抽屉）
 enum PlayerDrawer: Equatable, Sendable {
     case frameRate
     case quality
+    case speed
+    case quickSettings
 
     static func toggled(current: PlayerDrawer?, target: PlayerDrawer) -> PlayerDrawer? {
         current == target ? nil : target

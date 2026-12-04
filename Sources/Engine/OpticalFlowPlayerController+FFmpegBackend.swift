@@ -92,6 +92,7 @@ extension OpticalFlowPlayerController {
             autoPlay: autoPlay,
             speed: Double(playbackSpeed)
         )
+        session.setAudioEnhancementPreset(audioEnhancementPreset)
         session.canAcceptMoreVideoFrames = { [weak self] in
             guard let self, self.isTokenValid(token) else { return false }
             self.bufferLock.lock()

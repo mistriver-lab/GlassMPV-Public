@@ -170,22 +170,22 @@ struct FFmpegPacketQueueBudget: Equatable, Sendable {
     static func recommended(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> FFmpegPacketQueueBudget {
         if physicalMemoryBytes >= 5_500_000_000 {
             return FFmpegPacketQueueBudget(
-                videoMaxCount: 4_800,
-                videoMaxBytes: 128 * 1024 * 1024,
-                audioMaxCount: 24_000,
-                audioMaxBytes: 32 * 1024 * 1024
+                videoMaxCount: 1_800,
+                videoMaxBytes: 48 * 1024 * 1024,
+                audioMaxCount: 6_000,
+                audioMaxBytes: 12 * 1024 * 1024
             )
         }
         return FFmpegPacketQueueBudget(
-            videoMaxCount: 2_400,
-            videoMaxBytes: 72 * 1024 * 1024,
-            audioMaxCount: 12_000,
-            audioMaxBytes: 20 * 1024 * 1024
+            videoMaxCount: 1_000,
+            videoMaxBytes: 32 * 1024 * 1024,
+            audioMaxCount: 3_600,
+            audioMaxBytes: 8 * 1024 * 1024
         )
     }
 
     static func pauseCacheMemoryCeilingMB(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Double {
-        physicalMemoryBytes >= 5_500_000_000 ? 850.0 : 580.0
+        physicalMemoryBytes >= 5_500_000_000 ? 520.0 : 380.0
     }
 
     static func shouldPauseBackgroundCaching(

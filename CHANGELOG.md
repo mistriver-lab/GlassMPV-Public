@@ -2,6 +2,20 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.57] - 2026-12-04
+
+### 夸克风格右侧抽屉与横排倍速条、分场景超分（2D/3D/真人/科幻）、内存队列收紧与原生影院音效
+- **合并顶栏 `...` 与设置齿轮，重构夸克风格播放器抽屉 (`PlayerRightSideDrawers.swift` + `LiquidGlassPlayerView.swift`)**：
+  - 顶栏右侧统一收敛为唯一 `...` 入口，点开弹出右侧半屏玻璃抽屉（顶部快捷操作行 + 播放方式 / 画面比例 / 双击步长 / 手势开关）；
+  - 倍速改为进度条上方横向药丸条 `PlayerSpeedStripBar`；「画质 / 音效」合并为右侧卡片抽屉 `PlayerRightQualityAudioDrawer`（含 SVIP 角标位）。
+- **分场景超分重构 + `2×` 清晰度优先协同 (`VideoEnhancementOptions.swift` + `OpticalFlowPlayerController+*.swift`)**：
+  - 明确区分 **2D 动画 (`Anime4K`)**、**3D 动画 (`FSRCNN 质感`，关闭 `lineDarken` 防毛发/窗帘糊边)**、**真人电影 (`MetalFX 重建`)**、**科幻暗场 (`EDR 抗噪微对比度`)** 与 **老片去糊**；
+  - 仅重度 3-Pass 2D 动漫强化触发 ANE `810p` 降档协同，3D / 真人 / 科幻在 `2×` 下保持 `1080p` ANE 清晰度。
+- **内存大幅收紧 (`FFmpegPacketQueues.swift`)**：
+  - 高内存设备数据包队列从 `4,800/128MB + 24,000/32MB` 收紧至 `1,800/48MB + 6,000/12MB`，后台缓存内存水线从 `850MB` 降至 `520MB`。
+- **零依赖原生影院音效 (`FFmpegDemuxDecodeSession.swift` + `PlayerCoordinator.swift`)**：
+  - 在 `AVAudioEngine` 链路挂载 4 段 `AVAudioUnitEQ`，实时支持 **标准音效 / 清晰人声 / 立体环绕 / 超重低音**。
+
 ## [v0.1.0-beta.56] - 2026-12-04
 
 ### 恢复 60/120fps 稳帧分辨率阶梯、Apple TV 化夸克网盘与首页、全量清理 HUD 阴影与二级 Sheet 统一 Liquid Glass

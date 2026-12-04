@@ -5,7 +5,9 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
     case off = "原画"
     case old4KRestore = "老片去糊"
     case animeLineArt = "动漫强化"
+    case animation3D = "3D 动画"
     case lowResSuperRes = "低清超分"
+    case sciFiCinema = "科幻暗场"
 
     var id: Self { self }
 
@@ -13,8 +15,10 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         switch self {
         case .off: return "画质"
         case .old4KRestore: return "去糊"
-        case .animeLineArt: return "动漫"
-        case .lowResSuperRes: return "超分"
+        case .animeLineArt: return "2D动漫"
+        case .animation3D: return "3D动画"
+        case .lowResSuperRes: return "真人超分"
+        case .sciFiCinema: return "科幻"
         }
     }
 
@@ -22,8 +26,10 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         switch self {
         case .off: return "关闭增强"
         case .old4KRestore: return "假4K修复"
-        case .animeLineArt: return "Anime4K超分"
-        case .lowResSuperRes: return "MetalFX重建"
+        case .animeLineArt: return "Anime4K"
+        case .animation3D: return "FSRCNN质感"
+        case .lowResSuperRes: return "真人MetalFX"
+        case .sciFiCinema: return "EDR暗场"
         }
     }
 
@@ -32,7 +38,9 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         case .off: return "camera.filters"
         case .old4KRestore: return "sparkles.tv"
         case .animeLineArt: return "pencil.and.outline"
-        case .lowResSuperRes: return "arrow.up.left.and.arrow.down.right"
+        case .animation3D: return "cube.transparent"
+        case .lowResSuperRes: return "person.crop.rectangle"
+        case .sciFiCinema: return "moon.stars.fill"
         }
     }
 
@@ -43,11 +51,38 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         case .old4KRestore:
             return "专治标称 4K 但高压缩发糊老片：多尺度纯亮度去糊 + 防光晕 CAS 锐化 + 去灰提透。"
         case .animeLineArt:
-            return "纯 Metal 多 Pass Anime4K（原画 / 2× / 60fps 全程满血 3-Pass 细线重建 + MetalFX 空间放大；120fps 保持 2-Pass 高刷协同，不因发热降档）。"
+            return "2D 动画专用：纯 Metal 多 Pass Anime4K 细线重建 + MetalFX 空间放大。"
+        case .animation3D:
+            return "3D 动画专用：MetalFX 感知重建 + 温和 CAS（关闭黑线加深），保持毛发/布料与 2× 1080p 运动清晰度。"
         case .lowResSuperRes:
-            return "针对 480p~4K 真人/电影片源：最高 4K MetalFX 感知重建 + 多尺度去糊微对比度锐化（已取消发热自动降档）。"
+            return "真人电影专用：MetalFX 感知重建 + 纯亮度去糊与胶片颗粒保护。"
+        case .sciFiCinema:
+            return "科幻/特效暗场专用：MetalFX 重建 + EDR 高光保护 + 暗部抗噪微对比度。"
         }
     }
+
+    var isSVIPFeature: Bool { self != .off }
+}
+
+/// 影院音频 DSP 预设（零依赖原生 AVAudioUnitEQ 驱动）
+enum AudioEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case standard = "标准音效"
+    case clearVoice = "清晰人声"
+    case surround = "立体环绕"
+    case superBass = "超重低音"
+
+    var id: Self { self }
+
+    var iconName: String {
+        switch self {
+        case .standard: return "waveform"
+        case .clearVoice: return "person.wave.2"
+        case .surround: return "hifispeaker.2"
+        case .superBass: return "speaker.wave.3"
+        }
+    }
+
+    var isSVIPFeature: Bool { self != .standard }
 }
 
 enum Anime4KQualityTier: String, Equatable, Sendable {
@@ -173,16 +208,38 @@ enum VideoEnhancementPlanner: Sendable {
                 deblurStrength: min(1.30, max(0, 0.72 * m)),
                 noiseDeadzone: 0.016
             )
+        case .animation3D:
+            return VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.032,
+                casStrength: min(0.65, max(0, 0.42 * m)),
+                lineDarken: 0,
+                clarityStrength: min(0.38, max(0, 0.20 * m)),
+                wantsSpatialUpscale: true,
+                deblurStrength: min(0.85, max(0, 0.45 * m)),
+                noiseDeadzone: 0.014
+            )
         case .lowResSuperRes:
             return VideoEnhancementParameters(
                 denoiseStrength: 0,
                 denoiseThreshold: 0.030,
-                casStrength: min(1.0, max(0, 0.96 * m)),
-                lineDarken: min(0.26, max(0, 0.12 * m)),
-                clarityStrength: min(0.48, max(0, 0.28 * m)),
+                casStrength: min(1.0, max(0, 0.88 * m)),
+                lineDarken: min(0.12, max(0, 0.05 * m)),
+                clarityStrength: min(0.44, max(0, 0.24 * m)),
                 wantsSpatialUpscale: true,
-                deblurStrength: min(1.45, max(0, 0.88 * m)),
-                noiseDeadzone: 0.012
+                deblurStrength: min(1.35, max(0, 0.82 * m)),
+                noiseDeadzone: 0.015
+            )
+        case .sciFiCinema:
+            return VideoEnhancementParameters(
+                denoiseStrength: 0,
+                denoiseThreshold: 0.040,
+                casStrength: min(0.75, max(0, 0.48 * m)),
+                lineDarken: 0,
+                clarityStrength: min(0.55, max(0, 0.38 * m)),
+                wantsSpatialUpscale: true,
+                deblurStrength: min(0.80, max(0, 0.42 * m)),
+                noiseDeadzone: 0.024
             )
         }
     }
@@ -264,7 +321,7 @@ enum VideoEnhancementPlanner: Sendable {
         drawableHeight: Int,
         outputFPS: Double
     ) -> Bool {
-        guard preset == .lowResSuperRes, outputFPS > 32.0 else { return false }
+        guard preset == .lowResSuperRes || preset == .animation3D || preset == .sciFiCinema, outputFPS > 32.0 else { return false }
         let drawLong = max(drawableWidth, drawableHeight)
         let inLong = max(inputWidth, inputHeight)
         if drawLong >= 1280 && inLong > 0 && Double(drawLong) < Double(inLong) * 1.18 {
@@ -311,7 +368,7 @@ enum VideoEnhancementPlanner: Sendable {
         outputFPS: Double,
         scaleRatio: Double = 2.0
     ) -> VideoEnhancementParameters {
-        guard preset == .lowResSuperRes, outputFPS > 20.0 else { return base }
+        guard preset == .lowResSuperRes || preset == .animation3D || preset == .sciFiCinema, outputFPS > 20.0 else { return base }
         // MetalFX 已完成神经网络边缘与细节重建：始终关闭冗余后级 deblur/lineDarken 防止白边光晕与过热；
         // 小幅度放大 (<1.30×，如 1080p→1290p OLED 1:1) 且 >32fps 时省略 5-tap 邻域 CAS，纹理采样直降 5~9 倍
         let isMildHighFPSUpscale = (scaleRatio < 1.30 && outputFPS > 32.0)

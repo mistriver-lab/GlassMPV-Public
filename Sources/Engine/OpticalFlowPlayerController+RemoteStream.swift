@@ -354,7 +354,7 @@ extension OpticalFlowPlayerController {
             sourceFPS: sourceFPS,
             playbackSpeed: Double(playbackSpeed),
             spatial2x: enableSpatial2xUpscale,
-            preferQualityEnhancementCoop: videoEnhancementPreset == .lowResSuperRes || videoEnhancementPreset == .animeLineArt,
+            preferQualityEnhancementCoop: videoEnhancementPreset == .animeLineArt,
             useArchivedLowResHighFPS: !labHighFPSLowResFallbackEnabled,
             enginePreference: interpolationEnginePreference,
             onTargetDowngrade: { [weak self] lowerTier, reason in

@@ -21,6 +21,12 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func setAudioEnhancementPreset(_ preset: AudioEnhancementPreset) {
+        audioEnhancementPreset = preset
+        ffmpegSession?.setAudioEnhancementPreset(preset)
+    }
+
+    @MainActor
     func recordRenderBusyDrop() {
         rawDropBusyCount += 1
         remoteFlowWorker?.notifyRenderBusyDrop()
@@ -28,7 +34,7 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func updateRemoteFlowQualityCooperation() {
-        let enabled = (videoEnhancementPreset == .lowResSuperRes || videoEnhancementPreset == .animeLineArt)
+        let enabled = (videoEnhancementPreset == .animeLineArt)
         remoteFlowWorker?.updateQualityEnhancementCooperation(enabled)
     }
 

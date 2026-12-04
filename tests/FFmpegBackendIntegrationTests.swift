@@ -361,30 +361,30 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
 
     func testPacketQueueBudgetAndRebufferHysteresisGate() {
         let highMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 7_500_000_000)
-        XCTAssertEqual(highMemBudget.videoMaxBytes, 128 * 1024 * 1024)
-        XCTAssertEqual(highMemBudget.audioMaxBytes, 32 * 1024 * 1024)
-        XCTAssertEqual(highMemBudget.videoMaxCount, 4_800)
-        XCTAssertEqual(highMemBudget.audioMaxCount, 24_000)
+        XCTAssertEqual(highMemBudget.videoMaxBytes, 48 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.audioMaxBytes, 12 * 1024 * 1024)
+        XCTAssertEqual(highMemBudget.videoMaxCount, 1_800)
+        XCTAssertEqual(highMemBudget.audioMaxCount, 6_000)
 
         let lowMemBudget = FFmpegPacketQueueBudget.recommended(physicalMemoryBytes: 4_000_000_000)
-        XCTAssertEqual(lowMemBudget.videoMaxBytes, 72 * 1024 * 1024)
-        XCTAssertEqual(lowMemBudget.audioMaxBytes, 20 * 1024 * 1024)
-        XCTAssertEqual(lowMemBudget.audioMaxCount, 12_000)
+        XCTAssertEqual(lowMemBudget.videoMaxBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.audioMaxBytes, 8 * 1024 * 1024)
+        XCTAssertEqual(lowMemBudget.audioMaxCount, 3_600)
 
-        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 850.0)
-        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 580.0)
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 520.0)
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 380.0)
         XCTAssertFalse(
             FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
-                currentMemoryMB: 600.0,
-                ceilingMB: 850.0,
+                currentMemoryMB: 460.0,
+                ceilingMB: 520.0,
                 queuedVideoPackets: 100,
                 memoryWarningActive: false
             )
         )
         XCTAssertTrue(
             FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
-                currentMemoryMB: 860.0,
-                ceilingMB: 850.0,
+                currentMemoryMB: 530.0,
+                ceilingMB: 520.0,
                 queuedVideoPackets: 100,
                 memoryWarningActive: false
             )
@@ -392,7 +392,7 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertTrue(
             FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
                 currentMemoryMB: 300.0,
-                ceilingMB: 850.0,
+                ceilingMB: 520.0,
                 queuedVideoPackets: 0,
                 memoryWarningActive: true
             )

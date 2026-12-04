@@ -173,7 +173,7 @@ struct PlayerCenterTransportControls: View {
     var body: some View {
         Group {
             if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
-                showFPSPicker: activeDrawer == .frameRate,
+                showFPSPicker: activeDrawer == .frameRate || activeDrawer == .quickSettings,
                 showQualityPicker: activeDrawer == .quality,
                 isLoadingPipeline: isLoadingPipeline,
                 presentedFrameCount: hasPresentedFrame ? 1 : 0,

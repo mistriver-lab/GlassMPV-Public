@@ -82,6 +82,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioEngine: AVAudioEngine?
     var audioPlayerNode: AVAudioPlayerNode?
     var audioTimePitch: AVAudioUnitTimePitch?
+    var audioEQ: AVAudioUnitEQ?
+    var audioPreset: AudioEnhancementPreset = .standard
     var audioOutputFormat: AVAudioFormat?
     var isAudioEngineStarted = false
     var audioCoalescer = FFmpegAudioPCMCoalescer()
@@ -302,17 +304,46 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let speed = controlLock.withLock { $0.speed }
         pitch.rate = Float(speed)
         pitch.bypass = abs(speed - 1.0) < 0.01
+        let eq = AVAudioUnitEQ(numberOfBands: 4)
+        Self.applyEQBands(eq, preset: audioPreset)
         guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false) else {
             return
         }
         engine.attach(node)
         engine.attach(pitch)
+        engine.attach(eq)
         engine.connect(node, to: pitch, format: fmt)
-        engine.connect(pitch, to: engine.mainMixerNode, format: fmt)
+        engine.connect(pitch, to: eq, format: fmt)
+        engine.connect(eq, to: engine.mainMixerNode, format: fmt)
         audioEngine = engine
         audioPlayerNode = node
         audioTimePitch = pitch
+        audioEQ = eq
         audioOutputFormat = fmt
+    }
+
+    func setAudioEnhancementPreset(_ preset: AudioEnhancementPreset) {
+        audioPreset = preset
+        if let eq = audioEQ { Self.applyEQBands(eq, preset: preset) }
+    }
+
+    static func applyEQBands(_ eq: AVAudioUnitEQ, preset: AudioEnhancementPreset) {
+        let specs: [(Float, Float, Float)]
+        switch preset {
+        case .standard:
+            eq.bypass = true; return
+        case .clearVoice:
+            specs = [(120, -3.0, 1.0), (1200, 4.5, 1.2), (3000, 5.5, 1.2), (8000, 1.5, 1.0)]
+        case .surround:
+            specs = [(80, 3.0, 0.9), (1000, -1.5, 1.0), (6000, 4.5, 1.1), (12000, 3.5, 1.0)]
+        case .superBass:
+            specs = [(65, 6.5, 0.8), (130, 4.0, 1.0), (1000, -1.0, 1.0), (4000, 1.5, 1.0)]
+        }
+        eq.bypass = false
+        for (idx, spec) in specs.enumerated() where idx < eq.bands.count {
+            let b = eq.bands[idx]
+            b.filterType = .parametric; b.frequency = spec.0; b.gain = spec.1; b.bandwidth = spec.2; b.bypass = false
+        }
     }
 
     func ensureAudioEngineStarted() {

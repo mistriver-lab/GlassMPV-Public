@@ -127,6 +127,7 @@ final class PlayerCoordinator: ObservableObject {
     @Published var uiAuditLogs: [String] = []
     @Published var isLowPowerModeEnabled: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Published var videoEnhancementPreset: VideoEnhancementPreset = .off
+    @Published var audioEnhancementPreset: AudioEnhancementPreset = .standard
     @Published var videoEnhancementStrength: VideoEnhancementStrength = .standard
     @Published var qualityCompareMode: VideoEnhancementCompareMode = .off
     @Published var activeMediaRequest: PlaybackMediaRequest?
@@ -1737,27 +1738,16 @@ final class PlayerCoordinator: ObservableObject {
         }
     }
 
-    func seek(to seconds: Double) {
-        opticalFlowController.seek(to: seconds)
+    func seek(to seconds: Double) { opticalFlowController.seek(to: seconds) }
+    func seekRelative(_ delta: Double) { opticalFlowController.seekRelative(delta) }
+    func setAudioEnhancementPreset(_ preset: AudioEnhancementPreset) {
+        audioEnhancementPreset = preset; opticalFlowController.setAudioEnhancementPreset(preset); recordUISwitch("audio=\(preset.rawValue)")
     }
-
-    func seekRelative(_ delta: Double) {
-        opticalFlowController.seekRelative(delta)
-    }
-
     func setLabHighFPSLowResFallbackEnabled(_ enabled: Bool) {
-        preferencesStore.labHighFPSLowResFallbackEnabled = enabled
-        opticalFlowController.setLabHighFPSLowResFallbackEnabled(enabled)
-        recordUISwitch("labHighFPSLowRes=\(enabled)")
+        preferencesStore.labHighFPSLowResFallbackEnabled = enabled; opticalFlowController.setLabHighFPSLowResFallbackEnabled(enabled); recordUISwitch("labHighFPSLowRes=\(enabled)")
     }
-
-    var activeCurrentTime: Double {
-        opticalFlowController.currentTime
-    }
-
-    var activeDuration: Double {
-        opticalFlowController.duration
-    }
+    var activeCurrentTime: Double { opticalFlowController.currentTime }
+    var activeDuration: Double { opticalFlowController.duration }
 
     var activePaused: Bool {
         opticalFlowController.isPaused

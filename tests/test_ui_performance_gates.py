@@ -90,3 +90,18 @@ def test_zero_animated_shadows_and_system_sheet_glass_everywhere():
     grid_src = grid_card.read_text(encoding="utf-8")
     assert "struct CloudMediaGridCard" in grid_src
     assert "struct HomeQuickSourcesStrip" in grid_src
+
+
+def test_quark_style_right_drawers_and_audio_presets():
+    drawers = UI_DIR / "PlayerRightSideDrawers.swift"
+    assert drawers.is_file()
+    src = drawers.read_text(encoding="utf-8")
+    assert "struct PlayerSpeedStripBar" in src
+    assert "struct PlayerRightQuickSettingsDrawer" in src
+    assert "struct PlayerRightQualityAudioDrawer" in src
+    assert ".shadow(" not in src
+
+    enhance = (ROOT / "Sources" / "Models" / "VideoEnhancementOptions.swift").read_text(encoding="utf-8")
+    assert "case animation3D" in enhance
+    assert "case sciFiCinema" in enhance
+    assert "enum AudioEnhancementPreset" in enhance

@@ -55,6 +55,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @Published @MainActor var isDolbyVisionContent: Bool = false
     @Published @MainActor var isHDRContent: Bool = false
     @Published @MainActor var videoEnhancementPreset: VideoEnhancementPreset = .off
+    @Published @MainActor var audioEnhancementPreset: AudioEnhancementPreset = .standard
     @Published @MainActor var videoEnhancementStrength: VideoEnhancementStrength = .standard
     @Published @MainActor var isComparingOriginalQuality: Bool = false
     @Published @MainActor var qualityCompareMode: VideoEnhancementCompareMode = .off

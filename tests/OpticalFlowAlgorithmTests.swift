@@ -2801,4 +2801,15 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         )
         XCTAssertEqual(cachedSummary.opticalStatusSummary, "真机支持 ANE 光流 | 补帧=5106")
     }
+
+    func test3DAnimationSciFiSuperResAndAudioEQPresets() {
+        let anim3D = VideoEnhancementPlanner.parameters(for: .animation3D, strength: .standard)
+        XCTAssertEqual(anim3D.lineDarken, 0, accuracy: 1e-6); XCTAssertTrue(anim3D.wantsSpatialUpscale)
+        let sciFi = VideoEnhancementPlanner.parameters(for: .sciFiCinema, strength: .standard)
+        XCTAssertEqual(sciFi.lineDarken, 0, accuracy: 1e-6); XCTAssertGreaterThan(sciFi.noiseDeadzone, 0.02)
+        let eq = AVAudioUnitEQ(numberOfBands: 4)
+        FFmpegDemuxDecodeSession.applyEQBands(eq, preset: .standard); XCTAssertTrue(eq.bypass)
+        FFmpegDemuxDecodeSession.applyEQBands(eq, preset: .clearVoice); XCTAssertFalse(eq.bypass); XCTAssertGreaterThan(eq.bands[1].gain, 0)
+        FFmpegDemuxDecodeSession.applyEQBands(eq, preset: .superBass); XCTAssertGreaterThan(eq.bands[0].gain, 5.0)
+    }
 }
