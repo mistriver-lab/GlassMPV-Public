@@ -405,7 +405,7 @@ struct PlayerGestureFeedbackOverlay: View {
                         Capsule()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.36), Color.cyan.opacity(0.28)],
+                                    colors: [Color.white.opacity(0.36), Color.white.opacity(0.18)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -448,7 +448,7 @@ struct PlayerGestureFeedbackOverlay: View {
                 VStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: delta >= 0 ? "forward.frame.fill" : "backward.frame.fill")
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.white)
                         Text(formatClock(target))
                             .font(.title3.monospacedDigit().weight(.bold))
                             .foregroundStyle(.white)
@@ -461,14 +461,14 @@ struct PlayerGestureFeedbackOverlay: View {
 
                     Text(formatDelta(delta))
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
 
                     if duration > 1 {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.20))
                                 Capsule()
-                                    .fill(Color.cyan)
+                                    .fill(Color.white)
                                     .frame(width: max(4, geo.size.width * min(1, max(0, target / duration))))
                             }
                         }
@@ -507,7 +507,7 @@ struct PlayerGestureFeedbackOverlay: View {
                 HStack(spacing: 8) {
                     Image(systemName: isFill ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
                         .font(.callout.weight(.bold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                     Text(isFill ? "充满屏幕" : "原始比例")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)

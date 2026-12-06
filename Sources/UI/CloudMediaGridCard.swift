@@ -152,7 +152,7 @@ struct HomeQuickSourcesStrip: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(mediaSourceStore.accounts) { account in
-                            let accent: Color = account.kind == .emby ? .green : (account.kind == .quark ? .cyan : .indigo)
+                            let accent: Color = .white
                             NavigationLink {
                                 CloudDirectoryBrowserView(
                                     account: account, store: mediaSourceStore, watchHistoryStore: watchHistoryStore, preferencesStore: preferencesStore,

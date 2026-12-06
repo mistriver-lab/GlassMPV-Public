@@ -276,7 +276,7 @@ struct QuarkWebLoginSheet: View {
                             .padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.cyan)
+                    .tint(.white)
                     .disabled(qrImage == nil || isLoadingQR || isExtracting)
 
                     HStack(spacing: 10) {
@@ -307,7 +307,7 @@ struct QuarkWebLoginSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("单台手机推荐操作步骤：", systemImage: "iphone.and.arrow.forward")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                     Text("1. 点击上方蓝色按钮将二维码存入相册并自动打开「夸克 App」。\n2. 在夸克 App 点击右上角/搜索栏「扫一扫」→ 右下角「相册」，选取刚才保存的二维码并点击「确认登录」。\n3. 切回 GlassMPV，程序会自动完成 Cookie（含 __puus）兑换并保存片源。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -354,7 +354,7 @@ struct QuarkWebLoginSheet: View {
                     .padding(.vertical, 12)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.cyan)
+                .tint(.white)
                 .disabled(isExtracting)
             }
             .padding(14)
@@ -550,7 +550,7 @@ struct AddMediaSourceSheet: View {
                         } label: {
                             Label("内置网页一键扫码/登录夸克并提取 Cookie", systemImage: "safari.fill")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
@@ -856,7 +856,7 @@ struct CloudDirectoryBrowserView: View {
 
                         if !directorySubtitleItems.isEmpty {
                             Label("已自动发现 \(directorySubtitleItems.count) 个外挂字幕", systemImage: "captions.bubble.fill")
-                                .font(.caption.weight(.medium)).foregroundStyle(.cyan).padding(.horizontal, 4)
+                                .font(.caption.weight(.medium)).foregroundStyle(.white).padding(.horizontal, 4)
                         }
 
                         if filteredItems.isEmpty && !isLoading && errorMessage == nil {
@@ -896,7 +896,7 @@ struct CloudDirectoryBrowserView: View {
                         Section { lastQuarkFolderButton(lastFolder) }
                     }
                     if !directorySubtitleItems.isEmpty {
-                        Section { Label("当前目录已自动发现 \(directorySubtitleItems.count) 个外挂字幕", systemImage: "captions.bubble.fill").font(.caption).foregroundStyle(.cyan) }
+                        Section { Label("当前目录已自动发现 \(directorySubtitleItems.count) 个外挂字幕", systemImage: "captions.bubble.fill").font(.caption).foregroundStyle(.white) }
                     }
                     if filteredItems.isEmpty && !isLoading && errorMessage == nil {
                         emptyDirectoryPlaceholder
@@ -1263,14 +1263,14 @@ private struct CloudMediaRowView: View {
                     } else if historyEntry.positionSeconds >= 3.0 {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text("续播 \(WatchHistoryEntry.formatClock(historyEntry.positionSeconds))").font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.cyan)
+                                Text("续播 \(WatchHistoryEntry.formatClock(historyEntry.positionSeconds))").font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
                                 Text(historyEntry.remainingText).font(.caption2).foregroundStyle(.secondary)
                             }
                             if historyEntry.durationSeconds > 1.0 {
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
                                         Capsule().fill(Color.white.opacity(0.14))
-                                        Capsule().fill(Color.cyan).frame(width: max(4, geo.size.width * historyEntry.progress))
+                                        Capsule().fill(Color.white).frame(width: max(4, geo.size.width * historyEntry.progress))
                                     }
                                 }
                                 .frame(height: 3)
@@ -1325,7 +1325,7 @@ private struct CloudMediaRowView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.title3)
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                         .padding(4)
                 }
             }
@@ -1367,10 +1367,10 @@ private struct CloudMediaRowView: View {
     private var placeholderIcon: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(item.isDirectory ? Color.cyan.opacity(0.16) : Color.indigo.opacity(0.16))
+                .fill(Color.white.opacity(0.12))
             Image(systemName: item.isDirectory ? "folder.fill" : "play.rectangle.fill")
                 .font(.title3)
-                .foregroundStyle(item.isDirectory ? .cyan : .indigo)
+                .foregroundStyle(.white)
         }
     }
 }

@@ -71,7 +71,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tint(.cyan)
+        .tint(.white)
         .onAppear {
             reloadOfflineFiles()
         }
@@ -224,7 +224,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 } label: {
                     Text(mediaSourceStore.accounts.isEmpty ? "添加片源" : "浏览全部片源")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                 }
             }
 
@@ -285,7 +285,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                                         onDownloadLocal: { localURL in coordinator.open(url: localURL, isSecurityScoped: false) }
                                     )
                                 } label: {
-                                    let accent: Color = pin.sourceKind == .emby ? .green : (pin.sourceKind == .quark ? .cyan : .indigo)
+                                    let accent: Color = .white
                                     HStack(spacing: 10) {
                                         Image(systemName: "folder.fill")
                                             .font(.title3)
@@ -326,7 +326,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 HStack(spacing: 10) {
                     Button { coordinator.presentLocalVideoPicker() } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: "folder.fill").font(.title3).foregroundStyle(.cyan)
+                            Image(systemName: "folder.fill").font(.title3).foregroundStyle(.white)
                             Text("本地文件").font(.caption.weight(.semibold)).foregroundStyle(.primary)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -369,9 +369,9 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                         HStack(spacing: 12) {
                             Image(systemName: "internaldrive.fill")
                                 .font(.callout)
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
-                                .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(file.name)
                                     .font(.subheadline.weight(.medium))
@@ -384,7 +384,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             Spacer()
                             Image(systemName: "play.circle.fill")
                                 .font(.title3)
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                         }
                         .padding(11)
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -424,7 +424,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(.cyan)
+                            .tint(.white)
                         }
                         .padding(.vertical, 8)
                     }
@@ -449,10 +449,10 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: account.kind.iconName)
                                         .font(.title3)
-                                        .foregroundStyle(account.kind == .emby ? .green : (account.kind == .quark ? .cyan : .indigo))
+                                        .foregroundStyle(.white)
                                         .frame(width: 38, height: 38)
                                         .background(
-                                            (account.kind == .emby ? Color.green : (account.kind == .quark ? Color.cyan : Color.indigo)).opacity(0.16),
+                                            Color.white.opacity(0.14),
                                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         )
                                     VStack(alignment: .leading, spacing: 2) {

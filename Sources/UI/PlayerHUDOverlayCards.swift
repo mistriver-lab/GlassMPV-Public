@@ -22,7 +22,7 @@ struct PlayerStatusOverlayLayer: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(optical.qualityCompareMode == .split ? Color.cyan : Color.yellow))
+                        .background(Capsule().fill(optical.qualityCompareMode == .split ? Color.white : Color.yellow))
                     }
                     .buttonStyle(PlayerChipButtonStyle())
                     .padding(.top, 14)
@@ -40,7 +40,7 @@ struct PlayerStatusOverlayLayer: View {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.white)
                         Text(notice)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
@@ -48,7 +48,7 @@ struct PlayerStatusOverlayLayer: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(Capsule().fill(Color.black.opacity(0.78)))
-                    .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.8))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
                     .padding(.top, topBannerOffset)
                     Spacer()
                 }
@@ -60,7 +60,7 @@ struct PlayerStatusOverlayLayer: View {
                     HStack(spacing: 10) {
                         Image(systemName: "clock.arrow.circlepath")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.white)
                         Text(toast)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
@@ -69,7 +69,7 @@ struct PlayerStatusOverlayLayer: View {
                             coordinator.resumeToastText = nil
                         }
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -150,7 +150,7 @@ struct PlayerStatusOverlayLayer: View {
                                 .padding(.vertical, 9)
                         }
                         .buttonStyle(.plain)
-                        .glassEffect(.regular.tint(.cyan).interactive(), in: .capsule)
+                        .glassEffect(.regular.tint(.white).interactive(), in: .capsule)
                     }
 
                     if hasCloudRefresh {
@@ -181,7 +181,7 @@ struct PlayerStatusOverlayLayer: View {
                     .buttonStyle(.plain)
                     .glassEffect(
                         alternateVariant == nil
-                            ? .regular.tint(.cyan).interactive()
+                            ? .regular.tint(.white).interactive()
                             : .regular.interactive(),
                         in: .capsule
                     )
@@ -293,7 +293,7 @@ struct PlayerEpisodeOverlayCards: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("即将播放下一集 · \(Int(ceil(remaining)))s")
                                 .font(.caption2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                             Text(nextItem.name)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -313,7 +313,7 @@ struct PlayerEpisodeOverlayCards: View {
                             .foregroundStyle(.black)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.cyan))
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(PlayerChipButtonStyle())
 

@@ -46,7 +46,7 @@ struct ContinueWatchingCard: View {
                         Spacer()
                         Text(entry.remainingText)
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(entry.isCompleted ? .green : .cyan)
+                            .foregroundStyle(entry.isCompleted ? .green : .white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.black.opacity(0.55), in: Capsule())
@@ -78,7 +78,7 @@ struct ContinueWatchingCard: View {
                         ZStack(alignment: .leading) {
                             Rectangle().fill(Color.white.opacity(0.22))
                             Rectangle()
-                                .fill(entry.isCompleted ? Color.green : Color.cyan)
+                                .fill(entry.isCompleted ? Color.green : Color.white)
                                 .frame(width: max(6, geo.size.width * entry.progress))
                         }
                     }
@@ -134,7 +134,7 @@ struct ContinueWatchingCard: View {
     private var fallbackBackdrop: some View {
         ZStack {
             LinearGradient(
-                colors: [Color.cyan.opacity(0.26), Color.indigo.opacity(0.32), Color.black],
+                colors: [Color.white.opacity(0.16), Color.white.opacity(0.08), Color.black],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -184,10 +184,10 @@ struct WatchHistorySheet: View {
                                     HStack(spacing: 6) {
                                         Text(entry.sourceBadge)
                                             .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.cyan)
+                                            .foregroundStyle(.white)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Color.cyan.opacity(0.15), in: Capsule())
+                                            .background(Color.white.opacity(0.15), in: Capsule())
 
                                         Text(entry.remainingText)
                                             .font(.caption2.weight(.medium))
@@ -203,7 +203,7 @@ struct WatchHistorySheet: View {
                                             ZStack(alignment: .leading) {
                                                 Capsule().fill(Color.white.opacity(0.14))
                                                 Capsule()
-                                                    .fill(entry.isCompleted ? Color.green : Color.cyan)
+                                                    .fill(entry.isCompleted ? Color.green : Color.white)
                                                     .frame(width: max(4, geo.size.width * entry.progress))
                                             }
                                         }
@@ -491,7 +491,7 @@ struct SubtitleSettingsSections: View {
             if let status = statusMessage {
                 Text(status)
                     .font(.caption2)
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.white)
             }
 
             if availableTracks.isEmpty {
@@ -510,7 +510,7 @@ struct SubtitleSettingsSections: View {
                         Spacer()
                         if selectedTrackID == nil {
                             Image(systemName: "checkmark")
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                         }
                     }
                 }
@@ -535,7 +535,7 @@ struct SubtitleSettingsSections: View {
                             Spacer()
                             if selectedTrackID == track.id {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.white)
                             }
                         }
                     }
@@ -549,7 +549,7 @@ struct SubtitleSettingsSections: View {
                 }
             } label: {
                 Label("导入外挂字幕 (SRT/ASS/SUB/SUP/VTT/SMI/LRC...)", systemImage: "doc.badge.plus")
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.white)
             }
         }
 
@@ -597,13 +597,13 @@ struct SubtitleSettingsSections: View {
                             .padding(.vertical, 7)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(isSelected ? Color.cyan.opacity(0.22) : Color.secondary.opacity(0.12))
+                                    .fill(isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.12))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(isSelected ? Color.cyan : Color.clear, lineWidth: 1)
+                                    .strokeBorder(isSelected ? Color.white : Color.clear, lineWidth: 1)
                             )
-                            .foregroundStyle(isSelected ? .cyan : .primary)
+                            .foregroundStyle(isSelected ? .white : .primary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -636,27 +636,27 @@ struct SubtitleSettingsSections: View {
         Section("样式与同步微调") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("字号大小"); Spacer(); Text("\(Int(styleMirror.fontSize)) pt").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.fontSize, in: 14...34, step: 1).tint(.cyan)
+                Slider(value: $styleMirror.fontSize, in: 14...34, step: 1).tint(.white)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("柔边描边粗细"); Spacer(); Text(String(format: "%.1f px", styleMirror.outlineWidth)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.outlineWidth, in: 0...3.0, step: 0.2).tint(.cyan)
+                Slider(value: $styleMirror.outlineWidth, in: 0...3.0, step: 0.2).tint(.white)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("画面融合透明度"); Spacer(); Text("\(Int((styleMirror.textOpacity * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.textOpacity, in: 0.65...1.0, step: 0.02).tint(.cyan)
+                Slider(value: $styleMirror.textOpacity, in: 0.65...1.0, step: 0.02).tint(.white)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("阴影深度"); Spacer(); Text("\(Int((styleMirror.shadowStrength * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.shadowStrength, in: 0...1.0, step: 0.05).tint(.cyan)
+                Slider(value: $styleMirror.shadowStrength, in: 0...1.0, step: 0.05).tint(.white)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("背景底衬 (0% 即无框)"); Spacer(); Text("\(Int((styleMirror.backgroundOpacity * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.backgroundOpacity, in: 0...0.85, step: 0.05).tint(.cyan)
+                Slider(value: $styleMirror.backgroundOpacity, in: 0...0.85, step: 0.05).tint(.white)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("底部边距"); Spacer(); Text("\(Int(styleMirror.bottomPadding)) pt").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Slider(value: $styleMirror.bottomPadding, in: 8...90, step: 2).tint(.cyan)
+                Slider(value: $styleMirror.bottomPadding, in: 8...90, step: 2).tint(.white)
             }
 
             HStack {
@@ -749,14 +749,14 @@ struct EpisodePlaylistSheet: View {
                                 .foregroundStyle(isCurrent ? .black : .secondary)
                                 .frame(width: 26, height: 26)
                                 .background(
-                                    isCurrent ? Color.cyan : Color.white.opacity(0.10),
+                                    isCurrent ? Color.white : Color.white.opacity(0.10),
                                     in: Circle()
                                 )
 
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(item.name)
                                     .font(.subheadline.weight(isCurrent ? .bold : .medium))
-                                    .foregroundStyle(isCurrent ? .cyan : .primary)
+                                    .foregroundStyle(isCurrent ? .white : .primary)
                                     .lineLimit(2)
 
                                 HStack(spacing: 6) {
@@ -765,7 +765,7 @@ struct EpisodePlaylistSheet: View {
                                     }
                                     if let history {
                                         Text("· \(history.remainingText)")
-                                            .foregroundStyle(history.isCompleted ? .green : .cyan)
+                                            .foregroundStyle(history.isCompleted ? .green : .white)
                                     }
                                 }
                                 .font(.caption2)
@@ -776,7 +776,7 @@ struct EpisodePlaylistSheet: View {
 
                             if isCurrent {
                                 Image(systemName: "waveform")
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.white)
                             }
                         }
                         .padding(.vertical, 3)

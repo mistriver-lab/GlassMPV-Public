@@ -45,10 +45,10 @@ struct PlayerTopInfoBar: View {
                 if let speedBadge = speedBadgeText {
                     Text(speedBadge)
                         .monospacedDigit()
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.cyan.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
             }
             .font(.system(size: 10.5, weight: .semibold))

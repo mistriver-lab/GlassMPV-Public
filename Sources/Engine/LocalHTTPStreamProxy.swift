@@ -696,23 +696,53 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         if parsed.method == "GET",
            !isManifest,
            let routeChunkCache = chunkCache(for: matchedRoute),
+           routeChunkCache.knownTotalLength == nil,
+           (parsed.rangeHeader == nil || parsed.rangeHeader?.lowercased().hasPrefix("bytes=0-") == true) {
+            var probeReq = URLRequest(url: matchedRoute.upstreamURL, timeoutInterval: 4.0)
+            probeReq.httpMethod = "GET"
+            for (k, v) in matchedRoute.headers { probeReq.setValue(v, forHTTPHeaderField: k) }
+            probeReq.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+            URLSession.shared.dataTask(with: probeReq) { [weak self] _, response, _ in
+                guard let self else { return }
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/"),
+                   let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)), total > 0 {
+                    routeChunkCache.setKnownTotalLength(total)
+                    if let ct = http.value(forHTTPHeaderField: "Content-Type"), !ct.isEmpty { routeChunkCache.setKnownContentType(ct) }
+                    self.captureRefreshedCookies(from: http, route: matchedRoute, token: token)
+                }
+                self.networkQueue.async {
+                    self.dispatchHTTPRequestAfterProbe(
+                        parsed: parsed, token: token, matchedRoute: matchedRoute, upstreamReq: upstreamReq,
+                        upstreamHost: upstreamHost, isManifest: isManifest, activePort: activePort, connection: connection
+                    )
+                }
+            }.resume()
+            return
+        }
+        dispatchHTTPRequestAfterProbe(
+            parsed: parsed, token: token, matchedRoute: matchedRoute, upstreamReq: upstreamReq,
+            upstreamHost: upstreamHost, isManifest: isManifest, activePort: activePort, connection: connection
+        )
+    }
+
+    private func dispatchHTTPRequestAfterProbe(
+        parsed: (method: String, path: String, rangeHeader: String?), token: String, matchedRoute: ProxyRoute,
+        upstreamReq: URLRequest, upstreamHost: String, isManifest: Bool, activePort: UInt16, connection: NWConnection
+    ) {
+        if parsed.method == "GET",
+           !isManifest,
+           let routeChunkCache = chunkCache(for: matchedRoute),
            let totalLen = routeChunkCache.knownTotalLength,
            totalLen >= 4 * 1024 * 1024,
            let byteRange = parsed.rangeHeader.flatMap({ Self.parseByteRangeHeader($0, totalLength: totalLen) })
                ?? (parsed.rangeHeader == nil ? (start: Int64(0), end: totalLen - 1) : nil),
            (byteRange.end - byteRange.start + 1) > Int64(1 * 1024 * 1024) {
             let parallelRelay = ParallelChunkedStreamRelay(
-                connection: connection,
-                chunkCache: routeChunkCache,
-                rangeStart: byteRange.start,
-                rangeEnd: byteRange.end,
-                totalLength: totalLen,
-                hadRangeHeader: parsed.rangeHeader != nil,
-                upstreamHost: upstreamHost,
+                connection: connection, chunkCache: routeChunkCache, rangeStart: byteRange.start, rangeEnd: byteRange.end,
+                totalLength: totalLen, hadRangeHeader: parsed.rangeHeader != nil, upstreamHost: upstreamHost,
                 enableMP4HEV1Patch: matchedRoute.enableMP4HEV1Patch,
-                onLog: { [weak self] important, msg in
-                    self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg)
-                },
+                onLog: { [weak self] important, msg in self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg) },
                 onUnsupportedContainer: byteRange.start == 0 ? matchedRoute.onUnsupportedContainer : nil
             )
             trackRelay(parallelRelay)
@@ -739,23 +769,13 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         }
         let matchedCache = isManifest ? nil : chunkCache(for: matchedRoute)
         let streamRelay = UpstreamStreamRelay(
-            connection: connection,
-            upstreamURL: matchedRoute.upstreamURL,
-            headers: matchedRoute.headers,
-            rangeHeader: parsed.rangeHeader,
-            requestMethod: parsed.method,
-            upstreamHost: upstreamHost,
+            connection: connection, upstreamURL: matchedRoute.upstreamURL, headers: matchedRoute.headers,
+            rangeHeader: parsed.rangeHeader, requestMethod: parsed.method, upstreamHost: upstreamHost,
             enableMP4HEV1Patch: parsed.method != "HEAD" && matchedRoute.enableMP4HEV1Patch,
-            isSubResource: matchedRoute.isSubResource,
-            fallbackQuery: matchedRoute.fallbackQuery,
-            chunkCache: matchedCache,
-            hlsManifestRewriter: manifestRewriter,
-            onResponse: { [weak self] http in
-                self?.captureRefreshedCookies(from: http, route: matchedRoute, token: token)
-            },
-            onLog: { [weak self] important, msg in
-                self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg)
-            },
+            isSubResource: matchedRoute.isSubResource, fallbackQuery: matchedRoute.fallbackQuery,
+            chunkCache: matchedCache, hlsManifestRewriter: manifestRewriter,
+            onResponse: { [weak self] http in self?.captureRefreshedCookies(from: http, route: matchedRoute, token: token) },
+            onLog: { [weak self] important, msg in self?.emitRouteLog(token: token, route: matchedRoute, important: important, message: msg) },
             onUnsupportedContainer: matchedRoute.isSubResource ? nil : matchedRoute.onUnsupportedContainer
         )
         trackRelay(streamRelay)

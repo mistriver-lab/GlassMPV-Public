@@ -23,7 +23,7 @@ struct EnhancementControlSheet: View {
                             Spacer()
                             Text(coordinator.interpolationMode == .vtOpticalFlow ? "光流 \(optical.targetSummaryBadge)" : "原帧率直通")
                                 .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                         }
 
                         FrameRatePresetStrip(
@@ -57,7 +57,7 @@ struct EnhancementControlSheet: View {
                         } label: {
                             Label("切换至 FFmpeg 内核重播当前视频（多音轨 / 内封 ASS·PGS 字幕）", systemImage: "film.stack")
                                 .font(.caption)
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.white)
                         }
                     }
 
