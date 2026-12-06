@@ -405,6 +405,14 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         }
         XCTAssertEqual(mgr.displayBitmap(at: 105.0)?.startTime, 100.0)
 
+        // 1c. FFmpegSubtitleTimingPolicy: sub.pts==0 不覆盖 pkt.pts、无 pkt.pts 时回退 sub.pts、end_display_time 防 UINT32_MAX
+        let t0 = FFmpegSubtitleTimingPolicy.resolveTiming(subPTS: 0, pktPTS: 1_450_000, pktDTS: 1_450_000, noPTSValue: Int64.min, timeBase: 0.001, fallbackClockSeconds: 10.0, startDisplayTimeMs: 0, endDisplayTimeMs: 0, pktDuration: 0, isBitmapCodec: true)
+        XCTAssertEqual(t0.startTime, 1450.0, accuracy: 0.001); XCTAssertEqual(t0.expiresAt, 1465.0, accuracy: 0.001)
+        let t1 = FFmpegSubtitleTimingPolicy.resolveTiming(subPTS: 1_455_000_000, pktPTS: Int64.min, pktDTS: Int64.min, noPTSValue: Int64.min, timeBase: 0.001, fallbackClockSeconds: 10.0, startDisplayTimeMs: 100, endDisplayTimeMs: 3100, pktDuration: 0, isBitmapCodec: true)
+        XCTAssertEqual(t1.startTime, 1455.1, accuracy: 0.001); XCTAssertEqual(t1.expiresAt, 1458.1, accuracy: 0.001)
+        let t2 = FFmpegSubtitleTimingPolicy.resolveTiming(subPTS: 0, pktPTS: 200_000, pktDTS: 200_000, noPTSValue: Int64.min, timeBase: 0.001, fallbackClockSeconds: 10.0, startDisplayTimeMs: 0, endDisplayTimeMs: UInt32.max, pktDuration: 0, isBitmapCodec: true)
+        XCTAssertEqual(t2.startTime, 200.0, accuracy: 0.001); XCTAssertEqual(t2.expiresAt, 215.0, accuracy: 0.001)
+
         // 2. 用户手动切换字幕后，异步云盘目录扫完携带的旧 preferredTrackID 不得覆盖手动选择
         mgr.selectTrack(sub4, isAutoSelection: false)
         XCTAssertEqual(receivedEncodings.last, .auto)

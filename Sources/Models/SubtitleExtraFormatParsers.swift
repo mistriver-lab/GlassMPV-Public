@@ -492,3 +492,41 @@ enum PiPColorSpaceTransfer: Sendable {
         )
     }
 }
+
+/// FFmpeg 内封字幕 PTS 与显示时长解析策略（保证 pkt.pts 优先且防 zero-init / UINT32_MAX 误判）
+enum FFmpegSubtitleTimingPolicy: Sendable {
+    static func resolveTiming(
+        subPTS: Int64,
+        pktPTS: Int64,
+        pktDTS: Int64,
+        noPTSValue: Int64,
+        timeBase: Double,
+        avTimeBase: Double = 1_000_000.0,
+        fallbackClockSeconds: Double,
+        startDisplayTimeMs: UInt32,
+        endDisplayTimeMs: UInt32,
+        pktDuration: Int64,
+        isBitmapCodec: Bool
+    ) -> (basePTS: Double, startTime: Double, expiresAt: Double) {
+        let basePTS: Double
+        if pktPTS != noPTSValue {
+            basePTS = Double(pktPTS) * timeBase
+        } else if subPTS != noPTSValue && subPTS > 0 {
+            basePTS = Double(subPTS) / avTimeBase
+        } else if pktDTS != noPTSValue {
+            basePTS = Double(pktDTS) * timeBase
+        } else {
+            basePTS = fallbackClockSeconds
+        }
+        let startOffset = Double(startDisplayTimeMs) / 1000.0
+        let defaultDur = isBitmapCodec ? 15.0 : 4.5
+        let pktDur = pktDuration > 0 ? max(0.5, Double(pktDuration) * timeBase) : defaultDur
+        let startTime = max(0, basePTS + startOffset)
+        let hasValidEndDisplay = endDisplayTimeMs > startDisplayTimeMs && endDisplayTimeMs < 600_000
+        let endTime = hasValidEndDisplay
+            ? (basePTS + Double(endDisplayTimeMs) / 1000.0)
+            : (startTime + pktDur)
+        let expiresAt = max(startTime + 0.35, endTime)
+        return (basePTS: basePTS, startTime: startTime, expiresAt: expiresAt)
+    }
+}

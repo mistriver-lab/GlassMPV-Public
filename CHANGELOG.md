@@ -2,6 +2,15 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.60] - 2026-12-06
+
+### 彻底根治蓝光 PGS 图形字幕隐身与 beta.59 回归问题
+- **修复 SwiftUI 空 `Group` 吞掉首帧图形字幕生命周期 (`PlayerThumbnailAndSubtitleHelpers.swift`)**：
+  - 将 `CachedBitmapSubtitleImageView` 顶层 `Group` 替换为内置 `Color.clear` 占位的 `ZStack(alignment: .topLeading)`，保证 `cachedImage == nil` 时依然挂载真实视图节点接收 `.onAppear` 与 `.onChange(of: frameKey)`，根治 PGS 图形字幕首帧隐身/时隐时现。
+- **修复字幕解码时基与 `sub.pts` 零值回归 (`FFmpegDemuxDecodeSession+MediaDecode.swift` + `SubtitleExtraFormatParsers.swift`)**：
+  - `switchSubtitleStream` 打开解码器前补设 `ctx.pointee.pkt_timebase = st.pointee.time_base`；
+  - `processSubtitlePacket` 显式初始化 `sub.pts = ffmpegNoPTS`，并通过 `FFmpegSubtitleTimingPolicy` 恢复 `pkt.pts` 优先（过滤 `sub.pts == 0`），修正 `end_display_time` 相对 `basePTS` 计算及 `UINT32_MAX` 溢出防护。
+
 ## [v0.1.0-beta.59] - 2026-12-06
 
 ### 根治蓝光 PGS 图形字幕时隐时现与画中画长播内存泄漏

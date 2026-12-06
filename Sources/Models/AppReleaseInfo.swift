@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.59"
+    static let releaseTag = "0.1.0-beta.60"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.60",
+            date: "2026-12-06",
+            highlights: [
+                "彻底根治《驯龙高手》等 MKV 内封 PGS 图形字幕隐身与回归问题 (`PlayerThumbnailAndSubtitleHelpers` + `FFmpegDemuxDecodeSession+MediaDecode`)：将 `CachedBitmapSubtitleImageView` 的空 `Group` 替换为常驻 `ZStack` 修复 SwiftUI 吞掉首帧 `.onAppear`/`.onChange`",
+                "补齐 `ctx.pointee.pkt_timebase = st.pointee.time_base` 与 `sub.pts = AV_NOPTS_VALUE` 显式初始化，恢复 `pkt.pts` 优先并修正 `end_display_time` 相对基准与 `UINT32_MAX` 防护 (`FFmpegSubtitleTimingPolicy`)"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.59",
             date: "2026-12-06",

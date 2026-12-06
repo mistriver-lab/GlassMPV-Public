@@ -80,7 +80,8 @@ struct CachedBitmapSubtitleImageView: View {
     var body: some View {
         let cw = max(1, CGFloat(bitmap.canvasWidth))
         let ch = max(1, CGFloat(bitmap.canvasHeight))
-        Group {
+        ZStack(alignment: .topLeading) {
+            Color.clear
             if let cachedImage {
                 Image(uiImage: cachedImage)
                     .resizable()
@@ -95,6 +96,7 @@ struct CachedBitmapSubtitleImageView: View {
                     )
             }
         }
+        .frame(width: canvasSize.width, height: canvasSize.height)
         .onAppear { syncImageIfNeeded() }
         .onChange(of: frameKey) { _, _ in syncImageIfNeeded() }
     }

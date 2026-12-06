@@ -125,8 +125,13 @@ extension FFmpegDemuxDecodeSession {
               let ctx = avcodec_alloc_context3(codec) else {
             return
         }
-        guard avcodec_parameters_to_context(ctx, par) >= 0,
-              avcodec_open2(ctx, codec, nil) >= 0 else {
+        guard avcodec_parameters_to_context(ctx, par) >= 0 else {
+            var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
+            avcodec_free_context(&freeCtx)
+            return
+        }
+        ctx.pointee.pkt_timebase = st.pointee.time_base
+        guard avcodec_open2(ctx, codec, nil) >= 0 else {
             var freeCtx: UnsafeMutablePointer<AVCodecContext>? = ctx
             avcodec_free_context(&freeCtx)
             return
@@ -143,7 +148,9 @@ extension FFmpegDemuxDecodeSession {
             var tmp: UnsafeMutablePointer<AVPacket>? = pkt
             av_packet_free(&tmp)
         }
-        onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex)（已回放缓存 \(cachedPackets.count) 包）")
+        let codecName = avcodec_get_name(par.pointee.codec_id).map { String(cString: $0) } ?? "unknown"
+        let isBmp = isBitmapSubtitleCodec(par.pointee.codec_id)
+        onLog?("[ffmpeg][sub] 启用内封字幕流 #\(streamIndex) (codec=\(codecName), bitmap=\(isBmp), tb=\(st.pointee.time_base.num)/\(st.pointee.time_base.den)，已回放缓存 \(cachedPackets.count) 包)")
     }
 
     func closeSubtitleCodec() {
@@ -434,36 +441,35 @@ extension FFmpegDemuxDecodeSession {
               let streamsPtr = fmtCtx?.pointee.streams,
               let sStream = streamsPtr[Int(activeSubtitleStreamIdx)] else { return }
         var sub = AVSubtitle()
+        sub.pts = ffmpegNoPTS
         var gotSub: Int32 = 0
         let ret = avcodec_decode_subtitle2(sCtx, &sub, &gotSub, pkt)
         guard ret >= 0, gotSub != 0 else { return }
         defer { avsubtitle_free(&sub) }
 
         let tb = rationalToDouble(sStream.pointee.time_base)
-        let basePTS: Double
-        if sub.pts != ffmpegNoPTS {
-            basePTS = Double(sub.pts) / Double(AV_TIME_BASE)
-        } else if pkt.pointee.pts != ffmpegNoPTS {
-            basePTS = Double(pkt.pointee.pts) * tb
-        } else if pkt.pointee.dts != ffmpegNoPTS {
-            basePTS = Double(pkt.pointee.dts) * tb
-        } else {
-            basePTS = clockState.currentClockSeconds()
-        }
-        let startOffset = Double(sub.start_display_time) / 1000.0
-        let defaultDur = isBitmapSubtitleCodec(sCtx.pointee.codec_id) ? 15.0 : 4.5
-        let pktDur = pkt.pointee.duration > 0 ? max(0.5, Double(pkt.pointee.duration) * tb) : defaultDur
-        let endOffset = sub.end_display_time > sub.start_display_time
-            ? Double(sub.end_display_time) / 1000.0
-            : pktDur
-        let startTime = max(0, basePTS + startOffset)
-        let expiresAt = max(startTime + 0.35, basePTS + startOffset + endOffset)
+        let isBmp = isBitmapSubtitleCodec(sCtx.pointee.codec_id)
+        let timing = FFmpegSubtitleTimingPolicy.resolveTiming(
+            subPTS: sub.pts,
+            pktPTS: pkt.pointee.pts,
+            pktDTS: pkt.pointee.dts,
+            noPTSValue: ffmpegNoPTS,
+            timeBase: tb,
+            avTimeBase: Double(AV_TIME_BASE),
+            fallbackClockSeconds: clockState.currentClockSeconds(),
+            startDisplayTimeMs: sub.start_display_time,
+            endDisplayTimeMs: sub.end_display_time,
+            pktDuration: pkt.pointee.duration,
+            isBitmapCodec: isBmp
+        )
+        let startTime = timing.startTime
+        let expiresAt = timing.expiresAt
 
         let emitGen = controlLock.withLock { $0.subtitleGeneration }
         let count = Int(sub.num_rects)
         if count == 0 {
-            if isBitmapSubtitleCodec(sCtx.pointee.codec_id) {
-                onSubtitleBitmap?(FFmpegSubtitleBitmapFrame.clearMarker(atPTS: max(0, basePTS + startOffset)), emitGen)
+            if isBmp {
+                onSubtitleBitmap?(FFmpegSubtitleBitmapFrame.clearMarker(atPTS: startTime), emitGen)
             }
             return
         }
