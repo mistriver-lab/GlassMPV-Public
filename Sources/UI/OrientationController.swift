@@ -22,7 +22,9 @@ final class OrientationController: ObservableObject {
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let currentlyLandscape = activeScene?.interfaceOrientation.isLandscape ?? isLandscapeLocked
+        let currentlyLandscape: Bool = (supportedMask == .allButUpsideDown)
+            ? (activeScene?.interfaceOrientation.isLandscape ?? isLandscapeLocked)
+            : isLandscapeLocked
         if currentlyLandscape {
             supportedMask = .portrait
             isLandscapeLocked = false
