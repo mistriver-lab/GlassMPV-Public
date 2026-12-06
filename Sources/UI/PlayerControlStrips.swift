@@ -14,9 +14,13 @@ struct FrameRatePresetStrip: View {
     @State private var interpolationMode: InterpolationMode = .vtOpticalFlow
     @State private var requestedTargetFPS: OpticalFlowTargetFPS = .x2
     @State private var hasCurrentURL: Bool = false
+    @State private var showHighFPSTiers: Bool = false
 
     var body: some View {
-        let presets = OpticalFlowTargetFPS.smartPresets(forSourceFPS: sourceFPS)
+        let allPresets = OpticalFlowTargetFPS.smartPresets(forSourceFPS: sourceFPS)
+        let presets = showHighFPSTiers
+            ? allPresets
+            : allPresets.filter { $0.target == nil || $0.target == .x2 }
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: compact ? 8 : 10) {
                 ForEach(presets) { preset in
@@ -56,12 +60,14 @@ struct FrameRatePresetStrip: View {
             interpolationMode = coordinator.interpolationMode
             requestedTargetFPS = coordinator.opticalFlowTargetFPS
             hasCurrentURL = coordinator.currentURL != nil
+            showHighFPSTiers = coordinator.preferencesStore.labHighFPSTiersEnabled
         }
         .onReceive(optical.$sourceFPS.removeDuplicates()) { sourceFPS = $0 }
         .onReceive(optical.$effectiveTargetFPS.removeDuplicates()) { effectiveTargetFPS = $0 }
         .onReceive(coordinator.$interpolationMode.removeDuplicates()) { interpolationMode = $0 }
         .onReceive(coordinator.$opticalFlowTargetFPS.removeDuplicates()) { requestedTargetFPS = $0 }
         .onReceive(coordinator.$currentURL.map { $0 != nil }.removeDuplicates()) { hasCurrentURL = $0 }
+        .onReceive(coordinator.preferencesStore.$labHighFPSTiersEnabled.removeDuplicates()) { showHighFPSTiers = $0 }
     }
 
     private func presetCardButton(

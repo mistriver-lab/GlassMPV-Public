@@ -391,16 +391,13 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     ) -> [(Int, Int)] {
         switch targetFPS {
         case .x2:
-            if preferQualityEnhancementCoop {
-                return [(1440, 810), (1280, 720), (960, 540)]
-            }
-            let topLong = min(1920, max(1440, screenMaxLongSide))
-            let topShort = min(1080, max(810, screenMaxShortSide))
+            let topLong = min(1920, max(1536, screenMaxLongSide))
+            let topShort = min(1080, max(864, screenMaxShortSide))
             var caps: [(Int, Int)] = []
-            if topLong > 1440 && topShort > 810 {
+            if topLong > 1536 && topShort > 864 {
                 caps.append((topLong, topShort))
             }
-            caps.append(contentsOf: [(1440, 810), (1280, 720), (960, 540)])
+            caps.append(contentsOf: [(1536, 864), (1280, 720), (960, 540)])
             return caps
         case .fps60:
             if !useArchivedLowResHighFPS {
@@ -602,7 +599,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     ) -> Bool {
         _ = thermalState
         return !vtsrDisabledForSession
-            && targetFPS == .fps60
+            && (targetFPS == .x2 || targetFPS == .fps60)
             && max(sourceWidth, sourceHeight) >= 1920
             && candidateWidth <= 1280
             && candidateHeight <= 1280
@@ -855,7 +852,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var candidates: [OpticalFlowCandidate] = []
     var candidateIndex: Int = 0
     var candidatePlanSignature: String = ""
-    var initFailedCandidateSizes: Set<String> = []
     var activePixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     var sourceNormPool: CVPixelBufferPool?
     var sourceTransferSession: VTPixelTransferSession?
@@ -1460,7 +1456,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 srcHeight: srcH,
                 targetFPS: targetFPS,
                 sourceFPS: sourceFPS,
-                requestedSpatial2x: requestedSpatial2x
+                requestedSpatial2x: requestedSpatial2x,
+                is10BitSource: Self.isTenBitPixelFormat(CVPixelBufferGetPixelFormatType(currBuffer))
             ),
                let processor,
                let activeCandidate,
@@ -1835,7 +1832,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 let errMsg = error.localizedDescription
                                 let isInitFailure = errMsg.localizedCaseInsensitiveContains("not initialized") || errMsg.contains("-19730")
                                 if isInitFailure {
-                                    initFailedCandidateSizes.insert("\(activeCandidate.width)x\(activeCandidate.height)")
+                                    Self.recordInitFailedCandidateSize("\(activeCandidate.width)x\(activeCandidate.height)")
                                 }
                                 consecutiveLowLatencyErrors += isInitFailure ? 2 : 1
                                 if consecutiveLowLatencyErrors >= 2 {

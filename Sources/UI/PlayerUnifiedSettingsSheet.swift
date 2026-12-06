@@ -183,13 +183,27 @@ private struct LabExperimentalSection: View {
 
     var body: some View {
         Section("实验室开发功能") {
-            Toggle("强制 60 / 120fps 保持 2× 高清分辨率", isOn: Binding(
-                get: { preferencesStore.labHighFPSLowResFallbackEnabled },
-                set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
+            Toggle("开放 60 / 120fps 实验性高帧补帧", isOn: Binding(
+                get: { preferencesStore.labHighFPSTiersEnabled },
+                set: { enabled in
+                    preferencesStore.labHighFPSTiersEnabled = enabled
+                    if !enabled && coordinator.opticalFlowTargetFPS != .x2 {
+                        coordinator.setOpticalFlowTargetFPS(.x2)
+                    }
+                }
             ))
-            Text("默认关闭：60/120fps 优先稳帧分辨率阶梯；开启后云端流优先尝试 1080p/810p，算力超预算时自动降分辨率。")
+            Text("默认关闭：主界面专注提供原帧直通与 2× 极致优化补帧；开启后显示 60 / 120fps 高帧实验档位。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+            if preferencesStore.labHighFPSTiersEnabled {
+                Toggle("强制 60 / 120fps 保持 2× 高清分辨率", isOn: Binding(
+                    get: { preferencesStore.labHighFPSLowResFallbackEnabled },
+                    set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
+                ))
+                Text("默认关闭：60/120fps 优先稳帧分辨率阶梯；开启后云端流优先尝试 1080p/810p，算力超预算时自动降分辨率。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

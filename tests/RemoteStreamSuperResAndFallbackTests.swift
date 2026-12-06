@@ -399,13 +399,13 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         let rawCaps4K = RemoteOpticalFlowBudgetPlanner.resolutionCaps(forTargetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: false)
         XCTAssertEqual(rawCaps4K.first?.0, 1920)
         let coopCaps4K = RemoteOpticalFlowBudgetPlanner.resolutionCaps(forTargetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: true)
-        XCTAssertEqual(coopCaps4K.first?.0, 1440)
-        XCTAssertEqual(coopCaps4K.first?.1, 810)
+        XCTAssertEqual(coopCaps4K.first?.0, 1920)
+        XCTAssertEqual(coopCaps4K.first?.1, 1080)
         let coopPlan4K = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840, sourceHeight: 2160, targetFPS: .x2, maxInterpolatedFrames: 1, preferQualityEnhancementCoop: true
         )
-        XCTAssertEqual(coopPlan4K.first?.width, 1440)
-        XCTAssertEqual(coopPlan4K.first?.height, 810)
+        XCTAssertEqual(coopPlan4K.first?.width, 1920)
+        XCTAssertEqual(coopPlan4K.first?.height, 1080)
 
         let worker = RemoteStreamOpticalFlowWorker(
             targetFPS: .fps60,

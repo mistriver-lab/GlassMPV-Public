@@ -74,6 +74,10 @@ final class UserPreferencesStore: ObservableObject {
     @Published var interpolationEnginePreference: InterpolationEnginePreference {
         didSet { defaults.set(interpolationEnginePreference.rawValue, forKey: Keys.interpolationEnginePreference) }
     }
+    /// 实验室开发功能：开放 60 / 120fps 实验性高帧补帧（默认关闭，主界面专注提供原画直通与 2× 补帧）
+    @Published var labHighFPSTiersEnabled: Bool {
+        didSet { defaults.set(labHighFPSTiersEnabled, forKey: Keys.labHighFPSTiersEnabled) }
+    }
     /// 实验室开发功能：强制 60/120fps 保持 2× 高清分辨率上限（关闭时使用稳定的 720p/540p/480p 阶梯）
     @Published var labHighFPSLowResFallbackEnabled: Bool {
         didSet { defaults.set(labHighFPSLowResFallbackEnabled, forKey: Keys.labHighFPSLowResFallbackEnabled) }
@@ -94,6 +98,7 @@ final class UserPreferencesStore: ObservableObject {
         static let autoPictureInPicture = "glassmpv.pref.autoPictureInPicture.v1"
         static let showDeveloperHUD = "glassmpv.pref.showDeveloperHUD"
         static let interpolationEnginePreference = "glassmpv.pref.interpolationEngine.v1"
+        static let labHighFPSTiersEnabled = "glassmpv.pref.labHighFPSTiers.v1"
         static let labHighFPSLowResFallbackEnabled = "glassmpv.pref.labHighFPSLowResFallback.v1"
         static let pinnedFolders = "glassmpv.pref.pinnedFolders.v1"
         static let folderIntroDurations = "glassmpv.pref.folderIntroDurations.v1"
@@ -128,6 +133,7 @@ final class UserPreferencesStore: ObservableObject {
             self.autoPictureInPicture = true
         }
         self.showDeveloperHUD = defaults.bool(forKey: Keys.showDeveloperHUD)
+        self.labHighFPSTiersEnabled = defaults.bool(forKey: Keys.labHighFPSTiersEnabled)
         self.labHighFPSLowResFallbackEnabled = defaults.bool(forKey: Keys.labHighFPSLowResFallbackEnabled)
         if let rawEngine = defaults.string(forKey: Keys.interpolationEnginePreference),
            let decodedEngine = InterpolationEnginePreference(rawValue: rawEngine) {

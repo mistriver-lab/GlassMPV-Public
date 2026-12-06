@@ -5,7 +5,41 @@ import QuartzCore
 import VideoToolbox
 
 #if !targetEnvironment(simulator)
+private enum RemoteANEInitFailureCache {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var failedSizes: Set<String> = []
+
+    static func contains(_ sizeKey: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return failedSizes.contains(sizeKey)
+    }
+
+    static func insert(_ sizeKey: String) {
+        lock.lock(); defer { lock.unlock() }
+        failedSizes.insert(sizeKey)
+    }
+}
+
 extension RemoteStreamOpticalFlowWorker {
+    static func isTenBitPixelFormat(_ format: OSType) -> Bool {
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    }
+
+    static func isInitFailedCandidateSize(_ sizeKey: String) -> Bool {
+        RemoteANEInitFailureCache.contains(sizeKey)
+    }
+
+    static func recordInitFailedCandidateSize(_ sizeKey: String) {
+        RemoteANEInitFailureCache.insert(sizeKey)
+    }
+
+    static func configureDownsampleTransferSession(_ session: VTPixelTransferSession?) {
+        guard let session else { return }
+        VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+        VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_DownsamplingMode, value: kVTDownsamplingMode_Average)
+    }
+
     static func extractPixelFormatTypes(from attributes: [String: Any]) -> [OSType] {
         let key = kCVPixelBufferPixelFormatTypeKey as String
         if let list = attributes[key] as? [NSNumber] {
@@ -22,7 +56,8 @@ extension RemoteStreamOpticalFlowWorker {
         srcHeight: Int,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
-        requestedSpatial2x: Bool
+        requestedSpatial2x: Bool,
+        is10BitSource: Bool = false
     ) -> Bool {
         guard !lowLatencyFailedForSession else {
             return false
@@ -50,7 +85,8 @@ extension RemoteStreamOpticalFlowWorker {
             return false
         }
         let targetCandidate = candidates[candidateIndex]
-        let sessionSig = "\(targetCandidate.width)x\(targetCandidate.height):exp\(exponent):\(targetCandidate.spatial2x ? "s2x" : "s1x")"
+        let prefer10Bit = is10BitSource && targetFPS == .x2
+        let sessionSig = "\(targetCandidate.width)x\(targetCandidate.height):exp\(exponent):\(targetCandidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
         if sessionSig == activeSignature, processor != nil, destPool != nil {
             self.activeCandidate = targetCandidate
             return true
@@ -64,7 +100,7 @@ extension RemoteStreamOpticalFlowWorker {
         for index in candidateIndex..<candidates.count {
             let candidate = candidates[index]
             let sizeKey = "\(candidate.width)x\(candidate.height)"
-            if initFailedCandidateSizes.contains(sizeKey), index + 1 < candidates.count {
+            if Self.isInitFailedCandidateSize(sizeKey), index + 1 < candidates.count {
                 continue
             }
             let configOpt: VTLowLatencyFrameInterpolationConfiguration?
@@ -94,15 +130,15 @@ extension RemoteStreamOpticalFlowWorker {
 
             let supportedFormats = Self.extractPixelFormatTypes(from: config.sourcePixelBufferAttributes)
             let chosenFormat: OSType = supportedFormats.isEmpty
-                ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                : OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: supportedFormats, prefer10Bit: false)
+                ? (prefer10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                : OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: supportedFormats, prefer10Bit: prefer10Bit)
 
             let dstSupportedFormats = Self.extractPixelFormatTypes(from: config.destinationPixelBufferAttributes)
             let chosenDstFormat: OSType
             if dstSupportedFormats.isEmpty || dstSupportedFormats.contains(chosenFormat) {
                 chosenDstFormat = chosenFormat
             } else {
-                chosenDstFormat = OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: dstSupportedFormats, prefer10Bit: false)
+                chosenDstFormat = OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: dstSupportedFormats, prefer10Bit: prefer10Bit)
             }
 
             let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
@@ -146,6 +182,7 @@ extension RemoteStreamOpticalFlowWorker {
 
             var xfer: VTPixelTransferSession?
             VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &xfer)
+            Self.configureDownsampleTransferSession(xfer)
 
             var spatialOrigPool: CVPixelBufferPool?
             var spatialOrigXfer: VTPixelTransferSession?
@@ -160,6 +197,7 @@ extension RemoteStreamOpticalFlowWorker {
                 ]
                 _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, sPoolAttrs as CFDictionary, sBufAttrs as CFDictionary, &spatialOrigPool)
                 VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &spatialOrigXfer)
+                Self.configureDownsampleTransferSession(spatialOrigXfer)
             }
 
             self.processor = proc
@@ -172,7 +210,7 @@ extension RemoteStreamOpticalFlowWorker {
             self.destPool = outPool
             self.origSpatial2xPool = spatialOrigPool
             self.origSpatial2xTransferSession = spatialOrigXfer
-            self.activeSignature = "\(candidate.width)x\(candidate.height):exp\(exponent):\(candidate.spatial2x ? "s2x" : "s1x")"
+            self.activeSignature = "\(candidate.width)x\(candidate.height):exp\(exponent):\(candidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
             self.warmupPairsRemaining = 8
             onSpatial2xChange?(candidate.spatial2x)
             onLog?("[remote][ane] 已激活苹果 ANE 神经光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
@@ -340,6 +378,7 @@ extension RemoteStreamOpticalFlowWorker {
         _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, origPoolAttrs as CFDictionary, origBufAttrs as CFDictionary, &origPool)
         var origXfer: VTPixelTransferSession?
         VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &origXfer)
+        Self.configureDownsampleTransferSession(origXfer)
 
         self.vtsrProcessor = proc
         self.vtsrDestPool = srPool
