@@ -544,7 +544,7 @@ kernel void sanitizeLocalFlowReliability(
 
         bool localFlashF = (rawDiff > 0.14f && warpDiffF > 0.11f);
         bool brokenMotionF = (magF > 0.018f && fbErrF > 0.032f && warpDiffF > 0.070f);
-        bool periodicAliasF = (localGrad0 > 0.16f && (fbErrF > 0.014f || flowSpreadF > 0.036f));
+        bool periodicAliasF = (localGrad0 > 0.22f && fbErrF > 0.022f && flowSpreadF > 0.045f);
         bool extremeOutlierF = (!oobF && magF > 0.14f && fbErrF > 0.020f);
         if (localFlashF || brokenMotionF || periodicAliasF || extremeOutlierF) {
             f = float2(0.0f);
@@ -576,7 +576,7 @@ kernel void sanitizeLocalFlowReliability(
 
         bool localFlashB = (rawDiff > 0.14f && warpDiffB > 0.11f);
         bool brokenMotionB = (magB > 0.018f && fbErrB > 0.032f && warpDiffB > 0.070f);
-        bool periodicAliasB = (localGrad1 > 0.16f && (fbErrB > 0.014f || flowSpreadB > 0.036f));
+        bool periodicAliasB = (localGrad1 > 0.22f && fbErrB > 0.022f && flowSpreadB > 0.045f);
         bool extremeOutlierB = (!oobB && magB > 0.14f && fbErrB > 0.020f);
         if (localFlashB || brokenMotionB || periodicAliasB || extremeOutlierB) {
             b = float2(0.0f);
