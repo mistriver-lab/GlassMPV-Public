@@ -175,6 +175,10 @@ extension FFmpegDemuxDecodeSession {
             let streamIdx = pkt.pointee.stream_index
             let nbStreams = Int(ctx.pointee.nb_streams)
             if streamIdx == videoStreamIdx {
+                if flags.videoDecodingSuspended || controlLock.withLock({ $0.videoDecodingSuspended }) {
+                    av_packet_unref(pkt)
+                    continue
+                }
                 let enqueued = videoPacketQueue.enqueueClone(of: pkt) { [weak self] in
                     guard let self else { return true }
                     return self.isStopped() || self.controlLock.withLock { $0.pendingSeekSeconds != nil }
@@ -298,9 +302,16 @@ extension FFmpegDemuxDecodeSession {
         }
         var localSerial = videoPacketQueue.currentSerial()
         var needsSeekPreviewFrame = true
+        var consecutiveDecodeErrors = 0
+        var lastDecoderRecoveryHost: CFTimeInterval = 0
 
         while !isStopped() {
-            if controlLock.withLock({ $0.paused }) && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
+            let suspendAndPaused = controlLock.withLock { (suspended: $0.videoDecodingSuspended, paused: $0.paused) }
+            if suspendAndPaused.suspended {
+                Thread.sleep(forTimeInterval: 0.025)
+                continue
+            }
+            if suspendAndPaused.paused && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
                 Thread.sleep(forTimeInterval: 0.015)
                 continue
             }
@@ -314,16 +325,46 @@ extension FFmpegDemuxDecodeSession {
                 if pktPtr != nil { av_packet_free(&pktPtr) }
             }
             if item.serial != localSerial {
-                if let vCtx = videoCodecCtx { avcodec_flush_buffers(vCtx) }
+                let shouldReopen = controlLock.withLock { f -> Bool in
+                    let r = f.needsVideoCodecReopen
+                    f.needsVideoCodecReopen = false
+                    return r
+                }
+                if shouldReopen {
+                    _ = reopenVideoCodec()
+                } else if let vCtx = videoCodecCtx {
+                    avcodec_flush_buffers(vCtx)
+                }
+                consecutiveDecodeErrors = 0
                 localSerial = item.serial
                 needsSeekPreviewFrame = true
+            } else if controlLock.withLock({ let r = $0.needsVideoCodecReopen; $0.needsVideoCodecReopen = false; return r }) {
+                _ = reopenVideoCodec()
+                consecutiveDecodeErrors = 0
             }
             if let pkt = pktPtr {
-                let decodedCount = autoreleasepool {
+                let decodeRes = autoreleasepool {
                     decodeSingleVideoPacket(pkt, frame: frame, packetSerial: localSerial)
                 }
-                if decodedCount > 0 {
+                if decodeRes.emitted > 0 {
                     needsSeekPreviewFrame = false
+                    consecutiveDecodeErrors = 0
+                } else if decodeRes.errorCode != 0 {
+                    consecutiveDecodeErrors += 1
+                    if consecutiveDecodeErrors == 1 {
+                        onLog?("[ffmpeg][vdec][warn] 视频解码错误 (code=\(decodeRes.errorCode))")
+                    }
+                    if consecutiveDecodeErrors >= 6 {
+                        let now = CACurrentMediaTime()
+                        if now - lastDecoderRecoveryHost >= 2.0 {
+                            lastDecoderRecoveryHost = now
+                            consecutiveDecodeErrors = 0
+                            let targetPTS = clockState.currentClockSeconds()
+                            onLog?(String(format: "[ffmpeg][vdec][recover] VideoToolbox 会话疑似失效 (code=%d)，自动重建解码器并同步至 t=%.2fs", decodeRes.errorCode, targetPTS))
+                            _ = reopenVideoCodec()
+                            onVideoDecoderNeedsResync?(targetPTS)
+                        }
+                    }
                 }
             }
         }

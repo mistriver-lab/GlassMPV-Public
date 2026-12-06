@@ -140,9 +140,18 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func setTemporarySpeedBoost(_ active: Bool) {
+        remoteFlowWorker?.setTemporarySpeedBoost(active)
+    }
+
+    @MainActor
     func updateAppBackgroundState(_ isBackground: Bool) {
         pipState.isAppInBackground = isBackground
         if isBackground {
+            if isFFmpegStream && !isPictureInPictureActive && !pipState.isTransitioningToPiP {
+                _ = ffmpegSession?.setVideoDecodingSuspended(true)
+                appendLog("[ffmpeg][bg] 进入后台/锁屏，暂停 VideoToolbox 视频解码防止会话失效")
+            }
             if currentURL != nil {
                 displayContainer?.setMetalOverlayActive(false)
                 if let layer = displayLayer,
@@ -153,6 +162,14 @@ extension OpticalFlowPlayerController {
         } else if !isPictureInPictureActive {
             pipState.isTransitioningToPiP = false
             syncDisplayTimebaseRateForPiPIfNeeded()
+            if isFFmpegStream {
+                let wasSuspended = ffmpegSession?.setVideoDecodingSuspended(false) ?? false
+                if wasSuspended {
+                    let targetPTS = ffmpegSession?.currentPlaybackClockSeconds() ?? currentTime
+                    appendLog(String(format: "[ffmpeg][fg] 返回前台，自动重建视频解码器并同步至 t=%.2fs", targetPTS))
+                    seekFFmpeg(to: targetPTS)
+                }
+            }
             if currentURL != nil {
                 refreshDisplayedFrameForQualityChange()
             }
@@ -212,6 +229,9 @@ extension OpticalFlowPlayerController {
         let changed = (isPictureInPictureActive != active)
         isPictureInPictureActive = active
         if active {
+            if isFFmpegStream && (ffmpegSession?.setVideoDecodingSuspended(false) == true) {
+                seekFFmpeg(to: ffmpegSession?.currentPlaybackClockSeconds() ?? currentTime)
+            }
             pipState.isTransitioningToPiP = false
             pipState.lastPiPRendererFlushHostTime = CACurrentMediaTime()
             displayContainer?.setMetalOverlayActive(false)

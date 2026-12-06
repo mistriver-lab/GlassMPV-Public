@@ -772,7 +772,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         _ backendLabel: String
     ) -> Void
 
-    private let lock = NSLock()
+    let lock = NSLock()
     private let onBatch: FrameBatchCallback
     private let onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)?
     let onSpatial2xChange: (@Sendable (_ active: Bool) -> Void)?
@@ -783,6 +783,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
     private var playbackSpeed: Double = 1.0
+    var isTemporarySpeedBoost: Bool = false
     private var requestedSpatial2x: Bool
     var spatial2xHardwareUnsupported: Bool = false
     private var preferQualityEnhancementCoop: Bool = false
@@ -1418,6 +1419,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                         processMs: flowResult.elapsedMs,
                         sourceIntervalMs: sourceIntervalMs
                     )
+                    if readIsTemporarySpeedBoost() { budgetGuard.reset(); return nil }
                     let action = budgetGuard.recordPair(
                         processMs: flowResult.elapsedMs,
                         sourceIntervalMs: sourceIntervalMs,
@@ -1738,6 +1740,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs, processMs: elapsedMs, sourceIntervalMs: sourceIntervalMs
                             ) || (renderBusyOverload && canDowngradeRes)
+                            if readIsTemporarySpeedBoost() { budgetGuard.reset(); return nil }
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(

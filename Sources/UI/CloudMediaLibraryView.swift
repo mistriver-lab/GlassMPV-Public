@@ -579,7 +579,7 @@ struct AddMediaSourceSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
 
-                        Toggle("使用 API Key / 令牌直接登录", isOn: $embyUseTokenMode)
+                        Toggle("使用 API Key / 令牌直接登录", isOn: $embyUseTokenMode).tint(.green)
 
                         if embyUseTokenMode {
                             SecureField("Emby AccessToken / API Key", text: $embyManualToken)

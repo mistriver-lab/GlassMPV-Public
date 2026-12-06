@@ -53,6 +53,14 @@ extension FFmpegDemuxDecodeSession {
         return true
     }
 
+    func reopenVideoCodec() -> Bool {
+        if videoCodecCtx != nil { avcodec_free_context(&videoCodecCtx) }
+        if hwDeviceCtx != nil { av_buffer_unref(&hwDeviceCtx) }
+        guard let streamsPtr = fmtCtx?.pointee.streams, Int(videoStreamIdx) >= 0,
+              let vSt = streamsPtr[Int(videoStreamIdx)], let vPar = vSt.pointee.codecpar else { return false }
+        return openVideoCodec(codecPar: vPar)
+    }
+
     func openAudioCodec(streamIndex: Int32) -> Bool {
         resetAudioCodecContextOnly()
         guard let streamsPtr = fmtCtx?.pointee.streams,
@@ -192,19 +200,19 @@ extension FFmpegDemuxDecodeSession {
         _ pkt: UnsafeMutablePointer<AVPacket>,
         frame: UnsafeMutablePointer<AVFrame>,
         packetSerial: UInt64
-    ) -> Int {
+    ) -> (emitted: Int, errorCode: Int32) {
         guard let vCtx = videoCodecCtx,
               let streamsPtr = fmtCtx?.pointee.streams,
-              let vStream = streamsPtr[Int(videoStreamIdx)] else { return 0 }
+              let vStream = streamsPtr[Int(videoStreamIdx)] else { return (0, 0) }
         let sendRet = avcodec_send_packet(vCtx, pkt)
-        guard sendRet >= 0 else { return 0 }
+        guard sendRet >= 0 else { return (0, sendRet == ffmpegEAGAIN ? 0 : sendRet) }
         let tb = rationalToDouble(vStream.pointee.time_base)
         var emittedFrames = 0
+        var lastErr: Int32 = 0
         while !isStopped() && videoPacketQueue.currentSerial() == packetSerial {
             let recvRet = avcodec_receive_frame(vCtx, frame)
-            if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
-                break
-            }
+            if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF { break }
+            if recvRet < 0 { lastErr = recvRet; break }
             let rawTS = frame.pointee.best_effort_timestamp != ffmpegNoPTS
                 ? frame.pointee.best_effort_timestamp
                 : frame.pointee.pts
@@ -233,7 +241,7 @@ extension FFmpegDemuxDecodeSession {
             }
             av_frame_unref(frame)
         }
-        return emittedFrames
+        return (emittedFrames, emittedFrames > 0 ? 0 : lastErr)
     }
 
     func extractOrConvertPixelBuffer(from frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {

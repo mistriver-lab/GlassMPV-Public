@@ -269,6 +269,14 @@ extension OpticalFlowPlayerController {
             }
         }
 
+        session.onVideoDecoderNeedsResync = { [weak self] targetPTS in
+            Task { @MainActor [weak self] in
+                guard let self, self.isTokenValid(token), self.ffmpegSession === session else { return }
+                guard !self.pipState.isAppInBackground || self.isPictureInPictureActive else { return }
+                self.seekFFmpeg(to: targetPTS)
+            }
+        }
+
         session.start()
         syncDisplayLinkState()
     }

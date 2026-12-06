@@ -438,3 +438,19 @@ extension RemoteStreamOpticalFlowWorker {
     }
 }
 #endif
+
+extension RemoteStreamOpticalFlowWorker {
+    func setTemporarySpeedBoost(_ active: Bool) {
+        lock.lock()
+        isTemporarySpeedBoost = active
+        warmupPairsRemaining = max(warmupPairsRemaining, 6)
+        lock.unlock()
+    }
+
+    func readIsTemporarySpeedBoost() -> Bool {
+        lock.lock()
+        let v = isTemporarySpeedBoost
+        lock.unlock()
+        return v
+    }
+}

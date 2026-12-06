@@ -67,6 +67,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var speed: Double = 1.0
         var subtitleEncoding: SubtitleTextEncodingOption = .auto
         var subtitleGeneration: UInt64 = 0
+        var videoDecodingSuspended: Bool = false
+        var needsVideoCodecReopen: Bool = false
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
@@ -77,6 +79,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var onError: (@Sendable (String) -> Void)?
     var onLog: (@Sendable (String) -> Void)?
     var onEndOfStream: (@Sendable () -> Void)?
+    var onVideoDecoderNeedsResync: (@Sendable (Double) -> Void)?
     var onBufferedTimeUpdate: (@Sendable (Double) -> Void)?
     var onBufferingStateChanged: (@Sendable (Bool) -> Void)?
 
@@ -149,6 +152,20 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             f.speed = self.initialSpeed
         }
         clockState.reset(pts: self.initialSeekSeconds, isPaused: true, rate: self.initialSpeed)
+    }
+
+    @discardableResult
+    func setVideoDecodingSuspended(_ suspended: Bool) -> Bool {
+        let wasSuspended = controlLock.withLock { f -> Bool in
+            let prev = f.videoDecodingSuspended
+            f.videoDecodingSuspended = suspended
+            if prev && !suspended { f.needsVideoCodecReopen = true }
+            return prev
+        }
+#if canImport(FFmpegKit)
+        if suspended { _ = videoPacketQueue.flush() }
+#endif
+        return wasSuspended
     }
 
     func anchorClockIfNeeded(at pts: Double) {

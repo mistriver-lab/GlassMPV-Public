@@ -616,4 +616,20 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.030)
         XCTAssertGreaterThan(session.clockState.currentClockSeconds(), 42.015)
     }
+
+    func testVideoDecodingSuspendFlagAndTemporarySpeedBoostGuard() {
+        let session = FFmpegDemuxDecodeSession(url: URL(fileURLWithPath: "/tmp/nonexistent.mkv"), autoPlay: true)
+        XCTAssertFalse(session.setVideoDecodingSuspended(true))
+        XCTAssertTrue(session.controlLock.withLock { $0.videoDecodingSuspended })
+        XCTAssertTrue(session.setVideoDecodingSuspended(false))
+        XCTAssertTrue(session.controlLock.withLock { !$0.videoDecodingSuspended && $0.needsVideoCodecReopen })
+
+        let worker = RemoteStreamOpticalFlowWorker(targetFPS: .x2, sourceFPS: 24.0) { _, _, _, _ in }
+        XCTAssertFalse(worker.readIsTemporarySpeedBoost())
+        worker.setTemporarySpeedBoost(true)
+        XCTAssertTrue(worker.readIsTemporarySpeedBoost())
+        XCTAssertGreaterThanOrEqual(worker.warmupPairsRemaining, 6)
+        worker.setTemporarySpeedBoost(false)
+        XCTAssertFalse(worker.readIsTemporarySpeedBoost())
+    }
 }

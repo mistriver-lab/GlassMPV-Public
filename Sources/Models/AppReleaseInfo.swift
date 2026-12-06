@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.61"
+    static let releaseTag = "0.1.0-beta.62"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.62",
+            date: "2026-12-06",
+            highlights: [
+                "根治锁屏/后台回切“声音播放画面定格卡死” (`FFmpegDemuxDecodeSession` + `PlaybackAndPiP`)：非 PiP 后台自动挂起视频解码、前台恢复重建 `VideoToolbox` 会话并按音频时钟重同步；连续硬件解码报错亦自动重建自愈",
+                "冻结长按 2× 临时倍速期间 ANE 分辨率降档 (`RemoteStreamOpticalFlowWorker` + `PlayerCoordinator`)，消除短暂快进触发 1080p->652p 永久降清与重建卡顿；并为深色模式设置页及抽屉 Toggle 恢复 `.tint(.green)` 清晰对比"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.61",
             date: "2026-12-06",
@@ -57,33 +65,18 @@ enum AppReleaseInfo {
                 "收紧 `2×` 模式 FFmpeg Pacer Lag 至 20–38ms 并保障最小解码前瞻，将常态音画偏移 `avDelta` 从 ~-60ms 压入黄金同步区"
             ]
         ),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.57",
-            date: "2026-12-04",
-            highlights: [
-                "合并顶栏 `...` 与底栏齿轮为唯一右侧半屏设置抽屉，倍速升级为进度条上方横向药丸条，新增「画质与音效」右侧卡片抽屉（含 SVIP 角标）",
-                "超分按场景拆分为 2D 动画 (`Anime4K`)、3D 动画（关闭黑线加深且 `2×` 保持 `1080p` ANE 清晰度）、真人电影与科幻暗场",
-                "收紧 FFmpeg 音视频包队列与 `520MB` 缓存水线大幅降低播放内存；原生 `AVAudioUnitEQ` 接入清晰人声 / 立体环绕 / 超重低音 4 档影院音效"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.56",
-            date: "2026-12-04",
-            highlights: [
-                "恢复 60/120fps 默认稳帧分辨率阶梯（720p/540p/480p）解决高分辨率超算力冻屏，并将「强制 60/120fps 保持 2× 高清分辨率」收归实验室开关",
-                "对标 Apple TV 重塑夸克网盘与首页：去除网页感面包屑，默认启用海报/文件夹玻璃网格 (`CloudMediaGridCard`)，首页新增「片源直达」横向玻璃入口条",
-                "全量清除进度条/手势浮层 10 处 `.shadow(` 离屏渲染、解除播控中心/顶栏 4Hz 刷新牵连，并统一全 App 二级弹窗为系统 iOS 26 Liquid Glass"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.55",
-            date: "2026-12-04",
-            highlights: [
-                "消除设置二级菜单滑动卡顿：解除设置页、字幕页与帧率/画质条对高频 `optical` / `coordinator` / `subtitleManager` 的整树观察，改用精确 `onReceive` 与 `.drawingGroup()` 预览缓存",
-                "60/120fps 默认沿用 2× 高清分辨率阶梯（1080p/810p），将旧版 720p/540p/480p 低分辨率稳帧方案完整备案并收归「实验室开发功能」开关",
-                "夸克网盘目录浏览优化：新增目录内存缓存（返回上一级秒开）、自动滚动胶囊面包屑、排序/筛选菜单与根目录一键「继续浏览上次目录」"
-            ]
-        ),
+        ReleaseNoteEntry(version: "v0.1.0-beta.57", date: "2026-12-04", highlights: [
+            "合并顶栏 `...` 与底栏齿轮为唯一右侧半屏设置抽屉，倍速升级为横向药丸条，新增「画质与音效」抽屉与 4 档影院 EQ",
+            "超分按场景拆分为 2D/3D 动画/真人/科幻；收紧 FFmpeg 包队列与 `520MB` 缓存水线降低内存"
+        ]),
+        ReleaseNoteEntry(version: "v0.1.0-beta.56", date: "2026-12-04", highlights: [
+            "恢复 60/120fps 默认稳帧分辨率阶梯（720p/540p/480p），并将强制 2× 高清开关收归实验室",
+            "对标 Apple TV 重塑夸克网盘与首页海报网格 (`CloudMediaGridCard`)；全量清除 `.shadow(` 并统一 iOS 26 Liquid Glass"
+        ]),
+        ReleaseNoteEntry(version: "v0.1.0-beta.55", date: "2026-12-04", highlights: [
+            "消除设置与菜单滑动卡顿（解除整树高频 `@ObservedObject`）；60/120fps 默认沿用 2× 高清阶梯并将旧档收归实验室",
+            "夸克网盘目录浏览优化：目录内存缓存、自动滚动胶囊面包屑、排序/筛选与一键「继续浏览上次目录」"
+        ]),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.54",
             date: "2026-12-04",

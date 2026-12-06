@@ -122,12 +122,12 @@ struct PlayerRightQuickSettingsDrawer: View {
                 Toggle("启用触摸手势（滑动 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
-                    .tint(.white)
+                    .tint(.green)
 
                 Toggle("片尾显示「即将播放下一集」", isOn: $preferencesStore.autoShowUpNextCard)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
-                    .tint(.white)
+                    .tint(.green)
 
                 Button {
                     onOpenMoreSettings()

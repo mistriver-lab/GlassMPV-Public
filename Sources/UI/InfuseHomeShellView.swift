@@ -514,9 +514,9 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             preferencesStore.continuousPlayback = newVal
                             coordinator.setLooping(!newVal)
                         }
-                    ))
+                    )).tint(.green)
 
-                    Toggle("片尾显示「即将播放下一集」倒计时", isOn: $preferencesStore.autoShowUpNextCard)
+                    Toggle("片尾显示「即将播放下一集」倒计时", isOn: $preferencesStore.autoShowUpNextCard).tint(.green)
 
                     Picker("快进 / 快退步长", selection: $preferencesStore.skipIntervalSeconds) {
                         Text("10 秒").tag(10)
@@ -535,13 +535,13 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             preferencesStore.defaultAspectFill = newVal
                             coordinator.setAspectFill(newVal)
                         }
-                    ))
+                    )).tint(.green)
                 }
 
                 Section("手势与画面") {
-                    Toggle("启用播放手势（滑动 / 捏合 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled)
-                    Toggle("退后台自动开启画中画 (PiP)", isOn: $preferencesStore.autoPictureInPicture)
-                    Toggle("默认展开播放器左上角参数面板（可用顶栏 i 切换）", isOn: $preferencesStore.showDeveloperHUD)
+                    Toggle("启用播放手势（滑动 / 捏合 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled).tint(.green)
+                    Toggle("退后台自动开启画中画 (PiP)", isOn: $preferencesStore.autoPictureInPicture).tint(.green)
+                    Toggle("默认展开播放器左上角参数面板（可用顶栏 i 切换）", isOn: $preferencesStore.showDeveloperHUD).tint(.green)
                 }
 
                 Section("画质增强与 ANE 光流") {
@@ -562,14 +562,14 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             preferencesStore.labHighFPSTiersEnabled = enabled
                             if !enabled && coordinator.opticalFlowTargetFPS != .x2 { coordinator.setOpticalFlowTargetFPS(.x2) }
                         }
-                    ))
+                    )).tint(.green)
                     Text("默认关闭：主界面专注提供原帧直通与 2× 极致优化补帧；开启后显示 60 / 120fps 实验档位。")
                         .font(.caption2).foregroundStyle(.secondary)
                     if preferencesStore.labHighFPSTiersEnabled {
                         Toggle("强制 60 / 120fps 保持 2× 高清分辨率", isOn: Binding(
                             get: { preferencesStore.labHighFPSLowResFallbackEnabled },
                             set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
-                        ))
+                        )).tint(.green)
                         Text("默认关闭：60/120fps 优先稳帧分辨率阶梯；开启后云端流优先尝试 1080p/810p，算力超预算时自动降分辨率。")
                             .font(.caption2).foregroundStyle(.secondary)
                     }

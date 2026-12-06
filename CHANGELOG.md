@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.62] - 2026-12-06
+
+### 根治锁屏回切有声无画、长按 2× 快进误降档卡顿与深色开关白底白球
+- **根治锁屏/退后台回切“声音正常播放但画面定格卡死” (`FFmpegDemuxDecodeSession` + `+MediaDecode` + `+Workers` + `+FFmpegBackend` + `+PlaybackAndPiP`)**：
+  - 退后台/锁屏（非 PiP 场景）主动挂起 `videoDecodingSuspended` 并清空视频包队列防止后台音频连带阻塞；返回前台自动唤醒 `reopenVideoCodec()` 重建 `VideoToolbox` 解码器并同步 `seekFFmpeg(to: clockPTS)`；
+  - `decodeSingleVideoPacket` 返回精确错误码，连续 ≥6 帧硬件解码报错自动重建解码器并平滑重同步，不再静默丢包卡死。
+- **冻结长按 2× 临时倍速期间 ANE 超预算永久降分辨率 (`RemoteStreamOpticalFlowWorker` + `PlayerCoordinator`)**：
+  - 长按临时快进期间激活 `isTemporarySpeedBoost`，跳过 `budgetGuard` 降档判定并保持预热缓冲，避免短短 0.5 秒快进触发不可逆 `1080p -> 810p/652p` 重建卡顿与 `-242ms` 音画跳变。
+- **修复深色模式下 Toggle 开关开启态全白看不清圆球 (`InfuseHomeShellView` + `PlayerRightSideDrawers` + `CloudMediaLibraryView`)**：
+  - 为设置页、右侧快捷设置抽屉及 Emby 登录开关显式绑定 `.tint(.green)`，保留 `TabView` 导航白调的同时恢复清晰的绿底白球对比度。
+
 ## [v0.1.0-beta.61] - 2026-12-06
 
 ### 根治暂停后偶发需连点多次才恢复播放问题

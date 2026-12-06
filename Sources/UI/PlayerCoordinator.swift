@@ -501,6 +501,7 @@ final class PlayerCoordinator: ObservableObject {
         let holdRate = speed >= 2.0 ? min(3.0, speed + 0.5) : 2.0
         activeHoldFastForwardRate = holdRate
         isHoldFastForwarding = true
+        opticalFlowController.setTemporarySpeedBoost(true)
         opticalFlowController.setSpeed(holdRate)
         recordUISwitch("holdFastForward -> \(String(format: "%.1f", holdRate))x")
     }
@@ -509,6 +510,7 @@ final class PlayerCoordinator: ObservableObject {
         guard isHoldFastForwarding else { return }
         isHoldFastForwarding = false
         opticalFlowController.setSpeed(speedBeforeHold)
+        opticalFlowController.setTemporarySpeedBoost(false)
     }
 
     func selectAudioTrack(at index: Int) {
