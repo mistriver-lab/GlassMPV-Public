@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.62"
+    static let releaseTag = "0.1.0-beta.63"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.63",
+            date: "2026-12-06",
+            highlights: [
+                "阶段 1 工程防护加固：新增本地静态门禁与云端 `RegressionGuardrailTests` 模拟器实渲染/故障注入单测（覆盖顶栏防挤压、PGS 首帧实绘、暂停饥饿与后台 `VideoToolbox` 重建、长按 2× 不降清）",
+                "诊断日志优化 (`DiagnosticLogExporter` + `PlayerCoordinator+CrashBlackbox`)：连续 `已暂停` 遥测自动折叠，崩溃黑盒后置并限幅 `8,000` 字防截断当前光流日志"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.62",
             date: "2026-12-06",

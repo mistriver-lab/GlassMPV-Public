@@ -40,12 +40,17 @@ enum DiagnosticLogExporter: Sendable {
             sections.append("--- Interpolation Telemetry ---")
             sections.append(contentsOf: telemetrySummary)
         }
+        let compactedTimeline = compactTimelineLines(runtimeTimeline)
         sections.append("")
-        sections.append("--- Runtime Telemetry Timeline (\(runtimeTimeline.count)) ---")
-        if runtimeTimeline.isEmpty {
+        if compactedTimeline.count < runtimeTimeline.count {
+            sections.append("--- Runtime Telemetry Timeline (\(runtimeTimeline.count), 折叠后 \(compactedTimeline.count)) ---")
+        } else {
+            sections.append("--- Runtime Telemetry Timeline (\(runtimeTimeline.count)) ---")
+        }
+        if compactedTimeline.isEmpty {
             sections.append("(no runtime samples captured)")
         } else {
-            sections.append(contentsOf: runtimeTimeline)
+            sections.append(contentsOf: compactedTimeline)
         }
         sections.append("")
         sections.append("--- UI Switch Audit (\(uiAuditLogs.count)) ---")
@@ -79,6 +84,58 @@ enum DiagnosticLogExporter: Sendable {
             sections.append(contentsOf: opticalLogs)
         }
         return sections.joined(separator: "\n")
+    }
+
+    static func compactTimelineLines(_ lines: [String]) -> [String] {
+        guard lines.count >= 4 else { return lines }
+        var out: [String] = []
+        var run: [String] = []
+        var runKey: String?
+
+        func flushRun() {
+            guard !run.isEmpty else { return }
+            if runKey != nil && run.count >= 4, let first = run.first, let last = run.last {
+                out.append(first)
+                out.append("... (已暂停状态折叠 \(run.count - 2) 条重复采样) ...")
+                out.append(last)
+            } else {
+                out.append(contentsOf: run)
+            }
+            run.removeAll(keepingCapacity: true)
+            runKey = nil
+        }
+
+        for line in lines {
+            if let key = pausedDedupeKey(for: line) {
+                if runKey == key {
+                    run.append(line)
+                } else {
+                    flushRun()
+                    runKey = key
+                    run = [line]
+                }
+            } else {
+                flushRun()
+                out.append(line)
+            }
+        }
+        flushRun()
+        return out
+    }
+
+    private static func pausedDedupeKey(for line: String) -> String? {
+        guard line.contains("已暂停") else { return nil }
+        var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("["), let endIdx = s.firstIndex(of: "]") {
+            let tag = s[s.index(after: s.startIndex)..<endIdx]
+            let isPrefixTag = tag == "telemetry" || tag == "ANE" || tag == "ui" || tag == "engine" || tag.contains(":")
+            guard isPrefixTag else { break }
+            s = String(s[s.index(after: endIdx)...]).trimmingCharacters(in: .whitespaces)
+        }
+        if let memRange = s.range(of: #" mem=[0-9.]+MB"#, options: .regularExpression) {
+            s.removeSubrange(memRange)
+        }
+        return s.isEmpty ? nil : s
     }
 
     static func writeLogFile(content: String) throws -> URL {

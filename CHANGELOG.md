@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.63] - 2026-12-06
+
+### 阶段 1 稳定性基建：全链路防回归门禁、模拟器实渲染校验与诊断日志折叠
+- **新增 3 项本地 1 秒静态防回归门禁 (`tests/test_ui_performance_gates.py`)**：
+  - 自动拦截深色模式 `Toggle` 继承 `.tint(.white)`、拦截中央播控键遗漏 `.contentShape(Circle())` 或误挂交互玻璃抢占点击、拦截 FFmpeg/AudioEngine 关键异常路径静默吞错。
+- **新增云端模拟器 SwiftUI 实渲染与状态机故障注入测试 (`tests/RegressionGuardrailTests.swift`)**：
+  - 实渲染 `PlayerSystemStatusPill` 与 120 字符超长标题验证右上角时间胶囊单行不折行；实渲染 `CachedBitmapSubtitleImageView` 验证 `ZStack` 首帧 PGS 图形字幕可见像素输出；
+  - 覆盖暂停-恢复音频饥饿、后台挂起-重建解码器、长按 2× 临时倍速冻结降档与日志折叠回归断言。
+- **诊断日志瘦身与黑匣子不截断 (`DiagnosticLogExporter.swift` + `CrashBlackboxRecorder.swift` + `PlayerCoordinator+CrashBlackbox.swift`)**：
+  - 连续 ≥4 条同状态 `已暂停` 遥测采样自动折叠为首尾 + 折叠计数字样；
+  - 崩溃黑盒改为附在导出报告末尾且内联上限 `8,000` 字符，避免长日志导出粘贴时截断当前会话 `Optical Flow Logs`。
+
 ## [v0.1.0-beta.62] - 2026-12-06
 
 ### 根治锁屏回切有声无画、长按 2× 快进误降档卡顿与深色开关白底白球

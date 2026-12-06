@@ -66,11 +66,15 @@ extension PlayerCoordinator {
     }
 
     func appendCrashBlackboxSectionIfAvailable(to report: inout String) {
-        // 仅当本次启动确实捕获到上次异常终止时才置顶拼入一键诊断，避免陈年旧版本历史黑匣子干扰正常日志分析
+        // 仅当本次启动确实捕获到上次异常终止时才附在报告末尾，并限制内联篇幅以免截断本轮关键遥测与光流日志
         guard let crashText = CrashBlackboxRecorder.shared.latestCrashArchive?.fullText,
               !crashText.isEmpty else {
             return
         }
-        report = "\(crashText)\n\n\(report)"
+        let maxInlineChars = 8_000
+        let trimmedCrash = crashText.count > maxInlineChars
+            ? String(crashText.prefix(maxInlineChars)) + "\n... [已截断，完整崩溃现场请点击「导出崩溃现场」查看]"
+            : crashText
+        report += "\n\n\(trimmedCrash)"
     }
 }

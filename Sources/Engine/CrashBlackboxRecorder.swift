@@ -259,10 +259,11 @@ final class CrashBlackboxStore: @unchecked Sendable {
         }
 
         let liveLogRaw = (try? String(contentsOf: liveLogURL, encoding: .utf8)) ?? ""
-        let liveTailLines = liveLogRaw
+        let rawTailLines = liveLogRaw
             .split(separator: "\n", omittingEmptySubsequences: true)
             .suffix(180)
             .map(String.init)
+        let liveTailLines = DiagnosticLogExporter.compactTimelineLines(rawTailLines)
 
         let persistedReport = persistedLastReportURL.flatMap {
             try? String(contentsOf: $0, encoding: .utf8)

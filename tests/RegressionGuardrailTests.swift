@@ -1,0 +1,196 @@
+import Foundation
+import SwiftUI
+import UIKit
+import XCTest
+@testable import GlassMPV
+
+final class RegressionGuardrailTests: XCTestCase {
+    @MainActor
+    func testTopBarLongTitleDoesNotWrapSystemStatusPill() {
+        let pillHost = UIHostingController(rootView: PlayerSystemStatusPill())
+        let naturalSize = pillHost.sizeThatFits(in: CGSize(width: 240, height: 120))
+        XCTAssertGreaterThanOrEqual(naturalSize.width, 30.0)
+        XCTAssertLessThanOrEqual(naturalSize.height, 36.0, "时间/电量胶囊高度必须保持单行")
+
+        let row = HStack(spacing: 10) {
+            Text("How.to.Train.Your.Dragon.2010.BluRay.2160p.x265.10bit.HDR.4Audios.DTS-HD.MA.7.1.TrueHD.Atmos.mUHD-FRDS.mkv")
+                .font(.subheadline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 8)
+            PlayerSystemStatusPill()
+                .fixedSize(horizontal: true, vertical: true)
+                .layoutPriority(2)
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle().frame(width: 34, height: 34)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: true)
+            .layoutPriority(2)
+        }
+        .frame(width: 820, height: 48)
+
+        let rowHost = UIHostingController(rootView: row)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 852, height: 393))
+        window.rootViewController = rowHost
+        window.makeKeyAndVisible()
+        rowHost.view.setNeedsLayout()
+        rowHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let fittedRow = rowHost.sizeThatFits(in: CGSize(width: 820, height: 120))
+        XCTAssertLessThanOrEqual(fittedRow.height, 56.0, "长片名不允许将顶栏或时间胶囊挤压成多行竖排")
+        window.isHidden = true
+    }
+
+    @MainActor
+    func testCachedBitmapSubtitleImageViewRendersFirstFramePixels() {
+        let w = 24
+        let h = 12
+        let rgba = Data(repeating: 255, count: w * h * 4)
+        let frame = FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba,
+            width: w,
+            height: h,
+            x: 40,
+            y: 120,
+            canvasWidth: 320,
+            canvasHeight: 180,
+            startTime: 1.0,
+            expiresAt: 10.0
+        )
+        XCTAssertNotNil(frame.makeUIImage())
+
+        let canvasSize = CGSize(width: 320, height: 180)
+        let subView = ZStack {
+            Color.black
+            CachedBitmapSubtitleImageView(bitmap: frame, canvasSize: canvasSize)
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+
+        let host = UIHostingController(rootView: subView)
+        host.view.frame = CGRect(origin: .zero, size: canvasSize)
+        host.view.backgroundColor = .black
+
+        let window = UIWindow(frame: CGRect(origin: .zero, size: canvasSize))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+
+        let renderer = UIGraphicsImageRenderer(size: canvasSize)
+        let snapshot = renderer.image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+
+        guard let cg = snapshot.cgImage,
+              let data = cg.dataProvider?.data,
+              let ptr = CFDataGetBytePtr(data) else {
+            XCTFail("无法读取渲染快照像素")
+            return
+        }
+        let len = CFDataGetLength(data)
+        var brightPixels = 0
+        for idx in stride(from: 0, to: len - 3, by: 4) {
+            if ptr[idx] > 200 && ptr[idx + 1] > 200 && ptr[idx + 2] > 200 {
+                brightPixels += 1
+            }
+        }
+        XCTAssertGreaterThan(brightPixels, 20, "ZStack 常驻占位必须保证首帧 PGS 图形字幕成功绘出")
+    }
+
+    func testDiagnosticTimelineCompactsConsecutivePausedRowsOnly() {
+        var lines = [
+            "[20:47:54.000] [ANE] 播放中 t=1501.0s 3840x1632 fps=24.0->48.0 mem=640.0MB",
+            "[20:47:56.000] [ANE] 播放中 t=1503.0s 3840x1632 fps=24.0->47.9 mem=641.2MB"
+        ]
+        for idx in 0..<12 {
+            let mem = String(format: "%.1f", 642.0 + Double(idx) * 0.2)
+            lines.append("[20:47:\(String(format: "%02d", 10 + idx)).000] [ANE] 已暂停 t=1503.4s 3840x1632 fps=24.0->39.8 q=13 mem=\(mem)MB")
+        }
+        lines.append("[20:48:30.000] [ANE] 播放中 t=1505.0s 3840x1632 fps=24.0->48.1 mem=645.0MB")
+
+        let compacted = DiagnosticLogExporter.compactTimelineLines(lines)
+        XCTAssertEqual(compacted.count, 6)
+        XCTAssertTrue(compacted[3].contains("已暂停状态折叠 10 条重复采样"))
+
+        let report = DiagnosticLogExporter.buildReport(
+            version: "v0.1.0-beta.63",
+            engineName: "ANE 光流核",
+            playbackState: "已暂停",
+            resolution: "3840×1632",
+            fpsSummary: "24.0 → 48.0 fps",
+            decoderSummary: "HEVC",
+            is4KGated: true,
+            runtimeTimeline: lines,
+            selfCheck: "PASS",
+            opticalLogs: ["[ane] ok"]
+        )
+        XCTAssertTrue(report.contains("--- Runtime Telemetry Timeline (15, 折叠后 6) ---"))
+        XCTAssertTrue(report.contains("已暂停状态折叠 10 条重复采样"))
+    }
+
+    func testTemporarySpeedBoostContractPreventsBudgetDowngradeOnHold2x() {
+        var guardState = OpticalFlowBudgetGuard(
+            windowSize: 10,
+            overloadRatioThreshold: 0.86,
+            consecutiveOverloadWindowsRequired: 2,
+            maxConsecutiveCatchUpSkips: 5,
+            cooldownPairs: 24
+        )
+        var action: OpticalFlowBudgetGuard.Action = .keep
+        for _ in 0..<20 {
+            action = guardState.recordPair(
+                processMs: 26.5,
+                sourceIntervalMs: 20.9,
+                skippedForCatchUp: false,
+                canDowngradeResolution: true,
+                canDowngradeTargetFPS: false
+            )
+            if action == .downgradeResolution { break }
+        }
+        XCTAssertEqual(action, .downgradeResolution, "无保护时 2x 倍速预算减半必定触发降分辨率")
+
+        let worker = RemoteStreamOpticalFlowWorker(targetFPS: .x2, sourceFPS: 24.0) { _, _, _, _ in }
+        worker.setTemporarySpeedBoost(true)
+        XCTAssertTrue(worker.readIsTemporarySpeedBoost())
+        worker.setTemporarySpeedBoost(false)
+        XCTAssertFalse(worker.readIsTemporarySpeedBoost())
+        XCTAssertGreaterThanOrEqual(worker.warmupPairsRemaining, 6)
+    }
+
+    func testFFmpegStateTransitionsPauseStarvationAndBackgroundSuspend() {
+        let session = FFmpegDemuxDecodeSession(url: URL(fileURLWithPath: "/tmp/nonexistent.mkv"), autoPlay: false)
+        session.anchorClockIfNeeded(at: 88.0)
+        session.controlLock.withLock { $0.isRebuffering = true }
+        session.clockState.setAudioStarved(true, atPTS: 88.0)
+        session.setPaused(true)
+        session.setPaused(false)
+        Thread.sleep(forTimeInterval: 0.03)
+        XCTAssertGreaterThan(session.clockState.currentClockSeconds(), 88.015)
+
+        XCTAssertFalse(session.setVideoDecodingSuspended(true))
+        XCTAssertTrue(session.controlLock.withLock { $0.videoDecodingSuspended })
+        XCTAssertTrue(session.setVideoDecodingSuspended(false))
+        XCTAssertTrue(session.controlLock.withLock { !$0.videoDecodingSuspended && $0.needsVideoCodecReopen })
+
+        let timing = FFmpegSubtitleTimingPolicy.resolveTiming(
+            subPTS: 0,
+            pktPTS: 120_500,
+            pktDTS: 120_500,
+            noPTSValue: Int64.min,
+            timeBase: 0.001,
+            fallbackClockSeconds: 5.0,
+            startDisplayTimeMs: 0,
+            endDisplayTimeMs: UInt32.max,
+            pktDuration: 0,
+            isBitmapCodec: true
+        )
+        XCTAssertEqual(timing.basePTS, 120.5, accuracy: 0.001)
+        XCTAssertEqual(timing.startTime, 120.5, accuracy: 0.001)
+        XCTAssertEqual(timing.expiresAt, 135.5, accuracy: 0.001)
+    }
+}

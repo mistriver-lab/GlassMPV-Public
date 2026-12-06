@@ -105,3 +105,60 @@ def test_quark_style_right_drawers_and_audio_presets():
     assert "case animation3D" in enhance
     assert "case sciFiCinema" in enhance
     assert "enum AudioEnhancementPreset" in enhance
+
+
+def test_toggles_have_non_white_tint_in_dark_mode():
+    # Prevent .tint(.white) cascade turning ON-state Toggles into white-on-white pills
+    for path in sorted(UI_DIR.glob("*.swift")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for idx, line in enumerate(lines):
+            if "Toggle(" in line:
+                window = "\n".join(lines[idx : idx + 6])
+                assert ".tint(.white)" not in window, f"Toggle uses .tint(.white) in {path.name}:{idx + 1}"
+
+    home_src = (UI_DIR / "InfuseHomeShellView.swift").read_text(encoding="utf-8")
+    settings_block = home_src.split("private var settingsTab: some View", 1)[1]
+    assert settings_block.count("Toggle(") == settings_block.count(".tint(.green)"), (
+        "All settingsTab Toggles in InfuseHomeShellView must explicitly set .tint(.green)"
+    )
+
+    cloud_src = (UI_DIR / "CloudMediaLibraryView.swift").read_text(encoding="utf-8")
+    for line in cloud_src.splitlines():
+        if "Toggle(" in line:
+            assert ".tint(.green)" in line, "CloudMediaLibraryView Toggle must explicitly set .tint(.green)"
+
+
+def test_transport_buttons_and_top_pill_hit_and_layout_contracts():
+    motion_src = (UI_DIR / "PlayerMotion.swift").read_text(encoding="utf-8")
+    assert "interactive: Bool = false" in motion_src
+
+    hud_src = (UI_DIR / "PlayerHUDComponents.swift").read_text(encoding="utf-8")
+    center_block = hud_src.split("struct PlayerCenterTransportControls", 1)[1].split("struct PlayerSubtitleLayer", 1)[0]
+    assert "GlassEffectContainer" not in center_block
+    assert ".contentShape(Circle())" in center_block
+
+    cards_src = (UI_DIR / "PlayerHUDOverlayCards.swift").read_text(encoding="utf-8")
+    no_hud_block = cards_src.split("struct PlayerNoHUDCenterPlayButton", 1)[1]
+    assert ".contentShape(Circle())" in no_hud_block
+    notice_block = cards_src.split("if let notice = coordinator.streamNoticeText", 1)[1].split("if let toast =", 1)[0]
+    assert ".allowsHitTesting(false)" in notice_block
+
+    pill_src = (UI_DIR / "CinemaPlayerComponents.swift").read_text(encoding="utf-8")
+    pill_block = pill_src.split("struct PlayerSystemStatusPill", 1)[1]
+    assert ".fixedSize(horizontal: true, vertical: true)" in pill_block
+    assert pill_block.count(".lineLimit(1)") >= 2
+
+
+def test_ffmpeg_and_audio_engine_forbid_silent_error_swallowing():
+    engine_dir = ROOT / "Sources" / "Engine"
+    media_src = (engine_dir / "FFmpegDemuxDecodeSession+MediaDecode.swift").read_text(encoding="utf-8")
+    assert "func reopenVideoCodec() -> Bool" in media_src
+    assert "-> (emitted: Int, errorCode: Int32)" in media_src
+
+    workers_src = (engine_dir / "FFmpegDemuxDecodeSession+Workers.swift").read_text(encoding="utf-8")
+    assert "[ffmpeg][vdec][recover]" in workers_src
+    assert "videoDecodingSuspended" in workers_src
+
+    session_src = (engine_dir / "FFmpegDemuxDecodeSession.swift").read_text(encoding="utf-8")
+    assert "recoverAndStartAudioEngine(initialError:" in session_src
+
