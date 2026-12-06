@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.59] - 2026-12-06
+
+### 根治蓝光 PGS 图形字幕时隐时现与画中画长播内存泄漏
+- **根治 MKV 内封 PGS 图形字幕“时隐时现” (`FFmpegDemuxDecodeSession+MediaDecode.swift` + `FFmpegDemuxDecodeSession+Workers.swift` + `SubtitleExtraFormatParsers.swift` + `SubtitleManager.swift`)**：
+  - `basePTS` 优先读取解码帧自带 `sub.pts`，依次回退 `pkt.pts` → `pkt.dts` → 播放时钟，防止无 PTS 分段包误用滞后时钟导致漏显；
+  - 图形字幕无 `duration` 默认兜底从 `4.5s` 放宽至 `15.0s`（正常清屏仍由 PGS clear 包或下句字幕截断）；
+  - `trimmedExpires` 增加 40ms 容差避免同时间戳分段包互相截成 0.05s 闪烁；
+  - `ffmpegLiveBitmaps` 滑窗上限从 `48` 扩至 `160` 并按 `startTime` 有序插入，防止 25s 超前解封装顶掉当前正在播放的字幕帧。
+- **根治画中画（PiP）长播内存线性上涨 (`OpticalFlowPlayerController+PlaybackAndPiP.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 退出 PiP 时无条件 `flush(removingDisplayedImage: false)` 释放 `AVSampleBufferDisplayLayer` 积压帧；
+  - PiP 活跃播放期间每 60 秒自动执行一次无感 `flush`，阻断长播内存线性攀升。
+
 ## [v0.1.0-beta.58] - 2026-12-06
 
 ### 顶栏防挤压修复、2× 画质热切换无重建与音画同步收紧

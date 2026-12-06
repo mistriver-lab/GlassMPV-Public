@@ -382,6 +382,29 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         XCTAssertNil(mgr.displayBitmap(at: 13.0))
         XCTAssertEqual(mgr.displayBitmap(at: 16.5)?.startTime, 15.0)
 
+        // 1b. PGS 同时间戳分段包（间隔 <40ms）不互杀 + >48 帧滑动窗口不顶出当前字幕
+        let sameTsA = FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba, width: 16, height: 8, x: 100, y: 780,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 50.0, expiresAt: 65.0
+        )
+        let untrimmed = sameTsA.trimmedExpires(at: 50.02)
+        XCTAssertEqual(untrimmed.expiresAt, 65.0)
+
+        let bmpCurrent = FFmpegSubtitleBitmapFrame(
+            rgbaData: rgba, width: 16, height: 8, x: 100, y: 800,
+            canvasWidth: 1920, canvasHeight: 1080, startTime: 100.0, expiresAt: 112.0
+        )
+        mgr.updateFFmpegSubtitleBitmap(bmpCurrent)
+        for idx in 1...60 {
+            let t = 113.0 + Double(idx) * 0.4
+            let ahead = FFmpegSubtitleBitmapFrame(
+                rgbaData: rgba, width: 16, height: 8, x: 100, y: 800,
+                canvasWidth: 1920, canvasHeight: 1080, startTime: t, expiresAt: t + 0.35
+            )
+            mgr.updateFFmpegSubtitleBitmap(ahead)
+        }
+        XCTAssertEqual(mgr.displayBitmap(at: 105.0)?.startTime, 100.0)
+
         // 2. 用户手动切换字幕后，异步云盘目录扫完携带的旧 preferredTrackID 不得覆盖手动选择
         mgr.selectTrack(sub4, isAutoSelection: false)
         XCTAssertEqual(receivedEncodings.last, .auto)

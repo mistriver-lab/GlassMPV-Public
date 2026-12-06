@@ -239,7 +239,7 @@ extension FFmpegDemuxDecodeSession {
                     let tb = rationalToDouble(sSt.pointee.time_base)
                     let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
                     let pktEnd: Double? = (rawTS != ffmpegNoPTS && tb > 0)
-                        ? (Double(rawTS) * tb + (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 4.5))
+                        ? (Double(rawTS) * tb + (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 15.0))
                         : nil
                     subtitlePacketCache.enqueue(
                         cloneOf: pkt,
@@ -259,7 +259,7 @@ extension FFmpegDemuxDecodeSession {
                 let tb = rationalToDouble(sSt.pointee.time_base)
                 let rawTS = pkt.pointee.pts != ffmpegNoPTS ? pkt.pointee.pts : pkt.pointee.dts
                 let pktEnd: Double? = (rawTS != ffmpegNoPTS && tb > 0)
-                    ? (Double(rawTS) * tb + (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 4.5))
+                    ? (Double(rawTS) * tb + (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * tb : 15.0))
                     : nil
                 subtitlePacketCache.enqueue(
                     cloneOf: pkt,

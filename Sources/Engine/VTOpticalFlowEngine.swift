@@ -2535,6 +2535,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 CMTimebaseSetRate(tb, rate: 1.0)
             }
         }
+        flushPiPRendererPeriodicallyIfNeeded(on: layer)
         if renderer.isReadyForMoreMediaData {
             renderer.enqueue(sampleBuffer)
             updatePresentedFrameMetrics(isRefresh: isRefresh, enhanceMs: rawQualityEnhanceMs)

@@ -9,6 +9,7 @@ struct OpticalFlowPiPRuntimeState: @unchecked Sendable {
     var isAppInBackground: Bool = false
     var isTransitioningToPiP: Bool = false
     var didSeedDisplayLayerForPiP: Bool = false
+    var lastPiPRendererFlushHostTime: CFTimeInterval = 0
     var backgroundPiPTimer: DispatchSourceTimer?
     var pipSubtitleCompositor: PiPSubtitleCompositor?
     var pipSubtitleSnapshotProvider: (@MainActor (_ mediaTime: Double) -> PiPSubtitleSnapshot?)?
@@ -212,6 +213,7 @@ extension OpticalFlowPlayerController {
         isPictureInPictureActive = active
         if active {
             pipState.isTransitioningToPiP = false
+            pipState.lastPiPRendererFlushHostTime = CACurrentMediaTime()
             displayContainer?.setMetalOverlayActive(false)
             syncDisplayTimebaseForPiP(flushRenderer: true)
             if let layer = displayLayer,
@@ -220,11 +222,9 @@ extension OpticalFlowPlayerController {
             }
         } else {
             pipState.isTransitioningToPiP = false
+            pipState.lastPiPRendererFlushHostTime = 0
             pipState.pipSubtitleCompositor?.releaseResources()
-            if let renderer = displayLayer?.sampleBufferRenderer,
-               renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-                renderer.flush()
-            }
+            displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
             if let tb = displayTimebase {
                 CMTimebaseSetRate(tb, rate: 1.0)
             }
@@ -238,6 +238,20 @@ extension OpticalFlowPlayerController {
         syncDisplayLinkState()
         syncBackgroundPiPTimerState()
         pipState.onPictureInPicturePlaybackStateChanged?()
+    }
+
+    @MainActor
+    func flushPiPRendererPeriodicallyIfNeeded(on layer: AVSampleBufferDisplayLayer) {
+        guard isPictureInPictureActive else { return }
+        let now = CACurrentMediaTime()
+        if pipState.lastPiPRendererFlushHostTime <= 0 {
+            pipState.lastPiPRendererFlushHostTime = now
+            return
+        }
+        if now - pipState.lastPiPRendererFlushHostTime >= 60.0 {
+            pipState.lastPiPRendererFlushHostTime = now
+            layer.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
+        }
     }
 
     @MainActor
@@ -299,6 +313,7 @@ extension OpticalFlowPlayerController {
         pipState.backgroundPiPTimer = nil
         pipState.isTransitioningToPiP = false
         pipState.didSeedDisplayLayerForPiP = false
+        pipState.lastPiPRendererFlushHostTime = 0
         pipState.pipSubtitleCompositor?.releaseResources()
         isPictureInPictureActive = false
         if !preservingCallbacks {

@@ -440,11 +440,19 @@ extension FFmpegDemuxDecodeSession {
         defer { avsubtitle_free(&sub) }
 
         let tb = rationalToDouble(sStream.pointee.time_base)
-        let basePTS = pkt.pointee.pts != ffmpegNoPTS
-            ? Double(pkt.pointee.pts) * tb
-            : clockState.currentClockSeconds()
+        let basePTS: Double
+        if sub.pts != ffmpegNoPTS {
+            basePTS = Double(sub.pts) / Double(AV_TIME_BASE)
+        } else if pkt.pointee.pts != ffmpegNoPTS {
+            basePTS = Double(pkt.pointee.pts) * tb
+        } else if pkt.pointee.dts != ffmpegNoPTS {
+            basePTS = Double(pkt.pointee.dts) * tb
+        } else {
+            basePTS = clockState.currentClockSeconds()
+        }
         let startOffset = Double(sub.start_display_time) / 1000.0
-        let pktDur = pkt.pointee.duration > 0 ? max(0.5, Double(pkt.pointee.duration) * tb) : 4.5
+        let defaultDur = isBitmapSubtitleCodec(sCtx.pointee.codec_id) ? 15.0 : 4.5
+        let pktDur = pkt.pointee.duration > 0 ? max(0.5, Double(pkt.pointee.duration) * tb) : defaultDur
         let endOffset = sub.end_display_time > sub.start_display_time
             ? Double(sub.end_display_time) / 1000.0
             : pktDur

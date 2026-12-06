@@ -32,7 +32,7 @@ struct FFmpegSubtitleBitmapFrame: Equatable, Sendable {
     }
 
     func trimmedExpires(at clearPTS: Double) -> FFmpegSubtitleBitmapFrame {
-        guard startTime <= clearPTS, expiresAt > clearPTS else { return self }
+        guard startTime + 0.04 < clearPTS, expiresAt > clearPTS else { return self }
         return FFmpegSubtitleBitmapFrame(
             rgbaData: rgbaData, width: width, height: height, x: x, y: y,
             canvasWidth: canvasWidth, canvasHeight: canvasHeight,

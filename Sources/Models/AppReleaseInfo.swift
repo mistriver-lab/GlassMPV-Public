@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.58"
+    static let releaseTag = "0.1.0-beta.59"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.59",
+            date: "2026-12-06",
+            highlights: [
+                "根治蓝光 MKV 内封 PGS 图形字幕时隐时现问题 (`FFmpegDemuxDecodeSession` + `SubtitleManager` + `SubtitleExtraFormatParsers`)：优先读取 `sub.pts`、放宽无 duration 图形字幕兜底时长至 15s、保护同时间戳分段包不被误截断，并将 PGS 位图滑窗从 48 帧扩至 160 帧",
+                "根治画中画（PiP）长播内存线性上涨问题 (`OpticalFlowPlayerController+PlaybackAndPiP` + `VTOpticalFlowEngine`)：退出 PiP 时立即 flush `AVSampleBufferDisplayLayer` 渲染缓冲，并在 PiP 长播期间每 60 秒执行一次无感 flush 防止缓冲累积"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.58",
             date: "2026-12-06",

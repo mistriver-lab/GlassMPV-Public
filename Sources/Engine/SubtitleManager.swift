@@ -164,10 +164,13 @@ final class SubtitleManager: ObservableObject {
         }
         ffmpegLiveBitmaps = ffmpegLiveBitmaps
             .map { $0.trimmedExpires(at: bitmap.startTime) }
-            .filter { $0.expiresAt + 90.0 >= bitmap.startTime }
-        ffmpegLiveBitmaps.append(bitmap)
-        if ffmpegLiveBitmaps.count > 48 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 48) }
-        ffmpegActiveBitmap = bitmap
+            .filter { $0.expiresAt + 45.0 >= bitmap.startTime }
+        if let last = ffmpegLiveBitmaps.last, bitmap.startTime < last.startTime {
+            let idx = ffmpegLiveBitmaps.firstIndex { $0.startTime > bitmap.startTime } ?? ffmpegLiveBitmaps.endIndex
+            ffmpegLiveBitmaps.insert(bitmap, at: idx)
+        } else { ffmpegLiveBitmaps.append(bitmap) }
+        if ffmpegLiveBitmaps.count > 160 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 160) }
+        ffmpegActiveBitmap = ffmpegLiveBitmaps.last ?? bitmap
     }
 
     func attachCloudCandidates(
