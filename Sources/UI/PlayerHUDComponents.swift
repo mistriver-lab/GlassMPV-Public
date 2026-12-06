@@ -173,15 +173,17 @@ struct PlayerCenterTransportControls: View {
     var body: some View {
         Group {
             if PlayerOverlayLayoutPolicy.shouldShowCenterTransportControls(
-                showFPSPicker: activeDrawer == .frameRate || activeDrawer == .quickSettings,
+                showFPSPicker: activeDrawer == .frameRate || activeDrawer == .quickSettings || activeDrawer == .speed,
                 showQualityPicker: activeDrawer == .quality,
                 isLoadingPipeline: isLoadingPipeline,
                 presentedFrameCount: hasPresentedFrame ? 1 : 0,
                 hasError: hasError
             ) {
                 let skipStep = preferencesStore.skipIntervalSeconds
-                GlassEffectContainer(spacing: 24) {
-                    HStack(spacing: 24) {
+                let hasEpisodes = coordinator.activePlaylist.count > 1
+                let btnSpacing: CGFloat = hasEpisodes ? 14 : 24
+                GlassEffectContainer(spacing: btnSpacing) {
+                    HStack(spacing: btnSpacing) {
                         if coordinator.activePlaylist.count > 1 {
                             Button {
                                 coordinator.playPreviousEpisode()
@@ -446,42 +448,6 @@ struct PlayerStreamVariantMenu: View {
             }
             .buttonStyle(PlayerChipButtonStyle())
         }
-    }
-}
-
-/// 画质增强抽屉内容（独立观察 optical.isDolbyVisionContent / activeQualityPipelineLabel）
-struct PlayerQualityDrawerContent: View {
-    @ObservedObject var optical: OpticalFlowPlayerController
-    let coordinator: PlayerCoordinator
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(
-                    optical.isDolbyVisionContent
-                        ? "杜比视界原片自动保留原厂映射"
-                        : "Metal + MetalFX 实时画质增强（\(optical.activeQualityPipelineLabel)）",
-                    systemImage: "wand.and.stars"
-                )
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(optical.isDolbyVisionContent ? .yellow : .secondary)
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            QualityPresetStrip(
-                coordinator: coordinator,
-                optical: optical,
-                compact: true
-            )
-        }
-        .padding(12)
     }
 }
 

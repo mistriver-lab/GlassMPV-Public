@@ -127,7 +127,7 @@ final class NativeDocumentPickerPresenter: NSObject, UIDocumentPickerDelegate {
         }
         let rootWindow = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first
         var current = rootWindow?.rootViewController
-        while let presented = current?.presentedViewController {
+        while let presented = current?.presentedViewController, !presented.isBeingDismissed {
             current = presented
         }
         return current

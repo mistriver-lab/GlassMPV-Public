@@ -277,6 +277,7 @@ struct QuarkWebLoginSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.white)
+                    .foregroundStyle(.black)
                     .disabled(qrImage == nil || isLoadingQR || isExtracting)
 
                     HStack(spacing: 10) {
@@ -308,7 +309,7 @@ struct QuarkWebLoginSheet: View {
                     Label("单台手机推荐操作步骤：", systemImage: "iphone.and.arrow.forward")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("1. 点击上方蓝色按钮将二维码存入相册并自动打开「夸克 App」。\n2. 在夸克 App 点击右上角/搜索栏「扫一扫」→ 右下角「相册」，选取刚才保存的二维码并点击「确认登录」。\n3. 切回 GlassMPV，程序会自动完成 Cookie（含 __puus）兑换并保存片源。")
+                    Text("1. 点击上方白色按钮将二维码存入相册并自动打开「夸克 App」。\n2. 在夸克 App 点击右上角/搜索栏「扫一扫」→ 右下角「相册」，选取刚才保存的二维码并点击「确认登录」。\n3. 切回 GlassMPV，程序会自动完成 Cookie（含 __puus）兑换并保存片源。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineSpacing(3)
@@ -355,6 +356,7 @@ struct QuarkWebLoginSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.white)
+                .foregroundStyle(.black)
                 .disabled(isExtracting)
             }
             .padding(14)
@@ -834,17 +836,27 @@ struct CloudDirectoryBrowserView: View {
     }
 
     var body: some View {
+        let historyByItemID: [String: WatchHistoryEntry] = {
+            var map: [String: WatchHistoryEntry] = [:]
+            for e in watchHistoryStore.entries where e.cloudAccountID == account.id {
+                if let cid = e.cloudItemID, map[cid] == nil { map[cid] = e }
+            }
+            return map
+        }()
         Group {
             if isGridMode {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
                         if let errorMessage {
-                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.orange)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                            HStack(spacing: 8) {
+                                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                                Spacer(minLength: 4)
+                                Button("重试") { Task { await loadCurrentDirectory(forceRefresh: true) } }
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            }
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .glassEffect(.regular, in: .rect(cornerRadius: 14))
                         }
 
                         if account.kind == .quark, currentCrumb.folderKey == "0",
@@ -866,7 +878,7 @@ struct CloudDirectoryBrowserView: View {
                             GlassEffectContainer(spacing: 14) {
                                 LazyVGrid(columns: columns, spacing: 14) {
                                     ForEach(filteredItems) { item in
-                                        let h = item.isDirectory ? nil : watchHistoryStore.entry(forCloudItemID: item.id, accountID: account.id)
+                                        let h = item.isDirectory ? nil : historyByItemID[item.id]
                                         let seek = resumePosition(for: h)
                                         CloudMediaGridCard(
                                             item: item, historyEntry: h,
@@ -889,7 +901,13 @@ struct CloudDirectoryBrowserView: View {
             } else {
                 List {
                     if let errorMessage {
-                        Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                        Section {
+                            HStack {
+                                Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                                Spacer()
+                                Button("重试") { Task { await loadCurrentDirectory(forceRefresh: true) } }.font(.caption.weight(.semibold))
+                            }
+                        }
                     }
                     if account.kind == .quark, currentCrumb.folderKey == "0",
                        let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
@@ -902,7 +920,7 @@ struct CloudDirectoryBrowserView: View {
                         emptyDirectoryPlaceholder
                     } else {
                         ForEach(filteredItems) { item in
-                            let h = item.isDirectory ? nil : watchHistoryStore.entry(forCloudItemID: item.id, accountID: account.id)
+                            let h = item.isDirectory ? nil : historyByItemID[item.id]
                             let seek = resumePosition(for: h)
                             CloudMediaRowView(
                                 item: item, historyEntry: h,
@@ -938,16 +956,12 @@ struct CloudDirectoryBrowserView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(!showsCloseButton && crumbs.count > 1)
         .toolbar {
-            if showsCloseButton || crumbs.count > 1 {
+            if crumbs.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {
-                    if crumbs.count > 1 {
-                        Button {
-                            navigateToCrumb(at: crumbs.count - 2)
-                        } label: {
-                            Label("上一级", systemImage: "chevron.left")
-                        }
-                    } else if showsCloseButton {
-                        Button("关闭") { dismiss() }
+                    Button {
+                        navigateToCrumb(at: crumbs.count - 2)
+                    } label: {
+                        Label("上一级", systemImage: "chevron.left")
                     }
                 }
             }
@@ -1295,82 +1309,59 @@ private struct CloudMediaRowView: View {
                 }
             } else {
                 Menu {
-                    Button {
-                        onTap()
-                    } label: {
-                        Label(
-                            (historyEntry != nil && historyEntry?.isCompleted == false && (historyEntry?.positionSeconds ?? 0) >= 5.0)
-                                ? "断点续播 (\(WatchHistoryEntry.formatClock(historyEntry?.positionSeconds ?? 0)))"
-                                : "智能默认流播放",
-                            systemImage: "play.fill"
-                        )
-                    }
-                    if historyEntry != nil {
-                        Button {
-                            onPlayFromBeginning()
-                        } label: {
-                            Label("从头开始播放", systemImage: "backward.end.fill")
-                        }
-                    }
-                    Button {
-                        onPlayPreferringAlt()
-                    } label: {
-                        Label("备选转码流 (4K/HLS) 播放", systemImage: "sparkles.tv")
-                    }
-                    Button {
-                        onCacheOffline()
-                    } label: {
-                        Label("缓存到本地离线精播", systemImage: "arrow.down.circle")
-                    }
+                    videoActionButtons
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
-                        .foregroundStyle(.white)
-                        .padding(4)
+                    Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.white).padding(4)
                 }
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            onTap()
-        }
+        .onTapGesture { onTap() }
         .contextMenu {
             if item.isDirectory, let onTogglePinFolder {
                 Button(action: onTogglePinFolder) {
                     Label(isPinnedFolder ? "取消首页收藏" : "钉选到首页收藏", systemImage: isPinnedFolder ? "star.slash" : "star.fill")
                 }
+            } else if !item.isDirectory {
+                videoActionButtons
             }
         }
+    }
+
+    @ViewBuilder
+    private var videoActionButtons: some View {
+        Button(action: onTap) {
+            Label(
+                (historyEntry != nil && historyEntry?.isCompleted == false && (historyEntry?.positionSeconds ?? 0) >= 5.0)
+                    ? "断点续播 (\(WatchHistoryEntry.formatClock(historyEntry?.positionSeconds ?? 0)))"
+                    : "智能默认流播放",
+                systemImage: "play.fill"
+            )
+        }
+        if historyEntry != nil {
+            Button(action: onPlayFromBeginning) { Label("从头开始播放", systemImage: "backward.end.fill") }
+        }
+        Button(action: onPlayPreferringAlt) { Label("备选转码流 (4K/HLS) 播放", systemImage: "sparkles.tv") }
+        Button(action: onCacheOffline) { Label("缓存到本地离线精播", systemImage: "arrow.down.circle") }
     }
 
     @ViewBuilder
     private var thumbnailView: some View {
         if let artURL = item.artworkURL {
             AsyncImage(url: artURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                default:
-                    placeholderIcon
-                }
+                if case .success(let image) = phase { image.resizable().scaledToFill() } else { placeholderIcon }
             }
             .frame(width: 44, height: 56)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else {
-            placeholderIcon
-                .frame(width: 44, height: item.isDirectory ? 44 : 52)
+            placeholderIcon.frame(width: 44, height: item.isDirectory ? 44 : 52)
         }
     }
 
     private var placeholderIcon: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.12))
-            Image(systemName: item.isDirectory ? "folder.fill" : "play.rectangle.fill")
-                .font(.title3)
-                .foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.12))
+            Image(systemName: item.isDirectory ? "folder.fill" : "play.rectangle.fill").font(.title3).foregroundStyle(.white)
         }
     }
 }

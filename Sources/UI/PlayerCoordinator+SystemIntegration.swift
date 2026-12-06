@@ -120,6 +120,33 @@ extension PlayerCoordinator {
         nowPlayingManager.clear()
     }
 
+    func configureAudioSessionObservers() {
+        audioSessionObserver.start(
+            isPlaying: { [weak self] in
+                guard let self else { return false }
+                return self.currentURL != nil && !self.activePaused
+            },
+            onPauseForRouteDisconnect: { [weak self] in
+                guard let self, self.currentURL != nil, !self.activePaused else { return }
+                self.wasPlayingBeforeBackgroundOrPiP = false
+                self.opticalFlowController.pause()
+                self.saveWatchProgressNow()
+                self.syncNowPlayingInfo(force: true)
+                self.showStreamNotice("音频输出已断开，已自动暂停")
+            },
+            onPauseForInterruption: { [weak self] in
+                guard let self, self.currentURL != nil, !self.activePaused else { return }
+                self.opticalFlowController.pause()
+                self.syncNowPlayingInfo(force: true)
+            },
+            onResumeAfterInterruption: { [weak self] in
+                guard let self, self.currentURL != nil, self.activePaused else { return }
+                self.opticalFlowController.togglePlayPause()
+                self.syncNowPlayingInfo(force: true)
+            }
+        )
+    }
+
     func bindSubtitleEngineHandlers() {
         opticalFlowController.onRemoteAssetReady = { [weak self] asset, item in
             self?.subtitleManager.inspectRemoteAsset(asset, playerItem: item)

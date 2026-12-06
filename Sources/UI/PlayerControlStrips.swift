@@ -152,68 +152,62 @@ struct QualityPresetStrip: View {
             }
 
             if activePreset != .off {
-                HStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        ForEach(VideoEnhancementStrength.allCases) { strength in
-                            let selected = (activeStrength == strength)
-                            Button {
-                                coordinator.setVideoEnhancementStrength(strength)
-                            } label: {
-                                Text(strength.rawValue)
-                                    .font(.caption2.weight(selected ? .bold : .medium))
-                                    .foregroundStyle(selected ? .black : .white.opacity(0.85))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        Capsule().fill(selected ? Color.white : Color.white.opacity(0.12))
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                let strengthRow = HStack(spacing: 4) {
+                    ForEach(VideoEnhancementStrength.allCases) { strength in
+                        let selected = (activeStrength == strength)
+                        Button {
+                            coordinator.setVideoEnhancementStrength(strength)
+                        } label: {
+                            Text(strength.rawValue)
+                                .font(.caption2.weight(selected ? .bold : .medium))
+                                .foregroundStyle(selected ? .black : .white.opacity(0.85))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.12)))
                         }
+                        .buttonStyle(.plain)
                     }
-
-                    Spacer(minLength: 4)
-
-                    if hasCurrentURL {
-                        HStack(spacing: 6) {
-                            let isSplit = (compareMode == .split)
-                            Button {
-                                coordinator.setQualityCompareMode(isSplit ? .off : .split)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "rectangle.split.2x1")
-                                        .font(.caption2.weight(.semibold))
-                                    Text(isSplit ? "分屏中" : "分屏对比")
-                                        .font(.caption2.weight(.semibold))
-                                }
-                                .foregroundStyle(isSplit ? .black : .white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule().fill(isSplit ? Color.white : Color.white.opacity(0.16))
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            let isOriginal = (compareMode == .original)
-                            Button {
-                                coordinator.setQualityCompareMode(isOriginal ? .off : .original)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "eye")
-                                        .font(.caption2.weight(.semibold))
-                                    Text(isOriginal ? "原画中" : "对比原画")
-                                        .font(.caption2.weight(.semibold))
-                                }
-                                .foregroundStyle(isOriginal ? .black : .white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule().fill(isOriginal ? Color.yellow : Color.white.opacity(0.16))
-                                )
-                            }
-                            .buttonStyle(.plain)
+                }
+                let compareRow = HStack(spacing: 6) {
+                    let isSplit = (compareMode == .split)
+                    Button {
+                        coordinator.setQualityCompareMode(isSplit ? .off : .split)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.split.2x1").font(.caption2.weight(.semibold))
+                            Text(isSplit ? "分屏中" : "分屏对比").font(.caption2.weight(.semibold))
                         }
+                        .foregroundStyle(isSplit ? .black : .white)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Capsule().fill(isSplit ? Color.white : Color.white.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+
+                    let isOriginal = (compareMode == .original)
+                    Button {
+                        coordinator.setQualityCompareMode(isOriginal ? .off : .original)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye").font(.caption2.weight(.semibold))
+                            Text(isOriginal ? "原画中" : "对比原画").font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(isOriginal ? .black : .white)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Capsule().fill(isOriginal ? Color.white : Color.white.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if compact {
+                    VStack(alignment: .leading, spacing: 8) {
+                        strengthRow
+                        if hasCurrentURL { compareRow }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        strengthRow
+                        Spacer(minLength: 4)
+                        if hasCurrentURL { compareRow }
                     }
                 }
             }

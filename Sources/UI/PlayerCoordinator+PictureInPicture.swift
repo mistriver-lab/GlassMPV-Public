@@ -201,6 +201,8 @@ extension PlayerCoordinator {
     private func handleAppWillResignActiveForPiP() {
         if currentURL != nil && !activePaused {
             wasPlayingBeforeBackgroundOrPiP = true
+        } else {
+            wasPlayingBeforeBackgroundOrPiP = false
         }
         ensurePictureInPictureAttachedIfPossible()
         refreshPictureInPicturePolicy()
@@ -238,8 +240,11 @@ extension PlayerCoordinator {
         if shouldAutoExitPiP {
             pipCoordinator.stopForForegroundReturn()
             opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: shouldKeepPlaying)
-        } else if !isPictureInPictureActive && shouldKeepPlaying && currentURL != nil {
-            opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: true)
+            wasPlayingBeforeBackgroundOrPiP = false
+        } else if !isPictureInPictureActive && currentURL != nil {
+            if shouldKeepPlaying {
+                opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: true)
+            }
             wasPlayingBeforeBackgroundOrPiP = false
         }
         refreshPictureInPicturePolicy()

@@ -18,7 +18,12 @@ final class OrientationController: ObservableObject {
     }
 
     func toggleVideoOrientation() {
-        if isLandscapeLocked {
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let currentlyLandscape = activeScene?.interfaceOrientation.isLandscape ?? isLandscapeLocked
+        if currentlyLandscape {
             supportedMask = .portrait
             isLandscapeLocked = false
             requestGeometry(.portrait)
@@ -32,7 +37,9 @@ final class OrientationController: ObservableObject {
     func returnToHomeOrientation() {
         supportedMask = .allButUpsideDown
         isLandscapeLocked = false
-        requestGeometry(.portrait)
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            requestGeometry(.portrait)
+        }
     }
 
     private func requestGeometry(_ orientations: UIInterfaceOrientationMask) {

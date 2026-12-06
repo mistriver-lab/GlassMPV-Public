@@ -1,12 +1,8 @@
 import Combine
 import SwiftUI
 
-/// 播放器底部可折叠倍速抽屉（Liquid Glass 风格）
-struct SpeedPresetStrip: View {
-    let coordinator: PlayerCoordinator
-    var onSelectSpeed: () -> Void = {}
-    @State private var currentSpeed: Double = 1.0
-
+/// 播放器倍速档位预设表（由右侧/底栏倍速条引用）
+enum SpeedPresetStrip {
     static let presets: [(rate: Double, title: String, subtitle: String)] = [
         (0.5, "0.5×", "慢放"),
         (0.75, "0.75×", "细品"),
@@ -16,45 +12,6 @@ struct SpeedPresetStrip: View {
         (2.0, "2.0×", "二倍速"),
         (2.5, "2.5×", "极速")
     ]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Self.presets, id: \.rate) { item in
-                    let isSelected = abs(currentSpeed - item.rate) < 0.01
-                    Button {
-                        PlayerHaptics.selection()
-                        coordinator.setSpeed(item.rate)
-                        onSelectSpeed()
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(item.title)
-                                .font(.caption.monospacedDigit().weight(.bold))
-                            Text(item.subtitle)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(isSelected ? .black.opacity(0.78) : .white.opacity(0.68))
-                        }
-                        .foregroundStyle(isSelected ? .black : .white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(minWidth: 56)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isSelected ? Color.white : Color.white.opacity(0.11))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.16), lineWidth: 0.75)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .onAppear { currentSpeed = coordinator.speed }
-        .onReceive(coordinator.$speed.removeDuplicates()) { currentSpeed = $0 }
-    }
 }
 
 /// 顶栏 `(i)` 切换的紧凑硬件/管线实时参数浮层
@@ -65,16 +22,12 @@ struct PlayerCompactStatsHUD: View {
     var lightweightBackground: Bool = false
 
     private var engineColor: Color {
-        switch metrics.engineBadge {
-        case "GPU": return .cyan
-        case "PASS": return .green
-        default: return .blue
-        }
+        .white
     }
 
     private var thermalColor: Color {
         switch metrics.thermalLevel {
-        case .nominal: return .green
+        case .nominal: return .white.opacity(0.85)
         case .fair: return .yellow
         case .serious: return .orange
         case .critical: return .red
@@ -82,12 +35,7 @@ struct PlayerCompactStatsHUD: View {
     }
 
     var body: some View {
-        let isNativeRes = metrics.resolutionModeBadge.contains("原画")
-        let isUpscaled = metrics.resolutionModeBadge.contains("MetalFX")
-            || metrics.resolutionModeBadge.contains("VTSR")
-            || metrics.resolutionModeBadge.contains("ANE 2×")
-            || metrics.resolutionModeBadge.contains("Bicubic")
-        let modeBadgeColor: Color = isUpscaled ? .cyan : (isNativeRes ? .green : .orange)
+        let modeBadgeColor: Color = .white.opacity(0.92)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -160,7 +108,7 @@ struct PlayerCompactStatsHUD: View {
             if !metrics.performanceSummary.isEmpty {
                 Text(metrics.performanceSummary)
                     .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.cyan.opacity(0.90))
+                    .foregroundStyle(.white.opacity(0.84))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
@@ -168,7 +116,7 @@ struct PlayerCompactStatsHUD: View {
             if enhancementPreset != .off {
                 Text("画质 \(enhancementPreset.rawValue) (\(enhancementStrength.rawValue))")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.purple.opacity(0.95))
+                    .foregroundStyle(.white.opacity(0.84))
                     .lineLimit(1)
             }
         }

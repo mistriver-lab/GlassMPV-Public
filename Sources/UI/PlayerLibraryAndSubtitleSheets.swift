@@ -111,11 +111,8 @@ struct ContinueWatchingCard: View {
 
     @ViewBuilder
     private var backdropView: some View {
-        if let thumbURL = thumbnailURL,
-           let uiImg = UIImage(contentsOfFile: thumbURL.path) {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFill()
+        if let thumbURL = thumbnailURL {
+            AsyncLocalThumbnailView(path: thumbURL.path) { fallbackBackdrop }
         } else if let artStr = entry.artworkURLString,
                   let artURL = URL(string: artStr) {
             AsyncImage(url: artURL) { phase in
@@ -149,23 +146,31 @@ struct WatchHistorySheet: View {
     @ObservedObject var coordinator: PlayerCoordinator
     @ObservedObject private var watchHistoryStore: WatchHistoryStore
     @Environment(\.dismiss) private var dismiss
+    @State private var searchText: String = ""
+    @State private var showClearAllConfirm: Bool = false
 
     init(coordinator: PlayerCoordinator) {
         self.coordinator = coordinator
         self._watchHistoryStore = ObservedObject(wrappedValue: coordinator.watchHistoryStore)
     }
 
+    private var filteredEntries: [WatchHistoryEntry] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return watchHistoryStore.entries }
+        return watchHistoryStore.entries.filter { $0.title.localizedCaseInsensitiveContains(q) }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if watchHistoryStore.entries.isEmpty {
+                if filteredEntries.isEmpty {
                     ContentUnavailableView(
-                        "暂无观看记录",
+                        watchHistoryStore.entries.isEmpty ? "暂无观看记录" : "无匹配记录",
                         systemImage: "clock.arrow.circlepath",
-                        description: Text("播放本地视频或云盘影片后将自动记录进度与剧照")
+                        description: Text(watchHistoryStore.entries.isEmpty ? "播放本地视频或云盘影片后将自动记录进度与剧照" : "请换个关键词试试")
                     )
                 } else {
-                    ForEach(watchHistoryStore.entries) { entry in
+                    ForEach(filteredEntries) { entry in
                         Button {
                             dismiss()
                             coordinator.resumeFromHistory(entry)
@@ -254,30 +259,29 @@ struct WatchHistorySheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .searchable(text: $searchText, prompt: "搜索观看记录...")
             .navigationTitle("观看记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !watchHistoryStore.entries.isEmpty {
-                        Button("清空", role: .destructive) {
-                            watchHistoryStore.clearAll()
-                        }
+                        Button("清空", role: .destructive) { showClearAllConfirm = true }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
                 }
             }
+            .confirmationDialog("清空全部观看记录？", isPresented: $showClearAllConfirm, titleVisibility: .visible) {
+                Button("确认清空", role: .destructive) { watchHistoryStore.clearAll() }
+            }
         }
     }
 
     @ViewBuilder
     private func historyThumb(_ entry: WatchHistoryEntry) -> some View {
-        if let thumbURL = watchHistoryStore.thumbnailURL(for: entry),
-           let uiImg = UIImage(contentsOfFile: thumbURL.path) {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFill()
+        if let thumbURL = watchHistoryStore.thumbnailURL(for: entry) {
+            AsyncLocalThumbnailView(path: thumbURL.path) { placeholderRect }
         } else if let artStr = entry.artworkURLString, let artURL = URL(string: artStr) {
             AsyncImage(url: artURL) { phase in
                 switch phase {
@@ -294,7 +298,7 @@ struct WatchHistorySheet: View {
 
     private var placeholderRect: some View {
         ZStack {
-            Color.indigo.opacity(0.22)
+            Color.white.opacity(0.08)
             Image(systemName: "film.fill")
                 .foregroundStyle(.white.opacity(0.45))
         }
@@ -308,8 +312,7 @@ struct CinematicSubtitleBlock: View, Equatable {
     let style: SubtitleStyleSettings
 
     private static let outlineDirections: [(CGFloat, CGFloat)] = [
-        (-1, 0), (1, 0), (0, -1), (0, 1),
-        (-0.707, -0.707), (0.707, -0.707), (-0.707, 0.707), (0.707, 0.707)
+        (-1, 0), (1, 0), (0, -1), (0, 1)
     ]
 
     var body: some View {
@@ -329,17 +332,13 @@ struct CinematicSubtitleBlock: View, Equatable {
 
                 ZStack {
                     if strokeRadius > 0.08 {
-                        ZStack {
-                            ForEach(0..<Self.outlineDirections.count, id: \.self) { idx in
-                                let dir = Self.outlineDirections[idx]
-                                Text(line.text)
-                                    .font(font)
-                                    .foregroundStyle(Color.black.opacity(0.76))
-                                    .offset(x: dir.0 * strokeRadius, y: dir.1 * strokeRadius)
-                            }
+                        ForEach(0..<Self.outlineDirections.count, id: \.self) { idx in
+                            let dir = Self.outlineDirections[idx]
+                            Text(line.text)
+                                .font(font)
+                                .foregroundStyle(Color.black.opacity(0.84))
+                                .offset(x: dir.0 * strokeRadius, y: dir.1 * strokeRadius)
                         }
-                        .blur(radius: 0.35)
-                        .compositingGroup()
                     }
 
                     Text(line.text)
@@ -415,20 +414,8 @@ struct SubtitleOverlayView: View {
                 )
                 let bitmap = subtitleManager.displayBitmap(at: optical.currentTime)
                 ZStack(alignment: .bottom) {
-                    if let bitmap, let uiImage = bitmap.makeUIImage() {
-                        let cw = max(1, CGFloat(bitmap.canvasWidth))
-                        let ch = max(1, CGFloat(bitmap.canvasHeight))
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(
-                                width: geo.size.width * CGFloat(bitmap.width) / cw,
-                                height: geo.size.height * CGFloat(bitmap.height) / ch
-                            )
-                            .position(
-                                x: geo.size.width * (CGFloat(bitmap.x) + CGFloat(bitmap.width) * 0.5) / cw,
-                                y: geo.size.height * (CGFloat(bitmap.y) + CGFloat(bitmap.height) * 0.5) / ch
-                            )
+                    if let bitmap {
+                        CachedBitmapSubtitleImageView(bitmap: bitmap, canvasSize: geo.size)
                     }
                     VStack {
                         Spacer()
@@ -731,60 +718,56 @@ struct EpisodePlaylistSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(Array(coordinator.activePlaylist.enumerated()), id: \.element.id) { index, item in
-                    let isCurrent = (index == coordinator.activePlaylistIndex)
-                    let history = coordinator.activeMediaRequest?.accountID.flatMap {
-                        watchHistoryStore.entry(forCloudItemID: item.id, accountID: $0)
-                    }
-                    Button {
-                        dismiss()
-                        if !isCurrent {
-                            coordinator.playEpisode(at: index)
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Text("\(index + 1)")
-                                .font(.caption.monospacedDigit().weight(.bold))
-                                .foregroundStyle(isCurrent ? .black : .secondary)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    isCurrent ? Color.white : Color.white.opacity(0.10),
-                                    in: Circle()
-                                )
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.name)
-                                    .font(.subheadline.weight(isCurrent ? .bold : .medium))
-                                    .foregroundStyle(isCurrent ? .white : .primary)
-                                    .lineLimit(2)
-
-                                HStack(spacing: 6) {
-                                    if !item.subtitle.isEmpty {
-                                        Text(item.subtitle)
-                                    }
-                                    if let history {
-                                        Text("· \(history.remainingText)")
-                                            .foregroundStyle(history.isCompleted ? .green : .white)
-                                    }
+            Group {
+                if coordinator.activePlaylist.isEmpty {
+                    ContentUnavailableView("暂无剧集列表", systemImage: "list.bullet.rectangle")
+                } else {
+                    ScrollViewReader { proxy in
+                        List {
+                            ForEach(Array(coordinator.activePlaylist.enumerated()), id: \.element.id) { index, item in
+                                let isCurrent = (index == coordinator.activePlaylistIndex)
+                                let history = coordinator.activeMediaRequest?.accountID.flatMap {
+                                    watchHistoryStore.entry(forCloudItemID: item.id, accountID: $0)
                                 }
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            if isCurrent {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(.white)
+                                Button {
+                                    dismiss()
+                                    if !isCurrent { coordinator.playEpisode(at: index) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Text("\(index + 1)")
+                                            .font(.caption.monospacedDigit().weight(.bold))
+                                            .foregroundStyle(isCurrent ? .black : .secondary)
+                                            .frame(width: 26, height: 26)
+                                            .background(isCurrent ? Color.white : Color.white.opacity(0.10), in: Circle())
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.name)
+                                                .font(.subheadline.weight(isCurrent ? .bold : .medium))
+                                                .foregroundStyle(isCurrent ? .white : .primary).lineLimit(2)
+                                            HStack(spacing: 6) {
+                                                if !item.subtitle.isEmpty { Text(item.subtitle) }
+                                                if let history {
+                                                    Text("· \(history.remainingText)")
+                                                        .foregroundStyle(history.isCompleted ? .green : .white)
+                                                }
+                                            }.font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if isCurrent { Image(systemName: "waveform").foregroundStyle(.white) }
+                                    }.padding(.vertical, 3)
+                                }
+                                .buttonStyle(.plain)
+                                .id(index)
                             }
                         }
-                        .padding(.vertical, 3)
+                        .listStyle(.insetGrouped)
+                        .onAppear {
+                            if let idx = coordinator.activePlaylistIndex {
+                                proxy.scrollTo(idx, anchor: .center)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("剧集选集 (\(coordinator.activePlaylist.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

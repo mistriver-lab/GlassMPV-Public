@@ -52,6 +52,13 @@ enum PlayerGestureMath: Sendable {
         return nil
     }
 
+    static func isInVerticalEdgeDeadZone(y: Double, height: Double, topInset: Double, bottomInset: Double) -> Bool {
+        guard height > 1 else { return false }
+        let topGuard = max(topInset + 14.0, 30.0)
+        let bottomGuard = max(bottomInset + 14.0, 28.0)
+        return y < topGuard || y > (height - bottomGuard)
+    }
+
     static func skipFeedbackSymbolName(seconds: Int, isRight: Bool) -> String {
         let step = abs(seconds)
         let prefix = isRight ? "goforward" : "gobackward"
@@ -77,6 +84,7 @@ enum PlayerGestureFeedbackState: Equatable {
 struct PlayerGestureOverlay: UIViewRepresentable {
     let isLocked: Bool
     let isGesturesEnabled: Bool
+    let isDrawerOpen: Bool
     let skipIntervalSeconds: Int
     let isAspectFill: Bool
     let currentTimeProvider: @MainActor () -> Double
@@ -112,6 +120,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         doubleTap.numberOfTouchesRequired = 1
         doubleTap.delegate = coord
+        coord.doubleTapRef = doubleTap
 
         singleTap.require(toFail: doubleTap)
 
@@ -146,6 +155,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 
     func updateUIView(_ uiView: GestureHostView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.doubleTapRef?.isEnabled = !isLocked && isGesturesEnabled && !isDrawerOpen
     }
 
     final class GestureHostView: UIView {
@@ -163,6 +173,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 
         var parent: PlayerGestureOverlay
         weak var singleTapRef: UITapGestureRecognizer?
+        weak var doubleTapRef: UITapGestureRecognizer?
         private weak var hostView: GestureHostView?
         private var panMode: PanMode = .undecided
         private var startTime: Double = 0
@@ -369,7 +380,21 @@ struct PlayerGestureOverlay: UIViewRepresentable {
             if gestureRecognizer === singleTapRef {
                 return true
             }
-            return !parent.isLocked && parent.isGesturesEnabled
+            guard !parent.isLocked, parent.isGesturesEnabled, !parent.isDrawerOpen else {
+                return false
+            }
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view {
+                let loc = pan.location(in: view)
+                if PlayerGestureMath.isInVerticalEdgeDeadZone(
+                    y: Double(loc.y),
+                    height: Double(view.bounds.height),
+                    topInset: Double(view.safeAreaInsets.top),
+                    bottomInset: Double(view.safeAreaInsets.bottom)
+                ) {
+                    return false
+                }
+            }
+            return true
         }
 
         func gestureRecognizer(
@@ -384,6 +409,8 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 struct PlayerGestureFeedbackOverlay: View {
     let feedback: PlayerGestureFeedbackState
     let isHoldFastForwarding: Bool
+    var holdSpeedRate: Double = 2.0
+    var isLightweightGlass: Bool = false
 
     var body: some View {
         ZStack {
@@ -392,15 +419,15 @@ struct PlayerGestureFeedbackOverlay: View {
                     HStack(spacing: 7) {
                         Image(systemName: "forward.fill")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color(red: 0.35, green: 0.90, blue: 1.0))
+                            .foregroundStyle(.white)
                             .symbolEffect(.pulse)
-                        Text("2.0× 倍速快进")
+                        Text(String(format: "%.1f× 倍速快进", holdSpeedRate))
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white)
                     }
                     .padding(.horizontal, 15)
                     .padding(.vertical, 8)
-                    .glassEffect(.regular, in: .capsule)
+                    .playerGlass(lightweight: isLightweightGlass, in: Capsule())
                     .overlay(
                         Capsule()
                             .strokeBorder(
@@ -434,7 +461,7 @@ struct PlayerGestureFeedbackOverlay: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 16)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                    .playerGlass(lightweight: isLightweightGlass, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
@@ -477,7 +504,7 @@ struct PlayerGestureFeedbackOverlay: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .playerGlass(lightweight: isLightweightGlass, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
@@ -487,8 +514,8 @@ struct PlayerGestureFeedbackOverlay: View {
                 verticalEdgeMeter(
                     icon: level > 0.65 ? "sun.max.fill" : (level > 0.25 ? "sun.min.fill" : "moon.stars.fill"),
                     level: level,
-                    accentStart: Color(red: 1.0, green: 0.90, blue: 0.48),
-                    accentEnd: Color(red: 1.0, green: 0.62, blue: 0.16),
+                    accentStart: Color.white.opacity(0.95),
+                    accentEnd: Color.white.opacity(0.68),
                     isLeading: true
                 )
 
@@ -498,8 +525,8 @@ struct PlayerGestureFeedbackOverlay: View {
                         ? "speaker.slash.fill"
                         : (level > 0.65 ? "speaker.wave.3.fill" : (level > 0.25 ? "speaker.wave.2.fill" : "speaker.wave.1.fill")),
                     level: level,
-                    accentStart: level <= 0.01 ? Color.white.opacity(0.45) : Color(red: 0.40, green: 0.92, blue: 1.0),
-                    accentEnd: level <= 0.01 ? Color.white.opacity(0.28) : Color(red: 0.20, green: 0.70, blue: 0.98),
+                    accentStart: level <= 0.01 ? Color.white.opacity(0.45) : Color.white.opacity(0.95),
+                    accentEnd: level <= 0.01 ? Color.white.opacity(0.28) : Color.white.opacity(0.68),
                     isLeading: false
                 )
 
@@ -514,7 +541,7 @@ struct PlayerGestureFeedbackOverlay: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
-                .glassEffect(.regular, in: .capsule)
+                .playerGlass(lightweight: isLightweightGlass, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
             }
         }
@@ -566,7 +593,7 @@ struct PlayerGestureFeedbackOverlay: View {
             }
             .padding(.vertical, 12)
             .frame(width: 42)
-            .glassEffect(.regular, in: .capsule)
+            .playerGlass(lightweight: isLightweightGlass, in: Capsule())
             .overlay(
                 Capsule()
                     .strokeBorder(

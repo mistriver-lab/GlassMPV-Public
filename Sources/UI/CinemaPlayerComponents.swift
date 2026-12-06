@@ -104,7 +104,7 @@ struct CinemaScrubBar: View {
             )
             .animation(.easeOut(duration: 0.14), value: isDragging)
         }
-        .frame(height: 26)
+        .frame(height: 36)
     }
 
     private func scrubPreviewBubble(targetSeconds: Double, deltaSeconds: Double) -> some View {

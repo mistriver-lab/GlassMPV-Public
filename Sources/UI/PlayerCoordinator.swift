@@ -58,9 +58,9 @@ enum PlayerOverlayLayoutPolicy: Sendable {
 
     static func topBannerPaddingTop(showHUD: Bool, showStatsHUD: Bool) -> CGFloat {
         if showHUD {
-            return showStatsHUD ? 108 : 66
+            return showStatsHUD ? 176 : 66
         }
-        return showStatsHUD ? 58 : 18
+        return showStatsHUD ? 126 : 18
     }
 
     static func bottomRightCardBottomPadding(showHUD: Bool, hasBottomDrawer: Bool) -> CGFloat {
@@ -141,6 +141,7 @@ final class PlayerCoordinator: ObservableObject {
     @Published var activePlaylistIndex: Int? = nil
     @Published var activeDirectorySubtitles: [CloudMediaItem] = []
     @Published var isHoldFastForwarding: Bool = false
+    @Published var activeHoldFastForwardRate: Double = 2.0
     @Published var hasPendingCrashReport: Bool = false
     @Published var pendingCrashSummary: String = ""
     @Published var isPictureInPictureActive: Bool = false
@@ -170,6 +171,7 @@ final class PlayerCoordinator: ObservableObject {
     var pipObserverHolders: [NSObjectProtocol] = []
     var didSetupPiP: Bool = false
     var wasPlayingBeforeBackgroundOrPiP: Bool = false
+    let audioSessionObserver = AudioSessionPlaybackObserver()
 
     private static let auditTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -194,6 +196,7 @@ final class PlayerCoordinator: ObservableObject {
             }
         }
         configureNowPlayingRemoteControls()
+        configureAudioSessionObservers()
         setupPictureInPictureIntegration()
         setupCrashBlackboxIntegration()
 
@@ -495,9 +498,11 @@ final class PlayerCoordinator: ObservableObject {
     func beginHoldFastForward() {
         guard !isHoldFastForwarding, currentURL != nil else { return }
         speedBeforeHold = speed
+        let holdRate = speed >= 2.0 ? min(3.0, speed + 0.5) : 2.0
+        activeHoldFastForwardRate = holdRate
         isHoldFastForwarding = true
-        opticalFlowController.setSpeed(2.0)
-        recordUISwitch("holdFastForward -> 2.0x")
+        opticalFlowController.setSpeed(holdRate)
+        recordUISwitch("holdFastForward -> \(String(format: "%.1f", holdRate))x")
     }
 
     func endHoldFastForward() {
@@ -1734,6 +1739,7 @@ final class PlayerCoordinator: ObservableObject {
         recordUISwitch("togglePlayPause(\(nextState))")
         opticalFlowController.togglePlayPause()
         if opticalFlowController.isPaused {
+            wasPlayingBeforeBackgroundOrPiP = false
             saveWatchProgressNow()
         }
     }

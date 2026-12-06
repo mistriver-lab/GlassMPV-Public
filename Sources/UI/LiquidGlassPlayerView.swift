@@ -24,7 +24,6 @@ struct LiquidGlassPlayerView: View {
     @State private var showURLPrompt: Bool = false
     @State private var streamURLInput: String = ""
     @State private var showEnhancementSheet: Bool = false
-    @State private var showSubtitleSheet: Bool = false
     @State private var showPlaylistSheet: Bool = false
     @State private var showHistorySheet: Bool = false
     @State private var showChangelogSheet: Bool = false
@@ -67,6 +66,7 @@ struct LiquidGlassPlayerView: View {
                 PlayerGestureOverlay(
                     isLocked: isScreenLocked,
                     isGesturesEnabled: preferencesStore.gesturesEnabled,
+                    isDrawerOpen: activeDrawer != nil,
                     skipIntervalSeconds: preferencesStore.skipIntervalSeconds,
                     isAspectFill: coordinator.isAspectFill,
                     currentTimeProvider: { coordinator.activeCurrentTime },
@@ -174,7 +174,7 @@ struct LiquidGlassPlayerView: View {
                         VStack(spacing: 6) {
                             Image(systemName: "photo.on.rectangle.angled")
                                 .font(.title3)
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.white)
                             Text("系统相册")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
@@ -196,7 +196,9 @@ struct LiquidGlassPlayerView: View {
 
                 PlayerGestureFeedbackOverlay(
                     feedback: gestureFeedback,
-                    isHoldFastForwarding: coordinator.isHoldFastForwarding
+                    isHoldFastForwarding: coordinator.isHoldFastForwarding,
+                    holdSpeedRate: coordinator.activeHoldFastForwardRate,
+                    isLightweightGlass: usesLightweightHighFPSHUD
                 )
 
                 if showStatsHUD {
@@ -254,7 +256,7 @@ struct LiquidGlassPlayerView: View {
                         .allowsHitTesting(showHUD)
                         .accessibilityHidden(!showHUD)
 
-                    if !showHUD && coordinator.activePaused && !coordinator.isPictureInPictureActive {
+                    if !showHUD && coordinator.activePaused && !coordinator.isPictureInPictureActive && !coordinator.isLoadingPipeline && coordinator.errorMessage == nil {
                         Button {
                             PlayerHaptics.light()
                             coordinator.togglePlayPause()
@@ -309,7 +311,12 @@ struct LiquidGlassPlayerView: View {
             }
         }
         .onChange(of: preferencesStore.showDeveloperHUD) { _, val in
-            showStatsHUD = val
+            if showStatsHUD != val { showStatsHUD = val }
+        }
+        .onChange(of: showStatsHUD) { _, val in
+            if preferencesStore.showDeveloperHUD != val {
+                preferencesStore.showDeveloperHUD = val
+            }
         }
         .onChange(of: coordinator.videoEnhancementPreset) { _, preset in
             updateLightweightHUD(
@@ -431,11 +438,6 @@ struct LiquidGlassPlayerView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showSubtitleSheet) {
-            SubtitleControlSheet(coordinator: coordinator)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
         .sheet(isPresented: $showPlaylistSheet) {
             EpisodePlaylistSheet(coordinator: coordinator)
                 .presentationDetents([.medium, .large])
@@ -460,10 +462,12 @@ struct LiquidGlassPlayerView: View {
 
     private var anySheetPresented: Bool {
         showEnhancementSheet
-            || showSubtitleSheet
             || showPlaylistSheet
             || showUnifiedSettingsSheet
             || showDiagnosticSheet
+            || showHistorySheet
+            || showChangelogSheet
+            || showAddMediaSourceSheet
     }
 
     private func updateLightweightHUD(
@@ -637,6 +641,7 @@ struct LiquidGlassPlayerView: View {
                     .buttonStyle(PlayerChipButtonStyle())
 
                     PlayerTopInfoBar(optical: optical, coordinator: coordinator)
+                        .layoutPriority(1)
 
                     Spacer(minLength: 8)
 
@@ -712,6 +717,7 @@ struct LiquidGlassPlayerView: View {
             // 左侧独立防误触锁屏键
             HStack {
                 Button {
+                    coordinator.endHoldFastForward()
                     withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
                         isScreenLocked = true
                         showHUD = false
@@ -747,53 +753,72 @@ struct LiquidGlassPlayerView: View {
             )
 
             if activeDrawer == .quickSettings || activeDrawer == .quality {
-                HStack {
-                    Spacer()
-                    Group {
-                        if activeDrawer == .quickSettings {
-                            PlayerRightQuickSettingsDrawer(
-                                coordinator: coordinator,
-                                preferencesStore: preferencesStore,
-                                showStatsHUD: $showStatsHUD,
-                                lightweightHUD: usesLightweightHighFPSHUD,
-                                onLockScreen: {
-                                    withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
-                                        isScreenLocked = true; showHUD = false; activeDrawer = nil
+                GeometryReader { geo in
+                    VStack {
+                        Spacer(minLength: 0)
+                        HStack {
+                            Spacer(minLength: 0)
+                            Group {
+                                if activeDrawer == .quickSettings {
+                                    PlayerRightQuickSettingsDrawer(
+                                        coordinator: coordinator,
+                                        preferencesStore: preferencesStore,
+                                        showStatsHUD: $showStatsHUD,
+                                        lightweightHUD: usesLightweightHighFPSHUD,
+                                        onLockScreen: {
+                                            coordinator.endHoldFastForward()
+                                            withAnimation(PlayerMotion.resolved(PlayerMotion.hud, reduceMotion: reduceMotion)) {
+                                                isScreenLocked = true; showHUD = false; activeDrawer = nil
+                                            }
+                                            hudAutoHideTask?.cancel(); triggerUnlockPill()
+                                        },
+                                        onOpenDiagnostics: {
+                                            hudAutoHideTask?.cancel()
+                                            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                                activeDrawer = nil
+                                            }
+                                            showDiagnosticSheet = true
+                                        },
+                                        onOpenMoreSettings: {
+                                            hudAutoHideTask?.cancel()
+                                            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                                activeDrawer = nil
+                                            }
+                                            unifiedSettingsInitialTab = .video
+                                            showUnifiedSettingsSheet = true
+                                        },
+                                        onClose: {
+                                            optical.notifyHUDTransitioning()
+                                            withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                                activeDrawer = nil
+                                            }
+                                            scheduleHUDAutoHide()
+                                        }
+                                    )
+                                } else {
+                                    PlayerRightQualityAudioDrawer(
+                                        coordinator: coordinator,
+                                        optical: optical,
+                                        lightweightHUD: usesLightweightHighFPSHUD
+                                    ) {
+                                        optical.notifyHUDTransitioning()
+                                        withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
+                                            activeDrawer = nil
+                                        }
+                                        scheduleHUDAutoHide()
                                     }
-                                    hudAutoHideTask?.cancel(); triggerUnlockPill()
-                                },
-                                onOpenDiagnostics: {
-                                    hudAutoHideTask?.cancel(); showDiagnosticSheet = true
-                                },
-                                onOpenMoreSettings: {
-                                    hudAutoHideTask?.cancel()
-                                    unifiedSettingsInitialTab = .video
-                                    showUnifiedSettingsSheet = true
-                                },
-                                onClose: {
-                                    optical.notifyHUDTransitioning()
-                                    withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
-                                        activeDrawer = nil
-                                    }
-                                    scheduleHUDAutoHide()
                                 }
-                            )
-                        } else {
-                            PlayerRightQualityAudioDrawer(
-                                coordinator: coordinator,
-                                optical: optical,
-                                lightweightHUD: usesLightweightHighFPSHUD
-                            ) {
-                                optical.notifyHUDTransitioning()
-                                withAnimation(PlayerMotion.resolved(PlayerMotion.drawer, reduceMotion: reduceMotion)) {
-                                    activeDrawer = nil
-                                }
-                                scheduleHUDAutoHide()
                             }
+                            .frame(
+                                maxWidth: min(336, max(250, geo.size.width - 28)),
+                                maxHeight: max(220, geo.size.height - 156)
+                            )
                         }
+                        Spacer(minLength: 0)
                     }
+                    .padding(.top, 64)
+                    .padding(.bottom, 86)
                     .padding(.trailing, 14)
-                    .padding(.vertical, 12)
                 }
                 .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
@@ -865,6 +890,7 @@ struct LiquidGlassPlayerView: View {
         PlayerStreamVariantMenu(optical: optical, coordinator: coordinator) {
             scheduleHUDAutoHide()
         }
+        .simultaneousGesture(TapGesture().onEnded { hudAutoHideTask?.cancel() })
     }
 
     @ViewBuilder
@@ -898,6 +924,7 @@ struct LiquidGlassPlayerView: View {
         if coordinator.activePlaylist.count > 1 {
             Button {
                 hudAutoHideTask?.cancel()
+                activeDrawer = nil
                 showPlaylistSheet = true
             } label: {
                 HStack(spacing: 4) {
@@ -928,6 +955,7 @@ struct LiquidGlassPlayerView: View {
                 showUnifiedSettingsSheet = true
             }
         )
+        .simultaneousGesture(TapGesture().onEnded { hudAutoHideTask?.cancel() })
 
         PlayerSubtitleChipButton(subtitleManager: subtitleManager) {
             hudAutoHideTask?.cancel()
@@ -952,7 +980,7 @@ struct LiquidGlassPlayerView: View {
                     }
                     .buttonStyle(.plain)
                     .contentShape(Circle())
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .playerGlass(lightweight: usesLightweightHighFPSHUD, in: Circle(), fillOpacity: 0.48)
                     .accessibilityLabel("后台画中画小窗")
                 }
 
@@ -967,7 +995,7 @@ struct LiquidGlassPlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
+                .playerGlass(lightweight: usesLightweightHighFPSHUD, in: Circle(), fillOpacity: 0.48)
                 .accessibilityLabel("切换横竖屏")
 
                 let isSettingsOpen = (activeDrawer == .quickSettings)
@@ -991,9 +1019,10 @@ struct LiquidGlassPlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .contentShape(Circle())
-                .glassEffect(
-                    (isSettingsOpen || showStatsHUD) ? .regular.tint(.white.opacity(0.22)).interactive() : .regular.interactive(),
-                    in: .circle
+                .playerGlass(
+                    lightweight: usesLightweightHighFPSHUD,
+                    in: Circle(),
+                    fillOpacity: (isSettingsOpen || showStatsHUD) ? 0.65 : 0.48
                 )
                 .accessibilityLabel("播放设置与工具")
             }

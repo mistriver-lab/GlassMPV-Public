@@ -32,7 +32,7 @@ struct EnhancementControlSheet: View {
                             compact: false
                         )
 
-                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz）；支持播放中三缓冲并发与 4K 超分协同，点选卡片立即原地热切换，无需重建音频。")
+                        Text("自动匹配片源帧率与 ProMotion 物理锁频（48Hz / 60Hz / 120Hz）；1080p 及以下片源支持空间 2× 超分协同，4K 原片自动禁用空间超分，点选卡片原地热切换。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -50,16 +50,6 @@ struct EnhancementControlSheet: View {
                     if optical.activeBackendLabel != "--" {
                         LabeledContent("运行后端", value: "\(optical.activeBackendLabel) (\(String(format: "%.1f", optical.actualOutputFPS)) fps)")
                     }
-                    if coordinator.currentURL != nil, !optical.isFFmpegStream, PlaybackBackendRouter.isFFmpegKitAvailable {
-                        Button {
-                            dismiss()
-                            optical.upgradeCurrentStreamToFFmpeg(reason: "用户手动切换至 FFmpeg 解封装内核")
-                        } label: {
-                            Label("切换至 FFmpeg 内核重播当前视频（多音轨 / 内封 ASS·PGS 字幕）", systemImage: "film.stack")
-                                .font(.caption)
-                                .foregroundStyle(.white)
-                        }
-                    }
 
                     if let gatedReason = coordinator.superResolutionDisabledReason {
                         Label(gatedReason, systemImage: "4k.tv.fill")
@@ -75,7 +65,7 @@ struct EnhancementControlSheet: View {
                             Spacer()
                             Text(optical.activeQualityPipelineLabel)
                                 .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.purple)
+                                .foregroundStyle(.white)
                         }
 
                         QualityPresetStrip(

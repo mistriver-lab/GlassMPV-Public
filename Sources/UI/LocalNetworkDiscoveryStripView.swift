@@ -29,6 +29,10 @@ struct LocalNetworkDiscoveryStripView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+            } else if discovery.services.isEmpty {
+                Text("未发现局域网服务，可点击右上角重新扫描或手动填写地址")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             } else if !discovery.services.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -51,6 +55,11 @@ struct LocalNetworkDiscoveryStripView: View {
                         }
                     }
                 }
+            }
+        }
+        .onAppear {
+            if !discovery.isScanning && discovery.services.isEmpty {
+                discovery.start()
             }
         }
         .onDisappear {

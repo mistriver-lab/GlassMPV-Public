@@ -81,7 +81,7 @@ struct PlayerRightQuickSettingsDrawer: View {
                         PlayerHaptics.selection(); showStatsHUD.toggle()
                     }
                     quickIconTile("日志", icon: "waveform.path.ecg", active: false) {
-                        onClose(); onOpenDiagnostics()
+                        onOpenDiagnostics()
                     }
                 }
 
@@ -130,7 +130,6 @@ struct PlayerRightQuickSettingsDrawer: View {
                     .tint(.white)
 
                 Button {
-                    onClose()
                     onOpenMoreSettings()
                 } label: {
                     HStack {
@@ -162,7 +161,7 @@ struct PlayerRightQuickSettingsDrawer: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.callout.weight(.semibold))
-                Text(title).font(.system(size: 10, weight: .medium))
+                Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
             }
             .foregroundStyle(active ? .black : .white)
             .frame(maxWidth: .infinity)
@@ -221,13 +220,13 @@ struct PlayerRightQualityAudioDrawer: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text(preset.rawValue).font(.caption.weight(.bold)).foregroundStyle(.white)
+                                    Text(preset.rawValue).font(.caption.weight(.bold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
                                     Spacer()
                                     if selected {
                                         Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.white)
                                     }
                                 }
-                                Text(preset.subtitle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.68))
+                                Text(preset.subtitle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.68)).lineLimit(1).minimumScaleFactor(0.8)
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,7 +258,7 @@ struct PlayerRightQualityAudioDrawer: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: preset.iconName).font(.callout).foregroundStyle(selected ? .white : .white.opacity(0.75))
-                                Text(preset.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                Text(preset.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.75)
                                 Spacer()
                                 if selected {
                                     Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.white)

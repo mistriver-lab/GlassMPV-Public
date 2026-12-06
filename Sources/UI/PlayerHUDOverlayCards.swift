@@ -22,10 +22,10 @@ struct PlayerStatusOverlayLayer: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(optical.qualityCompareMode == .split ? Color.white : Color.yellow))
+                        .background(Capsule().fill(Color.white))
                     }
                     .buttonStyle(PlayerChipButtonStyle())
-                    .padding(.top, 14)
+                    .padding(.top, showHUD ? 62 : 14)
                     Spacer()
                 }
             }

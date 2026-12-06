@@ -187,7 +187,7 @@ private struct LabExperimentalSection: View {
                 get: { preferencesStore.labHighFPSLowResFallbackEnabled },
                 set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
             ))
-            Text("默认关闭：60/120fps 采用稳定的 720p/540p/480p 阶梯；开启后强制保持 1080p/810p，若芯片算力不足将自动回落 2×。")
+            Text("默认关闭：60/120fps 优先稳帧分辨率阶梯；开启后云端流优先尝试 1080p/810p，算力超预算时自动降分辨率。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -250,8 +250,27 @@ private struct AudioTrackSection: View {
 
     @State private var tracks: [AudioTrackOption] = []
     @State private var selectedIndex: Int?
+    @State private var audioPreset: AudioEnhancementPreset = .standard
 
     var body: some View {
+        Section("影院音效 DSP") {
+            ForEach(AudioEnhancementPreset.allCases) { preset in
+                let isSelected = (audioPreset == preset)
+                Button {
+                    audioPreset = preset
+                    coordinator.setAudioEnhancementPreset(preset)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: preset.iconName).foregroundStyle(.white)
+                        Text(preset.rawValue).foregroundStyle(.primary)
+                        Spacer()
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.white)
+                        }
+                    }
+                }
+            }
+        }
         Section("内嵌音轨") {
             if tracks.isEmpty {
                 LabeledContent("当前音轨", value: "默认主音轨")
@@ -285,9 +304,11 @@ private struct AudioTrackSection: View {
         .onAppear {
             tracks = optical.availableAudioTracks
             selectedIndex = optical.selectedAudioTrackIndex
+            audioPreset = coordinator.audioEnhancementPreset
         }
         .onReceive(optical.$availableAudioTracks) { tracks = $0 }
         .onReceive(optical.$selectedAudioTrackIndex.removeDuplicates()) { selectedIndex = $0 }
+        .onReceive(coordinator.$audioEnhancementPreset.removeDuplicates()) { audioPreset = $0 }
     }
 }
 

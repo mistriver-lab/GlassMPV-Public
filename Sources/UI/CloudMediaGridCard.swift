@@ -16,7 +16,7 @@ struct CloudMediaGridCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
                     Color.clear
-                        .frame(height: 102)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
                         .overlay {
                             cardThumbnail
                         }

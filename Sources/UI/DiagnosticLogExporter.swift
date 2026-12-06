@@ -109,7 +109,7 @@ enum NativeShareSheetPresenter {
             onError?("无法获取当前窗口控制器，无法弹出系统分享面板。")
             return
         }
-        while let presented = topVC.presentedViewController {
+        while let presented = topVC.presentedViewController, !presented.isBeingDismissed {
             topVC = presented
         }
 

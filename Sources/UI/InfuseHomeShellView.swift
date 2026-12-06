@@ -8,10 +8,7 @@ struct LocalOfflineVideoItem: Identifiable, Hashable, Sendable {
     let modifiedAt: Date
 
     var formattedSize: String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useMB, .useGB]
-        return formatter.string(fromByteCount: sizeBytes)
+        SharedFormatters.byteCount.string(fromByteCount: sizeBytes)
     }
 }
 
@@ -30,8 +27,12 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
     @Binding var showChangelogSheet: Bool
     @ViewBuilder let photosPickerTile: () -> PhotosTile
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedTab: Int = 0
     @State private var offlineFiles: [LocalOfflineVideoItem] = []
+    @State private var pendingDeleteOfflineItem: LocalOfflineVideoItem?
+    @State private var showClearOfflineConfirm: Bool = false
+    @State private var pendingDeleteAccount: MediaSourceAccount?
 
     init(
         coordinator: PlayerCoordinator,
@@ -78,6 +79,35 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
         .onChange(of: selectedTab) { _, newValue in
             if newValue == 0 {
                 reloadOfflineFiles()
+            }
+        }
+        .confirmationDialog(
+            "删除离线缓存「\(pendingDeleteOfflineItem?.name ?? "")」？",
+            isPresented: Binding(get: { pendingDeleteOfflineItem != nil }, set: { if !$0 { pendingDeleteOfflineItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("确认删除", role: .destructive) {
+                if let url = pendingDeleteOfflineItem?.url {
+                    try? FileManager.default.removeItem(at: url)
+                    reloadOfflineFiles()
+                }
+                pendingDeleteOfflineItem = nil
+            }
+        }
+        .confirmationDialog("清理全部 \(offlineFiles.count) 部离线缓存影片？", isPresented: $showClearOfflineConfirm, titleVisibility: .visible) {
+            Button("确认清理全部", role: .destructive) { clearOfflineCache() }
+        }
+        .confirmationDialog(
+            "移除片源「\(pendingDeleteAccount?.name ?? "")」？",
+            isPresented: Binding(get: { pendingDeleteAccount != nil }, set: { if !$0 { pendingDeleteAccount = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("确认移除", role: .destructive) {
+                if let acc = pendingDeleteAccount {
+                    preferencesStore.removePins(forAccountID: acc.id)
+                    mediaSourceStore.delete(accountID: acc.id)
+                }
+                pendingDeleteAccount = nil
             }
         }
     }
@@ -137,7 +167,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                         offlineLibrarySection
                     }
                 }
-                .frame(maxWidth: 680)
+                .frame(maxWidth: horizontalSizeClass == .regular ? 1040 : 680)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
@@ -188,7 +218,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                LazyHStack(spacing: 12) {
                     ForEach(carouselItems) { entry in
                         ContinueWatchingCard(
                             entry: entry,
@@ -214,7 +244,10 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
     }
 
     private var pinnedFoldersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let validPins = preferencesStore.pinnedFolders.filter { pin in
+            mediaSourceStore.accounts.contains { $0.id == pin.accountID }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("收藏夹")
                     .font(.title3.bold())
@@ -228,7 +261,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
             }
 
-            if preferencesStore.pinnedFolders.isEmpty {
+            if validPins.isEmpty {
                 Button {
                     if mediaSourceStore.accounts.isEmpty {
                         showAddMediaSourceSheet = true
@@ -267,10 +300,10 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                let columns = [GridItem(.adaptive(minimum: 165, maximum: 260), spacing: 10)]
                 GlassEffectContainer(spacing: 12) {
                     LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(preferencesStore.pinnedFolders) { pin in
+                        ForEach(validPins) { pin in
                             if let account = mediaSourceStore.accounts.first(where: { $0.id == pin.accountID }) {
                                 NavigationLink {
                                     CloudDirectoryBrowserView(
@@ -338,7 +371,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
                     Button { showURLPrompt = true } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: "link").font(.title3).foregroundStyle(.green)
+                            Image(systemName: "link").font(.title3).foregroundStyle(.white)
                             Text("网络串流").font(.caption.weight(.semibold)).foregroundStyle(.primary)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -353,50 +386,29 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
     private var offlineLibrarySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("本地离线片库")
-                    .font(.title3.bold())
+                Text("本地离线片库").font(.title3.bold())
                 Spacer()
-                Text("\(offlineFiles.count) 部")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text("\(offlineFiles.count) 部").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-
-            VStack(spacing: 8) {
+            LazyVStack(spacing: 8) {
                 ForEach(offlineFiles) { file in
-                    Button {
-                        coordinator.open(url: file.url, isSecurityScoped: false)
-                    } label: {
+                    Button { coordinator.open(url: file.url, isSecurityScoped: false) } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "internaldrive.fill")
-                                .font(.callout)
-                                .foregroundStyle(.white)
+                            Image(systemName: "internaldrive.fill").font(.callout).foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
                                 .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(file.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text(file.formattedSize)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                Text(file.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                                Text(file.formattedSize).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Image(systemName: "play.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(.white)
+                            Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(.white)
                         }
-                        .padding(11)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(11).background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
-                        Button(role: .destructive) {
-                            try? FileManager.default.removeItem(at: file.url)
-                            reloadOfflineFiles()
-                        } label: {
-                            Label("删除本地缓存", systemImage: "trash")
-                        }
+                        Button(role: .destructive) { pendingDeleteOfflineItem = file } label: { Label("删除本地缓存", systemImage: "trash") }
                     }
                 }
             }
@@ -425,6 +437,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.white)
+                            .foregroundStyle(.black)
                         }
                         .padding(.vertical, 8)
                     }
@@ -467,10 +480,8 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                             }
                         }
                         .onDelete { offsets in
-                            let targets = offsets.map { mediaSourceStore.accounts[$0] }
-                            for acc in targets {
-                                preferencesStore.removePins(forAccountID: acc.id)
-                                mediaSourceStore.delete(accountID: acc.id)
+                            if let idx = offsets.first {
+                                pendingDeleteAccount = mediaSourceStore.accounts[idx]
                             }
                         }
                     }
@@ -531,6 +542,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
 
                 Section("手势与画面") {
                     Toggle("启用播放手势（滑动 / 捏合 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled)
+                    Toggle("退后台自动开启画中画 (PiP)", isOn: $preferencesStore.autoPictureInPicture)
                     Toggle("默认展开播放器左上角参数面板（可用顶栏 i 切换）", isOn: $preferencesStore.showDeveloperHUD)
                 }
 
@@ -550,18 +562,18 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                         get: { preferencesStore.labHighFPSLowResFallbackEnabled },
                         set: { coordinator.setLabHighFPSLowResFallbackEnabled($0) }
                     ))
-                    Text("默认关闭：60/120fps 使用稳定的 720p/540p/480p 阶梯；开启后强制保持 1080p/810p（算力不足自动回落 2×）。")
+                    Text("默认关闭：60/120fps 优先稳帧分辨率阶梯；开启后云端流优先尝试 1080p/810p，算力超预算时自动降分辨率。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
 
                 Section("本地缓存与历史") {
                     let totalBytes = offlineFiles.reduce(Int64(0)) { $0 + $1.sizeBytes }
-                    let formattedTotal = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                    let formattedTotal = SharedFormatters.byteCount.string(fromByteCount: totalBytes)
                     LabeledContent("离线缓存影片", value: "\(offlineFiles.count) 部（\(formattedTotal)）")
 
                     if !offlineFiles.isEmpty {
                         Button(role: .destructive) {
-                            clearOfflineCache()
+                            showClearOfflineConfirm = true
                         } label: {
                             Label("清理全部离线缓存影片", systemImage: "trash")
                         }
@@ -575,34 +587,19 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
 
                 Section("诊断与关于") {
-                    Button {
-                        showDiagnosticSheet = true
-                    } label: {
+                    Button { showDiagnosticSheet = true } label: {
                         HStack {
-                            Label("运行日志与硬件体检", systemImage: "waveform.path.ecg")
-                                .foregroundStyle(.primary)
+                            Label("运行日志与硬件体检", systemImage: "waveform.path.ecg").foregroundStyle(.primary)
                             Spacer()
-                            if coordinator.hasPendingCrashReport {
-                                Circle()
-                                    .fill(.red)
-                                    .frame(width: 8, height: 8)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                            if coordinator.hasPendingCrashReport { Circle().fill(.red).frame(width: 8, height: 8) }
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         }
                     }
-
-                    Button {
-                        showChangelogSheet = true
-                    } label: {
+                    Button { showChangelogSheet = true } label: {
                         HStack {
-                            Label("版本与更新记录", systemImage: "doc.text")
-                                .foregroundStyle(.primary)
+                            Label("版本与更新记录", systemImage: "doc.text").foregroundStyle(.primary)
                             Spacer()
-                            Text("v\(AppReleaseInfo.releaseTag)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Text("v\(AppReleaseInfo.releaseTag)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -645,9 +642,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
     }
 
     private func clearOfflineCache() {
-        for item in offlineFiles {
-            try? FileManager.default.removeItem(at: item.url)
-        }
+        for item in offlineFiles { try? FileManager.default.removeItem(at: item.url) }
         reloadOfflineFiles()
     }
 }

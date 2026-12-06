@@ -1126,5 +1126,10 @@ final class GlassMPVTests: XCTestCase {
         XCTAssertEqual(PlayerDrawer.toggled(current: nil, target: .frameRate), .frameRate)
         XCTAssertNil(PlayerDrawer.toggled(current: .frameRate, target: .frameRate))
         XCTAssertEqual(PlayerDrawer.toggled(current: .frameRate, target: .quality), .quality)
+        XCTAssertTrue(PlayerGestureMath.isInVerticalEdgeDeadZone(y: 12, height: 800, topInset: 47, bottomInset: 34))
+        XCTAssertTrue(PlayerGestureMath.isInVerticalEdgeDeadZone(y: 780, height: 800, topInset: 47, bottomInset: 34))
+        XCTAssertFalse(PlayerGestureMath.isInVerticalEdgeDeadZone(y: 400, height: 800, topInset: 47, bottomInset: 34))
+        XCTAssertGreaterThanOrEqual(PlayerOverlayLayoutPolicy.topBannerPaddingTop(showHUD: true, showStatsHUD: true), 160)
+        XCTAssertGreaterThanOrEqual(PlayerOverlayLayoutPolicy.topBannerPaddingTop(showHUD: false, showStatsHUD: true), 120)
     }
 }
