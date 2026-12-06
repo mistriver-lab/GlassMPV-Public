@@ -523,6 +523,7 @@ kernel void sanitizeLocalFlowReliability(
     float y0R = prevLumaL3.sample(linearSampler, clamp(uv + float2(invSize.x, 0.0f), 0.0f, 1.0f)).r;
     float y0U = prevLumaL3.sample(linearSampler, clamp(uv - float2(0.0f, invSize.y), 0.0f, 1.0f)).r;
     float y0D = prevLumaL3.sample(linearSampler, clamp(uv + float2(0.0f, invSize.y), 0.0f, 1.0f)).r;
+    bool isRidge0 = ((y0L - y0) * (y0R - y0) > 0.003f) || ((y0U - y0) * (y0D - y0) > 0.003f);
     float localGrad0 = abs(y0L - y0R) + abs(y0U - y0D);
 
     float2 f = inForwardFlow.sample(linearSampler, uv).rg;
@@ -544,7 +545,7 @@ kernel void sanitizeLocalFlowReliability(
 
         bool localFlashF = (rawDiff > 0.14f && warpDiffF > 0.11f);
         bool brokenMotionF = (magF > 0.018f && fbErrF > 0.032f && warpDiffF > 0.070f);
-        bool periodicAliasF = (localGrad0 > 0.22f && fbErrF > 0.022f && flowSpreadF > 0.045f);
+        bool periodicAliasF = (isRidge0 && localGrad0 > 0.16f && magF < 0.04f && fbErrF > 0.022f && flowSpreadF > 0.045f);
         bool extremeOutlierF = (!oobF && magF > 0.14f && fbErrF > 0.020f);
         if (localFlashF || brokenMotionF || periodicAliasF || extremeOutlierF) {
             f = float2(0.0f);
@@ -555,6 +556,7 @@ kernel void sanitizeLocalFlowReliability(
     float y1R = currLumaL3.sample(linearSampler, clamp(uv + float2(invSize.x, 0.0f), 0.0f, 1.0f)).r;
     float y1U = currLumaL3.sample(linearSampler, clamp(uv - float2(0.0f, invSize.y), 0.0f, 1.0f)).r;
     float y1D = currLumaL3.sample(linearSampler, clamp(uv + float2(0.0f, invSize.y), 0.0f, 1.0f)).r;
+    bool isRidge1 = ((y1L - y1Raw) * (y1R - y1Raw) > 0.003f) || ((y1U - y1Raw) * (y1D - y1Raw) > 0.003f);
     float localGrad1 = abs(y1L - y1R) + abs(y1U - y1D);
 
     float2 b = inBackwardFlow.sample(linearSampler, uv).rg;
@@ -576,7 +578,7 @@ kernel void sanitizeLocalFlowReliability(
 
         bool localFlashB = (rawDiff > 0.14f && warpDiffB > 0.11f);
         bool brokenMotionB = (magB > 0.018f && fbErrB > 0.032f && warpDiffB > 0.070f);
-        bool periodicAliasB = (localGrad1 > 0.22f && fbErrB > 0.022f && flowSpreadB > 0.045f);
+        bool periodicAliasB = (isRidge1 && localGrad1 > 0.16f && magB < 0.04f && fbErrB > 0.022f && flowSpreadB > 0.045f);
         bool extremeOutlierB = (!oobB && magB > 0.14f && fbErrB > 0.020f);
         if (localFlashB || brokenMotionB || periodicAliasB || extremeOutlierB) {
             b = float2(0.0f);
