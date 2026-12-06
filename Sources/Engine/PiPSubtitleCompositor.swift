@@ -141,7 +141,7 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
         let widthScale = CGFloat(videoWidth) / 1280.0
         let scale = max(0.85, min(3.0, max(heightScale, widthScale)))
         // 画中画小窗视口小，适度放大并做像素网格锁定以保持清晰锐利
-        let primarySize = max(26.0, min(48.0, CGFloat(style.fontSize) * 1.85)) * scale
+        let primarySize = max(28.0, min(50.0, CGFloat(style.fontSize) * 1.92)) * scale
         let secondarySize = primarySize * 0.78
 
         let uiColor: UIColor
@@ -185,12 +185,17 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
                     font = base
                 }
             }
-            let fgColor = item.isSecondary ? uiColor.withAlphaComponent(0.94) : uiColor
+            let fgColor = item.isSecondary ? uiColor.withAlphaComponent(0.95) : uiColor
+            let textShadow = NSShadow()
+            textShadow.shadowColor = UIColor(white: 0.0, alpha: 0.92)
+            textShadow.shadowOffset = CGSize(width: 0, height: max(1.0, 1.2 * scale))
+            textShadow.shadowBlurRadius = max(1.5, 2.2 * scale)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: fgColor,
-                .strokeColor: UIColor(white: 0.0, alpha: 0.98),
-                .strokeWidth: -4.2,
+                .strokeColor: UIColor(white: 0.0, alpha: 0.92),
+                .strokeWidth: -1.8,
+                .shadow: textShadow,
                 .paragraphStyle: paragraph
             ]
             let attrStr = NSAttributedString(string: item.text, attributes: attrs)
@@ -231,8 +236,8 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
             }
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
-            ctx.setAllowsFontSmoothing(false)
-            ctx.setAllowsFontSubpixelPositioning(false)
+            ctx.setAllowsFontSmoothing(true)
+            ctx.setAllowsFontSubpixelPositioning(true)
             ctx.translateBy(x: 0, y: CGFloat(stripH))
             ctx.scaleBy(x: 1, y: -1)
             UIGraphicsPushContext(ctx)

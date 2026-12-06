@@ -301,7 +301,7 @@ struct PlayerSubtitleChipButton: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(isSubActive ? .black : .white)
                 .frame(width: 32, height: 32)
-                .background(Circle().fill(isSubActive ? Color.cyan : Color.white.opacity(0.14)))
+                .background(Circle().fill(isSubActive ? Color.white : Color.white.opacity(0.14)))
         }
         .buttonStyle(PlayerChipButtonStyle())
     }
@@ -394,7 +394,7 @@ struct PlayerFPSChipButton: View {
             .padding(.horizontal, 11)
             .frame(height: 32)
             .background(
-                Capsule().fill(isInterpActive ? Color.cyan : Color.white.opacity(0.14))
+                Capsule().fill(isInterpActive ? Color.white : Color.white.opacity(0.14))
             )
         }
         .buttonStyle(PlayerChipButtonStyle())

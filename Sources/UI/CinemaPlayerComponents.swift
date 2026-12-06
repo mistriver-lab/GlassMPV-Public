@@ -57,7 +57,7 @@ struct CinemaScrubBar: View {
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [Color(red: 0.24, green: 0.86, blue: 1.0), Color.cyan],
+                            colors: [Color.white.opacity(0.85), Color.white],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
@@ -116,7 +116,7 @@ struct CinemaScrubBar: View {
                 let sign = deltaSeconds >= 0 ? "+" : "-"
                 Text("\(sign)\(WatchHistoryEntry.formatClock(abs(deltaSeconds)))")
                     .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(deltaSeconds >= 0 ? Color.cyan : Color.orange)
+                    .foregroundStyle(deltaSeconds >= 0 ? Color.white : Color.white.opacity(0.72))
             }
         }
         .padding(.horizontal, 10)

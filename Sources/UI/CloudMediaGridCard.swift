@@ -48,7 +48,7 @@ struct CloudMediaGridCard: View {
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Color.white.opacity(0.24))
                                     Capsule()
-                                        .fill(Color.cyan)
+                                        .fill(Color.white)
                                         .frame(width: max(6, geo.size.width * historyEntry.progress))
                                 }
                             }
@@ -126,14 +126,14 @@ struct CloudMediaGridCard: View {
         ZStack {
             LinearGradient(
                 colors: item.isDirectory
-                    ? [Color.cyan.opacity(0.26), Color.blue.opacity(0.14)]
-                    : [Color.indigo.opacity(0.30), Color.purple.opacity(0.16)],
+                    ? [Color.white.opacity(0.14), Color.white.opacity(0.06)]
+                    : [Color.white.opacity(0.10), Color.white.opacity(0.04)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Image(systemName: item.isDirectory ? "folder.fill" : "play.circle.fill")
                 .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(item.isDirectory ? .cyan : .white.opacity(0.92))
+                .foregroundStyle(.white.opacity(0.92))
         }
     }
 }

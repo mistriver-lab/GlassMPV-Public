@@ -40,11 +40,11 @@ struct SpeedPresetStrip: View {
                         .frame(minWidth: 56)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isSelected ? Color.cyan : Color.white.opacity(0.11))
+                                .fill(isSelected ? Color.white : Color.white.opacity(0.11))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(isSelected ? Color.cyan : Color.white.opacity(0.16), lineWidth: 0.75)
+                                .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.16), lineWidth: 0.75)
                         )
                     }
                     .buttonStyle(.plain)

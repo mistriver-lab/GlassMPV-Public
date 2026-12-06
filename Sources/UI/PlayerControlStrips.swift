@@ -41,7 +41,7 @@ struct FrameRatePresetStrip: View {
                         title: titleText,
                         subtitle: subtitleText,
                         isSelected: isSelected,
-                        accent: preset.target == nil ? .white : .cyan
+                        accent: .white
                     ) {
                         coordinator.selectFrameRateOption(preset.target)
                         onSelectPreset()
@@ -133,12 +133,12 @@ struct QualityPresetStrip: View {
                             .padding(.vertical, compact ? 7 : 9)
                             .background(
                                 RoundedRectangle(cornerRadius: compact ? 13 : 15, style: .continuous)
-                                    .fill(isSelected ? (preset == .off ? .white : .purple.opacity(0.95)) : Color.white.opacity(0.11))
+                                    .fill(isSelected ? Color.white : Color.white.opacity(0.11))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: compact ? 13 : 15, style: .continuous)
                                     .strokeBorder(
-                                        isSelected ? (preset == .off ? Color.white.opacity(0.9) : Color.purple.opacity(0.9)) : Color.white.opacity(0.16),
+                                        isSelected ? Color.white.opacity(0.95) : Color.white.opacity(0.16),
                                         lineWidth: 0.7
                                     )
                             )
@@ -165,7 +165,7 @@ struct QualityPresetStrip: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(
-                                        Capsule().fill(selected ? Color.cyan : Color.white.opacity(0.12))
+                                        Capsule().fill(selected ? Color.white : Color.white.opacity(0.12))
                                     )
                             }
                             .buttonStyle(.plain)
@@ -190,7 +190,7 @@ struct QualityPresetStrip: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(
-                                    Capsule().fill(isSplit ? Color.cyan : Color.white.opacity(0.16))
+                                    Capsule().fill(isSplit ? Color.white : Color.white.opacity(0.16))
                                 )
                             }
                             .buttonStyle(.plain)

@@ -25,7 +25,7 @@ struct PlayerSpeedStripBar: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .background(
-                                Capsule().fill(isSelected ? Color.cyan : Color.white.opacity(0.12))
+                                Capsule().fill(isSelected ? Color.white : Color.white.opacity(0.12))
                             )
                     }
                     .buttonStyle(PlayerChipButtonStyle())
@@ -122,12 +122,12 @@ struct PlayerRightQuickSettingsDrawer: View {
                 Toggle("启用触摸手势（滑动 / 长按倍速）", isOn: $preferencesStore.gesturesEnabled)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
-                    .tint(.cyan)
+                    .tint(.white)
 
                 Toggle("片尾显示「即将播放下一集」", isOn: $preferencesStore.autoShowUpNextCard)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
-                    .tint(.cyan)
+                    .tint(.white)
 
                 Button {
                     onClose()
@@ -136,7 +136,7 @@ struct PlayerRightQuickSettingsDrawer: View {
                     HStack {
                         Label("更多选项（字幕样式 / 音轨 / 实验室）", systemImage: "slider.horizontal.3")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(.white)
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.white.opacity(0.5))
                     }
@@ -167,7 +167,7 @@ struct PlayerRightQuickSettingsDrawer: View {
             .foregroundStyle(active ? .black : .white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(active ? Color.cyan : Color.white.opacity(0.10)))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(active ? Color.white : Color.white.opacity(0.10)))
         }
         .buttonStyle(PlayerChipButtonStyle())
     }
@@ -181,7 +181,7 @@ struct PlayerRightQuickSettingsDrawer: View {
                 .foregroundStyle(active ? .black : .white.opacity(0.9))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.cyan : Color.white.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.white : Color.white.opacity(0.10)))
         }
         .buttonStyle(PlayerChipButtonStyle())
     }
@@ -224,7 +224,7 @@ struct PlayerRightQualityAudioDrawer: View {
                                     Text(preset.rawValue).font(.caption.weight(.bold)).foregroundStyle(.white)
                                     Spacer()
                                     if selected {
-                                        Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.cyan)
+                                        Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.white)
                                     }
                                 }
                                 Text(preset.subtitle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.68))
@@ -258,11 +258,11 @@ struct PlayerRightQualityAudioDrawer: View {
                             coordinator.setAudioEnhancementPreset(preset)
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: preset.iconName).font(.callout).foregroundStyle(selected ? .cyan : .white.opacity(0.85))
+                                Image(systemName: preset.iconName).font(.callout).foregroundStyle(selected ? .white : .white.opacity(0.75))
                                 Text(preset.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.white)
                                 Spacer()
                                 if selected {
-                                    Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.cyan)
+                                    Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.white)
                                 }
                             }
                             .padding(10)

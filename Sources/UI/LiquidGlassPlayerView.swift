@@ -239,7 +239,7 @@ struct LiquidGlassPlayerView: View {
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
-                                .background(Capsule().fill(Color.cyan))
+                                .background(Capsule().fill(Color.white))
                                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
                             }
                             .buttonStyle(PlayerChipButtonStyle())
@@ -253,6 +253,24 @@ struct LiquidGlassPlayerView: View {
                         .opacity(showHUD ? 1 : 0)
                         .allowsHitTesting(showHUD)
                         .accessibilityHidden(!showHUD)
+
+                    if !showHUD && coordinator.activePaused && !coordinator.isPictureInPictureActive {
+                        Button {
+                            PlayerHaptics.light()
+                            coordinator.togglePlayPause()
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 30, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .offset(x: 2)
+                                .frame(width: 72, height: 72)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PlayerChipButtonStyle())
+                        .playerGlass(lightweight: usesLightweightHighFPSHUD, in: Circle(), fillOpacity: 0.52)
+                        .transition(.opacity)
+                        .accessibilityLabel("继续播放")
+                    }
 
                     PlayerEpisodeOverlayCards(
                         optical: optical,
@@ -835,11 +853,11 @@ struct LiquidGlassPlayerView: View {
                     .font(.caption2.weight(.bold))
             }
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(isQualityActive ? .white : .white.opacity(0.92))
+            .foregroundStyle(isQualityActive ? .black : .white.opacity(0.92))
             .padding(.horizontal, 10)
             .frame(height: 32)
             .background(
-                Capsule().fill(isQualityActive ? Color.purple.opacity(0.90) : Color.white.opacity(0.14))
+                Capsule().fill(isQualityActive ? Color.white : Color.white.opacity(0.14))
             )
         }
         .buttonStyle(PlayerChipButtonStyle())
@@ -872,7 +890,7 @@ struct LiquidGlassPlayerView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 32)
                 .background(
-                    Capsule().fill((isSpeedModified || isSpeedOpen) ? Color.cyan : Color.white.opacity(0.14))
+                    Capsule().fill((isSpeedModified || isSpeedOpen) ? Color.white : Color.white.opacity(0.14))
                 )
         }
         .buttonStyle(PlayerChipButtonStyle())
@@ -967,14 +985,14 @@ struct LiquidGlassPlayerView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle((isSettingsOpen || showStatsHUD) ? Color.cyan : Color.white)
+                        .foregroundStyle((isSettingsOpen || showStatsHUD) ? Color.white : Color.white.opacity(0.92))
                         .frame(width: 34, height: 34)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .contentShape(Circle())
                 .glassEffect(
-                    (isSettingsOpen || showStatsHUD) ? .regular.tint(.cyan.opacity(0.28)).interactive() : .regular.interactive(),
+                    (isSettingsOpen || showStatsHUD) ? .regular.tint(.white.opacity(0.22)).interactive() : .regular.interactive(),
                     in: .circle
                 )
                 .accessibilityLabel("播放设置与工具")
