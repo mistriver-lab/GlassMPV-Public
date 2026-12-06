@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.58] - 2026-12-06
+
+### 顶栏防挤压修复、2× 画质热切换无重建与音画同步收紧
+- **修复顶栏长片名挤压时间/电量胶囊畸形 (`LiquidGlassPlayerView.swift` + `CinemaPlayerComponents.swift` + `PlayerHUDComponents.swift`)**：
+  - 移除 `PlayerTopInfoBar` 与片名文本的 `.layoutPriority(1)`，为 `PlayerSystemStatusPill` 与 `toolbarActionButtons` 赋予 `.fixedSize(horizontal: true, vertical: true)` 与 `.layoutPriority(2)`，并为时间与电量百分比文本添加 `.lineLimit(1)`，彻底避免超长文件名将右上角时钟压成竖排多行。
+- **消除 `2×` 模式下切换画质预设时的无谓 ANE 会话重建 (`RemoteStreamOpticalFlowWorker.swift` + `RemoteStreamOpticalFlowWorker+Sessions.swift`)**：
+  - 新增 `RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan`，仅在合作状态真正影响分辨率阶梯时（`.fps120` 或未开启低分高帧回退的 `.fps60`）才重建 ANE 会话；`2×` 模式下切换「原画 / 动漫强化」保持零中断、零掉帧、零内存尖峰。
+- **收紧 `2×` 模式 FFmpeg 常态音画偏移 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift`)**：
+  - 将 `.x2` 分支的 `effectiveFFmpegPacerLagSeconds` 收紧至 `[0.020, 0.038]`（`safeLag * 0.28`），并将 `ffmpegDecodeLead` 设为 `max(0.032, effectiveLag * 0.45)`，把常态 `avDelta` 从 `-60ms` 区间进一步收紧。
+
 ## [v0.1.0-beta.57] - 2026-12-04
 
 ### 夸克风格右侧抽屉与横排倍速条、分场景超分（2D/3D/真人/科幻）、内存队列收紧与原生影院音效

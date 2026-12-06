@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.57"
+    static let releaseTag = "0.1.0-beta.58"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,15 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.58",
+            date: "2026-12-06",
+            highlights: [
+                "修复播放界面长视频标题挤压右上角时间/电量胶囊导致竖排折行畸形的问题 (`LiquidGlassPlayerView` + `CinemaPlayerComponents` + `PlayerHUDComponents`)",
+                "消除 `2×` 补帧模式下切换画质预设时的无谓 ANE 会话重建，消除切换瞬间的 4 秒掉帧抖动与双份内存叠加 (`RemoteStreamOpticalFlowWorker`)",
+                "收紧 `2×` 模式 FFmpeg Pacer Lag 至 20–38ms 并保障最小解码前瞻，将常态音画偏移 `avDelta` 从 ~-60ms 压入黄金同步区"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.57",
             date: "2026-12-04",

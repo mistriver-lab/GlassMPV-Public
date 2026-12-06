@@ -140,6 +140,7 @@ struct PlayerSystemStatusPill: View {
                 Text(Self.clockFormatter.string(from: context.date))
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
 
                 if batteryLevel >= 0 {
                     HStack(spacing: 3) {
@@ -149,6 +150,7 @@ struct PlayerSystemStatusPill: View {
                         Text("\(Int((batteryLevel * 100).rounded()))%")
                             .font(.system(size: 10, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
                     }
                 }
             }
@@ -159,6 +161,7 @@ struct PlayerSystemStatusPill: View {
                     .fill(Color.black.opacity(0.40))
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
             )
+            .fixedSize(horizontal: true, vertical: true)
         }
         .onAppear {
             UIDevice.current.isBatteryMonitoringEnabled = true

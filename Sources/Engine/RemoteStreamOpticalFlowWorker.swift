@@ -525,6 +525,14 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         elapsedMs > max(4.0, sourceIntervalMs)
     }
 
+    static func doesQualityCooperationAffectPlan(targetFPS: OpticalFlowTargetFPS, useArchivedLowResHighFPS: Bool) -> Bool {
+        switch targetFPS {
+        case .x2: return false
+        case .fps60: return !useArchivedLowResHighFPS
+        case .fps120: return true
+        }
+    }
+
     static func effectiveFFmpegPacerLagSeconds(
         pacerLagSeconds: Double,
         targetFPS: OpticalFlowTargetFPS
@@ -532,7 +540,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         let safeLag = pacerLagSeconds.isFinite ? pacerLagSeconds : 0.11
         switch targetFPS {
         case .x2:
-            return min(0.080, max(0.044, safeLag * 0.50))
+            return min(0.038, max(0.020, safeLag * 0.28))
         case .fps60:
             return min(0.115, max(0.068, safeLag * 0.68))
         case .fps120:
@@ -575,18 +583,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         candidateWidth < sourceWidth || candidateHeight < sourceHeight
     }
 
-    static func shouldAttachRawDetailReference(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        candidateWidth: Int,
-        candidateHeight: Int
-    ) -> Bool {
-        _ = sourceWidth
-        _ = sourceHeight
-        _ = candidateWidth
-        _ = candidateHeight
-        return false
-    }
+    static func shouldAttachRawDetailReference(sourceWidth: Int, sourceHeight: Int, candidateWidth: Int, candidateHeight: Int) -> Bool { false }
 
     static func shouldEnableANEVTSuperResolution(
         targetFPS: OpticalFlowTargetFPS,
@@ -952,7 +949,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.lock()
         let changed = (preferQualityEnhancementCoop != enabled)
         preferQualityEnhancementCoop = enabled
-        let shouldReplan = changed && lastSourceLongSide >= 3000
+        let shouldReplan = changed && lastSourceLongSide >= 3000 && RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(targetFPS: targetFPS, useArchivedLowResHighFPS: useArchivedLowResHighFPS)
         if shouldReplan {
             generation &+= 1
             pendingInputs.removeAll(keepingCapacity: true)

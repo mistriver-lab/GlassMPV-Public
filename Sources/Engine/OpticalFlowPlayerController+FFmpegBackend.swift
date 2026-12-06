@@ -380,7 +380,7 @@ extension OpticalFlowPlayerController {
                 targetFPS: effectiveTargetFPS
             )
             : 0
-        let ffmpegDecodeLead = isInterp ? effectiveLag * 0.45 : 0
+        let ffmpegDecodeLead = isInterp ? max(0.032, effectiveLag * 0.45) : 0
         let pacerNow = max(0, clockPTS - effectiveLag)
 
         var skippedStaleBurst = false

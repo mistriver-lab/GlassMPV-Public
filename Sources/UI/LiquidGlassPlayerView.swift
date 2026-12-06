@@ -631,12 +631,15 @@ struct LiquidGlassPlayerView: View {
                     .buttonStyle(PlayerChipButtonStyle())
 
                     PlayerTopInfoBar(optical: optical, coordinator: coordinator)
-                        .layoutPriority(1)
 
                     Spacer(minLength: 8)
 
                     PlayerSystemStatusPill()
+                        .fixedSize(horizontal: true, vertical: true)
+                        .layoutPriority(2)
                     toolbarActionButtons
+                        .fixedSize(horizontal: true, vertical: true)
+                        .layoutPriority(2)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

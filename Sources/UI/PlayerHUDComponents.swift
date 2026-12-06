@@ -21,7 +21,6 @@ struct PlayerTopInfoBar: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .layoutPriority(1)
             HStack(spacing: 5) {
                 if !activeStreamLabel.isEmpty {
                     Text(PlayerOverlayLayoutPolicy.compactStreamVariantLabel(from: activeStreamLabel))

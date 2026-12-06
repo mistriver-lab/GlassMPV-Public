@@ -543,7 +543,51 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         mgr.attachFFmpegEmbeddedTracks([ff0, ff2])
         XCTAssertEqual(mgr.selectedTrackID, "ffmpeg-sub:2")
 
-        // 4. RemoteStreamOpticalFlowWorker 并发切换/合作状态/关闭串行压力测试（零并发 teardown 竞态）
+        // 4. RemoteOpticalFlowBudgetPlanner 2× 合作策略与 FFmpeg PacerLag 门限
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .x2,
+                useArchivedLowResHighFPS: true
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .x2,
+                useArchivedLowResHighFPS: false
+            )
+        )
+        XCTAssertFalse(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .fps60,
+                useArchivedLowResHighFPS: true
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .fps60,
+                useArchivedLowResHighFPS: false
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .fps120,
+                useArchivedLowResHighFPS: true
+            )
+        )
+        XCTAssertTrue(
+            RemoteOpticalFlowBudgetPlanner.doesQualityCooperationAffectPlan(
+                targetFPS: .fps120,
+                useArchivedLowResHighFPS: false
+            )
+        )
+        let ffLag2x = RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(
+            pacerLagSeconds: 0.115,
+            targetFPS: .x2
+        )
+        XCTAssertGreaterThanOrEqual(ffLag2x, 0.020)
+        XCTAssertLessThanOrEqual(ffLag2x, 0.038)
+
+        // 5. RemoteStreamOpticalFlowWorker 并发切换/合作状态/关闭串行压力测试（零并发 teardown 竞态）
         let worker = RemoteStreamOpticalFlowWorker(targetFPS: .x2, sourceFPS: 24.0, onBatch: { _, _, _, _ in })
         var pbSample: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 128, 72, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &pbSample)
