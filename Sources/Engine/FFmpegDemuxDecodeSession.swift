@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -84,6 +85,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioTimePitch: AVAudioUnitTimePitch?
     var audioEQ: AVAudioUnitEQ?
     var audioReverb: AVAudioUnitReverb?
+    var audioDynamics: AVAudioUnitEffect?
     var audioPreset: AudioEnhancementPreset = .standard
     var audioOutputFormat: AVAudioFormat?
     var isAudioEngineStarted = false
@@ -309,6 +311,15 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         Self.applyEQBands(eq, preset: audioPreset)
         let reverb = AVAudioUnitReverb()
         Self.applyReverb(reverb, preset: audioPreset)
+        let drcDesc = AudioComponentDescription(
+            componentType: kAudioUnitType_Effect,
+            componentSubType: kAudioUnitSubType_DynamicsProcessor,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        let dynamics = AVAudioUnitEffect(audioComponentDescription: drcDesc)
+        Self.applyDynamics(dynamics, preset: audioPreset)
         guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false) else {
             return
         }
@@ -316,15 +327,18 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         engine.attach(pitch)
         engine.attach(eq)
         engine.attach(reverb)
+        engine.attach(dynamics)
         engine.connect(node, to: pitch, format: fmt)
         engine.connect(pitch, to: eq, format: fmt)
         engine.connect(eq, to: reverb, format: fmt)
-        engine.connect(reverb, to: engine.mainMixerNode, format: fmt)
+        engine.connect(reverb, to: dynamics, format: fmt)
+        engine.connect(dynamics, to: engine.mainMixerNode, format: fmt)
         audioEngine = engine
         audioPlayerNode = node
         audioTimePitch = pitch
         audioEQ = eq
         audioReverb = reverb
+        audioDynamics = dynamics
         audioOutputFormat = fmt
     }
 
@@ -332,6 +346,29 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         audioPreset = preset
         if let eq = audioEQ { Self.applyEQBands(eq, preset: preset) }
         if let reverb = audioReverb { Self.applyReverb(reverb, preset: preset) }
+        if let dynamics = audioDynamics { Self.applyDynamics(dynamics, preset: preset) }
+    }
+
+    static func applyDynamics(_ dynamics: AVAudioUnitEffect, preset: AudioEnhancementPreset) {
+        let au = dynamics.audioUnit
+        switch preset {
+        case .clearVoice:
+            dynamics.bypass = false
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -24.0, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 10.0, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.008, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.18, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 3.0, 0)
+        case .superBass:
+            dynamics.bypass = false
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_Threshold, kAudioUnitScope_Global, 0, -10.0, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_HeadRoom, kAudioUnitScope_Global, 0, 6.0, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.003, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.12, 0)
+            AudioUnitSetParameter(au, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 0.0, 0)
+        case .standard, .surround:
+            dynamics.bypass = true
+        }
     }
 
     static func applyReverb(_ reverb: AVAudioUnitReverb, preset: AudioEnhancementPreset) {

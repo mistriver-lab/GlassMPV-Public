@@ -229,7 +229,7 @@ private struct VideoStreamVariantsSection: View {
                                 }
                                 if isCurrent {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.cyan)
+                                        .foregroundStyle(.white)
                                 }
                             }
                         }
@@ -275,7 +275,7 @@ private struct AudioTrackSection: View {
                             Spacer()
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.white)
                             }
                         }
                     }
@@ -310,12 +310,12 @@ private struct PlaybackSpeedSection: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .background(
-                                selected ? Color.cyan : Color.white.opacity(0.09),
+                                selected ? Color.white : Color.white.opacity(0.09),
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(selected ? Color.cyan : Color.white.opacity(0.14), lineWidth: 0.7)
+                                    .strokeBorder(selected ? Color.white : Color.white.opacity(0.14), lineWidth: 0.7)
                             )
                     }
                     .buttonStyle(.plain)
