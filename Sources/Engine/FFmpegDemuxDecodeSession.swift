@@ -83,6 +83,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioPlayerNode: AVAudioPlayerNode?
     var audioTimePitch: AVAudioUnitTimePitch?
     var audioEQ: AVAudioUnitEQ?
+    var audioReverb: AVAudioUnitReverb?
     var audioPreset: AudioEnhancementPreset = .standard
     var audioOutputFormat: AVAudioFormat?
     var isAudioEngineStarted = false
@@ -304,40 +305,62 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let speed = controlLock.withLock { $0.speed }
         pitch.rate = Float(speed)
         pitch.bypass = abs(speed - 1.0) < 0.01
-        let eq = AVAudioUnitEQ(numberOfBands: 4)
+        let eq = AVAudioUnitEQ(numberOfBands: 6)
         Self.applyEQBands(eq, preset: audioPreset)
+        let reverb = AVAudioUnitReverb()
+        Self.applyReverb(reverb, preset: audioPreset)
         guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false) else {
             return
         }
         engine.attach(node)
         engine.attach(pitch)
         engine.attach(eq)
+        engine.attach(reverb)
         engine.connect(node, to: pitch, format: fmt)
         engine.connect(pitch, to: eq, format: fmt)
-        engine.connect(eq, to: engine.mainMixerNode, format: fmt)
+        engine.connect(eq, to: reverb, format: fmt)
+        engine.connect(reverb, to: engine.mainMixerNode, format: fmt)
         audioEngine = engine
         audioPlayerNode = node
         audioTimePitch = pitch
         audioEQ = eq
+        audioReverb = reverb
         audioOutputFormat = fmt
     }
 
     func setAudioEnhancementPreset(_ preset: AudioEnhancementPreset) {
         audioPreset = preset
         if let eq = audioEQ { Self.applyEQBands(eq, preset: preset) }
+        if let reverb = audioReverb { Self.applyReverb(reverb, preset: preset) }
+    }
+
+    static func applyReverb(_ reverb: AVAudioUnitReverb, preset: AudioEnhancementPreset) {
+        if preset == .surround {
+            reverb.loadFactoryPreset(.mediumHall)
+            reverb.wetDryMix = 16.0
+            reverb.bypass = false
+        } else {
+            reverb.wetDryMix = 0.0
+            reverb.bypass = true
+        }
     }
 
     static func applyEQBands(_ eq: AVAudioUnitEQ, preset: AudioEnhancementPreset) {
         let specs: [(Float, Float, Float)]
         switch preset {
         case .standard:
-            eq.bypass = true; return
+            eq.globalGain = 0.0
+            eq.bypass = true
+            return
         case .clearVoice:
-            specs = [(120, -3.0, 1.0), (1200, 4.5, 1.2), (3000, 5.5, 1.2), (8000, 1.5, 1.0)]
+            eq.globalGain = 1.5
+            specs = [(90, -4.5, 0.9), (1100, 4.0, 1.1), (2600, 5.5, 1.1), (4800, 3.0, 1.0), (10000, 1.0, 1.0), (180, -2.0, 1.0)]
         case .surround:
-            specs = [(80, 3.0, 0.9), (1000, -1.5, 1.0), (6000, 4.5, 1.1), (12000, 3.5, 1.0)]
+            eq.globalGain = 0.0
+            specs = [(60, 3.5, 0.9), (130, 1.5, 1.0), (500, -1.5, 1.0), (1200, -1.0, 1.0), (6000, 4.0, 1.1), (12000, 4.5, 1.0)]
         case .superBass:
-            specs = [(65, 6.5, 0.8), (130, 4.0, 1.0), (1000, -1.0, 1.0), (4000, 1.5, 1.0)]
+            eq.globalGain = -1.5
+            specs = [(55, 7.0, 0.8), (110, 5.0, 1.0), (220, 1.5, 1.0), (1000, -1.5, 1.0), (4000, 2.0, 1.0), (9500, 1.5, 1.0)]
         }
         eq.bypass = false
         for (idx, spec) in specs.enumerated() where idx < eq.bands.count {
