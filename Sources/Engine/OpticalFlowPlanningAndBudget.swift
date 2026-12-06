@@ -576,33 +576,30 @@ struct OpticalFlowBudgetGuard: Sendable {
     let windowSize: Int
     let overloadRatioThreshold: Double
     let consecutiveOverloadWindowsRequired: Int
-    let maxConsecutiveCatchUpSkips: Int
-    let cooldownPairs: Int
-
+    let maxConsecutiveCatchUpSkips: Int; let cooldownPairs: Int
+    let severeOverloadRatioThreshold: Double; let consecutiveSevereOverloadPairsRequired: Int
     private var windowRatios: [Double] = []
-    private var consecutiveOverloadWindows: Int = 0
-    private var consecutiveSkips: Int = 0
-    private var cooldownRemaining: Int = 0
+    private var consecutiveOverloadWindows: Int = 0; private var consecutiveSkips: Int = 0
+    private var consecutiveSevereOverloadPairs: Int = 0; private var cooldownRemaining: Int = 0
 
     init(
-        windowSize: Int = 12,
-        overloadRatioThreshold: Double = 0.88,
-        consecutiveOverloadWindowsRequired: Int = 2,
-        maxConsecutiveCatchUpSkips: Int = 4,
-        cooldownPairs: Int = 24
+        windowSize: Int = 12, overloadRatioThreshold: Double = 0.88,
+        consecutiveOverloadWindowsRequired: Int = 2, maxConsecutiveCatchUpSkips: Int = 4,
+        cooldownPairs: Int = 24, severeOverloadRatioThreshold: Double = 2.2,
+        consecutiveSevereOverloadPairsRequired: Int = 3
     ) {
-        self.windowSize = max(1, windowSize)
-        self.overloadRatioThreshold = overloadRatioThreshold
+        self.windowSize = max(1, windowSize); self.overloadRatioThreshold = overloadRatioThreshold
         self.consecutiveOverloadWindowsRequired = max(1, consecutiveOverloadWindowsRequired)
         self.maxConsecutiveCatchUpSkips = max(1, maxConsecutiveCatchUpSkips)
         self.cooldownPairs = max(0, cooldownPairs)
+        self.severeOverloadRatioThreshold = max(1.5, severeOverloadRatioThreshold)
+        self.consecutiveSevereOverloadPairsRequired = max(1, consecutiveSevereOverloadPairsRequired)
     }
 
     mutating func reset() {
         windowRatios.removeAll(keepingCapacity: true)
-        consecutiveOverloadWindows = 0
-        consecutiveSkips = 0
-        cooldownRemaining = 0
+        consecutiveOverloadWindows = 0; consecutiveSkips = 0
+        consecutiveSevereOverloadPairs = 0; cooldownRemaining = 0
     }
 
     mutating func recordPair(
@@ -631,6 +628,17 @@ struct OpticalFlowBudgetGuard: Sendable {
         consecutiveSkips = 0
         let safeInterval = max(sourceIntervalMs, 4.0)
         let ratio = max(0, processMs) / safeInterval
+        if ratio >= severeOverloadRatioThreshold {
+            consecutiveSevereOverloadPairs += 1
+            if consecutiveSevereOverloadPairs >= consecutiveSevereOverloadPairsRequired {
+                return triggerDowngrade(
+                    canDowngradeResolution: canDowngradeResolution,
+                    canDowngradeTargetFPS: canDowngradeTargetFPS
+                )
+            }
+        } else {
+            consecutiveSevereOverloadPairs = 0
+        }
         windowRatios.append(ratio)
 
         if windowRatios.count >= windowSize {
@@ -652,13 +660,11 @@ struct OpticalFlowBudgetGuard: Sendable {
         return .keep
     }
 
-    private mutating func triggerDowngrade(
-        canDowngradeResolution: Bool,
-        canDowngradeTargetFPS: Bool
-    ) -> Action {
+    private mutating func triggerDowngrade(canDowngradeResolution: Bool, canDowngradeTargetFPS: Bool) -> Action {
         windowRatios.removeAll(keepingCapacity: true)
         consecutiveOverloadWindows = 0
         consecutiveSkips = 0
+        consecutiveSevereOverloadPairs = 0
         cooldownRemaining = cooldownPairs
 
         if canDowngradeResolution {

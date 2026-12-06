@@ -855,6 +855,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var candidates: [OpticalFlowCandidate] = []
     var candidateIndex: Int = 0
     var candidatePlanSignature: String = ""
+    var initFailedCandidateSizes: Set<String> = []
     var activePixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     var sourceNormPool: CVPixelBufferPool?
     var sourceTransferSession: VTPixelTransferSession?
@@ -1706,8 +1707,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
 
                             if warmupPairsRemaining > 0 {
-                                warmupPairsRemaining -= 1
-                                return nil
+                                if elapsedMs <= max(4.0, sourceIntervalMs) * 2.2 {
+                                    warmupPairsRemaining -= 1
+                                    return nil
+                                }
+                                warmupPairsRemaining = 0
                             }
 
                             if usedVTSR {
@@ -1733,23 +1737,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 }
                             }
                             let canDowngradeRes = RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
-                                usedVTSR: usedVTSR,
-                                candidateIndex: candidateIndex,
-                                candidateCount: candidates.count
+                                usedVTSR: usedVTSR, candidateIndex: candidateIndex, candidateCount: candidates.count
                             )
                             let renderBusyOverload = consumeRenderBusyOverloadAndRecordSource(max(srcW, srcH))
                             let canDowngradeFPS = false
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
-                                skippedInputs: skippedInputs,
-                                processMs: elapsedMs,
-                                sourceIntervalMs: sourceIntervalMs
+                                skippedInputs: skippedInputs, processMs: elapsedMs, sourceIntervalMs: sourceIntervalMs
                             ) || (renderBusyOverload && canDowngradeRes)
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
-                                    sourceIntervalMs: sourceIntervalMs,
-                                    usedVTSR: usedVTSR,
-                                    targetFPS: targetFPS
+                                    sourceIntervalMs: sourceIntervalMs, usedVTSR: usedVTSR, targetFPS: targetFPS
                                 ),
                                 skippedForCatchUp: catchUpOverload,
                                 canDowngradeResolution: canDowngradeRes,
@@ -1836,6 +1834,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             } else {
                                 let errMsg = error.localizedDescription
                                 let isInitFailure = errMsg.localizedCaseInsensitiveContains("not initialized") || errMsg.contains("-19730")
+                                if isInitFailure {
+                                    initFailedCandidateSizes.insert("\(activeCandidate.width)x\(activeCandidate.height)")
+                                }
                                 consecutiveLowLatencyErrors += isInitFailure ? 2 : 1
                                 if consecutiveLowLatencyErrors >= 2 {
                                     let prevLabel = activeCandidate.displayLabel

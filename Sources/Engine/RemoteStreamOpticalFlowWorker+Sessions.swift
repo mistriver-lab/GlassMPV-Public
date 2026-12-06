@@ -63,6 +63,10 @@ extension RemoteStreamOpticalFlowWorker {
 
         for index in candidateIndex..<candidates.count {
             let candidate = candidates[index]
+            let sizeKey = "\(candidate.width)x\(candidate.height)"
+            if initFailedCandidateSizes.contains(sizeKey), index + 1 < candidates.count {
+                continue
+            }
             let configOpt: VTLowLatencyFrameInterpolationConfiguration?
             if candidate.spatial2x {
                 configOpt = VTLowLatencyFrameInterpolationConfiguration(

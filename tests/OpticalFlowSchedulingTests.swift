@@ -1276,4 +1276,18 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             .normal(activeClockPTS: 5421.30, shouldSubmitSample: true)
         )
     }
+
+    func testSevereOverloadFastDowngradeInBudgetGuard() {
+        var guardState = OpticalFlowBudgetGuard()
+        for _ in 0..<2 {
+            XCTAssertEqual(guardState.recordPair(processMs: 125.0, sourceIntervalMs: 41.7, skippedForCatchUp: false, canDowngradeResolution: true, canDowngradeTargetFPS: false), .keep)
+        }
+        // Normal pair resets severe overload streak
+        XCTAssertEqual(guardState.recordPair(processMs: 18.0, sourceIntervalMs: 41.7, skippedForCatchUp: false, canDowngradeResolution: true, canDowngradeTargetFPS: false), .keep)
+        // Three consecutive >=2.2x pairs trigger immediate downgrade without waiting 24 pairs
+        for _ in 0..<2 {
+            XCTAssertEqual(guardState.recordPair(processMs: 590.0, sourceIntervalMs: 41.7, skippedForCatchUp: false, canDowngradeResolution: true, canDowngradeTargetFPS: false), .keep)
+        }
+        XCTAssertEqual(guardState.recordPair(processMs: 590.0, sourceIntervalMs: 41.7, skippedForCatchUp: false, canDowngradeResolution: true, canDowngradeTargetFPS: false), .downgradeResolution)
+    }
 }
