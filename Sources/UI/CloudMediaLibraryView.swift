@@ -848,10 +848,10 @@ struct CloudDirectoryBrowserView: View {
                         }
 
                         if account.kind == .quark, currentCrumb.folderKey == "0",
-                           let lastFolder = preferencesStore.lastQuarkFolder(for: account.id) {
+                           let lastFolder = preferencesStore.lastQuarkFolder(for: account.id),
+                           !lastFolder.folderKey.isEmpty,
+                           lastFolder.folderKey != "0" {
                             lastQuarkFolderButton(lastFolder)
-                                .padding(12)
-                                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                         }
 
                         if !directorySubtitleItems.isEmpty {
@@ -1006,10 +1006,14 @@ struct CloudDirectoryBrowserView: View {
 
     private func lastQuarkFolderButton(_ lastFolder: (folderKey: String, folderTitle: String)) -> some View {
         Button {
+            PlayerHaptics.selection()
+            searchText = ""
+            filterMode = 0
+            guard currentCrumb.folderKey != lastFolder.folderKey else { return }
             crumbs.append(CloudFolderCrumb(id: lastFolder.folderKey, title: lastFolder.folderTitle, folderKey: lastFolder.folderKey))
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.cyan)
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("继续浏览上次目录").font(.caption2).foregroundStyle(.secondary)
                     Text(lastFolder.folderTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
@@ -1017,6 +1021,10 @@ struct CloudDirectoryBrowserView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
