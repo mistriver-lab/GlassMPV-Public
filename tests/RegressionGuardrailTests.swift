@@ -6,12 +6,53 @@ import XCTest
 
 final class RegressionGuardrailTests: XCTestCase {
     @MainActor
+    private func withHostedView<V: View>(
+        _ view: V,
+        size: CGSize,
+        body: (UIHostingController<V>) -> Void
+    ) {
+        let host = UIHostingController(rootView: view)
+        host.safeAreaRegions = []
+        host.view.frame = CGRect(origin: .zero, size: size)
+        host.view.backgroundColor = .black
+
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        if let keyWindow = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first {
+            keyWindow.addSubview(host.view)
+            defer { host.view.removeFromSuperview() }
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
+            body(host)
+        } else if let scene {
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
+            body(host)
+        } else {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
+            body(host)
+        }
+    }
+
+    @MainActor
     func testTopBarLongTitleDoesNotWrapSystemStatusPill() {
         let pillHost = UIHostingController(rootView: PlayerSystemStatusPill())
+        pillHost.safeAreaRegions = []
         let naturalSize = pillHost.sizeThatFits(in: CGSize(width: 240, height: 120))
         XCTAssertGreaterThanOrEqual(naturalSize.width, 30.0)
         XCTAssertLessThanOrEqual(naturalSize.height, 36.0, "时间/电量胶囊高度必须保持单行")
 
+        var pillSize: CGSize = .zero
         let row = HStack(spacing: 10) {
             Text("How.to.Train.Your.Dragon.2010.BluRay.2160p.x265.10bit.HDR.4Audios.DTS-HD.MA.7.1.TrueHD.Atmos.mUHD-FRDS.mkv")
                 .font(.subheadline.weight(.bold))
@@ -21,6 +62,7 @@ final class RegressionGuardrailTests: XCTestCase {
             PlayerSystemStatusPill()
                 .fixedSize(horizontal: true, vertical: true)
                 .layoutPriority(2)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { pillSize = $0 }
             HStack(spacing: 8) {
                 ForEach(0..<3, id: \.self) { _ in
                     Circle().frame(width: 34, height: 34)
@@ -29,32 +71,26 @@ final class RegressionGuardrailTests: XCTestCase {
             .fixedSize(horizontal: true, vertical: true)
             .layoutPriority(2)
         }
-        .frame(width: 820, height: 48)
+        .frame(width: 460)
 
-        let rowHost = UIHostingController(rootView: row)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 852, height: 393))
-        window.rootViewController = rowHost
-        window.makeKeyAndVisible()
-        rowHost.view.setNeedsLayout()
-        rowHost.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-
-        let fittedRow = rowHost.sizeThatFits(in: CGSize(width: 820, height: 120))
-        XCTAssertLessThanOrEqual(fittedRow.height, 56.0, "长片名不允许将顶栏或时间胶囊挤压成多行竖排")
-        window.isHidden = true
+        withHostedView(row, size: CGSize(width: 460, height: 60)) { _ in
+            XCTAssertGreaterThanOrEqual(pillSize.width, 30.0, "时间/电量胶囊宽度应完整保留")
+            XCTAssertGreaterThan(pillSize.height, 0)
+            XCTAssertLessThanOrEqual(pillSize.height, 36.0, "长片名不允许将时间胶囊挤压成多行竖排")
+        }
     }
 
     @MainActor
     func testCachedBitmapSubtitleImageViewRendersFirstFramePixels() {
-        let w = 24
-        let h = 12
+        let w = 120
+        let h = 60
         let rgba = Data(repeating: 255, count: w * h * 4)
         let frame = FFmpegSubtitleBitmapFrame(
             rgbaData: rgba,
             width: w,
             height: h,
-            x: 40,
-            y: 120,
+            x: 100,
+            y: 60,
             canvasWidth: 320,
             canvasHeight: 180,
             startTime: 1.0,
@@ -63,43 +99,38 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertNotNil(frame.makeUIImage())
 
         let canvasSize = CGSize(width: 320, height: 180)
+        var didAppear = false
         let subView = ZStack {
             Color.black
             CachedBitmapSubtitleImageView(bitmap: frame, canvasSize: canvasSize)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+        .onAppear { didAppear = true }
 
-        let host = UIHostingController(rootView: subView)
-        host.view.frame = CGRect(origin: .zero, size: canvasSize)
-        host.view.backgroundColor = .black
-
-        let window = UIWindow(frame: CGRect(origin: .zero, size: canvasSize))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-
-        let renderer = UIGraphicsImageRenderer(size: canvasSize)
-        let snapshot = renderer.image { _ in
-            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
-        }
-        window.isHidden = true
-
-        guard let cg = snapshot.cgImage,
-              let data = cg.dataProvider?.data,
-              let ptr = CFDataGetBytePtr(data) else {
-            XCTFail("无法读取渲染快照像素")
-            return
-        }
-        let len = CFDataGetLength(data)
-        var brightPixels = 0
-        for idx in stride(from: 0, to: len - 3, by: 4) {
-            if ptr[idx] > 200 && ptr[idx + 1] > 200 && ptr[idx + 2] > 200 {
-                brightPixels += 1
+        withHostedView(subView, size: canvasSize) { host in
+            XCTAssertTrue(didAppear, "CachedBitmapSubtitleImageView 容器必须在挂载后触发 onAppear")
+            let renderer = UIGraphicsImageRenderer(size: canvasSize)
+            let snapshot = renderer.image { ctx in
+                if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                    host.view.layer.render(in: ctx.cgContext)
+                }
             }
+
+            guard let cg = snapshot.cgImage,
+                  let data = cg.dataProvider?.data,
+                  let ptr = CFDataGetBytePtr(data) else {
+                XCTFail("无法读取渲染快照像素")
+                return
+            }
+            let len = CFDataGetLength(data)
+            var brightPixels = 0
+            for idx in stride(from: 0, to: len - 3, by: 4) {
+                if ptr[idx] > 200 && ptr[idx + 1] > 200 && ptr[idx + 2] > 200 {
+                    brightPixels += 1
+                }
+            }
+            XCTAssertGreaterThan(brightPixels, 500, "ZStack 常驻占位必须保证首帧 PGS 图形字幕成功绘出")
         }
-        XCTAssertGreaterThan(brightPixels, 20, "ZStack 常驻占位必须保证首帧 PGS 图形字幕成功绘出")
     }
 
     func testDiagnosticTimelineCompactsConsecutivePausedRowsOnly() {
