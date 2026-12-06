@@ -502,7 +502,7 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
         let labHighRes120 = RemoteOpticalFlowBudgetPlanner.resolutionCaps(
             forTargetFPS: .fps120, maxInterpolatedFrames: 4, preferQualityEnhancementCoop: false, useArchivedLowResHighFPS: false
         )
-        XCTAssertEqual(labHighRes120.map(\.0), [1920, 1440])
+        XCTAssertEqual(labHighRes120.map(\.0), [1920, 1440, 1280, 960])
 
         // 2. FFmpeg 120fps pacer 缓冲裕度与严格超载门限 + MetalFX 120fps 1080p 封顶
         let ffLag120 = RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(pacerLagSeconds: 0.125, targetFPS: .fps120)
