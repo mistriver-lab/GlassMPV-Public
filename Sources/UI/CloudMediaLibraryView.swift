@@ -936,6 +936,7 @@ struct CloudDirectoryBrowserView: View {
         .searchable(text: $searchText, prompt: "搜索当前目录影片...")
         .navigationTitle(currentCrumb.title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(!showsCloseButton && crumbs.count > 1)
         .toolbar {
             if showsCloseButton || crumbs.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {

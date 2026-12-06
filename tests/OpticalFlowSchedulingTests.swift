@@ -624,7 +624,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             targetFPS: .x2,
             maxInterpolatedFrames: 1
         )
-        XCTAssertEqual(plan2x.map(\.height), [1080, 810])
+        XCTAssertEqual(plan2x.map(\.height), [1080, 810, 720, 540])
 
         let plan60From24 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
@@ -641,7 +641,7 @@ final class OpticalFlowSchedulingTests: XCTestCase {
             maxInterpolatedFrames: 3,
             useArchivedLowResHighFPS: false
         )
-        XCTAssertEqual(plan60LabHighRes.map(\.height), [1080, 810])
+        XCTAssertEqual(plan60LabHighRes.map(\.height), [1080, 810, 720, 540])
 
         XCTAssertTrue(
             RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(

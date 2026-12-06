@@ -373,12 +373,12 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
 
     static func resolutionCaps(forMaxInterpolatedFrames maxInterp: Int) -> [(Int, Int)] {
         if maxInterp <= 1 {
-            return [(1920, 1080), (1440, 810)]
+            return [(1920, 1080), (1440, 810), (1280, 720), (960, 540)]
         }
         if maxInterp == 2 {
-            return [(1440, 810), (1280, 720)]
+            return [(1440, 810), (1280, 720), (960, 540)]
         }
-        return [(1280, 720)]
+        return [(1280, 720), (960, 540)]
     }
 
     static func resolutionCaps(
@@ -392,7 +392,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         switch targetFPS {
         case .x2:
             if preferQualityEnhancementCoop {
-                return [(1440, 810), (1280, 720)]
+                return [(1440, 810), (1280, 720), (960, 540)]
             }
             let topLong = min(1920, max(1440, screenMaxLongSide))
             let topShort = min(1080, max(810, screenMaxShortSide))
@@ -400,16 +400,20 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
             if topLong > 1440 && topShort > 810 {
                 caps.append((topLong, topShort))
             }
-            caps.append((1440, 810))
+            caps.append(contentsOf: [(1440, 810), (1280, 720), (960, 540)])
             return caps
         case .fps60:
             if !useArchivedLowResHighFPS {
-                return preferQualityEnhancementCoop ? [(1440, 810), (1280, 720)] : [(1920, 1080), (1440, 810)]
+                return preferQualityEnhancementCoop
+                    ? [(1440, 810), (1280, 720), (960, 540)]
+                    : [(1920, 1080), (1440, 810), (1280, 720), (960, 540)]
             }
             return maxInterp <= 2 ? [(1440, 810), (1280, 720)] : [(1280, 720)]
         case .fps120:
             if !useArchivedLowResHighFPS {
-                return preferQualityEnhancementCoop ? [(1440, 810), (1280, 720)] : [(1920, 1080), (1440, 810)]
+                return preferQualityEnhancementCoop
+                    ? [(1440, 810), (1280, 720), (960, 540)]
+                    : [(1920, 1080), (1440, 810), (1280, 720), (960, 540)]
             }
             if preferQualityEnhancementCoop {
                 return [(960, 540), (854, 480)]
@@ -730,7 +734,7 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
                 plan.append(candidate)
             }
         }
-        if safeMaxInterp <= 1 && safeW < 1920 && !plan.contains(where: { !$0.spatial2x && $0.height <= 720 }) {
+        if safeMaxInterp <= 1 && !plan.contains(where: { !$0.spatial2x && $0.height <= 720 }) {
             let safe720 = OpticalFlowResolutionPlanner.fitProportionally(
                 width: safeW,
                 height: safeH,
@@ -1830,7 +1834,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     onLog?("[remote][warn] 硬件不支持时空联合 2× 超分且无可用降级候选 (\(prevLabel))，已切回原画直通: \(error.localizedDescription)")
                                 }
                             } else {
-                                consecutiveLowLatencyErrors += 1
+                                let errMsg = error.localizedDescription
+                                let isInitFailure = errMsg.localizedCaseInsensitiveContains("not initialized") || errMsg.contains("-19730")
+                                consecutiveLowLatencyErrors += isInitFailure ? 2 : 1
                                 if consecutiveLowLatencyErrors >= 2 {
                                     let prevLabel = activeCandidate.displayLabel
                                     if candidateIndex + 1 < candidates.count {

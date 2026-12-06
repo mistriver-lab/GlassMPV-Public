@@ -60,8 +60,6 @@ enum VideoEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
             return "科幻/特效暗场专用：MetalFX 重建 + EDR 高光保护 + 暗部抗噪微对比度。"
         }
     }
-
-    var isSVIPFeature: Bool { self != .off }
 }
 
 /// 影院音频 DSP 预设（零依赖原生 AVAudioUnitEQ 驱动）
@@ -81,8 +79,6 @@ enum AudioEnhancementPreset: String, CaseIterable, Identifiable, Hashable, Senda
         case .superBass: return "speaker.wave.3"
         }
     }
-
-    var isSVIPFeature: Bool { self != .standard }
 }
 
 enum Anime4KQualityTier: String, Equatable, Sendable {

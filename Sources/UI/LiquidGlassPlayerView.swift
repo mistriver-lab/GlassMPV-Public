@@ -186,11 +186,13 @@ struct LiquidGlassPlayerView: View {
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
                 }
             } else {
-                PlayerSubtitleLayer(
-                    subtitleManager: subtitleManager,
-                    optical: optical,
-                    bottomInset: (showHUD && !isScreenLocked) ? (hasOpenBottomDrawer ? 196.0 : 108.0) : 0.0
-                )
+                if !coordinator.isPictureInPictureActive {
+                    PlayerSubtitleLayer(
+                        subtitleManager: subtitleManager,
+                        optical: optical,
+                        bottomInset: (showHUD && !isScreenLocked) ? (hasOpenBottomDrawer ? 196.0 : 108.0) : 0.0
+                    )
+                }
 
                 PlayerGestureFeedbackOverlay(
                     feedback: gestureFeedback,

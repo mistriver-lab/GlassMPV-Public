@@ -14,6 +14,7 @@ final class SampleBufferDisplayContainerView: UIView {
     @MainActor private var desiredProMotionRange: CAFrameRateRange = .default
     @MainActor var onProMotionTick: (@MainActor () -> Void)?
     @MainActor var onProMotionLinkStateChanged: (@MainActor () -> Void)?
+    @MainActor var onLayoutBoundsChanged: (@MainActor () -> Void)?
     @MainActor var isProMotionLinkActive: Bool {
         updateLink?.isEnabled == true && window?.windowScene != nil
     }
@@ -46,6 +47,8 @@ final class SampleBufferDisplayContainerView: UIView {
         metalLayer.maximumDrawableCount = 3
         metalLayer.presentsWithTransaction = false
         metalLayer.isOpaque = true
+        metalLayer.contentsGravity = .resizeAspect
+        metalLayer.backgroundColor = UIColor.black.cgColor
         metalLayer.isHidden = true
         metalLayer.zPosition = 5
         layer.addSublayer(metalLayer)
@@ -322,6 +325,8 @@ final class SampleBufferDisplayContainerView: UIView {
             && abs(metalMaxLongSide - lastLayoutMetalCap) < 0.5 {
             return
         }
+        let previousBoundsSize = lastLayoutBounds.size
+        let didBoundsSizeChange = hasPerformedLayoutOnce && bounds.size != previousBoundsSize && previousBoundsSize != .zero
         hasPerformedLayoutOnce = true
         lastLayoutBounds = bounds
         lastLayoutTransform = videoTransform
@@ -361,6 +366,9 @@ final class SampleBufferDisplayContainerView: UIView {
         let jitterX = proMotionToggle ? 0.5 : 0.0
         proMotionPulseLayer.frame = CGRect(x: safeX + jitterX, y: safeY, width: 2, height: 2)
         proMotionPulseLayer.zPosition = 10
+        if didBoundsSizeChange {
+            onLayoutBoundsChanged?()
+        }
     }
 }
 

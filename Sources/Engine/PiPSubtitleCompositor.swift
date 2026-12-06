@@ -141,7 +141,7 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
         let widthScale = CGFloat(videoWidth) / 1280.0
         let scale = max(0.85, min(3.0, max(heightScale, widthScale)))
         // 画中画小窗视口小，适度放大并做像素网格锁定以保持清晰锐利
-        let primarySize = max(23.0, min(42.0, CGFloat(style.fontSize) * 1.62)) * scale
+        let primarySize = max(26.0, min(48.0, CGFloat(style.fontSize) * 1.85)) * scale
         let secondarySize = primarySize * 0.78
 
         let uiColor: UIColor
@@ -211,7 +211,7 @@ final class PiPSubtitleCompositor: @unchecked Sendable {
         let padY = 8.0 * scale
         let stripW = min(videoWidth, max(32, Int(ceil(maxLineWidth + padX * 2)) & ~1))
         let stripH = min(videoHeight / 2, max(24, Int(ceil(totalTextHeight + padY * 2)) & ~1))
-        let bottomMargin = max(14, Int((CGFloat(videoHeight) * 0.042).rounded())) & ~1
+        let bottomMargin = max(16, Int((CGFloat(videoHeight) * 0.055).rounded())) & ~1
         let destX = max(0, ((videoWidth - stripW) / 2) & ~1)
         let destY = max(0, (videoHeight - stripH - bottomMargin) & ~1)
 

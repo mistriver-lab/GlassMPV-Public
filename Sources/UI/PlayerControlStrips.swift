@@ -104,6 +104,7 @@ struct QualityPresetStrip: View {
     let coordinator: PlayerCoordinator
     let optical: OpticalFlowPlayerController
     var compact: Bool = false
+    var showPresets: Bool = true
 
     @State private var activePreset: VideoEnhancementPreset = .off
     @State private var activeStrength: VideoEnhancementStrength = .standard
@@ -112,7 +113,8 @@ struct QualityPresetStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
+            if showPresets {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: compact ? 8 : 10) {
                     ForEach(VideoEnhancementPreset.allCases) { preset in
                         let isSelected = (activePreset == preset)
@@ -146,6 +148,7 @@ struct QualityPresetStrip: View {
                     }
                 }
                 .padding(.vertical, 2)
+                }
             }
 
             if activePreset != .off {

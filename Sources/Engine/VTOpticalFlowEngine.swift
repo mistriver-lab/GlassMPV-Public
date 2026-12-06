@@ -310,12 +310,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor
     func attach(to container: SampleBufferDisplayContainerView) {
         self.displayContainer = container
-        container.onProMotionTick = { [weak self] in
-            self?.onDisplayTick()
-        }
-        container.onProMotionLinkStateChanged = { [weak self] in
-            self?.syncDisplayLinkState()
-        }
+        container.onProMotionTick = { [weak self] in self?.onDisplayTick() }
+        container.onProMotionLinkStateChanged = { [weak self] in self?.syncDisplayLinkState() }
+        container.onLayoutBoundsChanged = { [weak self] in self?.refreshDisplayedFrameForQualityChange() }
         container.applyVideoTransform(videoTransform)
         container.setAspectFill(isAspectFill)
         container.setEDREnabled(isEDREnabled)

@@ -187,7 +187,7 @@ struct PlayerRightQuickSettingsDrawer: View {
     }
 }
 
-/// 夸克风格右侧「画质增强 + 影院音效」卡片抽屉（含 SVIP 视觉角标）
+/// 夸克风格右侧「画质增强 + 影院音效」卡片抽屉
 struct PlayerRightQualityAudioDrawer: View {
     let coordinator: PlayerCoordinator
     let optical: OpticalFlowPlayerController
@@ -221,13 +221,12 @@ struct PlayerRightQualityAudioDrawer: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    if preset.isSVIPFeature { svipBadge }
+                                    Text(preset.rawValue).font(.caption.weight(.bold)).foregroundStyle(.white)
                                     Spacer()
                                     if selected {
                                         Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.cyan)
                                     }
                                 }
-                                Text(preset.rawValue).font(.caption.weight(.bold)).foregroundStyle(.white)
                                 Text(preset.subtitle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.68))
                             }
                             .padding(10)
@@ -243,7 +242,7 @@ struct PlayerRightQualityAudioDrawer: View {
                 }
 
                 if videoPreset != .off {
-                    QualityPresetStrip(coordinator: coordinator, optical: optical, compact: true)
+                    QualityPresetStrip(coordinator: coordinator, optical: optical, compact: true, showPresets: false)
                 }
 
                 Divider().overlay(Color.white.opacity(0.14))
@@ -260,10 +259,7 @@ struct PlayerRightQualityAudioDrawer: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: preset.iconName).font(.callout).foregroundStyle(selected ? .cyan : .white.opacity(0.85))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    if preset.isSVIPFeature { svipBadge }
-                                    Text(preset.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.white)
-                                }
+                                Text(preset.rawValue).font(.caption.weight(.semibold)).foregroundStyle(.white)
                                 Spacer()
                                 if selected {
                                     Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.cyan)
@@ -290,14 +286,5 @@ struct PlayerRightQualityAudioDrawer: View {
         }
         .onReceive(coordinator.$videoEnhancementPreset.removeDuplicates()) { videoPreset = $0 }
         .onReceive(coordinator.$audioEnhancementPreset.removeDuplicates()) { audioPreset = $0 }
-    }
-
-    private var svipBadge: some View {
-        Text("SVIP")
-            .font(.system(size: 8.5, weight: .heavy))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color(red: 0.96, green: 0.82, blue: 0.45), in: Capsule())
     }
 }

@@ -15,9 +15,12 @@ struct CloudMediaGridCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    cardThumbnail
+                    Color.clear
                         .frame(height: 102)
-                        .frame(maxWidth: .infinity)
+                        .overlay {
+                            cardThumbnail
+                        }
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -75,6 +78,7 @@ struct CloudMediaGridCard: View {
                 }
             }
             .padding(10)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
         }
         .buttonStyle(.plain)

@@ -359,11 +359,11 @@ enum PiPColorSpaceTransfer: Sendable {
         case bt2020
     }
 
-    /// 预计算 sRGB[0..255] -> 220nit PQ [0..255] 信号查找表，防止 8-bit 420v PQ 被SDR Y=235推爆至10000nit引发小窗字幕泛光模糊
+    /// 预计算 sRGB[0..255] -> 280nit PQ [0..255] 信号查找表，兼顾小窗字幕明度与防 10000nit 泛光模糊
     static let pqSignalLUT: [Double] = (0..<256).map { idx in
         let srgb = Double(idx) / 255.0
         let linear = srgb <= 0.04045 ? (srgb / 12.92) : pow((srgb + 0.055) / 1.055, 2.2)
-        let nitsNorm = max(0.0, linear * 0.022) // 220 nits / 10000 nits
+        let nitsNorm = max(0.0, linear * 0.028) // 280 nits / 10000 nits
         guard nitsNorm > 0 else { return 0.0 }
         let m1 = 2610.0 / 16384.0
         let m2 = (2523.0 / 4096.0) * 128.0
