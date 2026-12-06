@@ -256,22 +256,12 @@ struct LiquidGlassPlayerView: View {
                         .allowsHitTesting(showHUD)
                         .accessibilityHidden(!showHUD)
 
-                    if !showHUD && coordinator.activePaused && !coordinator.isPictureInPictureActive && !coordinator.isLoadingPipeline && coordinator.errorMessage == nil {
-                        Button {
-                            PlayerHaptics.light()
-                            coordinator.togglePlayPause()
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 30, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .offset(x: 2)
-                                .frame(width: 72, height: 72)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(PlayerChipButtonStyle())
-                        .playerGlass(lightweight: usesLightweightHighFPSHUD, in: Circle(), fillOpacity: 0.52)
-                        .transition(.opacity)
-                        .accessibilityLabel("继续播放")
+                    if !showHUD && !coordinator.isPictureInPictureActive {
+                        PlayerNoHUDCenterPlayButton(
+                            optical: optical,
+                            coordinator: coordinator,
+                            lightweightHUD: usesLightweightHighFPSHUD
+                        )
                     }
 
                     PlayerEpisodeOverlayCards(

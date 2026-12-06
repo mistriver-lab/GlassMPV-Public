@@ -838,7 +838,7 @@ struct CloudDirectoryBrowserView: View {
     var body: some View {
         let historyByItemID: [String: WatchHistoryEntry] = {
             var map: [String: WatchHistoryEntry] = [:]
-            for e in watchHistoryStore.entries where e.cloudAccountID == account.id {
+            for e in watchHistoryStore.entries where e.accountID == account.id {
                 if let cid = e.cloudItemID, map[cid] == nil { map[cid] = e }
             }
             return map

@@ -7,6 +7,7 @@ struct LocalOfflineVideoItem: Identifiable, Hashable, Sendable {
     let sizeBytes: Int64
     let modifiedAt: Date
 
+    @MainActor
     var formattedSize: String {
         SharedFormatters.byteCount.string(fromByteCount: sizeBytes)
     }

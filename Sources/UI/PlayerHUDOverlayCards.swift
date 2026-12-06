@@ -346,3 +346,29 @@ struct PlayerEpisodeOverlayCards: View {
         }
     }
 }
+
+struct PlayerNoHUDCenterPlayButton: View {
+    @ObservedObject var optical: OpticalFlowPlayerController
+    let coordinator: PlayerCoordinator
+    let lightweightHUD: Bool
+
+    var body: some View {
+        if optical.isPaused && !optical.isLoadingPipeline && optical.errorMessage == nil && optical.presentedFrameCount > 0 {
+            Button {
+                PlayerHaptics.light()
+                coordinator.togglePlayPause()
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: 2)
+                    .frame(width: 72, height: 72)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PlayerChipButtonStyle())
+            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.52)
+            .transition(.opacity)
+            .accessibilityLabel("继续播放")
+        }
+    }
+}
