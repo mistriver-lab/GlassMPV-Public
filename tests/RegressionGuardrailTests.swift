@@ -99,38 +99,41 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertNotNil(frame.makeUIImage())
 
         let canvasSize = CGSize(width: 320, height: 180)
-        var didAppear = false
         let subView = ZStack {
             Color.black
             CachedBitmapSubtitleImageView(bitmap: frame, canvasSize: canvasSize)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
-        .onAppear { didAppear = true }
 
-        withHostedView(subView, size: canvasSize) { host in
-            XCTAssertTrue(didAppear, "CachedBitmapSubtitleImageView 容器必须在挂载后触发 onAppear")
-            let renderer = UIGraphicsImageRenderer(size: canvasSize)
-            let snapshot = renderer.image { ctx in
-                if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
-                    host.view.layer.render(in: ctx.cgContext)
-                }
-            }
-
-            guard let cg = snapshot.cgImage,
-                  let data = cg.dataProvider?.data,
-                  let ptr = CFDataGetBytePtr(data) else {
-                XCTFail("无法读取渲染快照像素")
-                return
-            }
-            let len = CFDataGetLength(data)
-            var brightPixels = 0
-            for idx in stride(from: 0, to: len - 3, by: 4) {
-                if ptr[idx] > 200 && ptr[idx + 1] > 200 && ptr[idx + 2] > 200 {
-                    brightPixels += 1
-                }
-            }
-            XCTAssertGreaterThan(brightPixels, 500, "ZStack 常驻占位必须保证首帧 PGS 图形字幕成功绘出")
+        let renderer = ImageRenderer(content: subView)
+        renderer.scale = 1.0
+        guard let cg = renderer.cgImage else {
+            XCTFail("ImageRenderer 未生成图形字幕 CGImage")
+            return
         }
+        let width = Int(canvasSize.width)
+        let height = Int(canvasSize.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            XCTFail("无法创建像素检验上下文")
+            return
+        }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var brightPixels = 0
+        for idx in stride(from: 0, to: pixels.count - 3, by: 4) {
+            if pixels[idx] > 200 && pixels[idx + 1] > 200 && pixels[idx + 2] > 200 {
+                brightPixels += 1
+            }
+        }
+        XCTAssertGreaterThan(brightPixels, 5000, "ZStack 与初始化预载必须保证首帧 PGS 图形字幕完整绘出")
     }
 
     func testDiagnosticTimelineCompactsConsecutivePausedRowsOnly() {

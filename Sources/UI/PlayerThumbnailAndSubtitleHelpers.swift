@@ -71,10 +71,21 @@ struct CachedBitmapSubtitleImageView: View {
     let bitmap: FFmpegSubtitleBitmapFrame
     let canvasSize: CGSize
     @State private var cachedImage: UIImage?
-    @State private var cachedKey: String = ""
+    @State private var cachedKey: String
+
+    init(bitmap: FFmpegSubtitleBitmapFrame, canvasSize: CGSize) {
+        self.bitmap = bitmap
+        self.canvasSize = canvasSize
+        self._cachedKey = State(initialValue: Self.makeFrameKey(for: bitmap))
+        self._cachedImage = State(initialValue: bitmap.makeUIImage())
+    }
+
+    private static func makeFrameKey(for bitmap: FFmpegSubtitleBitmapFrame) -> String {
+        "\(bitmap.startTime)-\(bitmap.expiresAt)-\(bitmap.width)x\(bitmap.height)-\(bitmap.x),\(bitmap.y)-\(bitmap.rgbaData.count)"
+    }
 
     private var frameKey: String {
-        "\(bitmap.startTime)-\(bitmap.expiresAt)-\(bitmap.width)x\(bitmap.height)-\(bitmap.x),\(bitmap.y)-\(bitmap.rgbaData.count)"
+        Self.makeFrameKey(for: bitmap)
     }
 
     var body: some View {
