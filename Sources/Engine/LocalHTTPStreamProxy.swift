@@ -693,7 +693,9 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
             || matchedRoute.upstreamURL.pathExtension.lowercased() == "m3u8"
             || matchedRoute.upstreamURL.absoluteString.lowercased().contains(".m3u8")
 
-        if parsed.method == "GET",
+        let isLoopback = (upstreamHost == "127.0.0.1" || upstreamHost == "localhost" || upstreamHost == "::1")
+        if !isLoopback,
+           parsed.method == "GET",
            !isManifest,
            let routeChunkCache = chunkCache(for: matchedRoute),
            routeChunkCache.knownTotalLength == nil,
