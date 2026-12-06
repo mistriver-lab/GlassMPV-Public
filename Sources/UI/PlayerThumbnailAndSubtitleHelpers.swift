@@ -109,7 +109,7 @@ struct CachedBitmapSubtitleImageView: View {
 
 @MainActor
 final class AudioSessionPlaybackObserver {
-    private var tokens: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var tokens: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
 
     func start(
@@ -172,11 +172,6 @@ final class AudioSessionPlaybackObserver {
 
     deinit {
         let nc = NotificationCenter.default
-        let captured = tokens
-        if !captured.isEmpty {
-            Task { @MainActor in
-                captured.forEach { nc.removeObserver($0) }
-            }
-        }
+        tokens.forEach { nc.removeObserver($0) }
     }
 }
