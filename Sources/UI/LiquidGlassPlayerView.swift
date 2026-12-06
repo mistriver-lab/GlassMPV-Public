@@ -349,6 +349,12 @@ struct LiquidGlassPlayerView: View {
         lifecycleBase
         .onReceive(optical.$isPaused.removeDuplicates()) { (paused: Bool) in
             isPausedMirror = paused
+            updateLightweightHUD(
+                isInterp: optical.isInterpolationEnabled,
+                isPaused: paused,
+                targetFPS: optical.effectiveTargetFPS,
+                preset: coordinator.videoEnhancementPreset
+            )
             if paused {
                 hudAutoHideTask?.cancel()
                 if !isScreenLocked {

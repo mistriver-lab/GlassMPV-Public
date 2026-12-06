@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.61] - 2026-12-06
+
+### 根治暂停后偶发需连点多次才恢复播放问题
+- **修复 iOS 26/27 Liquid Glass 交互玻璃抢占点击与中央按钮命中热区 (`PlayerMotion.swift` + `PlayerHUDComponents.swift` + `PlayerHUDOverlayCards.swift` + `LiquidGlassPlayerView.swift`)**：
+  - `playerGlass` 默认关闭 `.interactive()` 修饰，避免系统玻璃态与 `Button` + `PlayerChipButtonStyle` 竞争拦截触控；
+  - 移除 `PlayerCenterTransportControls` 外层 `GlassEffectContainer`，为播放/暂停及无 HUD 继续播放按钮增加 `8pt` 透明外延热区与 `.contentShape(Circle())`，并为非交互顶部通知条补齐 `.allowsHitTesting(false)`；
+  - `optical.$isPaused` 状态变化时实时同步 `lightweightHUD`。
+- **修复 FFmpeg 暂停恢复时钟饥饿锁死、预缓冲死锁与音频/VSync 唤醒 (`FFmpegDemuxDecodeSession.swift` + `FFmpegDemuxDecodeSession+AudioRebuffer.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift` + `SampleBufferDisplayContainerView.swift`)**：
+  - `setPaused(false)` 清理遗留的 `clockState.isAudioStarved` 并主动触发 `tryFinishInitialAudioPrebufferIfReady()` / `tryResumeFromRebufferingIfReady()`；
+  - `toggleFFmpegPlayPause` 恢复时显式激活 `AVAudioSession` 并打点诊断日志；`ensureAudioEngineStarted` 启动失败时自动重建 `AVAudioEngine`；
+  - `updateProMotionLink(isActive: true)` 在启用瞬间主动触发 `pulseProMotionCommit()` 即时唤醒渲染循环。
+
 ## [v0.1.0-beta.60] - 2026-12-06
 
 ### 彻底根治蓝光 PGS 图形字幕隐身与 beta.59 回归问题

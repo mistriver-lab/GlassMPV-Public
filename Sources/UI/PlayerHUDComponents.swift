@@ -180,81 +180,90 @@ struct PlayerCenterTransportControls: View {
             ) {
                 let skipStep = preferencesStore.skipIntervalSeconds
                 let hasEpisodes = coordinator.activePlaylist.count > 1
-                let btnSpacing: CGFloat = hasEpisodes ? 14 : 24
-                GlassEffectContainer(spacing: btnSpacing) {
-                    HStack(spacing: btnSpacing) {
-                        if coordinator.activePlaylist.count > 1 {
-                            Button {
-                                coordinator.playPreviousEpisode()
-                                onInteraction()
-                            } label: {
-                                Image(systemName: "backward.end.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(coordinator.hasPreviousEpisode ? .white : .white.opacity(0.35))
-                                    .frame(width: 42, height: 42)
-                                    .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
-                            }
-                            .buttonStyle(PlayerChipButtonStyle())
-                            .disabled(!coordinator.hasPreviousEpisode)
-                        }
-
+                let btnSpacing: CGFloat = hasEpisodes ? 6 : 16
+                HStack(spacing: btnSpacing) {
+                    if coordinator.activePlaylist.count > 1 {
                         Button {
-                            PlayerHaptics.light()
-                            coordinator.seekRelative(-Double(skipStep))
-                            onTriggerSkipFeedback(-skipStep)
+                            coordinator.playPreviousEpisode()
                             onInteraction()
                         } label: {
-                            Image(systemName: "gobackward.\(skipStep)")
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 52, height: 52)
-                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
+                            Image(systemName: "backward.end.fill")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(coordinator.hasPreviousEpisode ? .white : .white.opacity(0.35))
+                                .frame(width: 42, height: 42)
+                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(PlayerChipButtonStyle())
+                        .contentShape(Circle())
+                        .disabled(!coordinator.hasPreviousEpisode)
+                    }
 
+                    Button {
+                        PlayerHaptics.light()
+                        coordinator.seekRelative(-Double(skipStep))
+                        onTriggerSkipFeedback(-skipStep)
+                        onInteraction()
+                    } label: {
+                        Image(systemName: "gobackward.\(skipStep)")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PlayerChipButtonStyle())
+                    .contentShape(Circle())
+
+                    Button {
+                        PlayerHaptics.light()
+                        coordinator.togglePlayPause()
+                        onInteraction()
+                    } label: {
+                        Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                            .font(.title.weight(.bold))
+                            .contentTransition(.symbolEffect(.replace))
+                            .foregroundStyle(.white)
+                            .frame(width: 66, height: 66)
+                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.56)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+                            .padding(8)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PlayerChipButtonStyle())
+                    .contentShape(Circle())
+
+                    Button {
+                        PlayerHaptics.light()
+                        coordinator.seekRelative(Double(skipStep))
+                        onTriggerSkipFeedback(skipStep)
+                        onInteraction()
+                    } label: {
+                        Image(systemName: "goforward.\(skipStep)")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PlayerChipButtonStyle())
+                    .contentShape(Circle())
+
+                    if coordinator.activePlaylist.count > 1 {
                         Button {
-                            PlayerHaptics.light()
-                            coordinator.togglePlayPause()
+                            coordinator.playNextEpisode()
                             onInteraction()
                         } label: {
-                            Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                                .font(.title.weight(.bold))
-                                .contentTransition(.symbolEffect(.replace))
-                                .foregroundStyle(.white)
-                                .frame(width: 66, height: 66)
-                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.56)
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+                            Image(systemName: "forward.end.fill")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(coordinator.hasNextEpisode ? .white : .white.opacity(0.35))
+                                .frame(width: 42, height: 42)
+                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(PlayerChipButtonStyle())
-
-                        Button {
-                            PlayerHaptics.light()
-                            coordinator.seekRelative(Double(skipStep))
-                            onTriggerSkipFeedback(skipStep)
-                            onInteraction()
-                        } label: {
-                            Image(systemName: "goforward.\(skipStep)")
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 52, height: 52)
-                                .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.46)
-                        }
-                        .buttonStyle(PlayerChipButtonStyle())
-
-                        if coordinator.activePlaylist.count > 1 {
-                            Button {
-                                coordinator.playNextEpisode()
-                                onInteraction()
-                            } label: {
-                                Image(systemName: "forward.end.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(coordinator.hasNextEpisode ? .white : .white.opacity(0.35))
-                                    .frame(width: 42, height: 42)
-                                    .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.48)
-                            }
-                            .buttonStyle(PlayerChipButtonStyle())
-                            .disabled(!coordinator.hasNextEpisode)
-                        }
+                        .contentShape(Circle())
+                        .disabled(!coordinator.hasNextEpisode)
                     }
                 }
             }

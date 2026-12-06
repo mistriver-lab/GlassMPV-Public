@@ -43,14 +43,15 @@ extension View {
     func playerGlass<S: InsettableShape>(
         lightweight: Bool,
         in shape: S,
-        fillOpacity: Double = 0.55
+        fillOpacity: Double = 0.55,
+        interactive: Bool = false
     ) -> some View {
         if lightweight {
             self
                 .background(shape.fill(Color.black.opacity(fillOpacity)))
                 .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
         } else {
-            self.glassEffect(.regular.interactive(), in: shape)
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         }
     }
 }

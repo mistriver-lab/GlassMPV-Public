@@ -110,8 +110,12 @@ final class SampleBufferDisplayContainerView: UIView {
             link.requiresContinuousUpdates = true
             self.updateLink = link
         }
+        let wasEnabled = updateLink?.isEnabled == true
         updateLink?.preferredFrameRateRange = range
         updateLink?.isEnabled = isActive
+        if isActive && !wasEnabled {
+            pulseProMotionCommit()
+        }
     }
 
     @MainActor

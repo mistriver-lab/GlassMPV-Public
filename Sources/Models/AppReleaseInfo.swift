@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.60"
+    static let releaseTag = "0.1.0-beta.61"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.61",
+            date: "2026-12-06",
+            highlights: [
+                "根治暂停后偶发需连点多次才恢复播放问题（UI 层）：移除 `PlayerMotion.playerGlass` 默认 `.interactive()` 抢占点击事件，去除中央播控外层 `GlassEffectContainer` 合并热区，扩大播放/暂停按钮透明热区并固定 `.allowsHitTesting(false)` 防提示条遮挡",
+                "根治暂停恢复底层卡死（引擎层）：解除 `FFmpegDemuxDecodeSession` 恢复播放时遗留 `isAudioStarved` 与初始预缓冲互锁、唤醒前主动激活 `AVAudioSession` 并重建失败的 `AVAudioEngine`、同步即时脉冲唤醒 `UIUpdateLink`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.60",
             date: "2026-12-06",
@@ -618,33 +626,16 @@ enum AppReleaseInfo {
                 "诊断中心新增「一键真机 5 项体检」与完整体检报告导出"
             ]
         ),
-        ReleaseNoteEntry(
-            version: "v1.0.2",
-            date: "2026-11-24",
-            highlights: [
-                "修复无法播放与死锁隐患：改用 addSublayer、mpv_command_async 与非阻塞 EDR 更新",
-                "新增端内播放诊断中心、错误横幅与一键内置 3 秒测试视频自测",
-                "本地文件导入增加 NSFileCoordinator 沙盒协调拷贝兜底",
-                "接入 CI iOS 模拟器 XCTest 自动实播自测与经验沉淀文档"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v1.0.1",
-            date: "2026-11-24",
-            highlights: [
-                "新增 Liquid Glass 晶透应用图标 (AppIcon 1024×1024)",
-                "建立 VERSION + CHANGELOG.md 版本体系与 CI 自动递增 Build 号",
-                "首页及控制台新增当前版本号与版本更新日志面板",
-                "修复冷启动闪退、Info.plist 覆盖、58 个 GLSL 着色器缺失与冗余占位框架问题"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v1.0.0",
-            date: "2026-11-23",
-            highlights: [
-                "首发 iOS 26 双核播放器：MPV (MoltenVK + gpu-next + 58 个超分着色器) 与 VideoToolbox ANE 光流补帧核",
-                "支持 120Hz ProMotion 时域平滑、本地视频导入、网络串流与 Liquid Glass 悬浮控制"
-            ]
-        )
+        ReleaseNoteEntry(version: "v1.0.2", date: "2026-11-24", highlights: [
+            "修复无法播放与死锁隐患：改用 addSublayer、mpv_command_async 与非阻塞 EDR 更新",
+            "新增端内播放诊断中心、错误横幅与一键内置 3 秒测试视频自测；本地导入增加 NSFileCoordinator 兜底，接入 CI 模拟器 XCTest 自动实播"
+        ]),
+        ReleaseNoteEntry(version: "v1.0.1", date: "2026-11-24", highlights: [
+            "新增 Liquid Glass 应用图标、VERSION + CHANGELOG.md 版本体系与版本日志面板",
+            "修复冷启动闪退、Info.plist 覆盖、58 个 GLSL 着色器缺失与冗余占位框架问题"
+        ]),
+        ReleaseNoteEntry(version: "v1.0.0", date: "2026-11-23", highlights: [
+            "首发 iOS 26 双核播放器：MPV 与 VideoToolbox ANE 光流补帧核，支持 120Hz ProMotion 时域平滑、本地视频、网络串流与 Liquid Glass 悬浮控制"
+        ])
     ]
 }

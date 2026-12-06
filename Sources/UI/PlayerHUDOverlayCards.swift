@@ -52,6 +52,7 @@ struct PlayerStatusOverlayLayer: View {
                     .padding(.top, topBannerOffset)
                     Spacer()
                 }
+                .allowsHitTesting(false)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
@@ -363,10 +364,12 @@ struct PlayerNoHUDCenterPlayButton: View {
                     .foregroundStyle(.white)
                     .offset(x: 2)
                     .frame(width: 72, height: 72)
+                    .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.52)
+                    .padding(8)
                     .contentShape(Circle())
             }
             .buttonStyle(PlayerChipButtonStyle())
-            .playerGlass(lightweight: lightweightHUD, in: Circle(), fillOpacity: 0.52)
+            .contentShape(Circle())
             .transition(.opacity)
             .accessibilityLabel("继续播放")
         }

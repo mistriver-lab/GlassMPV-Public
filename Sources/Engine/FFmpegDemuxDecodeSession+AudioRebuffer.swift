@@ -130,4 +130,37 @@ extension FFmpegDemuxDecodeSession {
             safePlayAudioNodeIfRunning()
         }
     }
+
+    func resumeAudioOutputAfterUnpause() {
+        tryFinishInitialAudioPrebufferIfReady()
+        tryResumeFromRebufferingIfReady()
+        let flags = controlLock.withLock { $0 }
+        guard !flags.paused, !flags.stopped else { return }
+        if !flags.isRebuffering && !flags.awaitingInitialAudioPrebuffer {
+            clockState.setAudioStarved(false)
+            safePlayAudioNodeIfRunning()
+            if hasActiveAudioOutput && (audioEngine?.isRunning != true || audioPlayerNode?.isPlaying != true) {
+                onLog?("[ffmpeg][audio] 恢复播放后音频节点未运行 (engineRunning=\(audioEngine?.isRunning ?? false), nodePlaying=\(audioPlayerNode?.isPlaying ?? false))")
+            }
+        } else {
+            onLog?("[ffmpeg][audio] 恢复播放等待预缓冲 (rebuf=\(flags.isRebuffering), initPrebuf=\(flags.awaitingInitialAudioPrebuffer), aBuf=\(flags.queuedAudioSamples))")
+        }
+    }
+
+    func recoverAndStartAudioEngine(initialError: Error) {
+        onLog?("[ffmpeg][audio] AVAudioEngine 启动失败 (\(initialError.localizedDescription))，激活会话并重建引擎")
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        stopAudioEngine()
+        setupAudioEngineIfNeeded()
+        if let engine = audioEngine {
+            do {
+                try engine.start()
+                isAudioEngineStarted = engine.isRunning
+            } catch {
+                isAudioEngineStarted = false
+                onLog?("[ffmpeg][audio] AVAudioEngine 重建启动仍失败: \(error.localizedDescription)")
+            }
+        }
+    }
 }

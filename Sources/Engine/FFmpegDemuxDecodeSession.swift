@@ -178,7 +178,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func setPaused(_ paused: Bool) {
-        let state = controlLock.withLock { f -> (shouldUpdateClock: Bool, clearedRebuffer: Bool) in
+        let state = controlLock.withLock { f -> (shouldUpdateClock: Bool, clearStarved: Bool, clearedRebuffer: Bool) in
             f.paused = paused
             let cleared = paused && f.isRebuffering
             if paused {
@@ -186,10 +186,14 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             } else {
                 f.memoryWarningPausedCaching = false
             }
-            return (paused || f.isClockAnchored, cleared)
+            let clearStarved = cleared || (!paused && f.isClockAnchored && !f.isRebuffering && !f.awaitingInitialAudioPrebuffer)
+            return (paused || f.isClockAnchored, clearStarved, cleared)
         }
         if state.clearedRebuffer {
             onBufferingStateChanged?(false)
+        }
+        if state.clearStarved {
+            clockState.setAudioStarved(false)
         }
         if state.shouldUpdateClock {
             clockState.setPaused(paused)
@@ -199,10 +203,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             if paused {
                 self.audioPlayerNode?.pause()
             } else {
-                let blocked = self.controlLock.withLock { $0.isRebuffering || $0.awaitingInitialAudioPrebuffer }
-                if !blocked {
-                    self.safePlayAudioNodeIfRunning()
-                }
+                self.resumeAudioOutputAfterUnpause()
             }
         }
     }
@@ -299,7 +300,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         }
     }
 
-    private func setupAudioEngineIfNeeded() {
+    func setupAudioEngineIfNeeded() {
         guard audioEngine == nil else { return }
         let engine = AVAudioEngine()
         let node = AVAudioPlayerNode()
@@ -416,7 +417,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             try engine.start()
             isAudioEngineStarted = engine.isRunning
         } catch {
-            isAudioEngineStarted = false
+            recoverAndStartAudioEngine(initialError: error)
         }
     }
 

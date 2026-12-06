@@ -595,4 +595,25 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(eofEnd ?? -1, 600.0, accuracy: 0.001)
     }
+
+    func testFFmpegPauseResumeClearsAudioStarvationAndPrebufferGate() {
+        let clock = FFmpegClockStateBox()
+        clock.reset(pts: 10.0, isPaused: false, rate: 1.0, duration: 120.0)
+        clock.setAudioStarved(true, atPTS: 10.2)
+        Thread.sleep(forTimeInterval: 0.025)
+        XCTAssertEqual(clock.currentClockSeconds(), 10.2, accuracy: 0.001)
+        clock.setAudioStarved(false)
+        clock.setPaused(false)
+        Thread.sleep(forTimeInterval: 0.025)
+        XCTAssertGreaterThan(clock.currentClockSeconds(), 10.215)
+
+        let session = FFmpegDemuxDecodeSession(url: URL(fileURLWithPath: "/tmp/nonexistent.mkv"), autoPlay: false)
+        session.anchorClockIfNeeded(at: 42.0)
+        session.controlLock.withLock { $0.isRebuffering = true }
+        session.clockState.setAudioStarved(true, atPTS: 42.0)
+        session.setPaused(true)
+        session.setPaused(false)
+        Thread.sleep(forTimeInterval: 0.030)
+        XCTAssertGreaterThan(session.clockState.currentClockSeconds(), 42.015)
+    }
 }
