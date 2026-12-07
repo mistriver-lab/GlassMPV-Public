@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 下载最新测试版 IPA (Releases)
+    url: https://github.com/mistriver-lab/GlassMPV-Public/releases
+    about: 前往 Releases 页面获取最新无签 .ipa 安装包与更新日志
