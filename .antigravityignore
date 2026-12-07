@@ -1,0 +1,36 @@
+# AGY-OS Default Context & Indexing Ignore Rules
+# 屏蔽高噪缓存、构建产物与大体积二进制媒体，严禁屏蔽业务源码、测试、文档与 .agents/
+
+# Python / Test Caches
+.venv/
+venv/
+env/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Frontend / Build Artifacts
+node_modules/
+dist/
+build/
+.next/
+.nuxt/
+coverage/
+
+# AGY Runtime Backups / Snapshots / Large Media & Archives
+.agy_backups/
+snapshots/
+artifacts/
+*.log
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.zip
+*.tar.gz
+*.7z
+*.rar

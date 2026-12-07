@@ -128,7 +128,7 @@ extension PlayerCoordinator {
             },
             onPauseForRouteDisconnect: { [weak self] in
                 guard let self, self.currentURL != nil, !self.activePaused else { return }
-                self.wasPlayingBeforeBackgroundOrPiP = false
+                self.dispatchInteraction(.routeDisconnected)
                 self.opticalFlowController.pause()
                 self.saveWatchProgressNow()
                 self.syncNowPlayingInfo(force: true)

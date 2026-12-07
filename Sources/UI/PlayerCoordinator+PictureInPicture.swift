@@ -83,7 +83,7 @@ extension PlayerCoordinator {
                 },
                 onSetPlaying: { [weak self] playing in
                     guard let self, self.currentURL != nil else { return }
-                    self.wasPlayingBeforeBackgroundOrPiP = playing
+                    self.dispatchInteraction(.pipSetPlaying(playing))
                     if playing {
                         if self.activePaused {
                             self.togglePlayPause()
@@ -104,26 +104,23 @@ extension PlayerCoordinator {
                 },
                 onPrepareStart: { [weak self] in
                     guard let self else { return }
-                    if !self.activePaused {
-                        self.wasPlayingBeforeBackgroundOrPiP = true
-                    }
+                    self.dispatchInteraction(.preparePiPStart(isPaused: self.activePaused))
                     self.opticalFlowController.prepareForPictureInPictureTransition()
                     self.refreshPictureInPicturePolicy()
                 },
                 onActiveChanged: { [weak self] active in
                     guard let self else { return }
-                    self.isPictureInPictureActive = active
+                    let effects = self.dispatchInteraction(.pipActiveChanged(active))
                     self.opticalFlowController.updatePictureInPictureActiveState(active)
-                    if !active && !self.opticalFlowController.pipState.isAppInBackground && self.wasPlayingBeforeBackgroundOrPiP {
-                        self.opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: true)
-                        self.wasPlayingBeforeBackgroundOrPiP = false
+                    if let shouldPlay = effects.shouldResumeFromPiPReturn {
+                        self.opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: shouldPlay)
                     }
                     self.recordUISwitch("pictureInPictureActive(\(active))")
                     self.refreshPictureInPicturePolicy()
                 },
                 onDismissedInBackground: { [weak self] in
                     guard let self, self.currentURL != nil else { return }
-                    self.wasPlayingBeforeBackgroundOrPiP = false
+                    self.dispatchInteraction(.pipDismissedInBackground)
                     if !self.activePaused {
                         self.opticalFlowController.pause()
                     }
@@ -172,15 +169,13 @@ extension PlayerCoordinator {
 
     func stopPictureInPictureIfActive() {
         pipCoordinator.stopIfActive()
-        isPictureInPictureActive = false
+        dispatchInteraction(.pipActiveChanged(false))
     }
 
     func handleScenePhaseChange(_ newPhase: ScenePhase) {
         switch newPhase {
         case .background:
-            if currentURL != nil && !activePaused {
-                wasPlayingBeforeBackgroundOrPiP = true
-            }
+            dispatchInteraction(.enterBackground(hasActiveMedia: currentURL != nil, isPaused: activePaused))
             if currentURL != nil {
                 saveWatchProgressNow(forceThumbnail: true)
             }
@@ -199,11 +194,7 @@ extension PlayerCoordinator {
     }
 
     private func handleAppWillResignActiveForPiP() {
-        if currentURL != nil && !activePaused {
-            wasPlayingBeforeBackgroundOrPiP = true
-        } else {
-            wasPlayingBeforeBackgroundOrPiP = false
-        }
+        dispatchInteraction(.enterInactive(hasActiveMedia: currentURL != nil, isPaused: activePaused))
         ensurePictureInPictureAttachedIfPossible()
         refreshPictureInPicturePolicy()
         if PictureInPicturePolicy.canAutoStartFromInline(
@@ -217,9 +208,7 @@ extension PlayerCoordinator {
     }
 
     private func handleAppDidEnterBackgroundForPiP() {
-        if currentURL != nil && !activePaused {
-            wasPlayingBeforeBackgroundOrPiP = true
-        }
+        dispatchInteraction(.enterBackground(hasActiveMedia: currentURL != nil, isPaused: activePaused))
         opticalFlowController.updateAppBackgroundState(true)
         if currentURL != nil {
             saveWatchProgressNow(forceThumbnail: true)
@@ -231,21 +220,13 @@ extension PlayerCoordinator {
     }
 
     private func handleForegroundReturnFromBackgroundOrPiP() {
-        let shouldAutoExitPiP = PictureInPicturePolicy.shouldAutoStopPiPOnForegroundReturn(
-            wasAppInBackground: opticalFlowController.pipState.isAppInBackground,
-            isPictureInPictureActive: isPictureInPictureActive
-        )
-        let shouldKeepPlaying = wasPlayingBeforeBackgroundOrPiP || !activePaused
+        let effects = dispatchInteraction(.returnToForeground(hasActiveMedia: currentURL != nil, isPaused: activePaused))
         opticalFlowController.updateAppBackgroundState(false)
-        if shouldAutoExitPiP {
+        if effects.shouldAutoStopPiP {
             pipCoordinator.stopForForegroundReturn()
-            opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: shouldKeepPlaying)
-            wasPlayingBeforeBackgroundOrPiP = false
-        } else if !isPictureInPictureActive && currentURL != nil {
-            if shouldKeepPlaying {
-                opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: true)
-            }
-            wasPlayingBeforeBackgroundOrPiP = false
+        }
+        if let shouldPlay = effects.shouldResumeFromPiPReturn {
+            opticalFlowController.resumeIfNeededFromPiPReturn(shouldPlay: shouldPlay)
         }
         refreshPictureInPicturePolicy()
     }

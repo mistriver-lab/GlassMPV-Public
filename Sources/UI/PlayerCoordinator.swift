@@ -13,7 +13,7 @@ private final class ThermalObserverToken: @unchecked Sendable {
     }
 }
 
-private final class TelemetryLoopToken: @unchecked Sendable {
+final class TelemetryLoopToken: @unchecked Sendable {
     var task: Task<Void, Never>?
 
     deinit {
@@ -155,22 +155,25 @@ final class PlayerCoordinator: ObservableObject {
     let nowPlayingManager = NowPlayingRemoteControlManager()
     private let thermalToken = ThermalObserverToken()
     private let powerModeToken = ThermalObserverToken()
-    private let telemetryLoopToken = TelemetryLoopToken()
-    private var autoFallbackAttemptedURLs: Set<URL> = []
-    private var autoFallbackAttemptedVariantIDs: Set<String> = []
-    private var resumeToastTask: Task<Void, Never>?
-    private var streamNoticeTask: Task<Void, Never>?
-    private var pendingSeekSeconds: Double = 0
-    private var thumbnailCapturedEntryIDs: Set<String> = []
-    private var speedBeforeHold: Double = 1.0
-    private var cloudContextGeneration: UInt64 = 0
-    private var streamSwitchGeneration: UInt64 = 0
-    private var isStreamFallbackInFlight: Bool = false
-    private var didRetryLocalProxyAfter1004: Bool = false
+    let telemetryLoopToken = TelemetryLoopToken()
+    var autoFallbackAttemptedURLs: Set<URL> = []
+    var autoFallbackAttemptedVariantIDs: Set<String> = []
+    var resumeToastTask: Task<Void, Never>?
+    var streamNoticeTask: Task<Void, Never>?
+    var pendingSeekSeconds: Double = 0
+    var thumbnailCapturedEntryIDs: Set<String> = []
+    var interactionStateMachine = PlayerInteractionStateMachine()
+    var cloudContextGeneration: UInt64 = 0
+    var streamSwitchGeneration: UInt64 = 0
+    var isStreamFallbackInFlight: Bool = false
+    var didRetryLocalProxyAfter1004: Bool = false
     var memoryWarningObserver: NSObjectProtocol?
     var pipObserverHolders: [NSObjectProtocol] = []
     var didSetupPiP: Bool = false
-    var wasPlayingBeforeBackgroundOrPiP: Bool = false
+    var wasPlayingBeforeBackgroundOrPiP: Bool {
+        get { interactionStateMachine.wasPlayingBeforeBackgroundOrPiP }
+        set { interactionStateMachine.wasPlayingBeforeBackgroundOrPiP = newValue }
+    }
     let audioSessionObserver = AudioSessionPlaybackObserver()
 
     private static let auditTimeFormatter: DateFormatter = {
@@ -234,39 +237,6 @@ final class PlayerCoordinator: ObservableObject {
             uiAuditLogs.removeFirst(uiAuditLogs.count - 500)
         }
         CrashBlackboxRecorder.shared.record(category: "ui", message: detail)
-    }
-
-    var orderedStreamVariantsForPicker: [StreamVariantOption] {
-        let playable = currentStreamVariants.filter { unplayableVariantReasons[$0.id] == nil }
-        let unplayable = currentStreamVariants.filter { unplayableVariantReasons[$0.id] != nil }
-        return playable + unplayable
-    }
-
-    func isCurrentStreamVariant(_ variant: StreamVariantOption) -> Bool {
-        if variant.url == currentURL {
-            return true
-        }
-        if let currentReq = activeMediaRequest {
-            return currentReq.sourceLabel == variant.label && currentStreamVariants.contains(where: { $0.id == variant.id })
-        }
-        return false
-    }
-
-    nonisolated static func shortUnplayableVariantBadge(from reason: String) -> String {
-        let upper = reason.uppercased()
-        if upper.contains("MKV") || upper.contains("WEBM") {
-            return "MKV 不支持"
-        }
-        if upper.contains("AVI") || upper.contains("RIFF") {
-            return "AVI 不支持"
-        }
-        if upper.contains("FLV") {
-            return "FLV 不支持"
-        }
-        if upper.contains("HTML") || upper.contains("JSON") {
-            return "链接失效"
-        }
-        return "格式不支持"
     }
 
     var activeVideoWidth: Int {
@@ -469,370 +439,51 @@ final class PlayerCoordinator: ObservableObject {
         activeMediaRequest?.folderKey
     }
 
-    var currentFolderIntroSeconds: Int {
-        preferencesStore.introDuration(forFolderKey: activeFolderKey)
-    }
-
-    func skipIntro() {
-        let target = Double(currentFolderIntroSeconds)
-        guard target >= 5 else { return }
-        let clamped = activeDuration > 1 ? min(target, max(0, activeDuration - 5)) : target
-        recordUISwitch("skipIntro -> \(Int(clamped))s")
-        seek(to: clamped)
-    }
-
-    func rememberCurrentPositionAsIntro() {
-        guard let folderKey = activeFolderKey, activeCurrentTime >= 15 else { return }
-        let rounded = Int(activeCurrentTime.rounded())
-        preferencesStore.setIntroDuration(rounded, forFolderKey: folderKey)
-        showStreamNotice("已记住本目录片头 \(WatchHistoryEntry.formatClock(Double(rounded)))")
-        recordUISwitch("rememberIntro -> \(rounded)s for \(folderKey)")
-    }
-
-    func resetCurrentFolderIntro() {
-        guard let folderKey = activeFolderKey else { return }
-        preferencesStore.clearIntroDuration(forFolderKey: folderKey)
-        showStreamNotice("已恢复默认片头时长")
+    @discardableResult
+    func dispatchInteraction(_ event: PlayerInteractionEvent) -> PlayerInteractionEffects {
+        let effects = interactionStateMachine.reduce(event)
+        if isHoldFastForwarding != interactionStateMachine.isHoldFastForwarding {
+            isHoldFastForwarding = interactionStateMachine.isHoldFastForwarding
+        }
+        if activeHoldFastForwardRate != interactionStateMachine.activeHoldRate {
+            activeHoldFastForwardRate = interactionStateMachine.activeHoldRate
+        }
+        if isPictureInPictureActive != interactionStateMachine.isPictureInPictureActive {
+            isPictureInPictureActive = interactionStateMachine.isPictureInPictureActive
+        }
+        if speed != interactionStateMachine.baseSpeed {
+            speed = interactionStateMachine.baseSpeed
+        }
+        if effects.setTemporarySpeedBoost == true {
+            opticalFlowController.setTemporarySpeedBoost(true)
+            if let targetSpeed = effects.applySpeed {
+                opticalFlowController.setSpeed(targetSpeed)
+            }
+        } else {
+            if let targetSpeed = effects.applySpeed {
+                opticalFlowController.setSpeed(targetSpeed)
+            }
+            if let boost = effects.setTemporarySpeedBoost {
+                opticalFlowController.setTemporarySpeedBoost(boost)
+            }
+        }
+        return effects
     }
 
     func beginHoldFastForward() {
-        guard !isHoldFastForwarding, currentURL != nil else { return }
-        speedBeforeHold = speed
-        let holdRate = speed >= 2.0 ? min(3.0, speed + 0.5) : 2.0
-        activeHoldFastForwardRate = holdRate
-        isHoldFastForwarding = true
-        opticalFlowController.setTemporarySpeedBoost(true)
-        opticalFlowController.setSpeed(holdRate)
+        let wasHolding = isHoldFastForwarding
+        let effects = dispatchInteraction(.beginHoldFastForward(hasActiveMedia: currentURL != nil))
+        guard !wasHolding, isHoldFastForwarding, let holdRate = effects.applySpeed else { return }
         recordUISwitch("holdFastForward -> \(String(format: "%.1f", holdRate))x")
     }
 
     func endHoldFastForward() {
-        guard isHoldFastForwarding else { return }
-        isHoldFastForwarding = false
-        opticalFlowController.setSpeed(speedBeforeHold)
-        opticalFlowController.setTemporarySpeedBoost(false)
+        dispatchInteraction(.endHoldFastForward)
     }
 
     func selectAudioTrack(at index: Int) {
         opticalFlowController.selectAudioTrack(at: index)
         recordUISwitch("selectAudioTrack(\(index))")
-    }
-
-    func playNextEpisode() {
-        guard let idx = activePlaylistIndex, idx + 1 < activePlaylist.count else { return }
-        playEpisode(at: idx + 1)
-    }
-
-    func playPreviousEpisode() {
-        guard let idx = activePlaylistIndex, idx > 0 else { return }
-        playEpisode(at: idx - 1)
-    }
-
-    func playEpisode(at index: Int, fromBeginning: Bool = false) {
-        guard index >= 0 && index < activePlaylist.count,
-              let accountID = activeMediaRequest?.accountID,
-              let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }) else {
-            return
-        }
-        let targetItem = activePlaylist[index]
-        let existingHistory = watchHistoryStore.entry(forCloudItemID: targetItem.id, accountID: accountID)
-        let seekTarget: Double
-        if !fromBeginning, let existingHistory, !existingHistory.isCompleted, existingHistory.positionSeconds >= 5.0 {
-            seekTarget = max(0, existingHistory.positionSeconds - 2.0)
-        } else {
-            seekTarget = 0
-        }
-
-        let secret = mediaSourceStore.secret(for: account.id)
-        let dirSubs = activeDirectorySubtitles
-        let playlistSnapshot = activePlaylist
-        let storeRef = mediaSourceStore
-        isResolvingHistoryResume = true
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isResolvingHistoryResume = false }
-            do {
-                let resolved: ResolvedPlaybackStream
-                switch account.kind {
-                case .quark:
-                    resolved = try await QuarkDriveClient.resolvePlaybackStream(
-                        item: targetItem,
-                        cookie: secret,
-                        preferTranscode: false,
-                        onCookieRefresh: { refreshed in
-                            Task { @MainActor in
-                                storeRef.addOrUpdate(account: account, secret: refreshed)
-                            }
-                        }
-                    )
-                case .emby:
-                    guard let baseURL = EmbyClient.normalizedBaseURL(account.baseURL) else {
-                        throw MediaSourceClientError.invalidURL("Emby 地址无效")
-                    }
-                    resolved = try EmbyClient.buildPlaybackStream(
-                        item: targetItem,
-                        baseURL: baseURL,
-                        token: secret,
-                        preferHLS: false
-                    )
-                case .webdav:
-                    resolved = try WebDAVClient.buildPlaybackStream(
-                        item: targetItem,
-                        username: account.username,
-                        password: secret
-                    )
-                }
-
-                let subCandidates = SubtitleManager.buildCloudSubtitleCandidates(
-                    for: targetItem,
-                    directorySubtitles: dirSubs,
-                    account: account,
-                    secret: secret,
-                    isSingleVideoFolder: playlistSnapshot.count <= 1
-                )
-
-                let req = PlaybackMediaRequest(
-                    url: resolved.url,
-                    headers: resolved.headers,
-                    displayTitle: resolved.title,
-                    sourceLabel: "\(account.kind.shortBadge) · \(resolved.qualityLabel)",
-                    isHLS: resolved.isHLS,
-                    alternatives: resolved.alternatives,
-                    accountID: account.id,
-                    cloudItem: targetItem,
-                    subtitleCandidates: subCandidates,
-                    playlist: playlistSnapshot,
-                    playlistIndex: index,
-                    directorySubtitles: dirSubs,
-                    folderKey: self.activeMediaRequest?.folderKey,
-                    cloudParentFolderKey: self.activeMediaRequest?.cloudParentFolderKey ?? resolved.parentFolderKey ?? targetItem.parentFolderKey
-                )
-                self.openCloudStream(req, seekTo: seekTarget)
-            } catch {
-                self.opticalFlowController.recordExternalError("切换选集《\(targetItem.name)》失败：\(error.localizedDescription)")
-            }
-        }
-    }
-
-    func openCloudStream(
-        _ request: PlaybackMediaRequest,
-        seekTo: Double = 0,
-        preferredSubtitleTrackID: String? = nil
-    ) {
-        opticalFlowController.clearError()
-        cloudContextGeneration &+= 1
-        streamSwitchGeneration &+= 1
-        isStreamFallbackInFlight = false
-        didRetryLocalProxyAfter1004 = false
-        autoFallbackAttemptedURLs.removeAll()
-        autoFallbackAttemptedVariantIDs.removeAll()
-        activeMediaRequest = request
-        currentStreamVariants = request.alternatives
-        unplayableVariantReasons = [:]
-        activePlaylist = request.playlist
-        activePlaylistIndex = request.playlistIndex
-        activeDirectorySubtitles = request.directorySubtitles
-        recordUISwitch("openCloudStream(\(request.sourceLabel)) -> \(request.displayTitle)")
-        beginPlayback(url: request.url, seekTo: seekTo)
-        if !request.subtitleCandidates.isEmpty {
-            let storeRef = mediaSourceStore
-            subtitleManager.attachCloudCandidates(
-                request.subtitleCandidates,
-                preferredTitle: request.displayTitle,
-                preferredTrackID: preferredSubtitleTrackID,
-                isSingleVideoFolder: request.playlist.count <= 1
-            ) { accountID in
-                storeRef.secret(for: accountID)
-            }
-        }
-    }
-
-    func switchStreamVariant(_ variant: StreamVariantOption, isAutoFallback: Bool = false) {
-        guard let currentReq = activeMediaRequest,
-              (variant.url != currentURL || opticalFlowController.errorMessage != nil) else {
-            isStreamFallbackInFlight = false
-            return
-        }
-        if !isAutoFallback {
-            didRetryLocalProxyAfter1004 = false
-        }
-        // 仅在用户主动切换（或重试原画）时重置自动回退黑名单，防止自动降档命中原画时循环重入
-        if !isAutoFallback && variant.id == "quark-original" {
-            autoFallbackAttemptedURLs.removeAll()
-            autoFallbackAttemptedVariantIDs.removeAll()
-            unplayableVariantReasons.removeValue(forKey: variant.id)
-        }
-        streamSwitchGeneration &+= 1
-        let switchGen = streamSwitchGeneration
-        let resumeTime = activeCurrentTime > 0 ? activeCurrentTime : pendingSeekSeconds
-        if let accountID = currentReq.accountID,
-           let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),
-           account.kind == .quark,
-           let item = currentReq.cloudItem {
-            let secret = mediaSourceStore.secret(for: account.id)
-            let storeRef = mediaSourceStore
-            opticalFlowController.clearError()
-            isResolvingHistoryResume = true
-            recordUISwitch("switchStreamVariant(refresh quark) -> \(variant.label) (t=\(String(format: "%.1f", resumeTime))s)")
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer {
-                    if self.streamSwitchGeneration == switchGen {
-                        self.isResolvingHistoryResume = false
-                        self.isStreamFallbackInFlight = false
-                    }
-                }
-                var targetVariant = variant
-                if let resolved = try? await QuarkDriveClient.resolvePlaybackStream(
-                    item: item,
-                    cookie: secret,
-                    preferTranscode: variant.id != "quark-original",
-                    onCookieRefresh: { refreshed in
-                        Task { @MainActor in
-                            storeRef.addOrUpdate(account: account, secret: refreshed)
-                        }
-                    }
-                ) {
-                    self.currentStreamVariants = resolved.alternatives
-                    if let refreshedMatch = resolved.alternatives.first(where: { $0.id == variant.id }) {
-                        targetVariant = refreshedMatch
-                    }
-                }
-                guard self.streamSwitchGeneration == switchGen,
-                      self.currentURL != nil,
-                      self.activeMediaRequest?.cloudItem?.id == item.id else {
-                    return
-                }
-                self.isStreamFallbackInFlight = false
-                self.applyStreamVariantSwitch(targetVariant, currentReq: currentReq, resumeTime: resumeTime)
-            }
-            return
-        }
-        isStreamFallbackInFlight = false
-        recordUISwitch("switchStreamVariant -> \(variant.label) (t=\(String(format: "%.1f", resumeTime))s)")
-        applyStreamVariantSwitch(variant, currentReq: currentReq, resumeTime: resumeTime)
-    }
-
-    private func applyStreamVariantSwitch(
-        _ variant: StreamVariantOption,
-        currentReq: PlaybackMediaRequest,
-        resumeTime: Double
-    ) {
-        let preservedTrackID = subtitleManager.selectedTrackID
-        let updatedVariants = currentStreamVariants.isEmpty ? currentReq.alternatives : currentStreamVariants
-        let updated = PlaybackMediaRequest(
-            url: variant.url,
-            headers: variant.headers,
-            displayTitle: currentReq.displayTitle,
-            sourceLabel: variant.label,
-            isHLS: variant.isHLS,
-            alternatives: updatedVariants,
-            accountID: currentReq.accountID,
-            cloudItem: currentReq.cloudItem,
-            subtitleCandidates: currentReq.subtitleCandidates,
-            playlist: currentReq.playlist,
-            playlistIndex: currentReq.playlistIndex,
-            directorySubtitles: currentReq.directorySubtitles,
-            folderKey: currentReq.folderKey,
-            cloudParentFolderKey: currentReq.cloudParentFolderKey
-        )
-        activeMediaRequest = updated
-        beginPlayback(url: updated.url, seekTo: resumeTime)
-        if !updated.subtitleCandidates.isEmpty {
-            let storeRef = mediaSourceStore
-            subtitleManager.attachCloudCandidates(
-                updated.subtitleCandidates,
-                preferredTitle: updated.displayTitle,
-                preferredTrackID: preservedTrackID,
-                isSingleVideoFolder: updated.playlist.count <= 1
-            ) { accountID in
-                storeRef.secret(for: accountID)
-            }
-        }
-    }
-
-    func showStreamNotice(_ text: String) {
-        streamNoticeTask?.cancel()
-        streamNoticeText = text
-        streamNoticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4.5))
-            guard !Task.isCancelled else { return }
-            self?.streamNoticeText = nil
-        }
-    }
-
-    func reResolveCurrentCloudStream(preferTranscode: Bool = false) {
-        guard let req = activeMediaRequest,
-              let accountID = req.accountID,
-              let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),
-              let item = req.cloudItem else {
-            return
-        }
-        let resumeTime = activeCurrentTime > 0 ? activeCurrentTime : pendingSeekSeconds
-        let preservedTrackID = subtitleManager.selectedTrackID
-        let secret = mediaSourceStore.secret(for: account.id)
-        let storeRef = mediaSourceStore
-        opticalFlowController.clearError()
-        isResolvingHistoryResume = true
-        recordUISwitch("reResolveCurrentCloudStream(\(item.name), preferTranscode=\(preferTranscode))")
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isResolvingHistoryResume = false }
-            do {
-                let resolved: ResolvedPlaybackStream
-                switch account.kind {
-                case .quark:
-                    resolved = try await QuarkDriveClient.resolvePlaybackStream(
-                        item: item,
-                        cookie: secret,
-                        preferTranscode: preferTranscode,
-                        onCookieRefresh: { refreshed in
-                            Task { @MainActor in
-                                storeRef.addOrUpdate(account: account, secret: refreshed)
-                            }
-                        }
-                    )
-                case .emby:
-                    guard let baseURL = EmbyClient.normalizedBaseURL(account.baseURL) else {
-                        throw MediaSourceClientError.invalidURL("Emby 地址无效")
-                    }
-                    resolved = try EmbyClient.buildPlaybackStream(
-                        item: item,
-                        baseURL: baseURL,
-                        token: secret,
-                        preferHLS: preferTranscode
-                    )
-                case .webdav:
-                    resolved = try WebDAVClient.buildPlaybackStream(
-                        item: item,
-                        username: account.username,
-                        password: secret
-                    )
-                }
-
-                let updated = PlaybackMediaRequest(
-                    url: resolved.url,
-                    headers: resolved.headers,
-                    displayTitle: resolved.title,
-                    sourceLabel: "\(account.kind.shortBadge) · \(resolved.qualityLabel)",
-                    isHLS: resolved.isHLS,
-                    alternatives: resolved.alternatives,
-                    accountID: account.id,
-                    cloudItem: item,
-                    subtitleCandidates: req.subtitleCandidates,
-                    playlist: req.playlist,
-                    playlistIndex: req.playlistIndex,
-                    directorySubtitles: req.directorySubtitles,
-                    folderKey: req.folderKey,
-                    cloudParentFolderKey: req.cloudParentFolderKey ?? resolved.parentFolderKey ?? item.parentFolderKey
-                )
-                self.openCloudStream(updated, seekTo: resumeTime, preferredSubtitleTrackID: preservedTrackID)
-            } catch {
-                self.opticalFlowController.recordExternalError("刷新片源直链失败：\(error.localizedDescription)")
-            }
-        }
     }
 
     func closeToHome() {
@@ -852,7 +503,7 @@ final class PlayerCoordinator: ObservableObject {
         streamNoticeTask?.cancel()
         streamNoticeText = nil
         pendingSeekSeconds = 0
-        isHoldFastForwarding = false
+        _ = dispatchInteraction(.closeToHome)
         cloudContextGeneration &+= 1
         streamSwitchGeneration &+= 1
         isStreamFallbackInFlight = false
@@ -875,7 +526,7 @@ final class PlayerCoordinator: ObservableObject {
         OrientationController.shared.returnToHomeOrientation()
     }
 
-    private func beginPlayback(url: URL, seekTo: Double = 0) {
+    func beginPlayback(url: URL, seekTo: Double = 0) {
         let enteringFromHome = (currentURL == nil)
         currentURL = url
         pendingSeekSeconds = max(0, seekTo)
@@ -896,684 +547,6 @@ final class PlayerCoordinator: ObservableObject {
         }
         startPlayback(seekTo: seekTo)
         startRuntimeTelemetrySampling()
-    }
-
-    private func resolveActiveHistoryEntryID(for url: URL) -> String {
-        if let req = activeMediaRequest, let item = req.cloudItem {
-            let kind: WatchHistorySourceKind
-            switch item.sourceKind {
-            case .quark: kind = .quark
-            case .emby: kind = .emby
-            case .webdav: kind = .webdav
-            }
-            return WatchHistoryEntry.makeEntryID(
-                sourceKind: kind,
-                accountID: req.accountID,
-                cloudItemID: item.id
-            )
-        }
-        if url.isFileURL {
-            return WatchHistoryEntry.makeEntryID(sourceKind: .local, localURL: url)
-        }
-        return WatchHistoryEntry.makeEntryID(sourceKind: .streamURL, streamURL: url)
-    }
-
-    private func showResumeToast(at seconds: Double) {
-        resumeToastTask?.cancel()
-        resumeToastText = "已从 \(WatchHistoryEntry.formatClock(seconds)) 续播"
-        resumeToastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4.0))
-            guard !Task.isCancelled else { return }
-            self?.resumeToastText = nil
-        }
-    }
-
-    func saveWatchProgressNow(overridePosition: Double? = nil, forceThumbnail: Bool = false) {
-        guard let url = currentURL else { return }
-        let entryID = activeHistoryEntryID ?? resolveActiveHistoryEntryID(for: url)
-        activeHistoryEntryID = entryID
-        let pos = overridePosition ?? activeCurrentTime
-        let dur = activeDuration
-        guard pos.isFinite else { return }
-
-        if let req = activeMediaRequest {
-            let kind: WatchHistorySourceKind
-            switch req.cloudItem?.sourceKind {
-            case .quark: kind = .quark
-            case .emby: kind = .emby
-            case .webdav: kind = .webdav
-            case nil: kind = .streamURL
-            }
-            let badge = req.cloudItem?.sourceKind.shortBadge ?? req.sourceLabel
-            watchHistoryStore.upsertProgress(
-                id: entryID,
-                title: req.displayTitle,
-                subtitle: req.cloudItem?.subtitle ?? req.sourceLabel,
-                sourceKind: kind,
-                sourceBadge: badge,
-                accountID: req.accountID,
-                cloudItem: req.cloudItem,
-                cloudParentFolderKey: req.cloudParentFolderKey ?? req.cloudItem?.parentFolderKey,
-                folderKey: req.folderKey,
-                subtitleCandidates: req.subtitleCandidates.isEmpty ? nil : req.subtitleCandidates,
-                selectedSubtitleTrackID: subtitleManager.selectedTrackID,
-                streamURL: req.cloudItem == nil ? req.url : nil,
-                artworkURL: req.cloudItem?.artworkURL,
-                positionSeconds: pos,
-                durationSeconds: dur > 0 ? dur : (req.cloudItem?.durationSeconds ?? 0)
-            )
-        } else if url.isFileURL {
-            let resText = (activeVideoWidth > 0 && activeVideoHeight > 0) ? "\(activeVideoWidth)×\(activeVideoHeight)" : "本地视频"
-            watchHistoryStore.upsertProgress(
-                id: entryID,
-                title: url.lastPathComponent,
-                subtitle: resText,
-                sourceKind: .local,
-                sourceBadge: "本地",
-                localURL: url,
-                positionSeconds: pos,
-                durationSeconds: dur
-            )
-        } else {
-            watchHistoryStore.upsertProgress(
-                id: entryID,
-                title: url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent,
-                subtitle: url.host ?? "网络串流",
-                sourceKind: .streamURL,
-                sourceBadge: "网络流",
-                streamURL: url,
-                positionSeconds: pos,
-                durationSeconds: dur
-            )
-        }
-
-        if (forceThumbnail || pos >= 3.0) && !thumbnailCapturedEntryIDs.contains(entryID) {
-            captureThumbnailIfNeeded(for: entryID)
-        }
-    }
-
-    private func captureThumbnailIfNeeded(for entryID: String) {
-        guard let pb = opticalFlowController.captureCurrentFrameForThumbnail() else { return }
-        thumbnailCapturedEntryIDs.insert(entryID)
-        let box = RemoteSendablePixelBuffer(buffer: pb)
-        let storeRef = watchHistoryStore
-        Task.detached(priority: .utility) {
-            guard let jpegData = WatchHistoryStore.renderJPEGThumbnail(from: box.buffer) else { return }
-            await MainActor.run {
-                storeRef.saveThumbnailJPEG(jpegData, for: entryID)
-            }
-        }
-    }
-
-    func recordSelectedSubtitleTrackID(_ trackID: String?) {
-        guard let entryID = activeHistoryEntryID else { return }
-        watchHistoryStore.updateSubtitleContext(
-            forID: entryID,
-            selectedSubtitleTrackID: .some(trackID)
-        )
-    }
-
-    private static func extractRawFolderKey(fromPinnedID pinnedID: String?, accountID: UUID) -> String? {
-        guard let pinnedID, !pinnedID.isEmpty else { return nil }
-        let prefix = "\(accountID.uuidString)::"
-        if pinnedID.hasPrefix(prefix) {
-            return String(pinnedID.dropFirst(prefix.count))
-        }
-        return nil
-    }
-
-    func resumeFromHistory(_ entry: WatchHistoryEntry, fromBeginning: Bool = false) {
-        let seekTarget = (fromBeginning || entry.isCompleted) ? 0 : max(0, entry.positionSeconds - 2.0)
-        opticalFlowController.clearError()
-
-        switch entry.sourceKind {
-        case .local:
-            guard let path = entry.localFilePath else {
-                opticalFlowController.recordExternalError("该本地视频记录缺少文件路径，请重新从文件或相册打开。")
-                return
-            }
-            let url = URL(fileURLWithPath: path)
-            guard FileManager.default.isReadableFile(atPath: path) else {
-                opticalFlowController.recordExternalError("本地文件《\(entry.title)》已不存在或不可读取。")
-                return
-            }
-            open(url: url, isSecurityScoped: false, seekTo: seekTarget)
-
-        case .streamURL:
-            guard let urlStr = entry.streamURLString, let url = URL(string: urlStr) else {
-                opticalFlowController.recordExternalError("该串流记录地址无效。")
-                return
-            }
-            open(url: url, isSecurityScoped: false, seekTo: seekTarget)
-
-        case .quark, .emby, .webdav:
-            guard let accountID = entry.accountID,
-                  let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),
-                  let itemID = entry.cloudItemID else {
-                opticalFlowController.recordExternalError("关联的云端片源账号已删除或凭证缺失，请重新挂载后播放。")
-                return
-            }
-            let secret = mediaSourceStore.secret(for: account.id)
-            let initialParentKey = entry.cloudParentFolderKey
-                ?? Self.extractRawFolderKey(fromPinnedID: entry.folderKey, accountID: account.id)
-                ?? (account.kind == .webdav ? URL(string: itemID).flatMap { WebDAVClient.parentDirectoryURL(for: $0)?.absoluteString } : nil)
-            let item = CloudMediaItem(
-                id: itemID,
-                name: entry.cloudItemName ?? entry.title,
-                isDirectory: false,
-                durationSeconds: entry.durationSeconds > 0 ? entry.durationSeconds : nil,
-                fileExtension: entry.cloudItemExtension ?? (entry.title as NSString).pathExtension.lowercased(),
-                subtitle: entry.subtitle,
-                artworkURL: entry.artworkURLString.flatMap { URL(string: $0) },
-                sourceKind: account.kind,
-                mediaSourceId: entry.cloudMediaSourceID,
-                container: entry.cloudContainer,
-                directURL: account.kind == .webdav ? URL(string: itemID) : nil,
-                parentFolderKey: initialParentKey
-            )
-            isResolvingHistoryResume = true
-            let storeRef = mediaSourceStore
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                defer { self.isResolvingHistoryResume = false }
-                do {
-                    let resolved: ResolvedPlaybackStream
-                    switch account.kind {
-                    case .quark:
-                        resolved = try await QuarkDriveClient.resolvePlaybackStream(
-                            item: item,
-                            cookie: secret,
-                            preferTranscode: false,
-                            onCookieRefresh: { refreshed in
-                                Task { @MainActor in
-                                    storeRef.addOrUpdate(account: account, secret: refreshed)
-                                }
-                            }
-                        )
-                    case .emby:
-                        guard let baseURL = EmbyClient.normalizedBaseURL(account.baseURL) else {
-                            throw MediaSourceClientError.invalidURL("Emby 地址无效")
-                        }
-                        resolved = try EmbyClient.buildPlaybackStream(
-                            item: item,
-                            baseURL: baseURL,
-                            token: secret,
-                            preferHLS: false
-                        )
-                    case .webdav:
-                        resolved = try WebDAVClient.buildPlaybackStream(
-                            item: item,
-                            username: account.username,
-                            password: secret
-                        )
-                    }
-                    let effectiveParentKey = initialParentKey ?? resolved.parentFolderKey
-                    let effectiveFolderKey = entry.folderKey
-                        ?? effectiveParentKey.map { PinnedFolder.makeID(accountID: account.id, folderKey: $0) }
-                    let cachedSubs = entry.cachedSubtitleCandidates ?? []
-                    let req = PlaybackMediaRequest(
-                        url: resolved.url,
-                        headers: resolved.headers,
-                        displayTitle: resolved.title,
-                        sourceLabel: "\(account.kind.shortBadge) · \(resolved.qualityLabel)",
-                        isHLS: resolved.isHLS,
-                        alternatives: resolved.alternatives,
-                        accountID: account.id,
-                        cloudItem: item,
-                        subtitleCandidates: cachedSubs,
-                        folderKey: effectiveFolderKey,
-                        cloudParentFolderKey: effectiveParentKey
-                    )
-                    self.openCloudStream(
-                        req,
-                        seekTo: seekTarget,
-                        preferredSubtitleTrackID: entry.selectedSubtitleTrackID
-                    )
-                    self.hydrateCloudFolderContextAfterResume(
-                        entryID: entry.id,
-                        account: account,
-                        item: item,
-                        knownParentFolderKey: effectiveParentKey,
-                        preferredSubtitleTrackID: entry.selectedSubtitleTrackID
-                    )
-                } catch {
-                    self.opticalFlowController.recordExternalError("续播《\(entry.title)》失败：\(error.localizedDescription)")
-                }
-            }
-        }
-    }
-
-    private func hydrateCloudFolderContextAfterResume(
-        entryID: String,
-        account: MediaSourceAccount,
-        item: CloudMediaItem,
-        knownParentFolderKey: String?,
-        preferredSubtitleTrackID: String?
-    ) {
-        let scanGen = cloudContextGeneration
-        let secret = mediaSourceStore.secret(for: account.id)
-        let storeRef = mediaSourceStore
-        subtitleManager.isScanningCloudDirectory = true
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.cloudContextGeneration == scanGen {
-                    self.subtitleManager.isScanningCloudDirectory = false
-                }
-            }
-
-            var resolvedParentKey = knownParentFolderKey
-            var effectiveItem = item
-            var directoryItems: [CloudMediaItem] = []
-
-            switch account.kind {
-            case .quark:
-                if resolvedParentKey == nil || resolvedParentKey?.isEmpty == true {
-                    resolvedParentKey = await QuarkDriveClient.fetchParentFolderID(
-                        fid: item.id,
-                        cookie: secret,
-                        onCookieRefresh: { refreshed in
-                            Task { @MainActor in
-                                storeRef.addOrUpdate(account: account, secret: refreshed)
-                            }
-                        }
-                    )
-                }
-                if let parentKey = resolvedParentKey {
-                    let quarkPid = parentKey.isEmpty ? "0" : parentKey
-                    if let fetched = try? await QuarkDriveClient.listDirectory(
-                        parentFid: quarkPid,
-                        cookie: secret,
-                        onCookieRefresh: { refreshed in
-                            Task { @MainActor in
-                                storeRef.addOrUpdate(account: account, secret: refreshed)
-                            }
-                        }
-                    ) {
-                        directoryItems = fetched
-                    }
-                }
-
-            case .emby:
-                if resolvedParentKey == nil || effectiveItem.embeddedSubtitleCandidates.isEmpty {
-                    if let detailed = try? await EmbyClient.fetchItemDetail(
-                        account: account,
-                        token: secret,
-                        itemId: item.id
-                    ) {
-                        effectiveItem = detailed
-                        if resolvedParentKey == nil {
-                            resolvedParentKey = detailed.parentFolderKey
-                        }
-                    }
-                }
-                if let parentKey = resolvedParentKey, !parentKey.isEmpty,
-                   let fetched = try? await EmbyClient.listItems(
-                    account: account,
-                    token: secret,
-                    parentId: parentKey
-                   ) {
-                    directoryItems = fetched
-                }
-
-            case .webdav:
-                let parentURL = resolvedParentKey.flatMap { URL(string: $0) }
-                    ?? item.directURL.flatMap { WebDAVClient.parentDirectoryURL(for: $0) }
-                if let parentURL {
-                    resolvedParentKey = parentURL.absoluteString
-                    if let fetched = try? await WebDAVClient.listDirectory(
-                        url: parentURL,
-                        username: account.username,
-                        password: secret
-                    ) {
-                        directoryItems = fetched
-                    }
-                }
-            }
-
-            guard self.cloudContextGeneration == scanGen,
-                  let currentReq = self.activeMediaRequest,
-                  currentReq.cloudItem?.id == item.id else {
-                return
-            }
-
-            if let matchedFromDir = directoryItems.first(where: { $0.id == item.id }) {
-                effectiveItem = matchedFromDir
-            }
-            let freshSecret = storeRef.secret(for: account.id)
-            let dirSubs = directoryItems.filter { $0.isSubtitle }
-            let videoPlaylist = directoryItems.filter { !$0.isDirectory && !$0.isSubtitle }
-            let playlistIdx = videoPlaylist.firstIndex(where: { $0.id == item.id })
-            let effectiveFolderKey = currentReq.folderKey
-                ?? resolvedParentKey.map { PinnedFolder.makeID(accountID: account.id, folderKey: $0) }
-
-            let subCandidates = SubtitleManager.buildCloudSubtitleCandidates(
-                for: effectiveItem,
-                directorySubtitles: dirSubs,
-                account: account,
-                secret: freshSecret,
-                isSingleVideoFolder: videoPlaylist.count <= 1
-            )
-
-            let enrichedReq = PlaybackMediaRequest(
-                url: currentReq.url,
-                headers: currentReq.headers,
-                displayTitle: currentReq.displayTitle,
-                sourceLabel: currentReq.sourceLabel,
-                isHLS: currentReq.isHLS,
-                alternatives: currentReq.alternatives,
-                accountID: currentReq.accountID,
-                cloudItem: effectiveItem,
-                subtitleCandidates: subCandidates,
-                playlist: videoPlaylist,
-                playlistIndex: playlistIdx,
-                directorySubtitles: dirSubs,
-                folderKey: effectiveFolderKey,
-                cloudParentFolderKey: resolvedParentKey
-            )
-            self.activeMediaRequest = enrichedReq
-            self.activePlaylist = videoPlaylist
-            self.activePlaylistIndex = playlistIdx
-            self.activeDirectorySubtitles = dirSubs
-
-            if !subCandidates.isEmpty {
-                self.subtitleManager.attachCloudCandidates(
-                    subCandidates,
-                    preferredTitle: effectiveItem.name,
-                    preferredTrackID: preferredSubtitleTrackID,
-                    isSingleVideoFolder: videoPlaylist.count <= 1
-                ) { accID in
-                    storeRef.secret(for: accID)
-                }
-            }
-
-            self.watchHistoryStore.updateSubtitleContext(
-                forID: entryID,
-                cloudParentFolderKey: resolvedParentKey,
-                folderKey: effectiveFolderKey,
-                subtitleCandidates: subCandidates.isEmpty ? nil : subCandidates
-            )
-            self.opticalFlowController.appendLog(
-                "[sub] 历史续播已扫描原云盘目录(\(resolvedParentKey ?? "unknown"))：发现 \(dirSubs.count) 条同目录字幕 / \(subCandidates.count) 条候选"
-            )
-        }
-    }
-
-    var currentInterpolationVerdict: InterpolationVerdict {
-        InterpolationVerdict.evaluateANE(
-            isEnabled: interpolationMode == .vtOpticalFlow,
-            interpolatedCount: opticalFlowController.interpolatedFrameCount,
-            failedCount: opticalFlowController.failedInterpolationCount,
-            presentedCount: opticalFlowController.presentedFrameCount,
-            actualOutputFPS: opticalFlowController.actualOutputFPS,
-            sourceFPS: opticalFlowController.sourceFPS,
-            errorMessage: opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError,
-            targetLabel: opticalFlowController.targetSummaryBadge
-        )
-    }
-
-    func startRuntimeTelemetrySampling() {
-        telemetryLoopToken.task?.cancel()
-        updateBlackboxSessionMarker(memMB: DeviceDiagnosticsSampler.currentMemoryFootprintMB(), syncFlush: true)
-        let loopTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, self.currentURL != nil else { break }
-                self.captureRuntimeTelemetrySample()
-                self.syncNowPlayingInfo()
-            }
-        }
-        telemetryLoopToken.task = loopTask
-    }
-
-    func stopRuntimeTelemetrySampling() {
-        telemetryLoopToken.task?.cancel()
-        telemetryLoopToken.task = nil
-    }
-
-    func captureRuntimeTelemetrySample() {
-        opticalFlowController.flushPublishedTelemetryIfNeeded(force: true)
-        let verdict = currentInterpolationVerdict
-        let metrics = hudMetrics
-        let memMB = DeviceDiagnosticsSampler.currentMemoryFootprintMB()
-        let sample = RuntimeTelemetrySample(
-            playbackState: opticalFlowController.isPaused ? "已暂停" : "播放中",
-            mediaTime: activeCurrentTime,
-            width: metrics.width,
-            height: metrics.height,
-            sourceFPS: metrics.sourceFPS,
-            outputFPS: metrics.outputFPS,
-            droppedFrames: metrics.droppedFrames,
-            aneInterpolated: opticalFlowController.interpolatedFrameCount,
-            aneSkipped: opticalFlowController.skippedInterpolationCount,
-            aneFailed: opticalFlowController.failedInterpolationCount,
-            anePresented: opticalFlowController.presentedFrameCount,
-            aneAvgMs: opticalFlowController.averageInterpolationMs,
-            aneTargetFPS: interpolationMode == .vtOpticalFlow ? opticalFlowController.targetSummaryBadge : "原帧率",
-            aneBackend: opticalFlowController.activeBackendLabel,
-            aneQueueDepth: opticalFlowController.currentQueueDepthSnapshot(),
-            avDeltaMs: opticalFlowController.latestAVDeltaMs,
-            memoryFootprintMB: memMB,
-            sceneCuts: opticalFlowController.sceneCutCount,
-            flowAnomalies: opticalFlowController.flowAnomalyCount,
-            bufferStalls: opticalFlowController.bufferStallCount,
-            verdictLabel: verdict.shortLabel,
-            thermalLevel: ThermalLevel(state: thermalState)
-        )
-        runtimeTimeline.append(sample)
-        if runtimeTimeline.count > 500 {
-            runtimeTimeline.removeFirst(runtimeTimeline.count - 500)
-        }
-        if currentURL != nil {
-            lastSessionSummary = buildCurrentSessionSummary()
-            CrashBlackboxRecorder.shared.record(category: "telemetry", message: sample.formatLogLine())
-            updateBlackboxSessionMarker(memMB: memMB)
-            persistLastSessionReport()
-            if runtimeTimeline.count == 1 || runtimeTimeline.count % 3 == 0 {
-                saveWatchProgressNow()
-            }
-        }
-    }
-
-    func persistLastSessionReport() {
-        let content = exportDiagnosticReportText(includePersistedFallback: false)
-        try? content.write(to: Self.persistedLastReportURL, atomically: true, encoding: .utf8)
-    }
-
-    func exportDiagnosticReportText(includePersistedFallback: Bool) -> String {
-        if currentURL != nil || selfCheckReport.isEmpty {
-            runRealDeviceSelfCheck()
-        }
-        let maxScreenFPS = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.screen.maximumFramesPerSecond ?? 60
-        let deviceInfo = DeviceDiagnosticsSampler.deviceSummaryLine(maxScreenFPS: maxScreenFPS)
-
-        let summary: SessionDiagnosticSummary
-        var extraTelemetry: [String] = []
-        if currentURL != nil {
-            summary = buildCurrentSessionSummary()
-        } else if let cached = lastSessionSummary {
-            summary = cached
-            extraTelemetry.append("Snapshot Source: last-session (cached before closeToHome)")
-        } else {
-            summary = buildCurrentSessionSummary()
-        }
-
-        let activeShaderHealth: String
-        if currentURL == nil, let cached = lastSessionSummary, !cached.shaderHealthSummary.isEmpty {
-            activeShaderHealth = cached.shaderHealthSummary
-        } else {
-            activeShaderHealth = opticalFlowController.shaderHealthSummary
-        }
-
-        var report = DiagnosticLogExporter.buildReport(
-            version: AppReleaseInfo.displayVersion,
-            deviceInfo: deviceInfo,
-            engineName: summary.engineName,
-            playbackState: summary.playbackState,
-            resolution: summary.resolution,
-            fpsSummary: summary.fpsSummary,
-            decoderSummary: summary.decoderSummary,
-            is4KGated: summary.is4KGated,
-            telemetrySummary: summary.telemetrySummary + extraTelemetry,
-            runtimeTimeline: runtimeTimeline.map { $0.formatLogLine() },
-            uiAuditLogs: uiAuditLogs,
-            selfCheck: selfCheckReport,
-            hardwareSelfTest: latestHardwareSelfTestReport?.formattedText ?? "",
-            proxyTelemetry: "\(activeShaderHealth) | proxy: \(LocalHTTPStreamProxy.shared.proxyDiagnosticSummary())",
-            opticalLogs: opticalFlowController.diagnosticLogs
-        )
-
-        if includePersistedFallback,
-           currentURL == nil,
-           lastSessionSummary == nil,
-           runtimeTimeline.isEmpty,
-           let persisted = try? String(contentsOf: Self.persistedLastReportURL, encoding: .utf8),
-           !persisted.isEmpty {
-            report += "\n\n--- Previous Session Backup (Before Relaunch) ---\n\(persisted)"
-        }
-        if includePersistedFallback {
-            appendCrashBlackboxSectionIfAvailable(to: &report)
-        }
-        return report
-    }
-
-    private func currentOpticalSelfCheckStatus() -> String {
-        "\(opticalFlowController.capabilityDescription) | 模式=\(interpolationMode.rawValue) | 画质=\(videoEnhancementPreset.rawValue)(\(opticalFlowController.activeQualityPipelineLabel)) | HDR=\(opticalFlowController.hdrLabel)(EDR=\(isEDREnabled ? "ON" : "OFF")) | 目标=\(opticalFlowController.targetSummaryBadge) | 后端=\(opticalFlowController.activeBackendLabel) | 时钟=\(opticalFlowController.clockSourceLabel) | 补帧=\(opticalFlowController.interpolatedFrameCount) | 跳帧追赶=\(opticalFlowController.skippedInterpolationCount) | 失败=\(opticalFlowController.failedInterpolationCount) | 送显=\(opticalFlowController.presentedFrameCount) | 平均耗时=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs))ms | 实测FPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | err=\(opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError ?? "none")"
-    }
-
-    func buildCurrentSessionSummary() -> SessionDiagnosticSummary {
-        let metrics = hudMetrics
-        let resolution = (metrics.width > 0 && metrics.height > 0)
-            ? "\(metrics.width)×\(metrics.height)"
-            : "暂无"
-        let stateText = opticalFlowController.isPaused ? "已暂停" : "播放中"
-        let verdict = currentInterpolationVerdict
-        let engineLabel = interpolationMode == .vtOpticalFlow ? "ANE 光流核" : "原生硬解直通"
-        let telemetrySummary = [
-            "Interpolation Verdict: \(verdict.shortLabel) | \(verdict.detailText)",
-            "HDR/EDR: \(metrics.hdrTag) (edr=\(isEDREnabled ? "ON" : "OFF"), active=\(metrics.isHDRActive ? "YES" : "NO")) | Fill=\(isAspectFill ? "Fill" : "Fit") | Loop=\(isLooping ? "ON" : "OFF")",
-            "ANE Target: \(opticalFlowController.targetSummaryBadge) (requested=\(opticalFlowController.requestedTargetFPS.shortBadge), effective=\(opticalFlowController.effectiveTargetFPS.shortBadge)) | Engine Preference: \(interpolationEnginePreference.shortBadge) | ANE Backend: \(opticalFlowController.activeBackendLabel) | Clock: \(opticalFlowController.clockSourceLabel) | spatial2x=\(opticalFlowController.enableSpatial2xUpscale ? "ON" : "OFF")",
-            "Resolution Chain: \(metrics.resolutionChainSummary.isEmpty ? resolution : metrics.resolutionChainSummary)",
-            "Quality Enhance: \(videoEnhancementPreset.rawValue) (\(videoEnhancementStrength.rawValue)) -> \(opticalFlowController.activeQualityPipelineLabel) | avgMs=\(String(format: "%.2f", opticalFlowController.averageQualityEnhanceMs))",
-            "ANE Counters: interpolated=\(opticalFlowController.interpolatedFrameCount) | skipped=\(opticalFlowController.skippedInterpolationCount) | failed=\(opticalFlowController.failedInterpolationCount) | presented=\(opticalFlowController.presentedFrameCount) | avgMs=\(String(format: "%.1f", opticalFlowController.averageInterpolationMs)) | actualFPS=\(String(format: "%.1f", opticalFlowController.actualOutputFPS)) | queueDepth=\(opticalFlowController.currentQueueDepthSnapshot()) | avDelta=\(opticalFlowController.latestAVDeltaMs.map { String(format: "%+.1fms", $0) } ?? "--") | cuts=\(opticalFlowController.sceneCutCount) (flash=\(opticalFlowController.flashBypassCount), collapse=\(opticalFlowController.flowCollapseCount)) | flowAnom=\(opticalFlowController.flowAnomalyCount) (peakOutlier=\(String(format: "%.1f%%", opticalFlowController.peakOutlierRatio * 100)), peakFbBad=\(String(format: "%.1f%%", opticalFlowController.peakFBInconsistentRatio * 100))) | drop(late=\(opticalFlowController.dropLateCount),busy=\(opticalFlowController.dropBusyCount),in=\(opticalFlowController.dropInputOverflowCount),qfull=\(opticalFlowController.dropQueueOverflowCount)) | bufStalls=\(opticalFlowController.bufferStallCount)"
-        ]
-        return SessionDiagnosticSummary(
-            capturedAt: Date(),
-            engineName: engineLabel,
-            playbackState: stateText,
-            resolution: resolution,
-            fpsSummary: metrics.fpsSummary,
-            decoderSummary: "\(metrics.codec) / \(metrics.decoderBadge)",
-            is4KGated: isSuperResolutionDisabledBy4K,
-            telemetrySummary: telemetrySummary,
-            mediaFilename: currentURL?.lastPathComponent ?? "",
-            shaderHealthSummary: opticalFlowController.shaderHealthSummary,
-            opticalStatusSummary: currentOpticalSelfCheckStatus()
-        )
-    }
-
-    func retryWithoutInterpolation() {
-        let resumeTime = opticalFlowController.currentTime > 0 ? opticalFlowController.currentTime : pendingSeekSeconds
-        interpolationMode = .off
-        vtSpatial2x = false
-        opticalFlowController.clearError()
-        recordUISwitch("retryWithoutInterpolation -> 原帧率直通")
-        if currentURL != nil {
-            startPlayback(seekTo: resumeTime, autoPlay: true)
-        }
-    }
-
-    func runRealDeviceSelfCheck() {
-        let verdict = currentInterpolationVerdict
-        let maxScreenFPS = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first?.screen.maximumFramesPerSecond ?? 60
-
-        let importCheck: String = {
-            do {
-                try FileManager.default.createDirectory(
-                    at: LocalMediaImporter.importsDirectory,
-                    withIntermediateDirectories: true
-                )
-                let currentReadable = currentURL.map {
-                    $0.isFileURL ? FileManager.default.isReadableFile(atPath: $0.path(percentEncoded: false)) : true
-                } ?? true
-                return "PASS (沙盒导入目录可写, 当前片源可读=\(currentReadable))"
-            } catch {
-                return "FAIL (\(error.localizedDescription))"
-            }
-        }()
-
-        let opticalStatus: String = {
-            if currentURL == nil, let cached = lastSessionSummary, !cached.opticalStatusSummary.isEmpty {
-                return "已停播(上次会话) | \(cached.opticalStatusSummary)"
-            }
-            return currentOpticalSelfCheckStatus()
-        }()
-
-        let gateStatus = isSuperResolutionDisabledBy4K ? "已触发4K禁超分" : "允许2×空间超分"
-        let headerVerdictText: String = {
-            if currentURL == nil, let cached = lastSessionSummary {
-                return "已停播(上次会话: \(cached.resolution) | \(cached.fpsSummary))"
-            }
-            return "\(verdict.shortLabel) (\(verdict.detailText))"
-        }()
-        let reportedShaderHealth: String = {
-            if currentURL == nil, let cached = lastSessionSummary, !cached.shaderHealthSummary.isEmpty {
-                return cached.shaderHealthSummary
-            }
-            return opticalFlowController.shaderHealthSummary
-        }()
-        var lines = [
-            "=== GlassMPV 运行状态摘要 ===",
-            "版本: \(AppReleaseInfo.displayVersion) | 模式: \(interpolationMode.rawValue) | 4K超分门控: \(gateStatus) | 补帧判定: \(headerVerdictText)",
-            "1. 屏幕 ProMotion 上限: \(maxScreenFPS) Hz \(maxScreenFPS >= 120 ? "(PASS)" : "(非120Hz)")",
-            "2. 本地/相册导入沙盒通道: \(importCheck)",
-            "3. ANE 光流与硬解直通核: \(opticalStatus)",
-            "4. 着色器与渲染管线: \(reportedShaderHealth)",
-            "5. 本地代理遥测: \(LocalHTTPStreamProxy.shared.proxyDiagnosticSummary())",
-            "6. 黑匣子采样: 共 \(runtimeTimeline.count) 条（最近判定=\(runtimeTimeline.last?.verdictLabel ?? "无")）"
-        ]
-        if currentURL == nil, let cached = lastSessionSummary {
-            lines.append("[上次会话缓存] \(cached.mediaFilename) | \(cached.resolution) | \(cached.fpsSummary) | \(cached.decoderSummary)")
-            if let lastLine = cached.telemetrySummary.last {
-                lines.append("[上次会话计数] \(lastLine)")
-            }
-        }
-        if let hwReport = latestHardwareSelfTestReport {
-            lines.append("[真机\(hwReport.items.count)项硬件自测] \(hwReport.passedCount)/\(hwReport.items.count) PASS")
-        }
-        selfCheckReport = lines.joined(separator: "\n")
-    }
-
-    func runHardwareSelfTestSuite() {
-        guard !isRunningHardwareSelfTest else { return }
-        isRunningHardwareSelfTest = true
-        recordUISwitch("runHardwareSelfTestSuite")
-        Task { @MainActor [weak self] in
-            let report = await RealDeviceDiagnosticSuite.runAllChecks()
-            guard let self else { return }
-            self.latestHardwareSelfTestReport = report
-            self.isRunningHardwareSelfTest = false
-            self.runRealDeviceSelfCheck()
-            self.opticalFlowController.appendLog("[diag] 真机\(report.items.count)项硬件自测完成: \(report.passedCount)/\(report.items.count) PASS")
-        }
-    }
-
-    func exportCurrentFrameDiagnosticQuadPNG() throws -> URL {
-        guard let data = opticalFlowController.captureCurrentFrameDiagnosticQuadPNG() else {
-            throw NSError(
-                domain: "GlassMPV.DiagnosticSnapshot",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "当前尚未捕获到已渲染的视频帧，请先播放视频后再抓拍诊断图。"]
-            )
-        }
-        let url = try FlowDiagnosticSnapshotBuilder.writeSnapshotPNG(data: data)
-        recordUISwitch("exportCurrentFrameDiagnosticQuadPNG (\(data.count) bytes)")
-        return url
     }
 
     func selectFrameRateOption(_ target: OpticalFlowTargetFPS?) {
@@ -1693,9 +666,8 @@ final class PlayerCoordinator: ObservableObject {
     }
 
     func setSpeed(_ value: Double) {
-        speed = value
         recordUISwitch("setSpeed(\(String(format: "%.2g", value))x)")
-        opticalFlowController.setSpeed(value)
+        dispatchInteraction(.setBaseSpeed(value))
     }
 
     func setVideoEnhancementPreset(_ preset: VideoEnhancementPreset) {
@@ -1741,7 +713,7 @@ final class PlayerCoordinator: ObservableObject {
         recordUISwitch("togglePlayPause(\(nextState))")
         opticalFlowController.togglePlayPause()
         if opticalFlowController.isPaused {
-            wasPlayingBeforeBackgroundOrPiP = false
+            dispatchInteraction(.userPaused)
             saveWatchProgressNow()
         }
     }
@@ -1761,7 +733,7 @@ final class PlayerCoordinator: ObservableObject {
         opticalFlowController.isPaused
     }
 
-    private func startPlayback(seekTo: Double = 0, autoPlay: Bool = true) {
+    func startPlayback(seekTo: Double = 0, autoPlay: Bool = true) {
         guard let url = currentURL else { return }
         opticalFlowController.setLabHighFPSLowResFallbackEnabled(preferencesStore.labHighFPSLowResFallbackEnabled)
         opticalFlowController.setEDREnabled(isEDREnabled)

@@ -290,4 +290,78 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertFalse(captured.isEmpty)
         XCTAssertGreaterThanOrEqual(captured.last ?? 0, 64.0)
     }
+
+    func testStage3PlayerInteractionStateMachineTransitions() {
+        var sm = PlayerInteractionStateMachine()
+        XCTAssertEqual(sm.effectiveSpeed, 1.0)
+
+        // 1. 长按 2x 开启与结束恢复原倍速
+        let holdStart = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        XCTAssertEqual(holdStart.setTemporarySpeedBoost, true)
+        XCTAssertEqual(holdStart.applySpeed, 2.0)
+        XCTAssertTrue(sm.isHoldFastForwarding)
+        XCTAssertEqual(sm.effectiveSpeed, 2.0)
+
+        let holdEnd = sm.reduce(.endHoldFastForward)
+        XCTAssertEqual(holdEnd.setTemporarySpeedBoost, false)
+        XCTAssertEqual(holdEnd.applySpeed, 1.0)
+        XCTAssertFalse(sm.isHoldFastForwarding)
+
+        // 2. 2.0x 下长按升至 2.5x，2.75x 下长按封顶 3.0x
+        _ = sm.reduce(.setBaseSpeed(2.0))
+        let hold25 = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        XCTAssertEqual(hold25.applySpeed, 2.5)
+        _ = sm.reduce(.endHoldFastForward)
+
+        _ = sm.reduce(.setBaseSpeed(2.75))
+        let hold30 = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        XCTAssertEqual(hold30.applySpeed, 3.0)
+
+        // 3. 长按期间触发 enterBackground / userPaused / setBaseSpeed / routeDisconnected / closeToHome 均应自动取消 boost 并恢复 baseSpeed
+        let bgDuringHold = sm.reduce(.enterBackground(hasActiveMedia: true, isPaused: false))
+        XCTAssertEqual(bgDuringHold.setTemporarySpeedBoost, false)
+        XCTAssertEqual(bgDuringHold.applySpeed, 2.75)
+        XCTAssertFalse(sm.isHoldFastForwarding)
+        XCTAssertTrue(sm.isAppInBackground)
+        XCTAssertTrue(sm.wasPlayingBeforeBackgroundOrPiP)
+
+        // 后台进 PiP 再返回前台应自动退出 PiP 且保持播放
+        _ = sm.reduce(.pipActiveChanged(true))
+        let fgWithPiP = sm.reduce(.returnToForeground(hasActiveMedia: true, isPaused: false))
+        XCTAssertTrue(fgWithPiP.shouldAutoStopPiP)
+        XCTAssertEqual(fgWithPiP.shouldResumeFromPiPReturn, true)
+        XCTAssertFalse(sm.isAppInBackground)
+
+        // 后台关闭 PiP 后返回前台不误播
+        _ = sm.reduce(.enterBackground(hasActiveMedia: true, isPaused: false))
+        _ = sm.reduce(.pipActiveChanged(true))
+        _ = sm.reduce(.pipDismissedInBackground)
+        _ = sm.reduce(.pipActiveChanged(false))
+        let fgAfterDismiss = sm.reduce(.returnToForeground(hasActiveMedia: true, isPaused: true))
+        XCTAssertFalse(fgAfterDismiss.shouldAutoStopPiP)
+        XCTAssertNil(fgAfterDismiss.shouldResumeFromPiPReturn)
+
+        // userPaused / setBaseSpeed / routeDisconnected / closeToHome 取消长按
+        _ = sm.reduce(.setBaseSpeed(1.25))
+        _ = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        let pauseCancel = sm.reduce(.userPaused)
+        XCTAssertEqual(pauseCancel.setTemporarySpeedBoost, false)
+        XCTAssertEqual(pauseCancel.applySpeed, 1.25)
+
+        _ = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        let speedCancel = sm.reduce(.setBaseSpeed(1.5))
+        XCTAssertEqual(speedCancel.setTemporarySpeedBoost, false)
+        XCTAssertEqual(speedCancel.applySpeed, 1.5)
+
+        _ = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        let routeCancel = sm.reduce(.routeDisconnected)
+        XCTAssertEqual(routeCancel.setTemporarySpeedBoost, false)
+        XCTAssertEqual(routeCancel.applySpeed, 1.5)
+
+        _ = sm.reduce(.beginHoldFastForward(hasActiveMedia: true))
+        let closeCancel = sm.reduce(.closeToHome)
+        XCTAssertEqual(closeCancel.setTemporarySpeedBoost, false)
+        XCTAssertEqual(closeCancel.applySpeed, 1.5)
+        XCTAssertFalse(sm.isPictureInPictureActive)
+    }
 }

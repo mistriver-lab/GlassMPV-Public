@@ -31,9 +31,11 @@ trigger: always_on
 - **大文件定位与并发精读**：读取 >600 行 Swift 文件前，先运行 `python scripts/swift_outline.py <file> [--filter <kw>]` 或 `git grep -n` 取精确行号，再并发调用窄区间 `read_file`。
 - **单次 CI 收敛监控**：禁止手动高频轮询 `gh run list`/`view --log-failed`，统一执行 `python scripts/ci_watch.py --watch`（单次阻塞监控 + 自动下 IPA + 失败摘要 ≤2.5KB）或 `--summary`。
 - **本地门禁先行**：推送前运行 `python scripts/swift_preflight.py` 与 `python -m pytest tests/test_project_integrity.py tests/test_workflow_gates.py -v`（可配置 `git config core.hooksPath .githooks` 启用自动拦截）。
-- **选模与思考等级路由**：
-  - 查 CI / 下 IPA / 改版本号 / 更新 `STATE.md` 与 `CHANGELOG`：**`Hydrogen (Low/Medium)`**，关闭 Orchestrator；
-  - ≤3 个文件的 Swift 6 修改或修补 CI 编译报错：**`Neon (Medium)` 直出**，关闭 Orchestrator；
+- **选模与思考等级路由（已由 `scripts/model_router.py` 代码化门禁）**：
+  - 长对话或不确定档位时，直接运行 `python scripts/model_router.py [--files ... | --task ...]` 获取确定性裁决，禁止凭记忆猜测：
+  - 纯问答 / 查 CI / 下 IPA / 改版本号 / 更新 `STATE.md` 与 `CHANGELOG`：**`Hydrogen (Low)`**，关闭 Orchestrator；
+  - ≤2 个纯 SwiftUI 视图文件微调（`Sources/UI/` 下非 `Coordinator/Manager/Bridge`）：**`Hydrogen (Medium)`**，关闭 Orchestrator；
+  - ≤3 个文件的 Swift 6 修改、并发修复或修补 CI 编译报错：**`Neon (Medium)` 直出**，关闭 Orchestrator；
   - ≥4 个文件跨模块迭代：**Orchestrator + `Neon (Medium/High)`**，Plan 必须写死函数签名与 `#if` 边界；
-  - 复杂算法 / 死锁 / 连续 2 轮未解：先用脚本或 `research` (`flash`) 浓缩证据，再单轮点射 `Neon (Extra)` 或 `Carbon (Medium)`（严禁 `Carbon (High)` 翻读源码），定案后立即降档；
-  - 每个 `beta.x` 发布闭环并写入 `STATE.md` 后再换新窗，绝不在任务中途无故打断。
+  - 复杂算法 / 死锁 / `-19730` 等底层疑难 / 连续 2 轮未解：先用脚本或 `research` (`flash`) 浓缩证据，再单轮点射 `Neon (Extra)` 或 `Carbon (Medium)`（严禁 `Carbon (High)` 翻读源码），定案后立即降档；
+  - 每个 `beta.x` 发布闭环并写入 `STATE.md` 后再 `/compact` 或换新窗，绝不在任务中途无故打断。

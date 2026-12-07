@@ -11,6 +11,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import ci_watch  # noqa: E402
+import model_router  # noqa: E402
+import pack_gemini_consult  # noqa: E402
 import read_device_log  # noqa: E402
 import swift_outline  # noqa: E402
 import swift_preflight  # noqa: E402
@@ -165,3 +167,95 @@ def test_ci_watch_failure_digest_truncation_and_dedup():
     assert len(digest) <= 950
     assert digest.count("cannot find 'bar' in scope") == 1
     assert "[truncated]" in digest
+
+
+def test_model_router_deterministic_tiers_and_long_chat_gate():
+    ops_rec = model_router.recommend_route(["STATE.md", "CHANGELOG.md"])
+    assert ops_rec.model == "Hydrogen"
+    assert ops_rec.thinking == "Low"
+    assert ops_rec.orchestrator is False
+
+    ui_rec = model_router.recommend_route(["Sources/UI/TopCapsuleHUDView.swift"])
+    assert ui_rec.model == "Hydrogen"
+    assert ui_rec.thinking == "Medium"
+    assert ui_rec.orchestrator is False
+
+    # Coordinators in Sources/UI/ touch concurrency/PiP state and must escalate to Neon (Medium).
+    coord_rec = model_router.recommend_route(["Sources/UI/PlayerCoordinator+PictureInPicture.swift"])
+    assert coord_rec.model == "Neon"
+    assert coord_rec.thinking == "Medium"
+    assert coord_rec.orchestrator is False
+
+    refactor_rec = model_router.recommend_route(
+        [
+            "Sources/Engine/PictureInPictureCoordinator.swift",
+            "Sources/Models/UserPreferencesStore.swift",
+            "Sources/UI/PlayerCoordinator+PictureInPicture.swift",
+            "tests/RemoteStreamSuperResAndFallbackTests.swift",
+        ]
+    )
+    assert refactor_rec.model == "Neon"
+    assert refactor_rec.orchestrator is True
+
+    hard_rec = model_router.recommend_route(
+        ["Sources/Engine/VTOpticalFlowEngine.swift"],
+        failed_rounds=2,
+        context_steps=210,
+    )
+    assert "Neon (Extra)" in hard_rec.model
+    assert "STATE.md" in hard_rec.long_chat_action
+
+
+def test_gemini_rule_contains_codified_model_router_gate():
+    gemini_rule = (ROOT / ".agents" / "rules" / "GEMINI.md").read_text(encoding="utf-8")
+    assert "scripts/model_router.py" in gemini_rule
+    assert "Hydrogen (Low)" in gemini_rule
+    assert "Hydrogen (Medium)" in gemini_rule
+    assert "Neon (Medium)" in gemini_rule
+
+
+def test_pack_gemini_consult_combines_log_and_swift_outline(tmp_path: Path):
+    p, sel = pack_gemini_consult.parse_file_spec(r"C:\repo\Sources\Foo.swift:spatial")
+    assert str(p).endswith("Foo.swift")
+    assert sel == "spatial"
+
+    p2, sel2 = pack_gemini_consult.parse_file_spec("Sources/Foo.swift:L10-L25")
+    assert p2 == Path("Sources/Foo.swift")
+    assert sel2 == "L10-L25"
+
+    log_file = tmp_path / "GlassMPV-Log-test.txt"
+    log_file.write_text(
+        "\n".join(
+            [
+                "GlassMPV v0.1.0-beta.47 (Build 133)",
+                "Resolution: 3840x2160",
+                "FPS: 23.98 -> 47.95 fps",
+                "Interpolation Verdict: ANE光流生效 | 已生成 120 帧",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    opts_path = ROOT / "Sources" / "Models" / "OpticalFlowOptions.swift"
+    brief = pack_gemini_consult.build_consult_prompt(
+        topic="spatial2x -19730 熔断排查",
+        file_specs=[f"{opts_path}:InterpolationMode"],
+        log_path=log_file,
+        max_chars=6000,
+    )
+    assert "spatial2x -19730 熔断排查" in brief
+    assert "v0.1.0-beta.47" in brief
+    assert "InterpolationMode" in brief
+    assert "#if !targetEnvironment(simulator)" in brief
+    assert len(brief) <= 6000
+
+
+def test_gemini_desktop_advisor_skill_exists_and_wired():
+    skill_md = ROOT / ".agents" / "skills" / "gemini-desktop-advisor" / "SKILL.md"
+    assert skill_md.is_file(), "Missing .agents/skills/gemini-desktop-advisor/SKILL.md"
+    content = skill_md.read_text(encoding="utf-8")
+    assert "4 Carbon" in content
+    assert "pack_gemini_consult.py" in content
+    assert "read_device_log.py" in content
+    assert "swift_outline.py" in content
+    assert "cua-driver" in content

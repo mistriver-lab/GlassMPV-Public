@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.64"
+    static let releaseTag = "0.1.0-beta.65"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.65",
+            date: "2026-12-07",
+            highlights: [
+                "阶段 3 交互状态机收口 (`PlayerInteractionStateMachine`)：将倍速长按、暂停、后台挂起、PiP 与音频断开的跨态竞争统一收敛至纯值类型 `Sendable` 状态机",
+                "协调器模块化拆解 (`PlayerCoordinator`)：拆分为云盘切流、观看历史与诊断遥测 3 个聚焦扩展文件，主文件瘦身至 <900 行并收紧行高棘轮门禁"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.64",
             date: "2026-12-07",

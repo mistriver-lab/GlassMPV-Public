@@ -176,3 +176,24 @@ def test_stage2_lifecycle_state_machine_and_audio_system_observers():
     assert "mediaServicesWereResetNotification" in rebuff_src
 
 
+def test_stage3_coordinator_interaction_state_machine_and_modular_split():
+    sm_path = UI_DIR / "PlayerInteractionStateMachine.swift"
+    assert sm_path.is_file()
+    sm_src = sm_path.read_text(encoding="utf-8")
+    assert "enum PlayerInteractionEvent" in sm_src
+    assert "struct PlayerInteractionStateMachine" in sm_src
+
+    for ext_name in (
+        "PlayerCoordinator+CloudAndVariants.swift",
+        "PlayerCoordinator+WatchHistory.swift",
+        "PlayerCoordinator+Diagnostics.swift",
+    ):
+        assert (UI_DIR / ext_name).is_file(), f"Missing {ext_name}"
+
+    coord_lines = (UI_DIR / "PlayerCoordinator.swift").read_text(encoding="utf-8").splitlines()
+    assert len(coord_lines) < 900, f"PlayerCoordinator.swift too large: {len(coord_lines)} lines"
+    coord_src = "\n".join(coord_lines)
+    assert "var interactionStateMachine = PlayerInteractionStateMachine()" in coord_src
+    assert "func dispatchInteraction(" in coord_src
+
+

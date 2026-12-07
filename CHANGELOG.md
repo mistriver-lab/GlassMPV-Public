@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.65] - 2026-12-07
+
+### 阶段 3 交互状态机收口与协调器模块化拆解
+- **收口显式交互状态机 (`PlayerInteractionStateMachine.swift` + `PlayerCoordinator`)**：
+  - 将分散在 `PlayerCoordinator`、`+PictureInPicture` 与 `+SystemIntegration` 中的倍速长按、暂停、后台挂起、PiP 激活/关闭与音频路由断开逻辑统一收敛至可单测的纯值类型 `PlayerInteractionStateMachine` (`reduce(_ event:)`)，确保长按 2× 在后台/暂停/切速/断开/退回首页时确定性取消并恢复原倍速。
+- **模块化拆解 `PlayerCoordinator.swift`（`1,895 -> 867` 行）**：
+  - 拆出 `PlayerCoordinator+CloudAndVariants.swift`、`PlayerCoordinator+WatchHistory.swift` 与 `PlayerCoordinator+Diagnostics.swift`，并在 `scripts/swift_preflight.py` 中将行高棘轮收紧至 `900` 行。
+- **补充阶段 3 单测与静态门禁 (`RegressionGuardrailTests.swift` + `test_ui_performance_gates.py`)**：
+  - 覆盖 `PlayerInteractionStateMachine` 全事件迁移与新拆分模块结构断言。
+
 ## [v0.1.0-beta.64] - 2026-12-07
 
 ### 阶段 2 系统稳定性重塑：显式播放生命周期状态机 + 音频配置/媒体服务中断自愈

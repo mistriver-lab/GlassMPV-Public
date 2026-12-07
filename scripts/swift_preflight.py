@@ -23,7 +23,7 @@ SWIFT_FILE_LINE_RATCHET: dict[str, int] = {
     "tests/OpticalFlowAlgorithmTests.swift": 2820,
     "Sources/Engine/MetalVideoEnhancer.swift": 2470,
     "Sources/Engine/RemoteStreamOpticalFlowWorker.swift": 2020,
-    "Sources/UI/PlayerCoordinator.swift": 1900,
+    "Sources/UI/PlayerCoordinator.swift": 900,
     "Sources/UI/LiquidGlassPlayerView.swift": 1610,
     "Sources/Engine/ProxyUpstreamRelays.swift": 1590,
     "Sources/Engine/MediaSourceClients.swift": 1510,
