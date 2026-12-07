@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import QuartzCore
+import UIKit
 
 extension OpticalFlowPlayerController {
     @MainActor
@@ -350,7 +351,10 @@ extension OpticalFlowPlayerController {
         token: UUID
     ) -> RemoteStreamOpticalFlowWorker {
         let nativeSize = displayContainer?.window?.windowScene?.screen.nativeBounds.size
-            ?? UIScreen.main.nativeBounds.size
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.screen.nativeBounds.size
+            ?? CGSize(width: 2304, height: 1296)
         let screenLong = max(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
         let screenShort = min(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
         return RemoteStreamOpticalFlowWorker(
