@@ -461,6 +461,7 @@ extension RemoteStreamOpticalFlowWorker {
         sourceIntervalMs: Double,
         thermalNow: ProcessInfo.ThermalState
     ) {
+#if !targetEnvironment(simulator)
         if candidateIndex > 0 && elapsedMs < sourceIntervalMs * 0.52 && thermalNow == .nominal {
             abundantUpgradeStreak += 1
         } else {
@@ -478,13 +479,12 @@ extension RemoteStreamOpticalFlowWorker {
             candidateIndex -= 1
             resolutionUpgradesPerformed += 1
             abundantUpgradeStreak = 0
-            #if !targetEnvironment(simulator)
             teardownSession()
-            #endif
             totalInterpolationMs = 0
             batchCount = 0
             onLog?("[remote][perf] 算力长期富余 (单对=\(String(format: "%.1f", elapsedMs))ms < 52%预算)，\(prevLabel) 自动升档恢复 -> \(candidates[candidateIndex].displayLabel)")
         }
+#endif
     }
 }
 
