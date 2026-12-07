@@ -2,15 +2,15 @@
 > 🚨 **反重力智能体铁律**：每次开启新会话首轮静默读取本文件，并在回复开头输出 <50 字【现场复原快照】。
 
 ## 📌 项目基本元数据
-- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `3b633ef` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `3b633ef` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.66-b184-unsigned.ipa`）
-- **当前阶段**：`已完成 v0.1.0-beta.66 (Build 184) 真机日志回归修复：① 去重后台/锁屏 `[ffmpeg][bg]` 通知并消除回切前台双次 `seekFFmpeg` 卡顿（由 `FFmpegPlaybackStateMachine.returnToForeground` 唯一触发重同步）；② 修正停播后 `Self Check` 复用 `lastSessionSummary.is4KGated` 门控状态；CI Run 47736977596 全绿出包`
-- **最后活跃时间**：`2026-12-07 10:59:24` | **最近安全快照**：`3b633ef`（CI Run `47736977596` 绿灯出包）
+- **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `f052bdc` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `f052bdc` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.68-b190-unsigned.ipa`）
+- **当前阶段**：`已完成 v0.1.0-beta.68 (Build 190) iPad 11 寸高分适配与 PGS 字幕防闪烁修复：① 传入真实屏幕 nativeBounds，为短边 >=1480 且长边 >=2200 的 iPad 在 2× 模式解锁 2304×1296 原生高分输入，并新增算力长期富余（<52% 预算连续 60 对且温控正常）自动升档恢复机制；② 含 beta.67 PGS 图形字幕真实播放时间淘汰锚点修复（根治 75s 超前 demux 误删导致时隐时现）与常驻视图防抖；CI Run 47765938970 全绿 127/127 出包`
+- **最后活跃时间**：`2026-12-07 14:58:38` | **最近安全快照**：`f052bdc`（CI Run `47765938970` 绿灯出包）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成 v0.1.0-beta.66 (Build 184) 真机日志回归修复：去重后台/前台双 Seek 卡顿 + 修正停播 Self Check 4K 门控显示；CI Run 47736977596 全绿 125/125`
+`已完成 v0.1.0-beta.68 (Build 190)：iPad 11 寸 2K ANE 高分档解锁 + 算力富余自动升档 + 根治 PGS 图形字幕 75s 超前误删时隐时现；CI Run 47765938970 全绿 127/127`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -31,13 +31,13 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.66`（`mistriver-lab/GlassMPV-Public` @ `3b633ef`，CI Run `47736977596`）iOS 模拟器测试 125/125 与 Release 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.66-b184-unsigned.ipa`（`23,379,125` bytes）
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.68`（`mistriver-lab/GlassMPV-Public` @ `f052bdc`，CI Run `47765938970`）iOS 模拟器测试 127/127 与 Release 打包全绿，交付 `dist/GlassMPV-0.1.0-beta.68-b190-unsigned.ipa`（`23,377,165` bytes）
 <!-- AGY:REGRESSION:END -->
-- **门禁评级**：🟢 [PASS]（本地 `swift_preflight 0 issues`、`pytest 34/34`、远程 macOS `GlassMPVTests` 125/125 与 Release Beta IPA 交付均已绿灯）
+- **门禁评级**：🟢 [PASS]（本地 `swift_preflight 0 issues`、`pytest 34/34`、远程 macOS `GlassMPVTests` 127/127 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
-  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.66-b184-unsigned.ipa`（`23,379,125` bytes）。
-  - 本轮真机日志回归修复（`beta.66`）：① 修复 `OpticalFlowPlayerController+PlaybackAndPiP` 在退后台时重复输出 `[ffmpeg][bg]` 及回前台时与 `FFmpegPlaybackStateMachine.returnToForeground` 重复触发两次 `seekFFmpeg` 导致 ~12s 卡顿的问题；② 修复 `PlayerCoordinator+Diagnostics` 停播后 `Self Check` 未复用 `lastSessionSummary.is4KGated` 导致 4K 门控显示不一致的问题。
-  - 上一版本归档：`v0.1.0-beta.65`（Build 183，`eee809e`，CI Run `47733095576` 绿灯 125/125）。
+  - 最新交付 IPA：`dist/GlassMPV-0.1.0-beta.68-b190-unsigned.ipa`（`23,377,165` bytes）。
+  - 本轮 iPad 11 寸高分适配与 PGS 字幕修复闭环（`beta.67`~`beta.68`）：① `SubtitleManager` 改用真实播放进度 `lastDisplayMediaTime` 作为淘汰锚点，根治 `vPkt=1800`（超前 75s）提前误删当前 PGS 字幕导致的“时隐时现”，同时让 `CachedBitmapSubtitleImageView` 常驻消除间隙重建抖动；② `RemoteStreamOpticalFlowWorker` 传入真实屏幕 `nativeBounds`，为 iPad 大屏（短边 `>=1480` 且长边 `>=2200`）在 2× 模式解锁 `2304×1296` 2K ANE 档位，并新增算力长期富余（`<52%` 预算连续 60 对且温控正常）自动升档恢复机制；③ 新增 `testSubtitleManagerPreservesLiveBitmapsUnder75sDemuxLead` 与 `testStage4IPadLargeScreen2KPlanAndAbundantUpgrade`。
+  - 上一版本归档：`v0.1.0-beta.66`（Build 184，`3b633ef`，CI Run `47736977596` 绿灯 125/125）。
 - **架构演进路线图**：
   - [x] **一期 A (`v0.1.0-beta.20`, Build 68)**：独立 `.metal` 预编译 `default.metallib` (`MTL_FAST_MATH=NO`) + BT.2020 10-bit P010 真 EDR (`.rgba16Float`) + `PlaybackBackendControlling` 接口抽象 + CI Homebrew 缓存与 `default.metallib` 门禁。
   - [x] **一期 B (`v0.1.0-beta.21`, Build 75)**：将 `VTOpticalFlowEngine.swift`、`LiquidGlassPlayerView.swift`、`LocalHTTPStreamProxy.swift` 与 `GlassMPVTests.swift` 拆分为聚焦单一职责的模块文件与 5 组独立 XCTest 套件。
