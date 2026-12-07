@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import UIKit
 import XCTest
@@ -274,8 +275,10 @@ final class RegressionGuardrailTests: XCTestCase {
 
     func testFFmpegSessionHandlesConfigChangeAndMediaServicesReset() {
         let session = FFmpegDemuxDecodeSession(url: URL(fileURLWithPath: "/tmp/nonexistent.mkv"), autoPlay: true)
-        var resyncPTS: [Double] = []
-        session.onVideoDecoderNeedsResync = { pts in resyncPTS.append(pts) }
+        let resyncPTSLock = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        session.onVideoDecoderNeedsResync = { pts in
+            resyncPTSLock.withLock { $0.append(pts) }
+        }
         session.anchorClockIfNeeded(at: 64.0)
         XCTAssertEqual(session.currentLifecyclePhase(), .playing)
 
@@ -283,7 +286,8 @@ final class RegressionGuardrailTests: XCTestCase {
         session.handleMediaServicesReset()
         XCTAssertTrue(session.controlLock.withLock { $0.needsVideoCodecReopen })
         XCTAssertEqual(session.currentLifecyclePhase(), .recovering)
-        XCTAssertFalse(resyncPTS.isEmpty)
-        XCTAssertGreaterThanOrEqual(resyncPTS.last ?? 0, 64.0)
+        let captured = resyncPTSLock.withLock { $0 }
+        XCTAssertFalse(captured.isEmpty)
+        XCTAssertGreaterThanOrEqual(captured.last ?? 0, 64.0)
     }
 }
