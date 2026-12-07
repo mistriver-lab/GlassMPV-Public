@@ -217,7 +217,8 @@ extension PlayerCoordinator {
             return currentOpticalSelfCheckStatus()
         }()
 
-        let gateStatus = isSuperResolutionDisabledBy4K ? "已触发4K禁超分" : "允许2×空间超分"
+        let effective4KGated = (currentURL == nil ? lastSessionSummary?.is4KGated : nil) ?? isSuperResolutionDisabledBy4K
+        let gateStatus = effective4KGated ? "已触发4K禁超分" : "允许2×空间超分"
         let headerVerdictText: String = {
             if currentURL == nil, let cached = lastSessionSummary {
                 return "已停播(上次会话: \(cached.resolution) | \(cached.fpsSummary))"

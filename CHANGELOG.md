@@ -2,6 +2,14 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.66] - 2026-12-07
+
+### 消除退后台回切双 Seek 卡顿 & 修正停播自检 4K 门控显示
+- **去重 `[bg]` 与回切双 Seek (`OpticalFlowPlayerController+PlaybackAndPiP.swift`)**：
+  - 仅在首次挂起时记录 `[ffmpeg][bg]` 日志；返回前台时由 `FFmpegPlaybackStateMachine.returnToForeground` 唯一触发 `onVideoDecoderNeedsResync` 执行单次 `seekFFmpeg`，移除 `updateAppBackgroundState(false)` 中的重复 `seekFFmpeg` 调用，避免清空两次缓冲并重拉两次 HTTP Range。
+- **修正停播后自检 4K 超分门控显示 (`PlayerCoordinator+Diagnostics.swift`)**：
+  - 当 `currentURL == nil` 时复用 `lastSessionSummary.is4KGated`，确保停播后 `Self Check` 与 `4K Super-Res Gated` 保持一致。
+
 ## [v0.1.0-beta.65] - 2026-12-07
 
 ### 阶段 3 交互状态机收口与协调器模块化拆解

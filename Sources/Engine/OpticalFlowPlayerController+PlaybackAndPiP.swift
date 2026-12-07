@@ -149,8 +149,10 @@ extension OpticalFlowPlayerController {
         pipState.isAppInBackground = isBackground
         if isBackground {
             if isFFmpegStream && !isPictureInPictureActive && !pipState.isTransitioningToPiP {
-                _ = ffmpegSession?.setVideoDecodingSuspended(true)
-                appendLog("[ffmpeg][bg] 进入后台/锁屏，暂停 VideoToolbox 视频解码防止会话失效")
+                let wasSuspended = ffmpegSession?.setVideoDecodingSuspended(true) ?? false
+                if !wasSuspended {
+                    appendLog("[ffmpeg][bg] 进入后台/锁屏，暂停 VideoToolbox 视频解码防止会话失效")
+                }
             }
             if currentURL != nil {
                 displayContainer?.setMetalOverlayActive(false)
@@ -167,7 +169,6 @@ extension OpticalFlowPlayerController {
                 if wasSuspended {
                     let targetPTS = ffmpegSession?.currentPlaybackClockSeconds() ?? currentTime
                     appendLog(String(format: "[ffmpeg][fg] 返回前台，自动重建视频解码器并同步至 t=%.2fs", targetPTS))
-                    seekFFmpeg(to: targetPTS)
                 }
             }
             if currentURL != nil {

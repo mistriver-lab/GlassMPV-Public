@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.65"
+    static let releaseTag = "0.1.0-beta.66"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.66",
+            date: "2026-12-07",
+            highlights: [
+                "消除锁屏/退后台回切重复 Seek 与冗余 `[bg]` 日志（`OpticalFlowPlayerController+PlaybackAndPiP`）：由 `FFmpegPlaybackStateMachine.returnToForeground` 唯一触发 `onVideoDecoderNeedsResync` 单次重同步，缩短回切恢复卡顿",
+                "修复停播后 `Self Check` 4K 超分门控状态误判（`PlayerCoordinator+Diagnostics`）：停播时复用 `lastSessionSummary.is4KGated`"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.65",
             date: "2026-12-07",
