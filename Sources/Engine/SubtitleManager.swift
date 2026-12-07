@@ -47,7 +47,7 @@ final class SubtitleManager: ObservableObject {
     @Published var isLoadingTrack: Bool = false
     @Published var isScanningCloudDirectory: Bool = false
     @Published var statusMessage: String?
-    @Published private(set) var embeddedLiveLines: [String] = []
+    @Published var embeddedLiveLines: [String] = []
     @Published private(set) var ffmpegActiveBitmap: FFmpegSubtitleBitmapFrame?
     private var ffmpegLiveBitmaps: [FFmpegSubtitleBitmapFrame] = []
     private var ffmpegLiveCues: [(id: Int, start: Double, expiresAt: Double, lines: [String])] = []
