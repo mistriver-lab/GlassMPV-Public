@@ -3,7 +3,7 @@ import Combine
 import CoreMedia
 import Foundation
 
-private final class LegibleOutputBridge: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+final class LegibleOutputBridge: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
     private let onLines: @Sendable ([String]) -> Void
 
     init(onLines: @escaping @Sendable ([String]) -> Void) {
