@@ -414,9 +414,7 @@ struct SubtitleOverlayView: View {
                 )
                 let bitmap = subtitleManager.displayBitmap(at: optical.currentTime)
                 ZStack(alignment: .bottom) {
-                    if let bitmap {
-                        CachedBitmapSubtitleImageView(bitmap: bitmap, canvasSize: geo.size)
-                    }
+                    CachedBitmapSubtitleImageView(bitmap: bitmap, canvasSize: geo.size)
                     VStack {
                         Spacer()
                         if !styledLines.isEmpty {

@@ -364,4 +364,48 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertEqual(closeCancel.applySpeed, 1.5)
         XCTAssertFalse(sm.isPictureInPictureActive)
     }
+
+    func testSubtitleManagerPreservesLiveBitmapsUnder75sDemuxLead() {
+        let manager = SubtitleManager()
+        let track = SubtitleTrackOption(
+            id: "ffmpeg-sub:5",
+            displayName: "简体中文 (PGS)",
+            detail: "图形字幕",
+            source: .embedded(id: "5", language: "chi", isForced: false)
+        )
+        manager.attachFFmpegEmbeddedTracks([track])
+
+        // 模拟当前播放进度在 t = 100.0s
+        XCTAssertNil(manager.displayBitmap(at: 100.0))
+
+        let makeFrame: (Double, Double) -> FFmpegSubtitleBitmapFrame = { start, expires in
+            FFmpegSubtitleBitmapFrame(
+                rgbaData: Data(repeating: 255, count: 16),
+                width: 2,
+                height: 2,
+                x: 10,
+                y: 10,
+                canvasWidth: 1920,
+                canvasHeight: 1080,
+                startTime: start,
+                expiresAt: expires
+            )
+        }
+
+        // 当前与近期未来字幕（t=102s, 110s）
+        manager.updateFFmpegSubtitleBitmap(makeFrame(102.0, 106.0))
+        manager.updateFFmpegSubtitleBitmap(makeFrame(110.0, 114.0))
+
+        // 模拟 demux 队列领先 75 秒预解码到 t = 177s 的字幕
+        manager.updateFFmpegSubtitleBitmap(makeFrame(177.0, 181.0))
+
+        // 播放到 103.5s 与 111.5s 时，绝不能被 75 秒超前的解码包误删
+        let at103 = manager.displayBitmap(at: 103.5)
+        XCTAssertNotNil(at103, "75s 超前 demux 不应淘汰当前正在播放的 PGS 字幕")
+        XCTAssertEqual(at103?.startTime, 102.0)
+
+        let at111 = manager.displayBitmap(at: 111.5)
+        XCTAssertNotNil(at111, "75s 超前 demux 不应淘汰近期即将播放的 PGS 字幕")
+        XCTAssertEqual(at111?.startTime, 110.0)
+    }
 }

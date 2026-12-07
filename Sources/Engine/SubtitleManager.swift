@@ -52,6 +52,7 @@ final class SubtitleManager: ObservableObject {
     private var ffmpegLiveBitmaps: [FFmpegSubtitleBitmapFrame] = []
     private var ffmpegLiveCues: [(id: Int, start: Double, expiresAt: Double, lines: [String])] = []
     private var ffmpegLiveCueSeq: Int = 0
+    private var lastDisplayMediaTime: Double = -1
     var ffmpegSubtitleSelectionHandler: ((Int?) -> Void)?
     var ffmpegSubtitleEncodingHandler: ((SubtitleTextEncodingOption) -> Void)?
 
@@ -62,11 +63,11 @@ final class SubtitleManager: ObservableObject {
     private let styleDefaultsKey = "glassmpv.subtitle.style.v2"
     private let legacyStyleDefaultsKey = "glassmpv.subtitle.style.v1"
     private let styleDefaults: UserDefaults
-    private weak var activePlayerItem: AVPlayerItem?
+    var activePlayerItem: AVPlayerItem?
     private var activeLocalURL: URL?
     private var activeLegibleGroup: AVMediaSelectionGroup?
-    private var activeLegibleOutput: AVPlayerItemLegibleOutput?
-    private var legibleBridge: LegibleOutputBridge?
+    var activeLegibleOutput: AVPlayerItemLegibleOutput?
+    var legibleBridge: LegibleOutputBridge?
     private var loadGeneration: UInt64 = 0
     private var isAutoSelectedTrack: Bool = false
     private var deferredPreferredFFmpegTrackID: String?
@@ -113,6 +114,7 @@ final class SubtitleManager: ObservableObject {
         if style.preferredEncoding != .auto { style.preferredEncoding = .auto }
         loadedCues.removeAll(); lastLoadedSubtitleRawData = nil; lastLoadedSubtitleExtension = ""
         embeddedLiveLines.removeAll(); ffmpegLiveCues.removeAll(); ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil
+        lastDisplayMediaTime = -1
         isLoadingTrack = false; isScanningCloudDirectory = false; statusMessage = nil
     }
 
@@ -143,33 +145,48 @@ final class SubtitleManager: ObservableObject {
     func updateFFmpegEmbeddedLines(_ lines: [String], startTime: Double, expiresAt: Double) {
         if lines.isEmpty {
             ffmpegLiveCues.removeAll()
+            lastDisplayMediaTime = -1
             return
         }
-        let nowPTS = startTime
-        ffmpegLiveCues.removeAll { $0.expiresAt + 90.0 < nowPTS }
+        let pruneAnchor = (lastDisplayMediaTime >= 0) ? min(startTime, lastDisplayMediaTime) : startTime
+        ffmpegLiveCues.removeAll { $0.expiresAt + 30.0 < pruneAnchor }
         if !ffmpegLiveCues.contains(where: { $0.lines == lines && abs($0.start - startTime) < 0.05 }) {
             ffmpegLiveCueSeq &+= 1
             ffmpegLiveCues.append((id: ffmpegLiveCueSeq, start: startTime, expiresAt: expiresAt, lines: lines))
-            if ffmpegLiveCues.count > 96 {
-                ffmpegLiveCues.removeFirst(ffmpegLiveCues.count - 96)
+            if ffmpegLiveCues.count > 240 {
+                ffmpegLiveCues.removeAll { $0.expiresAt + 2.0 < pruneAnchor }
+                if ffmpegLiveCues.count > 240 {
+                    ffmpegLiveCues.removeFirst(ffmpegLiveCues.count - 240)
+                }
             }
         }
     }
 
     func updateFFmpegSubtitleBitmap(_ bitmap: FFmpegSubtitleBitmapFrame?) {
-        guard let bitmap else { ffmpegLiveBitmaps.removeAll(); ffmpegActiveBitmap = nil; return }
+        guard let bitmap else {
+            ffmpegLiveBitmaps.removeAll()
+            ffmpegActiveBitmap = nil
+            lastDisplayMediaTime = -1
+            return
+        }
         if bitmap.isClearCommand {
             ffmpegLiveBitmaps = ffmpegLiveBitmaps.map { $0.trimmedExpires(at: bitmap.startTime) }
             return
         }
+        let pruneAnchor = (lastDisplayMediaTime >= 0) ? min(bitmap.startTime, lastDisplayMediaTime) : bitmap.startTime
         ffmpegLiveBitmaps = ffmpegLiveBitmaps
             .map { $0.trimmedExpires(at: bitmap.startTime) }
-            .filter { $0.expiresAt + 45.0 >= bitmap.startTime }
+            .filter { $0.expiresAt + 20.0 >= pruneAnchor }
         if let last = ffmpegLiveBitmaps.last, bitmap.startTime < last.startTime {
             let idx = ffmpegLiveBitmaps.firstIndex { $0.startTime > bitmap.startTime } ?? ffmpegLiveBitmaps.endIndex
             ffmpegLiveBitmaps.insert(bitmap, at: idx)
         } else { ffmpegLiveBitmaps.append(bitmap) }
-        if ffmpegLiveBitmaps.count > 160 { ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 160) }
+        if ffmpegLiveBitmaps.count > 360 {
+            ffmpegLiveBitmaps.removeAll { $0.expiresAt + 2.0 < pruneAnchor }
+            if ffmpegLiveBitmaps.count > 360 {
+                ffmpegLiveBitmaps.removeFirst(ffmpegLiveBitmaps.count - 360)
+            }
+        }
         ffmpegActiveBitmap = ffmpegLiveBitmaps.last ?? bitmap
     }
 
@@ -518,6 +535,9 @@ final class SubtitleManager: ObservableObject {
     }
 
     func displayLines(at mediaTime: Double) -> [String] {
+        if mediaTime.isFinite && mediaTime >= 0 {
+            lastDisplayMediaTime = mediaTime
+        }
         guard isEnabled, selectedTrackID != nil else { return [] }
         let rawLines: [String]
         if let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:") {
@@ -550,35 +570,12 @@ final class SubtitleManager: ObservableObject {
     }
 
     func displayBitmap(at mediaTime: Double) -> FFmpegSubtitleBitmapFrame? {
+        if mediaTime.isFinite && mediaTime >= 0 {
+            lastDisplayMediaTime = mediaTime
+        }
         guard isEnabled, let activeTrack, activeTrack.id.hasPrefix("ffmpeg-sub:") else { return nil }
         let query = mediaTime + (style.timeOffsetSeconds.isFinite ? style.timeOffsetSeconds : 0)
         return ffmpegLiveBitmaps.last { !$0.isClearCommand && ($0.startTime - 0.15) <= query && query <= $0.expiresAt }
-    }
-
-    private func attachLegibleOutputIfNeeded(to item: AVPlayerItem) {
-        if let existing = activeLegibleOutput, item.outputs.contains(existing) {
-            return
-        }
-        detachLegibleOutput()
-        let output = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
-        output.suppressesPlayerRendering = true
-        let bridge = LegibleOutputBridge { [weak self] lines in
-            Task { @MainActor [weak self] in
-                self?.embeddedLiveLines = lines
-            }
-        }
-        output.setDelegate(bridge, queue: DispatchQueue.main)
-        item.add(output)
-        self.activeLegibleOutput = output
-        self.legibleBridge = bridge
-    }
-
-    private func detachLegibleOutput() {
-        if let output = activeLegibleOutput {
-            activePlayerItem?.remove(output)
-        }
-        activeLegibleOutput = nil
-        legibleBridge = nil
     }
 
     nonisolated static func buildCloudSubtitleCandidates(

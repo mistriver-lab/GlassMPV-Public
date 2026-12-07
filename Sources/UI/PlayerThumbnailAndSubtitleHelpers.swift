@@ -68,20 +68,21 @@ struct AsyncLocalThumbnailView<Placeholder: View>: View {
 }
 
 struct CachedBitmapSubtitleImageView: View {
-    let bitmap: FFmpegSubtitleBitmapFrame
+    let bitmap: FFmpegSubtitleBitmapFrame?
     let canvasSize: CGSize
     @State private var cachedImage: UIImage?
     @State private var cachedKey: String
 
-    init(bitmap: FFmpegSubtitleBitmapFrame, canvasSize: CGSize) {
+    init(bitmap: FFmpegSubtitleBitmapFrame?, canvasSize: CGSize) {
         self.bitmap = bitmap
         self.canvasSize = canvasSize
         self._cachedKey = State(initialValue: Self.makeFrameKey(for: bitmap))
-        self._cachedImage = State(initialValue: bitmap.makeUIImage())
+        self._cachedImage = State(initialValue: bitmap?.makeUIImage())
     }
 
-    private static func makeFrameKey(for bitmap: FFmpegSubtitleBitmapFrame) -> String {
-        "\(bitmap.startTime)-\(bitmap.expiresAt)-\(bitmap.width)x\(bitmap.height)-\(bitmap.x),\(bitmap.y)-\(bitmap.rgbaData.count)"
+    private static func makeFrameKey(for bitmap: FFmpegSubtitleBitmapFrame?) -> String {
+        guard let bitmap else { return "none" }
+        return "\(bitmap.startTime)-\(bitmap.expiresAt)-\(bitmap.width)x\(bitmap.height)-\(bitmap.x),\(bitmap.y)-\(bitmap.rgbaData.count)"
     }
 
     private var frameKey: String {
@@ -89,11 +90,11 @@ struct CachedBitmapSubtitleImageView: View {
     }
 
     var body: some View {
-        let cw = max(1, CGFloat(bitmap.canvasWidth))
-        let ch = max(1, CGFloat(bitmap.canvasHeight))
+        let cw = max(1, CGFloat(bitmap?.canvasWidth ?? 1920))
+        let ch = max(1, CGFloat(bitmap?.canvasHeight ?? 1080))
         ZStack(alignment: .topLeading) {
             Color.clear
-            if let cachedImage {
+            if let bitmap, let cachedImage {
                 Image(uiImage: cachedImage)
                     .resizable()
                     .interpolation(.high)
@@ -114,9 +115,9 @@ struct CachedBitmapSubtitleImageView: View {
 
     private func syncImageIfNeeded() {
         let key = frameKey
-        guard key != cachedKey || cachedImage == nil else { return }
+        guard key != cachedKey || (bitmap != nil && cachedImage == nil) else { return }
         cachedKey = key
-        cachedImage = bitmap.makeUIImage()
+        cachedImage = bitmap?.makeUIImage()
     }
 }
 

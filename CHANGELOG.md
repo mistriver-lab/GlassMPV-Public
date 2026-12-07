@@ -2,6 +2,14 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.67] - 2026-12-07
+
+### 根治 PGS 图形字幕在高缓冲下时隐时现 & 常驻视图防抖
+- **修复超前 Demux 误删当前字幕 (`SubtitleManager.swift`)**：
+  - `updateFFmpegSubtitleBitmap` / `updateFFmpegEmbeddedLines` 改用真实播放时间 `lastDisplayMediaTime` 与新包时间的较小值作为淘汰锚点，彻底避免 `vPkt=1800`（超前 ~75s）预解码时提前把当前和未来 30s 内的 PGS 字幕误删导致“时隐时现”；同时放宽活队列上限并优先清理已播完条目。
+- **常驻图形字幕视图 (`PlayerThumbnailAndSubtitleHelpers.swift` + `PlayerLibraryAndSubtitleSheets.swift`)**：
+  - `CachedBitmapSubtitleImageView` 支持可选 `FFmpegSubtitleBitmapFrame?` 并常驻于 `SubtitleOverlayView`，消除相邻字幕间隙视图销毁重建引起的闪烁与主线程微卡顿。
+
 ## [v0.1.0-beta.66] - 2026-12-07
 
 ### 消除退后台回切双 Seek 卡顿 & 修正停播自检 4K 门控显示

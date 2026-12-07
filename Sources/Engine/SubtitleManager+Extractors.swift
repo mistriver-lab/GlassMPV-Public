@@ -65,4 +65,30 @@ extension SubtitleManager {
         }
         return nil
     }
+
+    func attachLegibleOutputIfNeeded(to item: AVPlayerItem) {
+        if let existing = activeLegibleOutput, item.outputs.contains(existing) {
+            return
+        }
+        detachLegibleOutput()
+        let output = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
+        output.suppressesPlayerRendering = true
+        let bridge = LegibleOutputBridge { [weak self] lines in
+            Task { @MainActor [weak self] in
+                self?.embeddedLiveLines = lines
+            }
+        }
+        output.setDelegate(bridge, queue: DispatchQueue.main)
+        item.add(output)
+        self.activeLegibleOutput = output
+        self.legibleBridge = bridge
+    }
+
+    func detachLegibleOutput() {
+        if let output = activeLegibleOutput {
+            activePlayerItem?.remove(output)
+        }
+        activeLegibleOutput = nil
+        legibleBridge = nil
+    }
 }
