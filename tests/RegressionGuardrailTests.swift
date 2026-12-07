@@ -365,13 +365,14 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertFalse(sm.isPictureInPictureActive)
     }
 
+    @MainActor
     func testSubtitleManagerPreservesLiveBitmapsUnder75sDemuxLead() {
         let manager = SubtitleManager()
         let track = SubtitleTrackOption(
             id: "ffmpeg-sub:5",
             displayName: "简体中文 (PGS)",
             detail: "图形字幕",
-            source: .embedded(id: "5", language: "chi", isForced: false)
+            source: .embedded(optionIndex: 5, languageCode: "chi", displayName: "简体中文 (PGS)")
         )
         manager.attachFFmpegEmbeddedTracks([track])
 
@@ -407,5 +408,44 @@ final class RegressionGuardrailTests: XCTestCase {
         let at111 = manager.displayBitmap(at: 111.5)
         XCTAssertNotNil(at111, "75s 超前 demux 不应淘汰近期即将播放的 PGS 字幕")
         XCTAssertEqual(at111?.startTime, 110.0)
+    }
+
+    func testStage4IPadLargeScreen2KPlanAndAbundantUpgrade() {
+        // 11 寸 iPad Pro (2388x1668) 解锁 2304x1296 2K 首档
+        let ipadPlan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 1632,
+            targetFPS: .x2,
+            maxInterpolatedFrames: 1,
+            screenMaxLongSide: 2388,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertEqual(ipadPlan.first?.width, 2304)
+        XCTAssertEqual(ipadPlan.map(\.width), [2304, 1920, 1536, 1280, 960])
+
+        // iPhone (2556x1179) 保持 1920x1080 上限不变
+        let iphonePlan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 1632,
+            targetFPS: .x2,
+            maxInterpolatedFrames: 1,
+            screenMaxLongSide: 2556,
+            screenMaxShortSide: 1179
+        )
+        XCTAssertEqual(iphonePlan.map(\.width), [1920, 1536, 1280, 960])
+
+        // 算力长期富余自动回升判定
+        XCTAssertFalse(RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
+            candidateIndex: 0, processMs: 16.0, sourceIntervalMs: 41.7,
+            thermalState: .nominal, abundantStreak: 60, upgradesPerformed: 0
+        ))
+        XCTAssertTrue(RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
+            candidateIndex: 2, processMs: 16.6, sourceIntervalMs: 41.7,
+            thermalState: .nominal, abundantStreak: 60, upgradesPerformed: 0
+        ))
+        XCTAssertFalse(RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
+            candidateIndex: 2, processMs: 16.6, sourceIntervalMs: 41.7,
+            thermalState: .fair, abundantStreak: 60, upgradesPerformed: 0
+        ))
     }
 }

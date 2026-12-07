@@ -348,29 +348,6 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         return [(960, 540), (640, 360)]
     }
 
-    static func buildHybridFlowCandidates(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        maxInterpolatedFrames: Int
-    ) -> [(width: Int, height: Int)] {
-        let safeW = max(2, sourceWidth)
-        let safeH = max(2, sourceHeight)
-        let caps = flowResolutionCaps(forMaxInterpolatedFrames: max(1, maxInterpolatedFrames))
-        var result: [(width: Int, height: Int)] = []
-        for (longCap, shortCap) in caps {
-            let fitted = OpticalFlowResolutionPlanner.fitProportionally(
-                width: safeW,
-                height: safeH,
-                maxLongSide: longCap,
-                maxShortSide: shortCap
-            )
-            if !result.contains(where: { $0.width == fitted.width && $0.height == fitted.height }) {
-                result.append((width: fitted.width, height: fitted.height))
-            }
-        }
-        return result
-    }
-
     static func resolutionCaps(forMaxInterpolatedFrames maxInterp: Int) -> [(Int, Int)] {
         if maxInterp <= 1 {
             return [(1920, 1080), (1440, 810), (1280, 720), (960, 540)]
@@ -391,12 +368,12 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
     ) -> [(Int, Int)] {
         switch targetFPS {
         case .x2:
+            let isLargeTabletScreen = (screenMaxLongSide >= 2200 && screenMaxShortSide >= 1480)
             let topLong = min(1920, max(1536, screenMaxLongSide))
             let topShort = min(1080, max(864, screenMaxShortSide))
             var caps: [(Int, Int)] = []
-            if topLong > 1536 && topShort > 864 {
-                caps.append((topLong, topShort))
-            }
+            if isLargeTabletScreen { caps.append((2304, 1296)) }
+            if topLong > 1536 && topShort > 864 { caps.append((topLong, topShort)) }
             caps.append(contentsOf: [(1536, 864), (1280, 720), (960, 540)])
             return caps
         case .fps60:
@@ -791,6 +768,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var lastSourceLongSide: Int = 0
     private var pendingRenderBusyDrops: Int = 0
     private var enginePreference: InterpolationEnginePreference
+    let screenMaxLongSide: Int
+    let screenMaxShortSide: Int
     private var generation: UInt64 = 0
     private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
     private var isProcessing = false
@@ -817,8 +796,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         cooldownPairs: 24
     )
     var warmupPairsRemaining: Int = 8
-    private var totalInterpolationMs: Double = 0
-    private var batchCount: Int = 0
+    var totalInterpolationMs: Double = 0
+    var batchCount: Int = 0
+    var abundantUpgradeStreak: Int = 0
+    var resolutionUpgradesPerformed: Int = 0
     private var vtsrRetryRequested: Bool = false
     private var stagePrepMs: Double = 0
     private var stageANEMs: Double = 0
@@ -877,6 +858,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         preferQualityEnhancementCoop: Bool = false,
         useArchivedLowResHighFPS: Bool = true,
         enginePreference: InterpolationEnginePreference = .aneNeural,
+        screenMaxLongSide: Int = 2304,
+        screenMaxShortSide: Int = 1296,
         onTargetDowngrade: (@Sendable (_ newTarget: OpticalFlowTargetFPS, _ reason: String) -> Void)? = nil,
         onSpatial2xChange: (@Sendable (_ active: Bool) -> Void)? = nil,
         onAnomaly: (@Sendable (_ event: OpticalFlowAnomalyEvent) -> Void)? = nil,
@@ -892,6 +875,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         self.preferQualityEnhancementCoop = preferQualityEnhancementCoop
         self.useArchivedLowResHighFPS = useArchivedLowResHighFPS
         self.enginePreference = enginePreference
+        self.screenMaxLongSide = screenMaxLongSide
+        self.screenMaxShortSide = screenMaxShortSide
         self.phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: clamped)
         self.onTargetDowngrade = onTargetDowngrade
         self.onSpatial2xChange = onSpatial2xChange
@@ -1752,6 +1737,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             )
                             switch action {
                             case .keep:
+                                handleKeepAndMaybeUpgradeResolution(elapsedMs: elapsedMs, sourceIntervalMs: sourceIntervalMs, thermalNow: thermalNow)
                                 return nil
                             case .downgradeResolution:
                                 if usedVTSR {
@@ -1768,6 +1754,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 } else if candidateIndex + 1 < candidates.count {
                                     let prevLabel = activeCandidate.displayLabel
                                     candidateIndex += 1
+                                    abundantUpgradeStreak = 0
                                     let nextLabel = candidates[candidateIndex].displayLabel
                                     teardownSession()
                                     totalInterpolationMs = 0

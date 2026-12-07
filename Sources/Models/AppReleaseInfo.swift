@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.67"
+    static let releaseTag = "0.1.0-beta.68"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.68",
+            date: "2026-12-07",
+            highlights: [
+                "iPad 11 寸/大屏 2K ANE 清晰度适配 (`RemoteOpticalFlowBudgetPlanner` + `RemoteStreamOpticalFlowWorker`)：为短边 >=1480 且长边 >=2200 的 iPad 屏幕在 2× 档解锁 `2304×1296` 原生高分输入，并新增算力长期富余（<52% 预算连续 60 对且温控正常）自动升档恢复机制，避免锁死 720p"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.67",
             date: "2026-12-07",

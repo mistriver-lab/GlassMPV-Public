@@ -2,6 +2,14 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.68] - 2026-12-07
+
+### iPad 11 寸大屏 2K 分辨率适配与算力富余自动回升
+- **iPad 大屏解锁 2K ANE 候选 (`RemoteStreamOpticalFlowWorker.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 传入真实屏幕 `nativeBounds` 像素长短边；当 `screenMaxLongSide >= 2200 && screenMaxShortSide >= 1480`（覆盖 11"/12.9" iPad，不影响 iPhone 功耗基线）时，`2×` 模式首档解锁 `2304×1296`（对应 `3840×1632` 片源即 `2304×980` 接近 11 寸屏幕 1:1 像素映射）。
+- **算力富余自动升档 (`RemoteStreamOpticalFlowWorker+Sessions.swift`)**：
+  - 若因起播/切换瞬间波动降档至 `1280×720`，当温度正常且连续 60 对耗时 `< 52%` 帧预算时，自动平稳升回上一级更高分辨率（单会话最多升 2 次防止震荡）。
+
 ## [v0.1.0-beta.67] - 2026-12-07
 
 ### 根治 PGS 图形字幕在高缓冲下时隐时现 & 常驻视图防抖

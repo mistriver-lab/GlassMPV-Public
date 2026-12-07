@@ -349,7 +349,11 @@ extension OpticalFlowPlayerController {
         sourceFPS: Double,
         token: UUID
     ) -> RemoteStreamOpticalFlowWorker {
-        RemoteStreamOpticalFlowWorker(
+        let nativeSize = displayContainer?.window?.windowScene?.screen.nativeBounds.size
+            ?? UIScreen.main.nativeBounds.size
+        let screenLong = max(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
+        let screenShort = min(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
+        return RemoteStreamOpticalFlowWorker(
             targetFPS: targetFPS,
             sourceFPS: sourceFPS,
             playbackSpeed: Double(playbackSpeed),
@@ -357,6 +361,8 @@ extension OpticalFlowPlayerController {
             preferQualityEnhancementCoop: videoEnhancementPreset == .animeLineArt,
             useArchivedLowResHighFPS: !labHighFPSLowResFallbackEnabled,
             enginePreference: interpolationEnginePreference,
+            screenMaxLongSide: screenLong > 0 ? screenLong : 2304,
+            screenMaxShortSide: screenShort > 0 ? screenShort : 1296,
             onTargetDowngrade: { [weak self] lowerTier, reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.isTokenValid(token) else { return }

@@ -72,13 +72,15 @@ extension RemoteStreamOpticalFlowWorker {
                 targetFPS: targetFPS,
                 useArchivedLowResHighFPS: archivedLowRes
             )
-        let planSig = "\(srcWidth)x\(srcHeight):\(targetFPS.rawValue):\(maxInterp):\(effectiveSpatial2x ? "s2x" : "s1x"):\(effectiveQualityCoop ? "qcoop" : "raw"):\(archivedLowRes ? "lab" : "2xcap")"
+        let planSig = "\(srcWidth)x\(srcHeight):\(targetFPS.rawValue):\(maxInterp):\(effectiveSpatial2x ? "s2x" : "s1x"):\(effectiveQualityCoop ? "qcoop" : "raw"):\(archivedLowRes ? "lab" : "2xcap"):\(screenMaxLongSide)x\(screenMaxShortSide)"
         if planSig != candidatePlanSignature {
             candidates = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
                 sourceWidth: srcWidth,
                 sourceHeight: srcHeight,
                 targetFPS: targetFPS,
                 maxInterpolatedFrames: maxInterp,
+                screenMaxLongSide: screenMaxLongSide,
+                screenMaxShortSide: screenMaxShortSide,
                 requestedSpatial2x: effectiveSpatial2x,
                 preferQualityEnhancementCoop: effectiveQualityCoop,
                 useArchivedLowResHighFPS: archivedLowRes
@@ -452,5 +454,81 @@ extension RemoteStreamOpticalFlowWorker {
         let v = isTemporarySpeedBoost
         lock.unlock()
         return v
+    }
+
+    func handleKeepAndMaybeUpgradeResolution(
+        elapsedMs: Double,
+        sourceIntervalMs: Double,
+        thermalNow: ProcessInfo.ThermalState
+    ) {
+        if candidateIndex > 0 && elapsedMs < sourceIntervalMs * 0.52 && thermalNow == .nominal {
+            abundantUpgradeStreak += 1
+        } else {
+            abundantUpgradeStreak = 0
+        }
+        if RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
+            candidateIndex: candidateIndex,
+            processMs: elapsedMs,
+            sourceIntervalMs: sourceIntervalMs,
+            thermalState: thermalNow,
+            abundantStreak: abundantUpgradeStreak,
+            upgradesPerformed: resolutionUpgradesPerformed
+        ) {
+            let prevLabel = activeCandidate?.displayLabel ?? "\(candidateIndex)"
+            candidateIndex -= 1
+            resolutionUpgradesPerformed += 1
+            abundantUpgradeStreak = 0
+            #if !targetEnvironment(simulator)
+            teardownSession()
+            #endif
+            totalInterpolationMs = 0
+            batchCount = 0
+            onLog?("[remote][perf] 算力长期富余 (单对=\(String(format: "%.1f", elapsedMs))ms < 52%预算)，\(prevLabel) 自动升档恢复 -> \(candidates[candidateIndex].displayLabel)")
+        }
+    }
+}
+
+extension RemoteOpticalFlowBudgetPlanner {
+    static func buildHybridFlowCandidates(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxInterpolatedFrames: Int
+    ) -> [(width: Int, height: Int)] {
+        let safeW = max(2, sourceWidth)
+        let safeH = max(2, sourceHeight)
+        let caps = flowResolutionCaps(forMaxInterpolatedFrames: max(1, maxInterpolatedFrames))
+        var result: [(width: Int, height: Int)] = []
+        for (longCap, shortCap) in caps {
+            let fitted = OpticalFlowResolutionPlanner.fitProportionally(
+                width: safeW,
+                height: safeH,
+                maxLongSide: longCap,
+                maxShortSide: shortCap
+            )
+            if !result.contains(where: { $0.width == fitted.width && $0.height == fitted.height }) {
+                result.append((width: fitted.width, height: fitted.height))
+            }
+        }
+        return result
+    }
+
+    static func shouldAttemptResolutionUpgrade(
+        candidateIndex: Int,
+        processMs: Double,
+        sourceIntervalMs: Double,
+        thermalState: ProcessInfo.ThermalState,
+        abundantStreak: Int,
+        upgradesPerformed: Int,
+        maxUpgradesPerSession: Int = 2
+    ) -> Bool {
+        guard candidateIndex > 0,
+              upgradesPerformed < maxUpgradesPerSession,
+              thermalState == .nominal,
+              processMs.isFinite,
+              sourceIntervalMs > 1.0,
+              processMs < sourceIntervalMs * 0.52 else {
+            return false
+        }
+        return abundantStreak >= 60
     }
 }
