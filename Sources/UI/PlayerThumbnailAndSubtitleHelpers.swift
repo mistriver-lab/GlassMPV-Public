@@ -129,7 +129,8 @@ final class AudioSessionPlaybackObserver {
         isPlaying: @escaping @MainActor () -> Bool,
         onPauseForRouteDisconnect: @escaping @MainActor () -> Void,
         onPauseForInterruption: @escaping @MainActor () -> Void,
-        onResumeAfterInterruption: @escaping @MainActor () -> Void
+        onResumeAfterInterruption: @escaping @MainActor () -> Void,
+        onMediaServicesReset: (@MainActor () -> Void)? = nil
     ) {
         stop()
         let nc = NotificationCenter.default
@@ -173,6 +174,17 @@ final class AudioSessionPlaybackObserver {
                 @unknown default:
                     break
                 }
+            }
+        })
+        tokens.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                onMediaServicesReset?()
             }
         })
     }

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.63"
+    static let releaseTag = "0.1.0-beta.64"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.64",
+            date: "2026-12-07",
+            highlights: [
+                "阶段 2 生命周期状态机收口 (`FFmpegPlaybackStateMachine`)：统一收拢播放/暂停/预缓冲/饥饿/后台挂起/恢复态至唯一纯状态机 `reduce(_ event:)`，消除交叉状态死锁",
+                "系统硬件与音频中断全自愈闭环：新增 `AVAudioEngineConfigurationChange`（耳机/蓝牙路由切换）与 `mediaServicesWereResetNotification` 监听及引擎自动重建重同步"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.63",
             date: "2026-12-06",
@@ -85,34 +93,18 @@ enum AppReleaseInfo {
             "消除设置与菜单滑动卡顿（解除整树高频 `@ObservedObject`）；60/120fps 默认沿用 2× 高清阶梯并将旧档收归实验室",
             "夸克网盘目录浏览优化：目录内存缓存、自动滚动胶囊面包屑、排序/筛选与一键「继续浏览上次目录」"
         ]),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.54",
-            date: "2026-12-04",
-            highlights: [
-                "UI 入口重组（顶栏更多菜单 / 倍速原生菜单 / 统一抽屉）+ 叶子视图拆分消除高频重绘 + 系统 Liquid Glass sheet + 首页离线扫描异步化",
-                "播放器根节点与统一设置页解除对高频 `OpticalFlowPlayerController` / `SubtitleManager` 的整树 `@ObservedObject` 观察，拆分为 `PlayerTimelineRow`、`PlayerCenterTransportControls`、`PlayerTopInfoBar`、`PlayerSubtitleLayer`、`PlayerEpisodeOverlayCards` 等独立叶子视图，消除动画与滚动卡顿",
-                "统一 `PlayerMotion` 动效与 Reduce Motion 降级，移除动画控件 `.shadow` 改用 0.8pt 描边并保留高帧轻量 HUD，首页升级为 iOS 26 `Tab` + `.tabBarMinimizeBehavior(.onScrollDown)`"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.53",
-            date: "2026-12-04",
-            highlights: [
-                "根治在线切换 `2× -> 120fps` 偶发 `SIGSEGV` 闪退 (`RemoteStreamOpticalFlowWorker` 单消费串行化)：消除 `reconfigure()` / `shutdown()` 在主线程与 `drainLoop()` 并发调用 `VTFrameProcessor.endSession()` 的生命周期竞态，所有会诊/池/会话销毁统一收口至唯一 `WorkerStep` 串行闭环并补充 `autoreleasepool` 回收",
-                "攻克 `4K -> 120fps` 掉速至 23fps/爆掉千帧与「动漫强化」高耗时 (`RemoteStreamOpticalFlowWorker` + `VideoEnhancementOptions` + `MetalVideoEnhancer+Anime4K`)：为 `.fps120` 新增 `(960×540, 854×480)` 安全降阶梯与 `0.84` 快速超载感知，修复 FFmpeg 模式下误扣 `decodeLookahead` 导致 `pacerNow` 缓冲仅剩 `38ms` 并同步放宽 `120fps` 解码队列高水位，防止 `120fps` 饥饿大丢帧；同时在 `120fps` 下将 MetalFX 输出封顶 `1920×1080`，并将高帧「动漫强化 (Anime4K)」移至 MetalFX 放大前以原低清输入执行，显存降 ~58MB、GPU 提速 ~3×",
-                "彻底修复画中画小窗字幕模糊光晕 (`PiPSubtitleCompositor` + `PiPColorSpaceTransfer`)：识别 `420v` 8-bit 与 `P010` 10-bit 上挂的 PQ ST 2084 / HLG / BT.2020 元数据，引入 ~220nit PQ 查找表防止 `420v` HDR10 字幕被推爆至 10,000 nits 发虚泛光；启用 `2×2` 色度均值混色、宽屏比例字号放大与像素网格锁定抗锯齿及 `.high` PGS 缩放",
-                "完善 MKV 多音轨/字幕热切换与多区域 PGS 合成 (`FFmpegSubtitlePacketCache` + `FFmpegDemuxDecodeSession` + `SubtitleManager`)：改为双向保留激活/未激活流滑窗包与非破坏式 `snapshotPackets` 重放，增加切换代数隔离防旧轨残留回调，并支持单帧多 rect PGS 合并与延后绑定 `ffmpeg-sub:` 历史记忆"
-            ]
-        ),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.52",
-            date: "2026-12-03",
-            highlights: [
-                "解锁真三缓冲 GPU 并发与 4K 超分协同零丢帧 (`MetalVideoEnhancer` + `RemoteStreamOpticalFlowWorker`)：将 `recommendedMaxInFlightDrawables` 稳态由 `2` 提升至硬件三缓冲 `3` 并在全屏铺满时跳过 `.clear` 带宽开销，彻底消除 4K HDR+MetalFX 下高频 `busy=546` 掉帧；4K 启用「低清超分/动漫线条」时 `2×` 光流智能协同直起 `1440×810` 并结合 `busy` 拥堵即时降档与更紧凑的 `0.86` 预算门限，告别前百秒热降频稳锁 `48fps`",
-                "高码率 4K Remux 抗缓冲卡顿与队列瘦身 (`ProxyUpstreamRelays` + `LocalHTTPStreamProxy` + `FFmpegPacketQueues`)：将并行分块规格升级至 `2MB`、提高预取窗 (`14`) 与并发度 (`6`) 并将瞬时断流自动重试由 1 次增至 2 次、单块超时放宽至 `12s`；同时将 FFmpeg 音频包队列上限从 `96,000` 瘦身为 `24,000`（低内存 `12,000`）减少无效堆内存占位",
-                "播放器 UI 与交互全面打磨 (`LiquidGlassPlayerView` + `PlayerGestureOverlay` + `PlayerCoordinator` + `PlayerControlDrawers`)：底栏工具条新增「音轨直切」菜单胶囊并采用 `ViewThatFits` 自适应竖屏横滑防挤压截断；右下角「跳过片头 / 即将播放下一集」浮卡与字幕层在展开抽屉时自动抬升防重叠；双击快进/退手势图标动态适配 `10/15/30s` 步长，且高刷与超分激活时自动切换轻量 HUD 玻璃降低 GPU 合成损耗"
-            ]
-        ),
+        ReleaseNoteEntry(version: "v0.1.0-beta.54", date: "2026-12-04", highlights: [
+            "UI 入口重组（顶栏菜单 / 统一抽屉）+ 叶子视图拆分消除高频重绘 + 系统 Liquid Glass + 首页离线扫描异步化",
+            "统一 `PlayerMotion` 动效与 Reduce Motion 降级，移除 `.shadow` 改用 0.8pt 描边，首页升级 iOS 26 `Tab`"
+        ]),
+        ReleaseNoteEntry(version: "v0.1.0-beta.53", date: "2026-12-04", highlights: [
+            "根治 `2× -> 120fps` 偶发 `SIGSEGV`（单消费串行化）；新增 `(960×540, 854×480)` 120fps 降阶梯与 Anime4K 前置提速",
+            "修复画中画小窗字幕模糊光晕 (`PiPSubtitleCompositor`) 并完善 MKV 多音轨/字幕热切换与多区域 PGS 合成"
+        ]),
+        ReleaseNoteEntry(version: "v0.1.0-beta.52", date: "2026-12-03", highlights: [
+            "解锁三缓冲 GPU 并发 (`recommendedMaxInFlightDrawables = 3`)；4K 并发分块升至 `2MB` 并瘦身音频队列降内存",
+            "底栏新增音轨直切与 `ViewThatFits` 自适应，高刷自动切轻量 HUD 玻璃"
+        ]),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.51",
             date: "2026-12-03",

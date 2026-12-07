@@ -479,7 +479,7 @@ extension OpticalFlowPlayerController {
             isPaused = false
             session.setPaused(false)
             session.setSpeed(Double(playbackSpeed))
-            appendLog("[ffmpeg][play] 恢复播放 t=\(String(format: "%.2f", currentTime))s q=\(queuedCount())")
+            appendLog("[ffmpeg][play] 恢复播放 t=\(String(format: "%.2f", currentTime))s q=\(queuedCount()) phase=\(session.currentLifecyclePhase().rawValue)")
         } else {
             isPaused = true
             isRemoteBuffering = false

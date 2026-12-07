@@ -48,11 +48,15 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     let controlLock = OSAllocatedUnfairLock(initialState: ControlFlags())
 
     struct ControlFlags {
-        var stopped: Bool = false
-        var paused: Bool = true
-        var isRebuffering: Bool = false
-        var awaitingInitialAudioPrebuffer: Bool = false
-        var rebufferCount: Int = 0
+        var lifecycle = FFmpegPlaybackStateMachine()
+        var stopped: Bool { get { lifecycle.stopped } set { lifecycle.stopped = newValue } }
+        var paused: Bool { get { lifecycle.paused } set { lifecycle.paused = newValue } }
+        var isRebuffering: Bool { get { lifecycle.isRebuffering } set { lifecycle.isRebuffering = newValue } }
+        var awaitingInitialAudioPrebuffer: Bool { get { lifecycle.awaitingInitialAudioPrebuffer } set { lifecycle.awaitingInitialAudioPrebuffer = newValue } }
+        var rebufferCount: Int { get { lifecycle.rebufferCount } set { lifecycle.rebufferCount = newValue } }
+        var isClockAnchored: Bool { get { lifecycle.isClockAnchored } set { lifecycle.isClockAnchored = newValue } }
+        var videoDecodingSuspended: Bool { get { lifecycle.videoDecodingSuspended } set { lifecycle.videoDecodingSuspended = newValue } }
+        var needsVideoCodecReopen: Bool { get { lifecycle.needsVideoCodecReopen } set { lifecycle.needsVideoCodecReopen = newValue } }
         var memoryWarningPausedCaching: Bool = false
         var pendingSeekSeconds: Double?
         var pendingAudioStreamIndex: Int?
@@ -61,14 +65,11 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var disableSubtitleStream: Bool = false
         var queuedAudioSamples: Int = 0
         var audioGeneration: UInt64 = 0
-        var isClockAnchored: Bool = false
         var decodedVideoFrames: Int = 0
         var lastDecodedVideoPTS: Double = -1
         var speed: Double = 1.0
         var subtitleEncoding: SubtitleTextEncodingOption = .auto
         var subtitleGeneration: UInt64 = 0
-        var videoDecodingSuspended: Bool = false
-        var needsVideoCodecReopen: Bool = false
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
@@ -92,6 +93,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     var audioPreset: AudioEnhancementPreset = .standard
     var audioOutputFormat: AVAudioFormat?
     var isAudioEngineStarted = false
+    let audioObserverLock = NSLock()
+    nonisolated(unsafe) var audioObserverTokens: [NSObjectProtocol] = []
     var audioCoalescer = FFmpegAudioPCMCoalescer()
     var swrScratchLeft: [Float] = []
     var swrScratchRight: [Float] = []
@@ -156,16 +159,17 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
 
     @discardableResult
     func setVideoDecodingSuspended(_ suspended: Bool) -> Bool {
-        let wasSuspended = controlLock.withLock { f -> Bool in
-            let prev = f.videoDecodingSuspended
-            f.videoDecodingSuspended = suspended
-            if prev && !suspended { f.needsVideoCodecReopen = true }
-            return prev
+        let wasSuspended = controlLock.withLock { $0.videoDecodingSuspended }
+        if suspended {
+            _ = applyLifecycleEvent(.enterBackgroundWithoutPiP)
+        } else if wasSuspended {
+            _ = applyLifecycleEvent(.returnToForeground)
         }
-#if canImport(FFmpegKit)
-        if suspended { _ = videoPacketQueue.flush() }
-#endif
         return wasSuspended
+    }
+
+    func currentLifecyclePhase() -> FFmpegPlaybackLifecyclePhase {
+        controlLock.withLock { $0.lifecycle.phase }
     }
 
     func anchorClockIfNeeded(at pts: Double) {
@@ -183,6 +187,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         }
     }
 
+    deinit {
+        removeAudioSystemObservers()
+    }
+
     func start() {
 #if canImport(FFmpegKit)
         _ = Self.networkInitOnce
@@ -195,34 +203,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func setPaused(_ paused: Bool) {
-        let state = controlLock.withLock { f -> (shouldUpdateClock: Bool, clearStarved: Bool, clearedRebuffer: Bool) in
-            f.paused = paused
-            let cleared = paused && f.isRebuffering
-            if paused {
-                f.isRebuffering = false
-            } else {
-                f.memoryWarningPausedCaching = false
-            }
-            let clearStarved = cleared || (!paused && f.isClockAnchored && !f.isRebuffering && !f.awaitingInitialAudioPrebuffer)
-            return (paused || f.isClockAnchored, clearStarved, cleared)
-        }
-        if state.clearedRebuffer {
-            onBufferingStateChanged?(false)
-        }
-        if state.clearStarved {
-            clockState.setAudioStarved(false)
-        }
-        if state.shouldUpdateClock {
-            clockState.setPaused(paused)
-        }
-        audioQueue.async { [weak self] in
-            guard let self else { return }
-            if paused {
-                self.audioPlayerNode?.pause()
-            } else {
-                self.resumeAudioOutputAfterUnpause()
-            }
-        }
+        _ = applyLifecycleEvent(paused ? .userPause : .userResume)
     }
 
     func handleMemoryWarning() {
@@ -358,6 +339,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         audioReverb = reverb
         audioDynamics = dynamics
         audioOutputFormat = fmt
+        installAudioSystemObservers(for: engine)
     }
 
     func setAudioEnhancementPreset(_ preset: AudioEnhancementPreset) {
@@ -467,6 +449,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     func stopAudioEngine() {
+        removeAudioSystemObservers()
         controlLock.withLock { f in
             f.queuedAudioSamples = 0
             f.audioGeneration &+= 1

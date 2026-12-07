@@ -163,4 +163,101 @@ extension FFmpegDemuxDecodeSession {
             }
         }
     }
+
+    @discardableResult
+    func applyLifecycleEvent(_ event: FFmpegLifecycleEvent) -> FFmpegLifecycleEffects {
+        let effects = controlLock.withLock { f -> FFmpegLifecycleEffects in
+            if case .userResume = event {
+                f.memoryWarningPausedCaching = false
+            }
+            return f.lifecycle.reduce(event)
+        }
+        if let buffering = effects.shouldNotifyBuffering {
+            onBufferingStateChanged?(buffering)
+        }
+        if effects.shouldClearAudioStarved {
+            clockState.setAudioStarved(false)
+        }
+        if let starvedPTS = effects.shouldSetAudioStarvedAtPTS {
+            clockState.setAudioStarved(true, atPTS: starvedPTS)
+        }
+        if let clockPaused = effects.shouldUpdateClockPaused {
+            clockState.setPaused(clockPaused)
+        }
+#if canImport(FFmpegKit)
+        if effects.shouldFlushVideoPacketQueue {
+            _ = videoPacketQueue.flush()
+        }
+#endif
+        if effects.shouldRebuildAudioEngine {
+            let shouldResume = effects.shouldResumeAudioOutput
+            audioQueue.async { [weak self] in
+                self?.rebuildAudioEngineAfterSystemChange(shouldResume: shouldResume)
+            }
+        } else if effects.shouldPauseAudioNode {
+            audioQueue.async { [weak self] in
+                self?.audioPlayerNode?.pause()
+            }
+        } else if effects.shouldResumeAudioOutput {
+            audioQueue.async { [weak self] in
+                self?.resumeAudioOutputAfterUnpause()
+            }
+        }
+        if effects.shouldResyncVideoDecoder {
+            onVideoDecoderNeedsResync?(clockState.currentClockSeconds())
+        }
+        return effects
+    }
+
+    func installAudioSystemObservers(for engine: AVAudioEngine) {
+        removeAudioSystemObservers()
+        let nc = NotificationCenter.default
+        let configToken = nc.addObserver(
+            forName: NSNotification.Name.AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleAudioEngineConfigurationChange()
+        }
+        let resetToken = nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleMediaServicesReset()
+        }
+        audioObserverLock.lock()
+        audioObserverTokens = [configToken, resetToken]
+        audioObserverLock.unlock()
+    }
+
+    func removeAudioSystemObservers() {
+        audioObserverLock.lock()
+        let existing = audioObserverTokens
+        audioObserverTokens.removeAll()
+        audioObserverLock.unlock()
+        let nc = NotificationCenter.default
+        existing.forEach { nc.removeObserver($0) }
+    }
+
+    func handleAudioEngineConfigurationChange() {
+        onLog?("[ffmpeg][audio] 检测到 AVAudioEngine 路由/配置变更，自动重建音频引擎")
+        _ = applyLifecycleEvent(.audioEngineConfigurationChanged)
+    }
+
+    func handleMediaServicesReset() {
+        onLog?("[ffmpeg][system] 检测到 iOS 媒体服务重置 (mediaServicesWereReset)，重建音频并重同步视频解码器")
+        _ = applyLifecycleEvent(.mediaServicesReset)
+    }
+
+    func rebuildAudioEngineAfterSystemChange(shouldResume: Bool) {
+        guard !controlLock.withLock({ $0.stopped }) else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        stopAudioEngine()
+        setupAudioEngineIfNeeded()
+        if shouldResume {
+            resumeAudioOutputAfterUnpause()
+        }
+    }
 }

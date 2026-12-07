@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.64] - 2026-12-07
+
+### 阶段 2 系统稳定性重塑：显式播放生命周期状态机 + 音频配置/媒体服务中断自愈
+- **收口显式有限状态机 (`FFmpegPlaybackStateMachine.swift` + `FFmpegDemuxDecodeSession.swift`)**：
+  - 将原先分散的 8 个生命周期布尔与状态计数统一收口进可单测的 `FFmpegPlaybackStateMachine`（`idle / prebuffering / playing / paused / rebuffering / backgroundAudioOnly / recovering / stopped`），所有跨态迁移与时钟/预缓冲/解码挂起不变量由单一 `reduce(_ event:)` 确定性输出副作用。
+- **补齐系统硬件与媒体服务中断自愈闭环 (`FFmpegDemuxDecodeSession+AudioRebuffer.swift` + `PlayerThumbnailAndSubtitleHelpers.swift`)**：
+  - 监听 `AVAudioEngineConfigurationChange`（蓝牙/AirPods 切换、路由采样率变更）与 `AVAudioSession.mediaServicesWereResetNotification`，在暂停态静音重建引擎、在播放态无感重启并重同步视频解码器。
+- **补充阶段 2 全量验证 (`RegressionGuardrailTests.swift` + `test_ui_performance_gates.py`)**：
+  - 覆盖状态机全路径迁移及 `handleAudioEngineConfigurationChange` / `handleMediaServicesReset` 模拟触发断言。
+
 ## [v0.1.0-beta.63] - 2026-12-06
 
 ### 阶段 1 稳定性基建：全链路防回归门禁、模拟器实渲染校验与诊断日志折叠

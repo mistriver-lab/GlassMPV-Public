@@ -162,3 +162,17 @@ def test_ffmpeg_and_audio_engine_forbid_silent_error_swallowing():
     session_src = (engine_dir / "FFmpegDemuxDecodeSession.swift").read_text(encoding="utf-8")
     assert "recoverAndStartAudioEngine(initialError:" in session_src
 
+
+def test_stage2_lifecycle_state_machine_and_audio_system_observers():
+    engine_dir = ROOT / "Sources" / "Engine"
+    sm_path = engine_dir / "FFmpegPlaybackStateMachine.swift"
+    assert sm_path.is_file()
+    sm_src = sm_path.read_text(encoding="utf-8")
+    assert "enum FFmpegPlaybackLifecyclePhase" in sm_src
+    assert "struct FFmpegPlaybackStateMachine" in sm_src
+
+    rebuff_src = (engine_dir / "FFmpegDemuxDecodeSession+AudioRebuffer.swift").read_text(encoding="utf-8")
+    assert "AVAudioEngineConfigurationChange" in rebuff_src
+    assert "mediaServicesWereResetNotification" in rebuff_src
+
+

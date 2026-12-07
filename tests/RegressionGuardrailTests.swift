@@ -227,4 +227,63 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertEqual(timing.startTime, 120.5, accuracy: 0.001)
         XCTAssertEqual(timing.expiresAt, 135.5, accuracy: 0.001)
     }
+
+    func testPlaybackLifecycleStateMachineAllCriticalTransitions() {
+        var sm = FFmpegPlaybackStateMachine()
+        XCTAssertEqual(sm.phase, .idle)
+
+        _ = sm.reduce(.seekStarted(hasActiveAudio: true))
+        XCTAssertTrue(sm.awaitingInitialAudioPrebuffer)
+        let anchorFx = sm.reduce(.anchorClock(pts: 10.0))
+        XCTAssertEqual(anchorFx.shouldSetAudioStarvedAtPTS, nil)
+        let resumePrebufFx = sm.reduce(.userResume)
+        XCTAssertEqual(sm.phase, .prebuffering)
+        XCTAssertTrue(resumePrebufFx.shouldResumeAudioOutput)
+        let prebufDone = sm.reduce(.prebufferReady)
+        XCTAssertEqual(sm.phase, .playing)
+        XCTAssertTrue(prebufDone.shouldClearAudioStarved)
+
+        let underrun = sm.reduce(.audioUnderrun(atPTS: 12.5))
+        XCTAssertEqual(sm.phase, .rebuffering)
+        XCTAssertEqual(underrun.shouldSetAudioStarvedAtPTS, 12.5)
+        let pauseFx = sm.reduce(.userPause)
+        XCTAssertEqual(sm.phase, .paused)
+        XCTAssertTrue(pauseFx.shouldClearAudioStarved)
+        XCTAssertEqual(pauseFx.shouldNotifyBuffering, false)
+        let pausedCfgFx = sm.reduce(.audioEngineConfigurationChanged)
+        XCTAssertTrue(pausedCfgFx.shouldRebuildAudioEngine)
+        XCTAssertFalse(pausedCfgFx.shouldResumeAudioOutput)
+
+        _ = sm.reduce(.userResume)
+        XCTAssertEqual(sm.phase, .playing)
+        let bgFx = sm.reduce(.enterBackgroundWithoutPiP)
+        XCTAssertEqual(sm.phase, .backgroundAudioOnly)
+        XCTAssertTrue(bgFx.shouldFlushVideoPacketQueue)
+        let fgFx = sm.reduce(.returnToForeground)
+        XCTAssertEqual(sm.phase, .recovering)
+        XCTAssertTrue(fgFx.shouldResyncVideoDecoder)
+
+        let resetFx = sm.reduce(.mediaServicesReset)
+        XCTAssertTrue(resetFx.shouldRebuildAudioEngine)
+        XCTAssertTrue(resetFx.shouldResyncVideoDecoder)
+
+        _ = sm.reduce(.stop)
+        XCTAssertEqual(sm.phase, .stopped)
+        XCTAssertEqual(sm.reduce(.userResume), FFmpegLifecycleEffects())
+    }
+
+    func testFFmpegSessionHandlesConfigChangeAndMediaServicesReset() {
+        let session = FFmpegDemuxDecodeSession(url: URL(fileURLWithPath: "/tmp/nonexistent.mkv"), autoPlay: true)
+        var resyncPTS: [Double] = []
+        session.onVideoDecoderNeedsResync = { pts in resyncPTS.append(pts) }
+        session.anchorClockIfNeeded(at: 64.0)
+        XCTAssertEqual(session.currentLifecyclePhase(), .playing)
+
+        session.handleAudioEngineConfigurationChange()
+        session.handleMediaServicesReset()
+        XCTAssertTrue(session.controlLock.withLock { $0.needsVideoCodecReopen })
+        XCTAssertEqual(session.currentLifecyclePhase(), .recovering)
+        XCTAssertFalse(resyncPTS.isEmpty)
+        XCTAssertGreaterThanOrEqual(resyncPTS.last ?? 0, 64.0)
+    }
 }
