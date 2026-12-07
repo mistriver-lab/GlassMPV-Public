@@ -17,10 +17,7 @@ final class GlassMPVAppDelegate: NSObject, UIApplicationDelegate {
         CrashBlackboxRecorder.shared.markCleanExit()
     }
 
-    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
-        let memMB = DeviceDiagnosticsSampler.currentMemoryFootprintMB()
-        CrashBlackboxRecorder.shared.recordMemoryWarning(memMB: memMB)
-    }
+    // 内存警告由 PlayerCoordinator+CrashBlackbox 统一监听 didReceiveMemoryWarningNotification 记账并通知光流控制器，避免重复写入黑匣子。
 
     func application(
         _ application: UIApplication,

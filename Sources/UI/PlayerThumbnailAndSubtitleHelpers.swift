@@ -183,8 +183,7 @@ final class AudioSessionPlaybackObserver {
             queue: .main
         ) { _ in
             Task { @MainActor in
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-                try? AVAudioSession.sharedInstance().setActive(true)
+                AudioSessionHelper.activateMoviePlayback(context: "system.mediaServicesReset")
                 onMediaServicesReset?()
             }
         })

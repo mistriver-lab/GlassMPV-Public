@@ -218,8 +218,7 @@ final class PictureInPictureCoordinator: NSObject, ObservableObject {
             return
         }
 
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionHelper.activateMoviePlayback(context: "pip.toggle")
         callbacks?.onPrepareStart()
         controller.invalidatePlaybackState()
 

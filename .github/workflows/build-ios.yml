@@ -19,14 +19,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-ios:
-    name: Build GlassMPV (iOS 26+)
+  test-ios:
+    name: Run Simulator XCTest (iOS 26+)
     if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Show Xcode version and iOS SDKs
         run: |
@@ -34,7 +34,7 @@ jobs:
           xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
 
       - name: Cache Homebrew packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/Library/Caches/Homebrew
           key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
@@ -48,7 +48,7 @@ jobs:
         run: xcodegen generate
 
       - name: Cache Swift Package Manager dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .spm-cache
           key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
@@ -104,6 +104,49 @@ jobs:
             exit "$TEST_EXIT"
           fi
 
+  build-unsigned-ipa:
+    name: Build Unsigned IPA (iOS 26+)
+    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Show Xcode version and iOS SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+
+      - name: Cache Homebrew packages
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-homebrew-xcodegen-
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v5
+        with:
+          path: .spm-cache
+          key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ffmpegkit-
+
+      - name: Resolve SPM dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project GlassMPV.xcodeproj \
+            -scheme GlassMPV \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache"
+
       - name: Build unsigned Release app
         run: |
           VERSION_TAG=$(tr -d '\r\n' < VERSION)
@@ -145,7 +188,7 @@ jobs:
           zip -qry "GlassMPV-${VERSION_TAG}-b${BUILD_NUM}-unsigned.ipa" Payload
 
       - name: Upload GlassMPV-unsigned.ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: GlassMPV-unsigned-ipa
           path: GlassMPV-*-unsigned.ipa

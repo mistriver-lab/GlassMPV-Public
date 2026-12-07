@@ -109,6 +109,19 @@ def test_swift_preflight_catches_unbalanced_preprocessor_and_line_budget(tmp_pat
     assert "700 lines exceeds budget 650" in budget_errs[0]
 
 
+def test_swift_preflight_catches_sensitive_leaks(tmp_path: Path):
+    (tmp_path / "Sources").mkdir()
+    (tmp_path / "Sources" / "Leak.swift").write_text(
+        'let home = "C:\\\\Users\\\\21920\\\\Desktop\\\\secret"\n'
+        'let tok = "ghp_1234567890abcdef1234567890abcdef"\n',
+        encoding="utf-8",
+    )
+    errs = swift_preflight.check_sensitive_leaks(tmp_path)
+    assert len(errs) == 2
+    assert any("local Windows user path" in e for e in errs)
+    assert any("GitHub personal access token" in e for e in errs)
+
+
 def test_swift_outline_on_real_model_file():
     opts = ROOT / "Sources" / "Models" / "OpticalFlowOptions.swift"
     items = swift_outline.extract_swift_outline(opts.read_text(encoding="utf-8"))

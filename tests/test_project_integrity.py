@@ -62,7 +62,16 @@ def test_project_yml_and_github_workflow_valid():
     assert "MPVUI" not in workflow_raw
     assert "Shaders" not in workflow_raw
     workflow = yaml.safe_load(workflow_raw)
-    steps_text = "\n".join(str(step.get("run", "")) + str(step.get("with", "")) for step in workflow["jobs"]["build-ios"]["steps"])
+    assert "test-ios" in workflow["jobs"] and "build-unsigned-ipa" in workflow["jobs"]
+    assert "actions/checkout@v6" in workflow_raw
+    assert "actions/cache@v5" in workflow_raw
+    assert "actions/upload-artifact@v6" in workflow_raw
+    all_steps = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+    ]
+    steps_text = "\n".join(str(step.get("run", "")) + str(step.get("with", "")) for step in all_steps)
     assert "xcodegen generate" in steps_text
     assert "xcodebuild test" in steps_text
     assert "-unsigned.ipa" in steps_text

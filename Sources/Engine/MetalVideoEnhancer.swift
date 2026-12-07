@@ -478,7 +478,7 @@ final class MetalVideoEnhancer {
         return opticalFlowDownsampleRestoreParameters()
     }
 
-    /// 120fps 或温热 (.fair) 时退为轻量纯 CAS（关闭高开销双尺度 deblur），将渲染 ALU/纹素采样减半并防止 GPU 降频导致 busy 丢帧
+    /// 120fps 时退为轻量纯 CAS（关闭高开销双尺度 deblur），将渲染 ALU/纹素采样减半并防止 GPU 降频导致 busy 丢帧（已取消温控自动降档）
     nonisolated static func opticalFlowDownsampleRestoreParameters(
         inputWidth: Int,
         outputFPS: Double,

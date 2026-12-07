@@ -421,6 +421,46 @@ def check_file_line_budgets(
     return errors
 
 
+_SENSITIVE_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("local Windows user path", re.compile(r"[A-Za-z]:(?:[/\\]{1,2})Users(?:[/\\]{1,2})21920\b", re.IGNORECASE)),
+    ("GitHub personal access token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("Google/OpenAI API key", re.compile(r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,})\b")),
+    ("private key block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+)
+
+_SENSITIVE_SCAN_EXEMPT: frozenset[str] = frozenset({
+    "scripts/swift_preflight.py",
+    "tests/test_workflow_gates.py",
+})
+
+
+def check_sensitive_leaks(root: Path) -> list[str]:
+    """Scan tracked-style code/config files for accidental local paths, tokens, or private keys."""
+    errors: list[str] = []
+    candidates: list[Path] = []
+    for sub in ("Sources", "tests", "scripts", ".github"):
+        base = root / sub
+        if base.is_dir():
+            candidates.extend(sorted(p for p in base.rglob("*") if p.is_file()))
+    for top in ("project.yml", "README.md", "CHANGELOG.md"):
+        p = root / top
+        if p.is_file():
+            candidates.append(p)
+
+    for path in candidates:
+        rel = path.relative_to(root).as_posix()
+        if rel in _SENSITIVE_SCAN_EXEMPT:
+            continue
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".xcassets", ".ipa", ".pyc", ".car"}:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for label, pat in _SENSITIVE_LEAK_PATTERNS:
+                if pat.search(line):
+                    errors.append(f"{rel}:L{lineno}: potential {label} leak")
+    return errors
+
+
 def run_preflight(
     root: Path,
     ratchet: dict[str, int] | None = None,
@@ -442,6 +482,7 @@ def run_preflight(
 
     errors.extend(check_metal_shader_bindings(root))
     errors.extend(check_file_line_budgets(root, ratchet=ratchet, default_max=default_max))
+    errors.extend(check_sensitive_leaks(root))
     return errors
 
 

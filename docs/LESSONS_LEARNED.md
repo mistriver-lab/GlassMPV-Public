@@ -1,5 +1,8 @@
 # GlassMPV 工程踩坑复盘与防复发门禁沉淀
 
+> [!NOTE]
+> **架构演进归档提示**：自 `v0.1.0-beta.x` 起，GlassMPV 已全面切换至 **纯原生 VideoToolbox ANE 光流 + `kingslay/FFmpegKit 9.0.2` 双核混合架构**（已移除 `MPVUI` 与 58 个 GLSL 着色器）。下文中涉及 `MPVUI` / GLSL Shaders 的历史章节（第 3、9 节等）仅作工程演进存档保留，当前实际门禁基准请以 `project.yml` 及 `tests/test_project_integrity.py` 为准。
+
 本文档系统记录 GlassMPV 从 `v1.0.0` 立项至 `v1.1.0` 开源底座重构与端内/云端实播验证期间暴露出的 9 类典型工程问题，以及对应的根因修复与自动化防复发门禁。
 
 ---

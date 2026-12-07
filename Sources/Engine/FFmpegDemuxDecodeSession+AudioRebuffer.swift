@@ -149,8 +149,7 @@ extension FFmpegDemuxDecodeSession {
 
     func recoverAndStartAudioEngine(initialError: Error) {
         onLog?("[ffmpeg][audio] AVAudioEngine 启动失败 (\(initialError.localizedDescription))，激活会话并重建引擎")
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionHelper.activateMoviePlayback(context: "ffmpeg.recover", onLog: onLog)
         stopAudioEngine()
         setupAudioEngineIfNeeded()
         if let engine = audioEngine {
@@ -252,8 +251,7 @@ extension FFmpegDemuxDecodeSession {
 
     func rebuildAudioEngineAfterSystemChange(shouldResume: Bool) {
         guard !controlLock.withLock({ $0.stopped }) else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionHelper.activateMoviePlayback(context: "ffmpeg.rebuild", onLog: onLog)
         stopAudioEngine()
         setupAudioEngineIfNeeded()
         if shouldResume {

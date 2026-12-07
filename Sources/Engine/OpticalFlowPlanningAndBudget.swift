@@ -277,6 +277,7 @@ enum OpticalFlowResolutionPlanner: Sendable {
         )
     }
 
+    /// 仅作为高温 (.serious/.critical) 建议上限评估工具保留；实际运行由 `effectivePowerThermalCap` 控制且当前不强降用户帧率。
     static func thermalMaxTargetTier(for state: ProcessInfo.ThermalState) -> OpticalFlowTargetFPS? {
         switch state {
         case .nominal, .fair:
