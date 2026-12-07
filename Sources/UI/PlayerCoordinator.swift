@@ -136,7 +136,7 @@ final class PlayerCoordinator: ObservableObject {
     @Published var resumeToastText: String?
     @Published var streamNoticeText: String?
     @Published var isResolvingHistoryResume: Bool = false
-    @Published private(set) var activeHistoryEntryID: String?
+    @Published var activeHistoryEntryID: String?
     @Published var activePlaylist: [CloudMediaItem] = []
     @Published var activePlaylistIndex: Int? = nil
     @Published var activeDirectorySubtitles: [CloudMediaItem] = []
