@@ -206,7 +206,7 @@ extension OpticalFlowPlayerController {
         pipState.isAppInBackground = false
         pipState.isTransitioningToPiP = false
         guard currentURL != nil else { return }
-        AudioSessionHelper.activateMoviePlayback(context: "pip.return") { appendLog($0) }
+        AudioSessionHelper.activateMoviePlayback(context: "pip.return") { self.appendLog($0) }
         if shouldPlay {
             if isPaused {
                 togglePlayPause()

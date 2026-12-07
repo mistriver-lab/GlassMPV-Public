@@ -470,7 +470,7 @@ extension OpticalFlowPlayerController {
     func toggleFFmpegPlayPause() {
         guard let session = ffmpegSession else { return }
         if isPaused {
-            AudioSessionHelper.activateMoviePlayback(context: "ffmpeg.togglePlay") { appendLog($0) }
+            AudioSessionHelper.activateMoviePlayback(context: "ffmpeg.togglePlay") { self.appendLog($0) }
             if let renderer = displayLayer?.sampleBufferRenderer,
                renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
                 renderer.flush()

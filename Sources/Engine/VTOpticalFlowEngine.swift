@@ -643,7 +643,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             appendLog("[ane] 目标档位 \(targetFPS.shortBadge) 需多相补帧，已自动禁用 ANE 2× 空间超分")
         }
 
-        AudioSessionHelper.activateMoviePlayback(context: "vt.load") { appendLog($0) }
+        AudioSessionHelper.activateMoviePlayback(context: "vt.load") { self.appendLog($0) }
 
         self.isPaused = !autoPlay
 
