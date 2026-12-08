@@ -402,7 +402,7 @@ extension MetalVideoEnhancer {
         return dstBuffer
     }
 
-    private func ensureScalerResources(device: MTLDevice, inW: Int, inH: Int, outW: Int, outH: Int, isHDR: Bool = false) {
+    func ensureScalerResources(device: MTLDevice, inW: Int, inH: Int, outW: Int, outH: Int, isHDR: Bool = false) {
         let sig = "\(inW)x\(inH)->\(outW)x\(outH):\(isHDR ? "hdr16f" : "sdr8")"
         guard sig != scalerSignature || scalerOutputTexture == nil else { return }
         scalerSignature = sig

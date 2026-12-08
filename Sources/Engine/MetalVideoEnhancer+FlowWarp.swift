@@ -145,7 +145,7 @@ extension MetalVideoEnhancer {
         return splatSlots[0]
     }
 
-    private func encodeMidpointFlowSplatting(
+    func encodeMidpointFlowSplatting(
         device: MTLDevice,
         commandBuffer: MTLCommandBuffer,
         forwardFlow fwdTex: MTLTexture,
