@@ -270,7 +270,8 @@ def test_swift_sources_non_empty_and_balanced():
 
     metal_enhancer = ROOT / "Sources" / "Engine" / "MetalVideoEnhancer.swift"
     assert metal_enhancer.is_file(), f"Missing {metal_enhancer}"
-    metal_enhancer_src = metal_enhancer.read_text(encoding="utf-8")
+    metal_enhancer_files = sorted((ROOT / "Sources" / "Engine").glob("MetalVideoEnhancer*.swift"))
+    metal_enhancer_src = "\n".join(p.read_text(encoding="utf-8") for p in metal_enhancer_files)
     assert "private static let shaderSource" not in metal_enhancer_src
     assert "MetalShaderLibrary.loadDefaultLibrary" in metal_enhancer_src
     assert "final class MetalVideoEnhancer" in metal_enhancer_src

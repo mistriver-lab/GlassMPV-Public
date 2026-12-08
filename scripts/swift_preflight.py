@@ -21,7 +21,10 @@ def _configure_utf8_stdio() -> None:
 SWIFT_FILE_LINE_RATCHET: dict[str, int] = {
     "Sources/Engine/VTOpticalFlowEngine.swift": 3790,
     "tests/OpticalFlowAlgorithmTests.swift": 2820,
-    "Sources/Engine/MetalVideoEnhancer.swift": 2470,
+    "Sources/Engine/MetalVideoEnhancer.swift": 1020,
+    "Sources/Engine/MetalVideoEnhancer+OffscreenPasses.swift": 620,
+    "Sources/Engine/MetalVideoEnhancer+Testing.swift": 540,
+    "Sources/Engine/MetalVideoEnhancer+FlowWarp.swift": 420,
     "Sources/Engine/RemoteStreamOpticalFlowWorker.swift": 2020,
     "Sources/UI/PlayerCoordinator.swift": 900,
     "Sources/UI/LiquidGlassPlayerView.swift": 1610,
