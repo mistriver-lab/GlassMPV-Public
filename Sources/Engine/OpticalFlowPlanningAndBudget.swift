@@ -194,6 +194,23 @@ enum OpticalFlowResolutionPlanner: Sendable {
         return (1000.0 / safeFPS) / safeSpeed
     }
 
+    /// 高倍速光流自动旁路策略：加速播放且倍速 >=1.5x 或真实源帧率已达 >=45fps 时直通原画 4K，避免叠乘插帧超预算降画质
+    static func shouldBypassOpticalFlowForPlaybackSpeed(
+        sourceFPS: Double,
+        playbackSpeed: Double
+    ) -> Bool {
+        let safeFPS = max(12.0, sourceFPS.isFinite ? sourceFPS : 24.0)
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(0.25, playbackSpeed)) : 1.0
+        guard safeSpeed > 1.05 else { return false }
+        return safeSpeed >= 1.49 || (safeFPS * safeSpeed) >= 45.0
+    }
+
+    /// 低倍速（如 1.25x）禁止 budgetGuard 因墙钟预算压缩而永久降分辨率
+    static func shouldSuppressResolutionDowngradeForPlaybackSpeed(_ playbackSpeed: Double) -> Bool {
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(0.25, playbackSpeed)) : 1.0
+        return safeSpeed > 1.05
+    }
+
     static func recommendedDisplayFrameRateRange(
         targetFPS: Double,
         isInterpolationEnabled: Bool = true,

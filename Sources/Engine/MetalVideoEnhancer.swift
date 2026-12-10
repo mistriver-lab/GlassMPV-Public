@@ -173,13 +173,11 @@ final class MetalVideoEnhancer {
     var anime4KSourceTex: MTLTexture?
     var anime4KTextureSignature: String = ""
 
-    var displayYUVRenderPipeline: MTLRenderPipelineState?
-    var displayBGRARenderPipeline: MTLRenderPipelineState?
-    var displayBGRADetailRenderPipeline: MTLRenderPipelineState?
+    var displayYUVRenderPipeline: MTLRenderPipelineState?; var displayYUVDetailRenderPipeline: MTLRenderPipelineState?
+    var displayBGRARenderPipeline: MTLRenderPipelineState?; var displayBGRADetailRenderPipeline: MTLRenderPipelineState?
     var displayFlowWarpYUVRenderPipeline: MTLRenderPipelineState?
-    var displayYUVRenderPipelineEDR: MTLRenderPipelineState?
-    var displayBGRARenderPipelineEDR: MTLRenderPipelineState?
-    var displayBGRADetailRenderPipelineEDR: MTLRenderPipelineState?
+    var displayYUVRenderPipelineEDR: MTLRenderPipelineState?; var displayYUVDetailRenderPipelineEDR: MTLRenderPipelineState?
+    var displayBGRARenderPipelineEDR: MTLRenderPipelineState?; var displayBGRADetailRenderPipelineEDR: MTLRenderPipelineState?
     var displayFlowWarpYUVRenderPipelineEDR: MTLRenderPipelineState?
 
     var outputPool: CVPixelBufferPool?
@@ -248,6 +246,7 @@ final class MetalVideoEnhancer {
                         desc.colorAttachments[0].pixelFormat = .rgba16Float
                         self.displayYUVRenderPipelineEDR = try dev.makeRenderPipelineState(descriptor: desc)
                     }
+                    try self.registerYUVDetailPipelines(device: dev, library: library, vertexFn: vertexFn)
                     if let bgraFrag = library.makeFunction(name: "displayEnhanceBGRAFragment") {
                         let desc = MTLRenderPipelineDescriptor()
                         desc.vertexFunction = vertexFn
@@ -291,13 +290,11 @@ final class MetalVideoEnhancer {
                 self.clearSplatBuffersPipeline = nil
                 self.splatFlowToMidpointPipeline = nil
                 self.resolveMidpointFlowPipeline = nil
-                self.displayYUVRenderPipeline = nil
-                self.displayBGRARenderPipeline = nil
-                self.displayBGRADetailRenderPipeline = nil
+                self.displayYUVRenderPipeline = nil; self.displayYUVDetailRenderPipeline = nil
+                self.displayBGRARenderPipeline = nil; self.displayBGRADetailRenderPipeline = nil
                 self.displayFlowWarpYUVRenderPipeline = nil
-                self.displayYUVRenderPipelineEDR = nil
-                self.displayBGRARenderPipelineEDR = nil
-                self.displayBGRADetailRenderPipelineEDR = nil
+                self.displayYUVRenderPipelineEDR = nil; self.displayYUVDetailRenderPipelineEDR = nil
+                self.displayBGRARenderPipelineEDR = nil; self.displayBGRADetailRenderPipelineEDR = nil
                 self.displayFlowWarpYUVRenderPipelineEDR = nil
                 resetAnime4KPipelines()
             }
@@ -951,12 +948,13 @@ final class MetalVideoEnhancer {
         } else if let yuvFormats,
                   let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                   let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache) {
-            renderEncoder.setRenderPipelineState(yuvPipeline)
-            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
-            renderEncoder.setFragmentTexture(yTex, index: 0)
-            renderEncoder.setFragmentTexture(uvTex, index: 1)
-            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            encodeYUVDirectDraw(
+                renderEncoder: renderEncoder, yuvPipeline: yuvPipeline, isDrawableEDR: isDrawableEDR,
+                compareMode: compareMode, yTex: yTex, uvTex: uvTex,
+                detailPrevRawBuffer: detailPrevRawBuffer, detailCurrRawBuffer: detailCurrRawBuffer,
+                detailPhase: detailPhase, transferMode: transferMode, colorMatrix: colorMatrix,
+                textureCache: textureCache, vertexUniforms: &vertexUniforms, uniforms: &uniforms
+            )
             usedDirectDrawPath = true
         } else if isBGRA,
                   let bgraTex = makeTexture(from: sourceBuffer, pixelFormat: .bgra8Unorm, plane: 0, cache: textureCache) {

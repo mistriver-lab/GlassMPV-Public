@@ -1181,6 +1181,18 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             return nil
         }
 
+        if OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+            sourceFPS: sourceFPS,
+            playbackSpeed: playbackSpeed
+        ) {
+            previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
+            phaseScheduler.reset()
+            budgetGuard.reset()
+            warmupPairsRemaining = max(warmupPairsRemaining, 4)
+            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "倍速原画直通")
+            return nil
+        }
+
         if let prev = previousFrame {
             let dt = currPTS - prev.pts
             if dt <= 0.008 || dt >= 0.35 {
@@ -1302,7 +1314,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                         processMs: flowResult.elapsedMs,
                         sourceIntervalMs: sourceIntervalMs
                     )
-                    if readIsTemporarySpeedBoost() { budgetGuard.reset(); return nil }
+                    if readIsTemporarySpeedBoost() || OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(playbackSpeed) {
+                        budgetGuard.reset()
+                        return nil
+                    }
                     let action = budgetGuard.recordPair(
                         processMs: flowResult.elapsedMs,
                         sourceIntervalMs: sourceIntervalMs,
@@ -1630,7 +1645,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                             pts: currPTS,
                                             payload: .detailAssistedPixelBuffer(
                                                 buffer: originalOutBuffer,
-                                                prevRaw: currBuffer,
+                                                prevRaw: prev.rawBuffer,
                                                 currRaw: currBuffer,
                                                 phase: 1.0
                                             )
@@ -1691,7 +1706,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs, processMs: elapsedMs, sourceIntervalMs: sourceIntervalMs
                             ) || (renderBusyOverload && canDowngradeRes)
-                            if readIsTemporarySpeedBoost() { budgetGuard.reset(); return nil }
+                            if readIsTemporarySpeedBoost() || OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(playbackSpeed) {
+                                budgetGuard.reset()
+                                return nil
+                            }
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(

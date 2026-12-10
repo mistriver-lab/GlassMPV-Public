@@ -1,0 +1,71 @@
+import CoreVideo
+import Foundation
+import Metal
+
+extension MetalVideoEnhancer {
+    func registerYUVDetailPipelines(
+        device: MTLDevice,
+        library: MTLLibrary,
+        vertexFn: MTLFunction
+    ) throws {
+        if let yuvDetailFrag = library.makeFunction(name: "displayEnhanceYUVWithDetailFragment") {
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vertexFn
+            desc.fragmentFunction = yuvDetailFrag
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.displayYUVDetailRenderPipeline = try device.makeRenderPipelineState(descriptor: desc)
+
+            desc.colorAttachments[0].pixelFormat = .rgba16Float
+            self.displayYUVDetailRenderPipelineEDR = try device.makeRenderPipelineState(descriptor: desc)
+        }
+    }
+
+    func encodeYUVDirectDraw(
+        renderEncoder: MTLRenderCommandEncoder,
+        yuvPipeline: MTLRenderPipelineState,
+        isDrawableEDR: Bool,
+        compareMode: VideoEnhancementCompareMode,
+        yTex: MTLTexture,
+        uvTex: MTLTexture,
+        detailPrevRawBuffer: CVPixelBuffer?,
+        detailCurrRawBuffer: CVPixelBuffer?,
+        detailPhase: Float,
+        transferMode: UInt32,
+        colorMatrix: UInt32,
+        textureCache: CVMetalTextureCache,
+        vertexUniforms: inout MetalDisplayVertexUniforms,
+        uniforms: inout MetalEnhanceUniforms
+    ) {
+        let yuvDetailPipeline = isDrawableEDR ? displayYUVDetailRenderPipelineEDR : displayYUVDetailRenderPipeline
+        if compareMode != .original,
+           let yuvDetailPipeline,
+           let prevRaw = detailPrevRawBuffer,
+           let currRaw = detailCurrRawBuffer,
+           let prevRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
+           let currRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
+           Self.transferModeCode(on: currRaw) == transferMode,
+           Self.colorMatrixCode(on: currRaw) == colorMatrix,
+           let prevRawY = makeTexture(from: prevRaw, pixelFormat: prevRawFmts.y, plane: 0, cache: textureCache),
+           let currRawY = makeTexture(from: currRaw, pixelFormat: currRawFmts.y, plane: 0, cache: textureCache) {
+            uniforms.detailInjectStrength = 1.0
+            uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
+            uniforms.rawIsVideoRange = currRawFmts.isVideoRange
+            uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
+            renderEncoder.setRenderPipelineState(yuvDetailPipeline)
+            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+            renderEncoder.setFragmentTexture(yTex, index: 0)
+            renderEncoder.setFragmentTexture(uvTex, index: 1)
+            renderEncoder.setFragmentTexture(prevRawY, index: 2)
+            renderEncoder.setFragmentTexture(currRawY, index: 3)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        } else {
+            renderEncoder.setRenderPipelineState(yuvPipeline)
+            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+            renderEncoder.setFragmentTexture(yTex, index: 0)
+            renderEncoder.setFragmentTexture(uvTex, index: 1)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+    }
+}

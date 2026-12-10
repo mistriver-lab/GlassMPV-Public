@@ -647,6 +647,147 @@ fragment half4 displayEnhanceYUVFragment(
     return finalizeEnhanceRGBH(yuvSampleToRGBH(yOut, chroma, u.isVideoRange, u.colorMatrix), u);
 }
 
+static inline half stabilizeDownsampledLumaWith4KRefH(
+    texture2d<half, access::sample> inY,
+    texture2d<half, access::sample> prevRawY,
+    texture2d<half, access::sample> currRawY,
+    sampler linearSampler,
+    float2 uv,
+    half yBase,
+    constant EnhanceUniforms& u
+) {
+    if (u.detailInjectStrength <= 0.001f) {
+        return yBase;
+    }
+    float rawW = max(1.0f, float(prevRawY.get_width()));
+    float rawH = max(1.0f, float(prevRawY.get_height()));
+    float2 stepRaw = float2(1.0f / rawW, 1.0f / rawH);
+    float2 mStep = stepRaw * 2.0f;
+    float2 aaStep = stepRaw * 0.45f;
+
+    float yPrevC = float(toUnitLumaH(prevRawY.sample(linearSampler, uv).r, u.rawIsVideoRange));
+    float yCurrC = float(toUnitLumaH(currRawY.sample(linearSampler, uv).r, u.rawIsVideoRange));
+    float yPrevN = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yCurrN = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yPrevS = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yCurrS = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(0.0f, mStep.y)).r, u.rawIsVideoRange));
+    float yPrevW = float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrW = float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yPrevE = float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+    float yCurrE = float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(mStep.x, 0.0f)).r, u.rawIsVideoRange));
+
+    float maxDiff = max(
+        fabs(yCurrC - yPrevC),
+        max(
+            max(fabs(yCurrN - yPrevN), fabs(yCurrS - yPrevS)),
+            max(fabs(yCurrW - yPrevW), fabs(yCurrE - yPrevE))
+        )
+    );
+    float phase = clamp(u.detailPhase, 0.0f, 1.0f);
+    float yPrevLow = 0.20f * (yPrevC + yPrevN + yPrevS + yPrevW + yPrevE);
+    float yCurrLow = 0.20f * (yCurrC + yCurrN + yCurrS + yCurrW + yCurrE);
+    float yRefLow = mix(yPrevLow, yCurrLow, phase);
+    float yBaseF = float(yBase);
+    float wMotionStatic = smoothstep(0.042f, 0.016f, maxDiff);
+    float wAnchorMatch = smoothstep(0.14f, 0.045f, fabs(yRefLow - yBaseF));
+    float wStatic = clamp(u.detailInjectStrength, 0.0f, 1.0f) * wMotionStatic * wAnchorMatch;
+
+    float yOutF = yBaseF;
+    if (wStatic > 0.001f) {
+        // 静止/微动区直接锁定至 4K 原片抗混叠采样亮度，消除原帧<->ANE插值帧 25Hz 格子闪烁并恢复 4K 锐度
+        float yPrevAA = 0.60f * yPrevC + 0.10f * (
+            float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(aaStep.x, 0.0f)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(aaStep.x, 0.0f)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(prevRawY.sample(linearSampler, uv - float2(0.0f, aaStep.y)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(prevRawY.sample(linearSampler, uv + float2(0.0f, aaStep.y)).r, u.rawIsVideoRange))
+        );
+        float yCurrAA = 0.60f * yCurrC + 0.10f * (
+            float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(aaStep.x, 0.0f)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(aaStep.x, 0.0f)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(currRawY.sample(linearSampler, uv - float2(0.0f, aaStep.y)).r, u.rawIsVideoRange))
+            + float(toUnitLumaH(currRawY.sample(linearSampler, uv + float2(0.0f, aaStep.y)).r, u.rawIsVideoRange))
+        );
+        float yRef4K = mix(yPrevAA, yCurrAA, phase);
+        yOutF = mix(yBaseF, yRef4K, wStatic);
+    }
+
+    // 动态高频周期网格防闪烁：仅对原帧 (phase>=0.98) 4K Box 降采产生的奈奎斯特单像素同号极值尖峰做轻阻尼，正常阶跃边缘严格为 0
+    float wDynamic = 1.0f - wStatic;
+    if (phase >= 0.98f && wDynamic > 0.05f) {
+        float invW = 1.0f / max(1.0f, float(inY.get_width()));
+        float invH = 1.0f / max(1.0f, float(inY.get_height()));
+        float yN = float(toUnitLumaH(inY.sample(linearSampler, uv - float2(0.0f, invH)).r, u.isVideoRange));
+        float yS = float(toUnitLumaH(inY.sample(linearSampler, uv + float2(0.0f, invH)).r, u.isVideoRange));
+        float yW = float(toUnitLumaH(inY.sample(linearSampler, uv - float2(invW, 0.0f)).r, u.isVideoRange));
+        float yE = float(toUnitLumaH(inY.sample(linearSampler, uv + float2(invW, 0.0f)).r, u.isVideoRange));
+        float oscH = max(0.0f, (yBaseF - yW) * (yBaseF - yE));
+        float oscV = max(0.0f, (yBaseF - yN) * (yBaseF - yS));
+        float wGrid = smoothstep(0.020f, 0.085f, sqrt(oscH + oscV));
+        float yAvg4 = 0.25f * (yN + yS + yW + yE);
+        yOutF = mix(yOutF, yAvg4, 0.24f * wDynamic * wGrid);
+    }
+    return half(clamp(yOutF, 0.0f, 1.0f));
+}
+
+fragment half4 displayEnhanceYUVWithDetailFragment(
+    QuadVaryings in [[stage_in]],
+    texture2d<half, access::sample> inY [[texture(0)]],
+    texture2d<half, access::sample> inUV [[texture(1)]],
+    texture2d<half, access::sample> prevRawY [[texture(2)]],
+    texture2d<half, access::sample> currRawY [[texture(3)]],
+    constant EnhanceUniforms& u [[buffer(0)]]
+) {
+    constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
+    float2 uv = in.uv;
+    half2 chroma = inUV.sample(linearSampler, uv).rg;
+    half yCenter = toUnitLumaH(inY.sample(linearSampler, uv).r, u.isVideoRange);
+
+    if (u.compareMode == 2u) {
+        half yStable = stabilizeDownsampledLumaWith4KRefH(inY, prevRawY, currRawY, linearSampler, uv, yCenter, u);
+        return finalizeEnhanceRGBH(yuvSampleToRGBH(yStable, chroma, u.isVideoRange, u.colorMatrix), u);
+    }
+    if (u.compareMode == 3u) {
+        half yCubic = sampleLumaNeutralCubicH(inY, uv, u.isVideoRange);
+        half yStable = stabilizeDownsampledLumaWith4KRefH(inY, prevRawY, currRawY, linearSampler, uv, yCubic, u);
+        return finalizeEnhanceRGBH(yuvSampleToRGBH(yStable, chroma, u.isVideoRange, u.colorMatrix), u);
+    }
+    float splitRatio = clamp(u.splitX, 0.1f, 0.9f);
+    float invWidth = 1.0f / max(1.0f, float(inY.get_width()));
+    float invHeight = 1.0f / max(1.0f, float(inY.get_height()));
+    if (u.compareMode == 1u) {
+        if (abs(uv.x - splitRatio) <= max(0.0022f, invWidth * 1.5f)) {
+            return half4(half(0.25h), half(0.96h), half(0.98h), half(1.0h));
+        }
+        if (uv.x < splitRatio) {
+            return finalizeEnhanceRGBH(yuvSampleToRGBH(yCenter, chroma, u.isVideoRange, u.colorMatrix), u);
+        }
+    }
+
+    if (u.deblurStrength <= 0.001f && u.casStrength <= 0.001f && u.lineDarken <= 0.001f) {
+        half yStable = stabilizeDownsampledLumaWith4KRefH(inY, prevRawY, currRawY, linearSampler, uv, yCenter, u);
+        half yOut = applyClarityFastH(yStable, u.clarityStrength);
+        return finalizeEnhanceRGBH(yuvSampleToRGBH(yOut, chroma, u.isVideoRange, u.colorMatrix), u);
+    }
+
+    float2 dx = float2(invWidth, 0.0f);
+    float2 dy = float2(0.0f, invHeight);
+    float2 dDiagA = float2(invWidth * 1.35f, invHeight * 1.35f);
+    float2 dDiagB = float2(invWidth * 1.35f, -invHeight * 1.35f);
+
+    half yN = toUnitLumaH(inY.sample(linearSampler, uv - dy).r, u.isVideoRange);
+    half yS = toUnitLumaH(inY.sample(linearSampler, uv + dy).r, u.isVideoRange);
+    half yW = toUnitLumaH(inY.sample(linearSampler, uv - dx).r, u.isVideoRange);
+    half yE = toUnitLumaH(inY.sample(linearSampler, uv + dx).r, u.isVideoRange);
+    half d0 = toUnitLumaH(inY.sample(linearSampler, uv - dDiagA).r, u.isVideoRange);
+    half d1 = toUnitLumaH(inY.sample(linearSampler, uv + dDiagA).r, u.isVideoRange);
+    half d2 = toUnitLumaH(inY.sample(linearSampler, uv - dDiagB).r, u.isVideoRange);
+    half d3 = toUnitLumaH(inY.sample(linearSampler, uv + dDiagB).r, u.isVideoRange);
+
+    half yEnhanced = computeEnhancedLumaFastH(yCenter, yN, yS, yW, yE, d0, d1, d2, d3, u);
+    half yOut = stabilizeDownsampledLumaWith4KRefH(inY, prevRawY, currRawY, linearSampler, uv, yEnhanced, u);
+    return finalizeEnhanceRGBH(yuvSampleToRGBH(yOut, chroma, u.isVideoRange, u.colorMatrix), u);
+}
+
 fragment half4 displayEnhanceBGRAFragment(
     QuadVaryings in [[stage_in]],
     texture2d<half, access::sample> inColor [[texture(0)]],

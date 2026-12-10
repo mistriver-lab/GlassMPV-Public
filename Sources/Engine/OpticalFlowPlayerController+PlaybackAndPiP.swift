@@ -27,8 +27,14 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: Double) -> Double {
-        OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
-            baseTargetFPS: baseTargetRate,
+        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+        let effectiveBase = (isInterpolationEnabled
+            && OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+                sourceFPS: safeSrc,
+                playbackSpeed: Double(playbackSpeed)
+            )) ? safeSrc : baseTargetRate
+        return OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
+            baseTargetFPS: effectiveBase,
             playbackSpeed: Double(playbackSpeed),
             isPictureInPictureActive: isPictureInPictureActive
         )
@@ -46,6 +52,12 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func currentEstimatedOutputBatchSize(sourceFPS safeSrc: Double) -> Int {
+        if OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+            sourceFPS: safeSrc,
+            playbackSpeed: Double(playbackSpeed)
+        ) {
+            return 1
+        }
         let baseTargetFPS = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
         let speedFactor = max(1.0, min(3.0, Double(playbackSpeed)))
         return max(1, Int(ceil((baseTargetFPS * speedFactor) / max(12.0, safeSrc))))
@@ -73,7 +85,13 @@ extension OpticalFlowPlayerController {
         remoteFlowWorker?.updatePlaybackSpeed(speed)
         if isInterpolationEnabled {
             let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-            let baseTarget = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
+            let bypassed = OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+                sourceFPS: safeSrc,
+                playbackSpeed: speed
+            )
+            let baseTarget = bypassed
+                ? safeSrc
+                : effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
             let displayRate = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
                 baseTargetFPS: baseTarget,
                 playbackSpeed: speed,

@@ -117,6 +117,14 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
             20.0,
             accuracy: 0.01
         )
+
+        // 高倍速（>=1.5x 或加速后真实源帧率 >=45fps）自动旁路光流；低倍速保留插帧并抑制 budgetGuard 降分辨率
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.0)); XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 60.0, playbackSpeed: 1.0))
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.25)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.5))
+        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 2.0)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 40.0, playbackSpeed: 1.25))
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.0))
+        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.25))
+        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.5))
     }
 
     @MainActor
