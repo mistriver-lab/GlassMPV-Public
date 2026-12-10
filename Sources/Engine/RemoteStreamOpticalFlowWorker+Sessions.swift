@@ -34,10 +34,14 @@ extension RemoteStreamOpticalFlowWorker {
         RemoteANEInitFailureCache.insert(sizeKey)
     }
 
-    static func configureDownsampleTransferSession(_ session: VTPixelTransferSession?) {
+    static func configureTransferSession(_ session: VTPixelTransferSession?, scalingMode: CFString) {
         guard let session else { return }
-        VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+        VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode, value: scalingMode)
         VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_DownsamplingMode, value: kVTDownsamplingMode_Average)
+    }
+
+    static func configureDownsampleTransferSession(_ session: VTPixelTransferSession?) {
+        configureTransferSession(session, scalingMode: kVTScalingMode_Normal)
     }
 
     static func extractPixelFormatTypes(from attributes: [String: Any]) -> [OSType] {
@@ -93,7 +97,10 @@ extension RemoteStreamOpticalFlowWorker {
         }
         let targetCandidate = candidates[candidateIndex]
         let prefer10Bit = is10BitSource && targetFPS == .x2
-        let sessionSig = "\(targetCandidate.width)x\(targetCandidate.height):exp\(exponent):\(targetCandidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
+        let lbTag = targetCandidate.isLetterboxPadded
+            ? ":lb\(targetCandidate.letterboxActiveWidth ?? 0)x\(targetCandidate.letterboxActiveHeight ?? 0)"
+            : ""
+        let sessionSig = "\(targetCandidate.width)x\(targetCandidate.height)\(lbTag):exp\(exponent):\(targetCandidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
         if sessionSig == activeSignature, processor != nil, destPool != nil {
             self.activeCandidate = targetCandidate
             return true
@@ -189,7 +196,10 @@ extension RemoteStreamOpticalFlowWorker {
 
             var xfer: VTPixelTransferSession?
             VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &xfer)
-            Self.configureDownsampleTransferSession(xfer)
+            Self.configureTransferSession(
+                xfer,
+                scalingMode: candidate.isLetterboxPadded ? kVTScalingMode_Letterbox : kVTScalingMode_Normal
+            )
 
             var spatialOrigPool: CVPixelBufferPool?
             var spatialOrigXfer: VTPixelTransferSession?
@@ -207,6 +217,30 @@ extension RemoteStreamOpticalFlowWorker {
                 Self.configureDownsampleTransferSession(spatialOrigXfer)
             }
 
+            var lbCropPool: CVPixelBufferPool?
+            var lbCropXfer: VTPixelTransferSession?
+            var lbOrigPool: CVPixelBufferPool?
+            var lbOrigXfer: VTPixelTransferSession?
+            if candidate.isLetterboxPadded,
+               let activeW = candidate.letterboxActiveWidth,
+               let activeH = candidate.letterboxActiveHeight {
+                let lbBufAttrs: [String: Any] = [
+                    kCVPixelBufferWidthKey as String: activeW,
+                    kCVPixelBufferHeightKey as String: activeH,
+                    kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: chosenDstFormat),
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ]
+                let cropPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
+                let origPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+                _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, cropPoolAttrs as CFDictionary, lbBufAttrs as CFDictionary, &lbCropPool)
+                VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &lbCropXfer)
+                Self.configureTransferSession(lbCropXfer, scalingMode: kVTScalingMode_CropSourceToCleanAperture)
+                _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, origPoolAttrs as CFDictionary, lbBufAttrs as CFDictionary, &lbOrigPool)
+                VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &lbOrigXfer)
+                Self.configureDownsampleTransferSession(lbOrigXfer)
+            }
+
             self.processor = proc
             self.configuration = config
             self.candidateIndex = index
@@ -217,7 +251,14 @@ extension RemoteStreamOpticalFlowWorker {
             self.destPool = outPool
             self.origSpatial2xPool = spatialOrigPool
             self.origSpatial2xTransferSession = spatialOrigXfer
-            self.activeSignature = "\(candidate.width)x\(candidate.height):exp\(exponent):\(candidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
+            self.letterboxCropPool = lbCropPool
+            self.letterboxCropTransferSession = lbCropXfer
+            self.letterboxOrigPool = lbOrigPool
+            self.letterboxOrigTransferSession = lbOrigXfer
+            let activeLBTag = candidate.isLetterboxPadded
+                ? ":lb\(candidate.letterboxActiveWidth ?? 0)x\(candidate.letterboxActiveHeight ?? 0)"
+                : ""
+            self.activeSignature = "\(candidate.width)x\(candidate.height)\(activeLBTag):exp\(exponent):\(candidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
             self.warmupPairsRemaining = 8
             onSpatial2xChange?(candidate.spatial2x)
             onLog?("[remote][ane] 已激活苹果 ANE 神经光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
@@ -256,10 +297,45 @@ extension RemoteStreamOpticalFlowWorker {
             let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, job.pool, &outOpt)
             guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
             CVBufferPropagateAttachments(job.source, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
             let xferStatus = VTPixelTransferSessionTransferImage(job.session, from: job.source, to: outBuf)
             guard xferStatus == noErr else { return nil }
             CVBufferPropagateAttachments(job.source, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
             return RemoteSendablePixelBuffer(buffer: outBuf)
+        }
+    }
+
+    func cropLetterboxBuffer(
+        _ letterboxBuffer: CVPixelBuffer,
+        referenceColorSource: CVPixelBuffer,
+        activeWidth: Int,
+        activeHeight: Int
+    ) -> CVPixelBuffer? {
+        guard let pool = letterboxCropPool,
+              let xfer = letterboxCropTransferSession else {
+            return nil
+        }
+        return autoreleasepool {
+            var outOpt: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
+            guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+            CVBufferPropagateAttachments(referenceColorSource, letterboxBuffer)
+            let cleanAperture: [String: Any] = [
+                kCVImageBufferCleanApertureWidthKey as String: activeWidth,
+                kCVImageBufferCleanApertureHeightKey as String: activeHeight,
+                kCVImageBufferCleanApertureHorizontalOffsetKey as String: 0,
+                kCVImageBufferCleanApertureVerticalOffsetKey as String: 0
+            ]
+            CVBufferSetAttachment(letterboxBuffer, kCVImageBufferCleanApertureKey, cleanAperture as CFDictionary, .shouldPropagate)
+            defer { CVBufferRemoveAttachment(letterboxBuffer, kCVImageBufferCleanApertureKey) }
+            CVBufferPropagateAttachments(referenceColorSource, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
+            let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: letterboxBuffer, to: outBuf)
+            guard xferStatus == noErr else { return nil }
+            CVBufferPropagateAttachments(referenceColorSource, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
+            return outBuf
         }
     }
 
@@ -277,11 +353,13 @@ extension RemoteStreamOpticalFlowWorker {
             var outOpt: CVPixelBuffer?
             let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
             guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
-            // 缩放前先写入色彩附件，避免 VTPixelTransferSession 将无附件目标误判为 SDR BT.709 导致二次压暗
+            // 缩放前先写入色彩附件并剥离源帧 4K CleanAperture，避免误判 SDR 或干扰 Letterbox
             CVBufferPropagateAttachments(buffer, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
             let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: buffer, to: outBuf)
             guard xferStatus == noErr else { return nil }
             CVBufferPropagateAttachments(buffer, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
             return outBuf
         }
     }
@@ -436,6 +514,16 @@ extension RemoteStreamOpticalFlowWorker {
             VTPixelTransferSessionInvalidate(xfer)
             origSpatial2xTransferSession = nil
         }
+        Self.flushAndClearPool(&letterboxCropPool)
+        if let xfer = letterboxCropTransferSession {
+            VTPixelTransferSessionInvalidate(xfer)
+            letterboxCropTransferSession = nil
+        }
+        Self.flushAndClearPool(&letterboxOrigPool)
+        if let xfer = letterboxOrigTransferSession {
+            VTPixelTransferSessionInvalidate(xfer)
+            letterboxOrigTransferSession = nil
+        }
         activeSignature = ""
     }
 }
@@ -475,14 +563,22 @@ extension RemoteStreamOpticalFlowWorker {
             abundantStreak: abundantUpgradeStreak,
             upgradesPerformed: resolutionUpgradesPerformed
         ) {
-            let prevLabel = activeCandidate?.displayLabel ?? "\(candidateIndex)"
-            candidateIndex -= 1
-            resolutionUpgradesPerformed += 1
-            abundantUpgradeStreak = 0
-            teardownSession()
-            totalInterpolationMs = 0
-            batchCount = 0
-            onLog?("[remote][perf] 算力长期富余 (单对=\(String(format: "%.1f", elapsedMs))ms < 52%预算)，\(prevLabel) 自动升档恢复 -> \(candidates[candidateIndex].displayLabel)")
+            var targetIdx = candidateIndex - 1
+            while targetIdx >= 0 && Self.isInitFailedCandidateSize("\(candidates[targetIdx].width)x\(candidates[targetIdx].height)") {
+                targetIdx -= 1
+            }
+            if targetIdx >= 0 {
+                let prevLabel = activeCandidate?.displayLabel ?? "\(candidateIndex)"
+                candidateIndex = targetIdx
+                resolutionUpgradesPerformed += 1
+                abundantUpgradeStreak = 0
+                teardownSession()
+                totalInterpolationMs = 0
+                batchCount = 0
+                onLog?("[remote][perf] 算力长期富余 (单对=\(String(format: "%.1f", elapsedMs))ms < 52%预算)，\(prevLabel) 自动升档恢复 -> \(candidates[candidateIndex].displayLabel)")
+            } else {
+                abundantUpgradeStreak = 0
+            }
         }
 #endif
     }

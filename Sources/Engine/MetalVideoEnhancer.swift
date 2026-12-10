@@ -772,7 +772,13 @@ final class MetalVideoEnhancer {
                         outDimsApplied = outDims
                         spatialUpscalerTag = isUsingHardwareMetalFX ? "MetalFX" : "Bicubic"
                         let scaleRatio = Double(outDims.width) / Double(max(1, srcW))
-                        let bal = VideoEnhancementPlanner.postMetalFXBalancedParameters(base: params, preset: preset, outputFPS: outputFPS, scaleRatio: scaleRatio)
+                        let bal = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+                            base: params,
+                            preset: preset,
+                            outputFPS: outputFPS,
+                            scaleRatio: scaleRatio,
+                            isDownsampledOpticalFlow: autoOpticalFlowUpscale
+                        )
                         uniforms.casStrength = bal.casStrength; uniforms.lineDarken = bal.lineDarken
                         uniforms.clarityStrength = bal.clarityStrength; uniforms.deblurStrength = bal.deblurStrength
                         uniforms.isVideoRange = 0
@@ -914,14 +920,34 @@ final class MetalVideoEnhancer {
 
         var usedDirectDrawPath = false
         if let bgraTex = renderedBGRAInput {
-            _ = detailPrevRawBuffer
-            _ = detailCurrRawBuffer
-            _ = detailPhase
-            renderEncoder.setRenderPipelineState(bgraPipeline)
-            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
-            renderEncoder.setFragmentTexture(bgraTex, index: 0)
-            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            let detailPipeline = isDrawableEDR ? displayBGRADetailRenderPipelineEDR : displayBGRADetailRenderPipeline
+            if compareMode != .original,
+               (preset != .off || wantsAutoMetalFX),
+               let detailPipeline,
+               let prevRaw = detailPrevRawBuffer,
+               let currRaw = detailCurrRawBuffer,
+               let prevRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
+               let currRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
+               let prevRawY = makeTexture(from: prevRaw, pixelFormat: prevRawFmts.y, plane: 0, cache: textureCache),
+               let currRawY = makeTexture(from: currRaw, pixelFormat: currRawFmts.y, plane: 0, cache: textureCache) {
+                uniforms.detailInjectStrength = 0.55
+                uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
+                uniforms.rawIsVideoRange = currRawFmts.isVideoRange
+                uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
+                renderEncoder.setRenderPipelineState(detailPipeline)
+                renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+                renderEncoder.setFragmentTexture(bgraTex, index: 0)
+                renderEncoder.setFragmentTexture(prevRawY, index: 1)
+                renderEncoder.setFragmentTexture(currRawY, index: 2)
+                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+                renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            } else {
+                renderEncoder.setRenderPipelineState(bgraPipeline)
+                renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+                renderEncoder.setFragmentTexture(bgraTex, index: 0)
+                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+                renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         } else if let yuvFormats,
                   let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                   let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache) {

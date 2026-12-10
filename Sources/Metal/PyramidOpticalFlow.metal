@@ -44,14 +44,15 @@ kernel void buildLumaLevel3(
     constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
     float2 invDst = float2(1.0f / max(1.0f, float(u.dstWidth)), 1.0f / max(1.0f, float(u.dstHeight)));
     float2 centerUV = (float2(gid) + 0.5f) * invDst;
-    float2 sub = invDst * 0.25f;
-
-    float y00 = pyramidToUnitLuma(inY.sample(linearSampler, centerUV + float2(-sub.x, -sub.y)).r, u.isVideoRange);
-    float y10 = pyramidToUnitLuma(inY.sample(linearSampler, centerUV + float2( sub.x, -sub.y)).r, u.isVideoRange);
-    float y01 = pyramidToUnitLuma(inY.sample(linearSampler, centerUV + float2(-sub.x,  sub.y)).r, u.isVideoRange);
-    float y11 = pyramidToUnitLuma(inY.sample(linearSampler, centerUV + float2( sub.x,  sub.y)).r, u.isVideoRange);
-    float luma = 0.25f * (y00 + y10 + y01 + y11);
-    outLuma.write(float4(luma, 0.0f, 0.0f, 1.0f), gid);
+    const float offs[4] = { -0.375f, -0.125f, 0.125f, 0.375f };
+    float lumaSum = 0.0f;
+    for (int sy = 0; sy < 4; ++sy) {
+        for (int sx = 0; sx < 4; ++sx) {
+            float2 uv = centerUV + float2(offs[sx], offs[sy]) * invDst;
+            lumaSum += pyramidToUnitLuma(inY.sample(linearSampler, uv).r, u.isVideoRange);
+        }
+    }
+    outLuma.write(float4(lumaSum * 0.0625f, 0.0f, 0.0f, 1.0f), gid);
 }
 
 kernel void downsampleLuma2x(
@@ -244,19 +245,39 @@ kernel void refineFlowLevel(
         }
     }
 
+    half2 cGrad = abs(refFeat.sample(linearSampler, uvRef).gb);
+    float gradSum = float(cGrad.x + cGrad.y);
+    float anisotropy = (gradSum > 0.03f) ? (abs(float(cGrad.x) - float(cGrad.y)) / (gradSum + 1e-4f)) : 0.0f;
+    float effRegWeight = regWeight * (anisotropy > 0.65f ? 2.6f : 1.0f);
+
     float bestCost = 1e9f;
+    float secondDistinctCost = 1e9f;
     float2 bestPx = basePx;
+    float predBaseCost = patchMatchFeatureCost(refFeat, tgtFeat, uvRef, basePx * invSize, invSize, patchRadius, u.patchStep)
+        + effRegWeight * length(basePx - predPx);
 
     for (int dy = -r; dy <= r; ++dy) {
         for (int dx = -r; dx <= r; ++dx) {
             float2 candPx = basePx + float2(float(dx), float(dy));
             float cost = patchMatchFeatureCost(refFeat, tgtFeat, uvRef, candPx * invSize, invSize, patchRadius, u.patchStep);
-            cost += regWeight * length(candPx - predPx);
+            cost += effRegWeight * length(candPx - predPx);
             if (cost < bestCost) {
+                if (length(candPx - bestPx) >= 1.5f) {
+                    secondDistinctCost = min(secondDistinctCost, bestCost);
+                }
                 bestCost = cost;
                 bestPx = candPx;
+            } else if (length(candPx - bestPx) >= 1.5f && cost < secondDistinctCost) {
+                secondDistinctCost = cost;
             }
         }
+    }
+    bool periodicAmbiguous = (anisotropy > 0.60f)
+        && (length(bestPx - basePx) >= 1.0f)
+        && ((secondDistinctCost - bestCost) < 0.0032f || (predBaseCost - bestCost) < 0.0045f);
+    if (periodicAmbiguous) {
+        bestPx = basePx;
+        bestCost = predBaseCost;
     }
 
     if (length(bestPx) > 0.5f) {
@@ -354,6 +375,12 @@ kernel void bilateralSmoothFlow(
     float2 uv = (float2(gid) + 0.5f) * invSize;
 
     float centerY = guideLuma.sample(linearSampler, uv).r;
+    float yL = guideLuma.sample(linearSampler, uv - float2(invSize.x, 0.0f)).r;
+    float yR = guideLuma.sample(linearSampler, uv + float2(invSize.x, 0.0f)).r;
+    float yU = guideLuma.sample(linearSampler, uv - float2(0.0f, invSize.y)).r;
+    float yD = guideLuma.sample(linearSampler, uv + float2(0.0f, invSize.y)).r;
+    bool isStripeRidge = ((yL - centerY) * (yR - centerY) > 0.0025f) || ((yU - centerY) * (yD - centerY) > 0.0025f);
+    float rangeSharpness = isStripeRidge ? 8.0f : 28.0f;
     float2 centerFlow = inFlow.sample(linearSampler, uv).rg;
     if (!isfinite(centerFlow.x) || !isfinite(centerFlow.y)) {
         centerFlow = float2(0.0f);
@@ -370,7 +397,7 @@ kernel void bilateralSmoothFlow(
                 continue;
             }
             float wSpatial = (dx == 0 && dy == 0) ? 1.5f : ((dx == 0 || dy == 0) ? 1.0f : 0.7f);
-            float wRange = exp(-abs(qY - centerY) * 28.0f);
+            float wRange = exp(-abs(qY - centerY) * rangeSharpness);
             float w = wSpatial * wRange;
             accum += qF * w;
             wSum += w;
@@ -547,8 +574,18 @@ kernel void sanitizeLocalFlowReliability(
         bool brokenMotionF = (magF > 0.018f && fbErrF > 0.032f && warpDiffF > 0.070f);
         bool periodicAliasF = (isRidge0 && localGrad0 > 0.16f && magF < 0.04f && fbErrF > 0.022f && flowSpreadF > 0.045f);
         bool extremeOutlierF = (!oobF && magF > 0.14f && fbErrF > 0.020f);
-        if (localFlashF || brokenMotionF || periodicAliasF || extremeOutlierF) {
+        if (localFlashF || brokenMotionF || extremeOutlierF) {
             f = float2(0.0f);
+        } else if (periodicAliasF) {
+            float2 fU = inForwardFlow.sample(linearSampler, clamp(uv - float2(0.0f, invSize.y), float2(0.0f), float2(1.0f))).rg;
+            float2 fD = inForwardFlow.sample(linearSampler, clamp(uv + float2(0.0f, invSize.y), float2(0.0f), float2(1.0f))).rg;
+            float2 nAvg = float2(0.0f);
+            float nCnt = 0.0f;
+            if (isfinite(fL.x) && isfinite(fL.y) && length(fL) < 0.08f) { nAvg += fL; nCnt += 1.0f; }
+            if (isfinite(fR.x) && isfinite(fR.y) && length(fR) < 0.08f) { nAvg += fR; nCnt += 1.0f; }
+            if (isfinite(fU.x) && isfinite(fU.y) && length(fU) < 0.08f) { nAvg += fU; nCnt += 1.0f; }
+            if (isfinite(fD.x) && isfinite(fD.y) && length(fD) < 0.08f) { nAvg += fD; nCnt += 1.0f; }
+            f = (nCnt >= 2.0f) ? (nAvg / nCnt) : float2(0.0f);
         }
     }
 
@@ -580,8 +617,18 @@ kernel void sanitizeLocalFlowReliability(
         bool brokenMotionB = (magB > 0.018f && fbErrB > 0.032f && warpDiffB > 0.070f);
         bool periodicAliasB = (isRidge1 && localGrad1 > 0.16f && magB < 0.04f && fbErrB > 0.022f && flowSpreadB > 0.045f);
         bool extremeOutlierB = (!oobB && magB > 0.14f && fbErrB > 0.020f);
-        if (localFlashB || brokenMotionB || periodicAliasB || extremeOutlierB) {
+        if (localFlashB || brokenMotionB || extremeOutlierB) {
             b = float2(0.0f);
+        } else if (periodicAliasB) {
+            float2 bU = inBackwardFlow.sample(linearSampler, clamp(uv - float2(0.0f, invSize.y), float2(0.0f), float2(1.0f))).rg;
+            float2 bD = inBackwardFlow.sample(linearSampler, clamp(uv + float2(0.0f, invSize.y), float2(0.0f), float2(1.0f))).rg;
+            float2 nAvg = float2(0.0f);
+            float nCnt = 0.0f;
+            if (isfinite(bL.x) && isfinite(bL.y) && length(bL) < 0.08f) { nAvg += bL; nCnt += 1.0f; }
+            if (isfinite(bR.x) && isfinite(bR.y) && length(bR) < 0.08f) { nAvg += bR; nCnt += 1.0f; }
+            if (isfinite(bU.x) && isfinite(bU.y) && length(bU) < 0.08f) { nAvg += bU; nCnt += 1.0f; }
+            if (isfinite(bD.x) && isfinite(bD.y) && length(bD) < 0.08f) { nAvg += bD; nCnt += 1.0f; }
+            b = (nCnt >= 2.0f) ? (nAvg / nCnt) : float2(0.0f);
         }
     }
 

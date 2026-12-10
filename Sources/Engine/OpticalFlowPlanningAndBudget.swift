@@ -1,44 +1,6 @@
 import Foundation
 import VideoToolbox
 
-enum OpticalFlowBackendKind: String, Hashable, Sendable {
-    case lowLatency = "LowLatency"
-    case frameRateConversion = "FRC"
-}
-
-/// 单个分辨率 + 后端 + 插帧数上限组合候选
-struct OpticalFlowCandidate: Hashable, Sendable {
-    let backend: OpticalFlowBackendKind
-    let width: Int
-    let height: Int
-    let spatial2x: Bool
-    let maxInterpolatedFrames: Int
-
-    init(
-        backend: OpticalFlowBackendKind,
-        width: Int,
-        height: Int,
-        spatial2x: Bool,
-        maxInterpolatedFrames: Int = 1
-    ) {
-        self.backend = backend
-        self.width = width
-        self.height = height
-        self.spatial2x = spatial2x
-        self.maxInterpolatedFrames = max(1, maxInterpolatedFrames)
-    }
-
-    var displayLabel: String {
-        let base = spatial2x
-            ? "\(backend.rawValue) \(width)×\(height)+2×"
-            : "\(backend.rawValue) \(width)×\(height)"
-        if maxInterpolatedFrames > 1 {
-            return "\(base) [×\(maxInterpolatedFrames + 1)]"
-        }
-        return base
-    }
-}
-
 /// 跨平台分辨率自适应与双后端候选规划器（自动将 4K 降档至 1080p/720p/540p 等比偶对齐档位）
 enum OpticalFlowResolutionPlanner: Sendable {
     struct DimensionBounds: Equatable, Sendable {

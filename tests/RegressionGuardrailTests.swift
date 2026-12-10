@@ -448,4 +448,55 @@ final class RegressionGuardrailTests: XCTestCase {
             thermalState: .fair, abundantStreak: 60, upgradesPerformed: 0
         ))
     }
+
+    func testWidescreenLetterbox1080AndPostMetalFXDownsampleSharpen() {
+        let widescreenPlan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 1608,
+            targetFPS: .x2,
+            maxInterpolatedFrames: 1,
+            screenMaxLongSide: 2388,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertGreaterThanOrEqual(widescreenPlan.count, 2)
+        XCTAssertEqual(widescreenPlan[1].width, 1920)
+        XCTAssertEqual(widescreenPlan[1].height, 1080)
+        XCTAssertTrue(widescreenPlan[1].isLetterboxPadded)
+        XCTAssertEqual(widescreenPlan[1].letterboxActiveWidth, 1920)
+        XCTAssertEqual(widescreenPlan[1].letterboxActiveHeight, 804)
+
+        let uhd16by9Plan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            targetFPS: .x2,
+            maxInterpolatedFrames: 1,
+            screenMaxLongSide: 2388,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertGreaterThanOrEqual(uhd16by9Plan.count, 2)
+        XCTAssertEqual(uhd16by9Plan[1].width, 1920)
+        XCTAssertEqual(uhd16by9Plan[1].height, 1080)
+        XCTAssertFalse(uhd16by9Plan[1].isLetterboxPadded)
+
+        let baseParams = VideoEnhancementPlanner.parameters(for: .animation3D, strength: .strong)
+        let downsampledBal = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+            base: baseParams,
+            preset: .animation3D,
+            outputFPS: 48.1,
+            scaleRatio: 1.24,
+            isDownsampledOpticalFlow: true
+        )
+        XCTAssertGreaterThanOrEqual(downsampledBal.casStrength, 0.42)
+        XCTAssertGreaterThan(downsampledBal.deblurStrength, 0)
+
+        let nativeBal = VideoEnhancementPlanner.postMetalFXBalancedParameters(
+            base: baseParams,
+            preset: .animation3D,
+            outputFPS: 48.1,
+            scaleRatio: 1.24,
+            isDownsampledOpticalFlow: false
+        )
+        XCTAssertEqual(nativeBal.casStrength, 0)
+        XCTAssertEqual(nativeBal.deblurStrength, 0)
+    }
 }

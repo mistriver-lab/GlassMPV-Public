@@ -560,8 +560,6 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         candidateWidth < sourceWidth || candidateHeight < sourceHeight
     }
 
-    static func shouldAttachRawDetailReference(sourceWidth: Int, sourceHeight: Int, candidateWidth: Int, candidateHeight: Int) -> Bool { false }
-
     static func shouldEnableANEVTSuperResolution(
         targetFPS: OpticalFlowTargetFPS,
         sourceWidth: Int,
@@ -620,110 +618,6 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         (presentedCount == 0 && lookaheadHits == 0)
             || !didLogFirstFrameAfterReset
             || consecutiveLookaheadMissTicks >= max(1, missThreshold)
-    }
-
-    static func buildRemoteCandidatePlan(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        targetFPS: OpticalFlowTargetFPS,
-        maxInterpolatedFrames: Int,
-        screenMaxLongSide: Int = 2304,
-        screenMaxShortSide: Int = 1296,
-        requestedSpatial2x: Bool = false,
-        preferQualityEnhancementCoop: Bool = false,
-        useArchivedLowResHighFPS: Bool = true
-    ) -> [OpticalFlowCandidate] {
-        let caps = resolutionCaps(
-            forTargetFPS: targetFPS,
-            maxInterpolatedFrames: max(1, maxInterpolatedFrames),
-            screenMaxLongSide: screenMaxLongSide,
-            screenMaxShortSide: screenMaxShortSide,
-            preferQualityEnhancementCoop: preferQualityEnhancementCoop,
-            useArchivedLowResHighFPS: useArchivedLowResHighFPS
-        )
-        return buildRemoteCandidatePlan(
-            sourceWidth: sourceWidth,
-            sourceHeight: sourceHeight,
-            maxInterpolatedFrames: maxInterpolatedFrames,
-            customCaps: caps,
-            requestedSpatial2x: requestedSpatial2x && targetFPS.allowsSpatial2x
-        )
-    }
-
-    static func buildRemoteCandidatePlan(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        maxInterpolatedFrames: Int,
-        customCaps: [(Int, Int)]? = nil,
-        requestedSpatial2x: Bool = false
-    ) -> [OpticalFlowCandidate] {
-        let safeW = max(2, sourceWidth)
-        let safeH = max(2, sourceHeight)
-        let safeMaxInterp = max(1, maxInterpolatedFrames)
-        let caps = customCaps ?? resolutionCaps(forMaxInterpolatedFrames: safeMaxInterp)
-
-        var plan: [OpticalFlowCandidate] = []
-        let allowSpatial2x = requestedSpatial2x
-            && safeMaxInterp == 1
-            && !SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH)
-        if allowSpatial2x {
-            let spatialCaps: [(Int, Int)] = [(1440, 810), (1280, 720)]
-            for (longCap, shortCap) in spatialCaps {
-                let fitted = OpticalFlowResolutionPlanner.fitProportionally(
-                    width: safeW,
-                    height: safeH,
-                    maxLongSide: longCap,
-                    maxShortSide: shortCap
-                )
-                let candidate = OpticalFlowCandidate(
-                    backend: .lowLatency,
-                    width: fitted.width,
-                    height: fitted.height,
-                    spatial2x: true,
-                    maxInterpolatedFrames: 1
-                )
-                if !plan.contains(candidate) {
-                    plan.append(candidate)
-                }
-            }
-        }
-        for (longCap, shortCap) in caps {
-            let fitted = OpticalFlowResolutionPlanner.fitProportionally(
-                width: safeW,
-                height: safeH,
-                maxLongSide: longCap,
-                maxShortSide: shortCap
-            )
-            let candidate = OpticalFlowCandidate(
-                backend: .lowLatency,
-                width: fitted.width,
-                height: fitted.height,
-                spatial2x: false,
-                maxInterpolatedFrames: safeMaxInterp
-            )
-            if !plan.contains(candidate) {
-                plan.append(candidate)
-            }
-        }
-        if safeMaxInterp <= 1 && !plan.contains(where: { !$0.spatial2x && $0.height <= 720 }) {
-            let safe720 = OpticalFlowResolutionPlanner.fitProportionally(
-                width: safeW,
-                height: safeH,
-                maxLongSide: 1280,
-                maxShortSide: 720
-            )
-            let fallback720 = OpticalFlowCandidate(
-                backend: .lowLatency,
-                width: safe720.width,
-                height: safe720.height,
-                spatial2x: false,
-                maxInterpolatedFrames: safeMaxInterp
-            )
-            if !plan.contains(fallback720) {
-                plan.append(fallback720)
-            }
-        }
-        return plan
     }
 }
 
@@ -846,6 +740,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var orig1080TransferSession: VTPixelTransferSession?
     var origSpatial2xPool: CVPixelBufferPool?
     var origSpatial2xTransferSession: VTPixelTransferSession?
+    var letterboxCropPool: CVPixelBufferPool?
+    var letterboxCropTransferSession: VTPixelTransferSession?
+    var letterboxOrigPool: CVPixelBufferPool?
+    var letterboxOrigTransferSession: VTPixelTransferSession?
     var vtsrDisabledForSession: Bool = false
     var vtsrOverloadStreak: Int = 0
 #endif
@@ -1545,6 +1443,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                       let origPool = origSpatial2xPool,
                                       let origXfer = origSpatial2xTransferSession {
                                 origJob = RemoteScaleJob(source: currBuffer, pool: origPool, session: origXfer)
+                            } else if activeCandidate.isLetterboxPadded,
+                                      step.shouldEmitOriginalFrame,
+                                      let origPool = letterboxOrigPool,
+                                      let origXfer = letterboxOrigTransferSession {
+                                origJob = RemoteScaleJob(source: currBuffer, pool: origPool, session: origXfer)
                             } else {
                                 origJob = nil
                             }
@@ -1557,7 +1460,28 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
                             var usedVTSR = false
                             var srFailedThisBatch = false
-                            var resolvedOutBuffers: [CVPixelBuffer] = destBuffers
+                            var resolvedOutBuffers: [CVPixelBuffer]
+                            if activeCandidate.isLetterboxPadded,
+                               let activeW = activeCandidate.letterboxActiveWidth,
+                               let activeH = activeCandidate.letterboxActiveHeight {
+                                var cropped: [CVPixelBuffer] = []
+                                cropped.reserveCapacity(destBuffers.count)
+                                for destBuf in destBuffers {
+                                    if let croppedBuf = cropLetterboxBuffer(
+                                        destBuf,
+                                        referenceColorSource: currBuffer,
+                                        activeWidth: activeW,
+                                        activeHeight: activeH
+                                    ) {
+                                        cropped.append(croppedBuf)
+                                    } else {
+                                        cropped.append(destBuf)
+                                    }
+                                }
+                                resolvedOutBuffers = cropped
+                            } else {
+                                resolvedOutBuffers = destBuffers
+                            }
                             var orig1080Buffer: CVPixelBuffer?
 
                             if wantsVTSR,
@@ -1646,11 +1570,34 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
 
                             autoreleasepool {
+                                let effCandW = activeCandidate.letterboxActiveWidth ?? activeCandidate.width
+                                let effCandH = activeCandidate.letterboxActiveHeight ?? activeCandidate.height
+                                let attachRawDetail = (targetFPS == .x2)
+                                    && (ProcessInfo.processInfo.physicalMemory >= 6_000_000_000)
+                                    && RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
+                                        sourceWidth: srcW,
+                                        sourceHeight: srcH,
+                                        candidateWidth: effCandW,
+                                        candidateHeight: effCandH
+                                    )
                                 var outFrames: [RemoteOpticalFlowOutputFrame] = []
                                 outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
                                 for (slot, frameBuf) in zip(step.interpolatedSlots, resolvedOutBuffers) {
                                     CVBufferPropagateAttachments(currBuffer, frameBuf)
-                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
+                                    CVBufferRemoveAttachment(frameBuf, kCVImageBufferCleanApertureKey)
+                                    if attachRawDetail {
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(
+                                            pts: slot.pts,
+                                            payload: .detailAssistedPixelBuffer(
+                                                buffer: frameBuf,
+                                                prevRaw: prev.rawBuffer,
+                                                currRaw: currBuffer,
+                                                phase: slot.phase
+                                            )
+                                        ))
+                                    } else {
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
+                                    }
                                 }
                                 if step.shouldEmitOriginalFrame || outFrames.isEmpty {
                                     let originalOutBuffer: CVPixelBuffer
@@ -1663,6 +1610,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                                   transferSession: origSpatial2xTransferSession
                                               ) {
                                         originalOutBuffer = scaledSpatialOrig
+                                    } else if activeCandidate.isLetterboxPadded,
+                                              let scaledLBOrig = origBox?.buffer ?? prepareScaledBuffer(
+                                                  currBuffer,
+                                                  pool: letterboxOrigPool,
+                                                  transferSession: letterboxOrigTransferSession
+                                              ) {
+                                        originalOutBuffer = scaledLBOrig
                                     } else {
                                         originalOutBuffer = RemoteOpticalFlowBudgetPlanner.shouldEmitPreparedOriginalFrame(
                                             sourceWidth: srcW,
@@ -1671,7 +1625,19 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                             candidateHeight: activeCandidate.height
                                         ) ? preparedCurr : currBuffer
                                     }
-                                    outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                    if attachRawDetail && originalOutBuffer !== currBuffer {
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(
+                                            pts: currPTS,
+                                            payload: .detailAssistedPixelBuffer(
+                                                buffer: originalOutBuffer,
+                                                prevRaw: currBuffer,
+                                                currRaw: currBuffer,
+                                                phase: 1.0
+                                            )
+                                        ))
+                                    } else {
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                    }
                                 }
                                 let emittedLabel = usedVTSR
                                     ? "ANE神经·\(activeCandidate.displayLabel)+VTSR \(vtsrOutWidth)×\(vtsrOutHeight)"
@@ -1828,7 +1794,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                         candidateIndex += 1
                                         let nextLabel = candidates[candidateIndex].displayLabel
                                         consecutiveLowLatencyErrors = 0
-                                        onLog?("[remote][warn] 远程光流推理异常 (\(prevLabel))，自动降档切换 -> \(nextLabel): \(error.localizedDescription)")
+                                        let nsErr = error as NSError
+                                        onLog?("[remote][warn] 远程光流推理异常 (\(prevLabel), fmt=\(HEVCFormatNormalizer.fourCCString(activePixelFormat)), code=\(nsErr.domain):\(nsErr.code))，自动降档切换 -> \(nextLabel): \(error.localizedDescription)")
                                     } else {
                                         lowLatencyFailedForSession = true
                                         onLog?("[remote][warn] 远程光流候选耗尽 (\(prevLabel))，已熔断切回原画直通: \(error.localizedDescription)")

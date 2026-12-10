@@ -362,9 +362,23 @@ enum VideoEnhancementPlanner: Sendable {
         base: VideoEnhancementParameters,
         preset: VideoEnhancementPreset,
         outputFPS: Double,
-        scaleRatio: Double = 2.0
+        scaleRatio: Double = 2.0,
+        isDownsampledOpticalFlow: Bool = false
     ) -> VideoEnhancementParameters {
         guard preset == .lowResSuperRes || preset == .animation3D || preset == .sciFiCinema, outputFPS > 20.0 else { return base }
+        // 4K 降采样光流（如 1920×804 或 1280×536+VTSR→1920×804→2388×998）即使末端 scaleRatio<1.30，仍须保留温和 CAS 与轻度感知去模糊
+        if isDownsampledOpticalFlow {
+            return VideoEnhancementParameters(
+                denoiseStrength: base.denoiseStrength,
+                denoiseThreshold: base.denoiseThreshold,
+                casStrength: min(max(base.casStrength, 0.42), 0.62),
+                lineDarken: 0,
+                clarityStrength: base.clarityStrength * 0.35,
+                wantsSpatialUpscale: base.wantsSpatialUpscale,
+                deblurStrength: outputFPS > 95.0 ? 0 : min(base.deblurStrength * 0.45, 0.32),
+                noiseDeadzone: max(0.010, base.noiseDeadzone * 0.85)
+            )
+        }
         // MetalFX 已完成神经网络边缘与细节重建：始终关闭冗余后级 deblur/lineDarken 防止白边光晕与过热；
         // 小幅度放大 (<1.30×，如 1080p→1290p OLED 1:1) 且 >32fps 时省略 5-tap 邻域 CAS，纹理采样直降 5~9 倍
         let isMildHighFPSUpscale = (scaleRatio < 1.30 && outputFPS > 32.0)

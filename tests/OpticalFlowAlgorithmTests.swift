@@ -2485,14 +2485,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
         XCTAssertEqual(fx60_810.width, 2560)
         XCTAssertEqual(fx60_810.height, 1440)
 
-        XCTAssertFalse(
-            RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
-                sourceWidth: 3840,
-                sourceHeight: 2160,
-                candidateWidth: 1440,
-                candidateHeight: 810
-            )
-        )
+        XCTAssertTrue(RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(sourceWidth: 3840, sourceHeight: 2160, candidateWidth: 1440, candidateHeight: 810))
+        XCTAssertFalse(RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(sourceWidth: 1920, sourceHeight: 1080, candidateWidth: 1280, candidateHeight: 720))
 
         func makePQBuffer(width: Int, height: Int, fill: (Int, Int) -> UInt16) throws -> CVPixelBuffer {
             var pb: CVPixelBuffer?

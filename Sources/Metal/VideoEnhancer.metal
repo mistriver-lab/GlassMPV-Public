@@ -314,8 +314,8 @@ static inline float3 restoreHDRLinearPerceptualF(
         if (u.deblurStrength > 0.001f || u.casStrength > 0.001f) {
             float invW = 1.0f / max(1.0f, float(inColor.get_width()));
             float invH = 1.0f / max(1.0f, float(inColor.get_height()));
-            float2 dx = float2(invW * 1.15f, 0.0f);
-            float2 dy = float2(0.0f, invH * 1.15f);
+            float2 dx = float2(invW, 0.0f);
+            float2 dy = float2(0.0f, invH);
 
             // 超轻 5-tap 感知域去模糊 + AMD FSR1 RCAS（告别 27-tap 4K 带宽过载）
             float pN = sampleHDRPerceptualLumaF(inColor, linearSampler, uv - dy, weights);
@@ -1222,24 +1222,55 @@ fragment half4 displayFlowWarpYUVFragment(
     bool oob1 = (bestUV1Raw.x < 0.0f || bestUV1Raw.x > 1.0f || bestUV1Raw.y < 0.0f || bestUV1Raw.y > 1.0f);
 
     // 物理方向性可见性混合：前遮挡区全相位锁定 Frame 0，后露出区全相位锁定 Frame 1，彻底根除高刷 t<0.5 反转重影
+    float2 uv0 = bestUV0;
+    float2 uv1 = bestUV1;
+    half y0 = bestY0;
+    half y1 = bestY1;
+    float localStripeSpan = 0.0f;
+    if (flowMag > 0.0004f) {
+        float2 stepX = float2(invWidth, 0.0f);
+        float2 stepY = float2(0.0f, invHeight);
+        if (t <= 0.65f || (vis0 > 0.5f && vis1 <= 0.5f)) {
+            half n0 = toUnitLumaH(inPrevY.sample(linearSampler, clamp(uv0 - stepY, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half s0 = toUnitLumaH(inPrevY.sample(linearSampler, clamp(uv0 + stepY, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half w0 = toUnitLumaH(inPrevY.sample(linearSampler, clamp(uv0 - stepX, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half e0 = toUnitLumaH(inPrevY.sample(linearSampler, clamp(uv0 + stepX, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half mn0 = min(y0, min(min(n0, s0), min(w0, e0)));
+            half mx0 = max(y0, max(max(n0, s0), max(w0, e0)));
+            localStripeSpan = max(localStripeSpan, float(mx0 - mn0));
+            half avg0 = half(0.25h) * (n0 + s0 + w0 + e0);
+            y0 = clamp(y0 + (y0 - avg0) * half(0.32h), mn0, mx0);
+        }
+        if (t >= 0.35f || (vis1 > 0.5f && vis0 <= 0.5f)) {
+            half n1 = toUnitLumaH(inCurrY.sample(linearSampler, clamp(uv1 - stepY, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half s1 = toUnitLumaH(inCurrY.sample(linearSampler, clamp(uv1 + stepY, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half w1s = toUnitLumaH(inCurrY.sample(linearSampler, clamp(uv1 - stepX, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half e1 = toUnitLumaH(inCurrY.sample(linearSampler, clamp(uv1 + stepX, float2(0.0f), float2(1.0f))).r, u.isVideoRange);
+            half mn1 = min(y1, min(min(n1, s1), min(w1s, e1)));
+            half mx1 = max(y1, max(max(n1, s1), max(w1s, e1)));
+            localStripeSpan = max(localStripeSpan, float(mx1 - mn1));
+            half avg1 = half(0.25h) * (n1 + s1 + w1s + e1);
+            y1 = clamp(y1 + (y1 - avg1) * half(0.32h), mn1, mx1);
+        }
+    }
+
     float w1 = t;
     if ((vis0 > 0.5f && vis1 <= 0.5f) || (oob1 && !oob0)) {
         w1 = 0.0f;
     } else if ((vis1 > 0.5f && vis0 <= 0.5f) || (oob0 && !oob1)) {
         w1 = 1.0f;
     } else {
-        float occConf = smoothstep(0.032f, 0.065f, bestDiff);
-        if (bestDiff > 0.065f) {
+        bool isHighFreqTexture = (localStripeSpan > 0.06f);
+        float loThresh = isHighFreqTexture ? 0.014f : 0.032f;
+        float hiThresh = isHighFreqTexture ? 0.036f : 0.065f;
+        float occConf = smoothstep(loThresh, hiThresh, bestDiff);
+        if (bestDiff > hiThresh) {
             occConf = 1.0f;
         }
         float hardPick = (vis1 > vis0 + 0.05f) ? 1.0f : ((vis0 > vis1 + 0.05f) ? 0.0f : ((t < 0.5f) ? 0.0f : 1.0f));
         w1 = mix(t, hardPick, occConf);
     }
 
-    float2 uv0 = bestUV0;
-    float2 uv1 = bestUV1;
-    half y0 = bestY0;
-    half y1 = bestY1;
     half2 c0 = (w1 < 0.999f) ? inPrevUV.sample(linearSampler, uv0).rg : half2(0.0h);
     half2 c1 = (w1 > 0.001f) ? inCurrUV.sample(linearSampler, uv1).rg : half2(0.0h);
 
