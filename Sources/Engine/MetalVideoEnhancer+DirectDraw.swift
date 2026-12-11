@@ -3,6 +3,62 @@ import Foundation
 import Metal
 
 extension MetalVideoEnhancer {
+    func applyDirectDraw4KGateIfNeeded(
+        renderedBGRAInput: MTLTexture?,
+        isPassthroughDraw: Bool,
+        compareMode: VideoEnhancementCompareMode,
+        params: VideoEnhancementParameters,
+        preset: VideoEnhancementPreset,
+        srcW: Int,
+        srcH: Int,
+        outputFPS: Double,
+        uniforms: inout MetalEnhanceUniforms
+    ) -> Bool {
+        guard renderedBGRAInput == nil, !isPassthroughDraw, compareMode != .original else {
+            return false
+        }
+        let resolved = VideoEnhancementPlanner.effectiveDirectDrawParameters(
+            base: params,
+            preset: preset,
+            inputWidth: srcW,
+            inputHeight: srcH,
+            outputFPS: outputFPS
+        )
+        guard resolved.is4KGatedDirectDraw else { return false }
+        uniforms.casStrength = resolved.params.casStrength
+        uniforms.lineDarken = resolved.params.lineDarken
+        uniforms.clarityStrength = resolved.params.clarityStrength
+        uniforms.deblurStrength = resolved.params.deblurStrength
+        return true
+    }
+
+    func resolveDirectDrawPipelineLabel(
+        wantsAutoMetalFX: Bool,
+        compareMode: VideoEnhancementCompareMode,
+        useHighFPSNeutralCubic: Bool,
+        isPassthroughDraw: Bool,
+        is4KGatedDirectDraw: Bool,
+        preset: VideoEnhancementPreset,
+        upscaleBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int),
+        params: VideoEnhancementParameters,
+        srcW: Int,
+        srcH: Int
+    ) -> String {
+        if wantsAutoMetalFX && compareMode != .original {
+            return "原画高刷·超清直绘 \(srcW)×\(srcH)"
+        } else if useHighFPSNeutralCubic {
+            return "原画高刷直绘 \(srcW)×\(srcH)"
+        } else if isPassthroughDraw {
+            return preset == .off ? "原画直绘 \(srcW)×\(srcH)" : "原画对比 \(srcW)×\(srcH)"
+        } else if is4KGatedDirectDraw {
+            return "4K原生护航直绘 \(srcW)×\(srcH)"
+        } else if params.wantsSpatialUpscale && !upscaleBudget.allowSpatialUpscale {
+            return "直绘 \(srcW)×\(srcH)"
+        } else {
+            return "\(preset.rawValue)直绘 \(srcW)×\(srcH)"
+        }
+    }
+
     func registerYUVDetailPipelines(
         device: MTLDevice,
         library: MTLLibrary,

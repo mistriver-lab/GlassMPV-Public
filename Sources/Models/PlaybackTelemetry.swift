@@ -329,6 +329,7 @@ struct SessionDiagnosticSummary: Equatable, Sendable {
 /// 补帧是否真正生效的客观判定结果
 enum InterpolationVerdict: Equatable, Sendable {
     case off
+    case speedBypassed(detail: String)
     case aneActive(detail: String)
     case aneFailed(reason: String)
     case anePending(detail: String)
@@ -337,6 +338,8 @@ enum InterpolationVerdict: Equatable, Sendable {
         switch self {
         case .off:
             return "未开启"
+        case .speedBypassed:
+            return "倍速原画直通"
         case .aneActive:
             return "ANE光流生效"
         case .aneFailed:
@@ -350,7 +353,8 @@ enum InterpolationVerdict: Equatable, Sendable {
         switch self {
         case .off:
             return "当前为原帧率硬解直通"
-        case .aneActive(let detail),
+        case .speedBypassed(let detail),
+             .aneActive(let detail),
              .aneFailed(let detail),
              .anePending(let detail):
             return detail
@@ -372,10 +376,17 @@ enum InterpolationVerdict: Equatable, Sendable {
         actualOutputFPS: Double,
         sourceFPS: Double,
         errorMessage: String?,
-        targetLabel: String? = nil
+        targetLabel: String? = nil,
+        isSpeedBypassed: Bool = false,
+        playbackSpeed: Double = 1.0
     ) -> InterpolationVerdict {
         guard isEnabled else {
             return .off
+        }
+        if isSpeedBypassed {
+            let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? playbackSpeed : 1.0
+            let speedText = String(format: "%.2g", safeSpeed)
+            return .speedBypassed(detail: "当前 \(speedText)× 倍速主动旁路光流，直通原画（送显 \(presentedCount) 帧，恢复 ≤1.25× 自动重启补帧）")
         }
         if interpolatedCount > 0 {
             let outText = actualOutputFPS > 0 ? String(format: "%.1f", actualOutputFPS) : "--"

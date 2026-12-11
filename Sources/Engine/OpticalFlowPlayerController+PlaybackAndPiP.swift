@@ -26,6 +26,17 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    var isSpeedBypassingOpticalFlow: Bool {
+        guard isInterpolationEnabled else { return false }
+        let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
+        return activeBackendLabel == "倍速原画直通"
+            || OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+                sourceFPS: safeSrc,
+                playbackSpeed: Double(playbackSpeed)
+            )
+    }
+
+    @MainActor
     func resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: Double) -> Double {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
         let effectiveBase = (isInterpolationEnabled

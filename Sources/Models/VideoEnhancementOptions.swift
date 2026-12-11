@@ -358,6 +358,31 @@ enum VideoEnhancementPlanner: Sendable {
         return outDims
     }
 
+    static func effectiveDirectDrawParameters(
+        base: VideoEnhancementParameters,
+        preset: VideoEnhancementPreset,
+        inputWidth: Int,
+        inputHeight: Int,
+        outputFPS: Double
+    ) -> (params: VideoEnhancementParameters, is4KGatedDirectDraw: Bool) {
+        _ = outputFPS
+        guard preset == .lowResSuperRes,
+              SuperResolutionPolicy.isAlready4K(width: inputWidth, height: inputHeight) else {
+            return (base, false)
+        }
+        let gated = VideoEnhancementParameters(
+            denoiseStrength: 0,
+            denoiseThreshold: base.denoiseThreshold,
+            casStrength: min(base.casStrength, 0.22),
+            lineDarken: 0,
+            clarityStrength: min(base.clarityStrength, 0.10),
+            wantsSpatialUpscale: false,
+            deblurStrength: 0,
+            noiseDeadzone: base.noiseDeadzone
+        )
+        return (gated, true)
+    }
+
     static func postMetalFXBalancedParameters(
         base: VideoEnhancementParameters,
         preset: VideoEnhancementPreset,

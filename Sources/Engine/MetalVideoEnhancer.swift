@@ -619,7 +619,8 @@ final class MetalVideoEnhancer {
             releaseAnime4KIfAllocated()
         }
 
-        let isSpatialHeavy = !isPassthroughDraw && (preset == .lowResSuperRes || preset == .animeLineArt || autoOpticalFlowUpscale)
+        let isNative4KInput = SuperResolutionPolicy.isAlready4K(width: srcW, height: srcH)
+        let isSpatialHeavy = !isPassthroughDraw && ((!isNative4KInput && preset == .lowResSuperRes) || preset == .animeLineArt || autoOpticalFlowUpscale)
         let maxInFlight = Self.recommendedMaxInFlightDrawables(outputFPS: outputFPS, isSpatialUpscale: isSpatialHeavy, isHUDTransitioning: CACurrentMediaTime() < hudTransitionUntilHostTime)
         guard inFlightCounter.tryAcquire(maxInFlight: maxInFlight) else {
             return .skippedBusy
@@ -887,6 +888,12 @@ final class MetalVideoEnhancer {
             compareMode: compareMode, isPassthroughDraw: isPassthroughDraw, animeTier: animeTier, strength: strength
         )
 
+        let is4KGatedDirectDraw = applyDirectDraw4KGateIfNeeded(
+            renderedBGRAInput: renderedBGRAInput, isPassthroughDraw: isPassthroughDraw,
+            compareMode: compareMode, params: params, preset: preset,
+            srcW: srcW, srcH: srcH, outputFPS: outputFPS, uniforms: &uniforms
+        )
+
         if renderedBGRAInput == nil, wantsAutoMetalFX, compareMode != .original {
             let restoreParams = Self.opticalFlowDownsampleRestoreParameters(
                 inputWidth: srcW,
@@ -970,17 +977,12 @@ final class MetalVideoEnhancer {
         }
 
         if usedDirectDrawPath {
-            if wantsAutoMetalFX && compareMode != .original {
-                nextLabel = "原画高刷·超清直绘 \(srcW)×\(srcH)"
-            } else if useHighFPSNeutralCubic {
-                nextLabel = "原画高刷直绘 \(srcW)×\(srcH)"
-            } else if isPassthroughDraw {
-                nextLabel = preset == .off ? "原画直绘 \(srcW)×\(srcH)" : "原画对比 \(srcW)×\(srcH)"
-            } else if params.wantsSpatialUpscale && !upscaleBudget.allowSpatialUpscale {
-                nextLabel = "直绘 \(srcW)×\(srcH)"
-            } else {
-                nextLabel = "\(preset.rawValue)直绘 \(srcW)×\(srcH)"
-            }
+            nextLabel = resolveDirectDrawPipelineLabel(
+                wantsAutoMetalFX: wantsAutoMetalFX, compareMode: compareMode,
+                useHighFPSNeutralCubic: useHighFPSNeutralCubic, isPassthroughDraw: isPassthroughDraw,
+                is4KGatedDirectDraw: is4KGatedDirectDraw, preset: preset,
+                upscaleBudget: upscaleBudget, params: params, srcW: srcW, srcH: srcH
+            )
         }
 
         if isDrawableEDR {

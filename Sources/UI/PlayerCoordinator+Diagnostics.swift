@@ -12,7 +12,9 @@ extension PlayerCoordinator {
             actualOutputFPS: opticalFlowController.actualOutputFPS,
             sourceFPS: opticalFlowController.sourceFPS,
             errorMessage: opticalFlowController.errorMessage ?? opticalFlowController.lastInterpolationError,
-            targetLabel: opticalFlowController.targetSummaryBadge
+            targetLabel: opticalFlowController.targetSummaryBadge,
+            isSpeedBypassed: opticalFlowController.isSpeedBypassingOpticalFlow,
+            playbackSpeed: Double(opticalFlowController.playbackSpeed)
         )
     }
 

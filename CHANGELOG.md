@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.69] - 2026-12-12
+
+### 根治夸克 4K 缓存卡顿 / HLS 400 与补帧超分倍速联动缺陷
+- **夸克 4K 代理分块缓存与断连回收 (`ProxyUpstreamRelays.swift` + `LocalHTTPStreamProxy.swift`)**：
+  - `ProxyRouteChunkCache.pruneOutOfWindowTasks` 修复尾读 `moov`（如 `#1619`）误清全量低序号播放流缓存的缺陷，改为保护所有活跃需求窗口并仅在超出 `maxCachedChunks` 时按 LRU 淘汰；
+  - `ParallelChunkedStreamRelay` 新增 `isPrimaryStreamRange`（`>=8MB`）隔离短 Range 预取劫持，并挂接 `monitorClientDisconnect()` 在 `AVPlayer` 断连时立即取消上游并发任务，消除 `activeRelays` 残留空转；
+  - `ProxyUpstreamSessionPool` 与单分块请求超时放宽至 `15s`，`UpstreamStreamRelay` 新增 HLS 分片 400/403 补参 + 裸头（剥离 `Cookie`/`Referer`）二阶重试。
+- **补帧倍速 Verdict 与 4K 原生护航直绘 (`PlaybackTelemetry.swift` + `VideoEnhancementOptions.swift` + `MetalVideoEnhancer.swift`)**：
+  - `InterpolationVerdict` 新增 `.speedBypassed`，`1.5×/2×` 倍速主动旁路光流时统一显示「倍速原画直通」，不再因历史帧或重载误报「ANE预热中」或「ANE光流生效」；
+  - 原生 4K 帧在直绘路径下选择「低清超分」时由 `effectiveDirectDrawParameters` 收敛为轻度锐化（关闭 `deblurStrength` 与 `lineDarken`）并标注「4K原生护航直绘」。
+
 ## [v0.1.0-beta.68] - 2026-12-07
 
 ### iPad 11 寸大屏 2K 分辨率适配与算力富余自动回升

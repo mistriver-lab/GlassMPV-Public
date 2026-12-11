@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.68"
+    static let releaseTag = "0.1.0-beta.69"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,14 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.69",
+            date: "2026-12-12",
+            highlights: [
+                "根治夸克 4K 缓存卡顿与切流 HLS 400 (`ProxyUpstreamRelays` + `LocalHTTPStreamProxy`)：隔离短 Range 尾读避免驱逐主播放流分块缓存、为 `ParallelChunkedStreamRelay` 挂接客户端断连主动取消防止带宽空转、放宽单块拉取超时至 15s，并为 HLS 分片 400/403 新增补参 + 裸头二阶重试",
+                "修复补帧/超分/倍速联动状态与 4K 直绘门控 (`PlaybackTelemetry` + `VideoEnhancementOptions` + `MetalVideoEnhancer`)：`InterpolationVerdict` 新增 `.speedBypassed` 消除 1.5×/2× 倍速直通误报「ANE预热中」；原生 4K 直绘叠加「低清超分」时自动收敛为轻量「4K原生护航直绘」避免无效高开销去糊"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.68",
             date: "2026-12-07",

@@ -23,7 +23,7 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 1800
         config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -135,6 +135,10 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
     private let highWaterBytes: Int = 4 * 1024 * 1024
     private let lowWaterBytes: Int = 1 * 1024 * 1024
 
+    private var isPrimaryStreamRange: Bool {
+        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
+    }
+
     init(
         connection: NWConnection,
         upstreamURL: URL,
@@ -225,45 +229,54 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
 
     private func retrySubResourceOnce(failedStatus: Int, responseURL: URL?) {
         let baseTarget = responseURL ?? upstreamURL
-        let retryURL = LocalHTTPStreamProxy.buildHLSSegmentRetryURL(
-            originalURL: baseTarget,
-            fallbackQuery: fallbackQuery
-        )
-        let targetURL = retryURL ?? baseTarget
-        let strippedCookie = (retryURL == nil)
-
-        var req = URLRequest(url: targetURL, timeoutInterval: 12)
-        req.httpMethod = requestMethod
-        for (k, v) in headers {
-            if strippedCookie && k.caseInsensitiveCompare("Cookie") == .orderedSame {
-                continue
-            }
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        if let rangeHeader {
-            req.setValue(rangeHeader, forHTTPHeaderField: "Range")
-        }
-
         lock.lock()
-        guard !didFinish else {
+        let attempt = subResourceRetryAttempt
+        guard !didFinish, attempt < 2 else {
             lock.unlock()
             return
         }
+        let nextAttempt = attempt + 1
+        subResourceRetryAttempt = nextAttempt
         let prevTask = dataTask
         dataTask = nil
-        subResourceRetryAttempt = 1
         didSendHeaders = false
         isBufferingManifest = false
         manifestData.removeAll(keepingCapacity: false)
         manifestHeaderPacket = nil
         lock.unlock()
 
+        let retryURL = (nextAttempt == 1)
+            ? LocalHTTPStreamProxy.buildHLSSegmentRetryURL(originalURL: baseTarget, fallbackQuery: fallbackQuery)
+            : nil
+        let targetURL = retryURL ?? baseTarget
+        let strippedCookie = (nextAttempt >= 2) || (retryURL == nil)
+        let strippedReferer = (nextAttempt >= 2)
+
+        var req = URLRequest(url: targetURL, timeoutInterval: 15)
+        req.httpMethod = requestMethod
+        for (k, v) in headers {
+            if strippedCookie && k.caseInsensitiveCompare("Cookie") == .orderedSame {
+                continue
+            }
+            if strippedReferer && k.caseInsensitiveCompare("Referer") == .orderedSame {
+                continue
+            }
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        if let rangeHeader, !strippedReferer {
+            req.setValue(rangeHeader, forHTTPHeaderField: "Range")
+        }
+
         if let prevTask {
             ProxyUpstreamSessionPool.shared.removeTask(withIdentifier: prevTask.taskIdentifier)
             prevTask.cancel()
         }
 
-        onLog(true, "[proxy][retry] HLS分片 HTTP \(failedStatus) 自动重试 (appendQuery=\(retryURL != nil), stripCookie=\(strippedCookie))")
+        if nextAttempt >= 2 {
+            onLog(true, "[proxy][retry] HLS分片 HTTP \(failedStatus) 二阶裸头重试 (stripCookie=true, stripReferer=true)")
+        } else {
+            onLog(true, "[proxy][retry] HLS分片 HTTP \(failedStatus) 自动重试 (appendQuery=\(retryURL != nil), stripCookie=\(strippedCookie))")
+        }
         LocalHTTPStreamProxy.shared.recordProxyRetry()
         let nextTask = ProxyUpstreamSessionPool.shared.startTask(with: req, handler: self)
         lock.lock()
@@ -288,10 +301,7 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
         }
         if isSubResource && (http.statusCode == 400 || http.statusCode == 403) {
             lock.lock()
-            let canRetry = !didFinish && subResourceRetryAttempt == 0
-            if canRetry {
-                subResourceRetryAttempt = 1
-            }
+            let canRetry = !didFinish && subResourceRetryAttempt < 2
             lock.unlock()
             if canRetry {
                 completionHandler(.cancel)
@@ -581,6 +591,10 @@ final class ChunkStreamSubscriber: @unchecked Sendable {
     let onData: @Sendable (Data) -> Void
     let onComplete: @Sendable (Result<Void, Error>) -> Void
 
+    private var isPrimaryStreamRange: Bool {
+        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
+    }
+
     init(
         id: UUID = UUID(),
         cursorOffset: Int,
@@ -612,6 +626,10 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
     private var statusCode: Int = 0
     private var didComplete = false
     private var terminalError: Error?
+
+    private var isPrimaryStreamRange: Bool {
+        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
+    }
 
     init(
         headers: [String: String],
@@ -865,6 +883,10 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     private var lastPrefetchAnchorChunk: Int = -1
     private var isInvalidated = false
 
+    private var isPrimaryStreamRange: Bool {
+        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
+    }
+
     init(
         upstreamURL: URL,
         headers: [String: String],
@@ -952,13 +974,32 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         }
     }
 
-    func pruneOutOfWindowTasks(around centerChunk: Int) {
-        let minKeep = centerChunk - 1
-        let maxKeep = centerChunk + Self.prefetchAheadCount + 1
-        let minCachedKeep = centerChunk - 4
+    func debugSeedCachedChunk(_ index: Int, data: Data) {
         lock.lock()
+        chunks[index] = data
+        if index != 0 {
+            lruOrder.removeAll { $0 == index }
+            lruOrder.append(index)
+        }
+        lock.unlock()
+    }
+
+    func pruneOutOfWindowTasks(around centerChunk: Int) {
+        lock.lock()
+        var protectedRanges: [ClosedRange<Int>] = [
+            (centerChunk - 1)...(centerChunk + Self.prefetchAheadCount + 1)
+        ]
+        for idx in inFlightSubscribers.keys {
+            protectedRanges.append((idx - 1)...(idx + Self.prefetchAheadCount + 1))
+        }
+        for idx in inFlightWaiters.keys {
+            protectedRanges.append((idx - 1)...(idx + Self.prefetchAheadCount + 1))
+        }
+        let isProtected: (Int) -> Bool = { idx in
+            protectedRanges.contains { $0.contains(idx) }
+        }
         var staleTasks: [UpstreamChunkFetchTask] = []
-        for idx in prefetchOnlyIndices where idx < minKeep || idx > maxKeep {
+        for idx in prefetchOnlyIndices where !isProtected(idx) {
             let hasWaiters = !(inFlightWaiters[idx]?.isEmpty ?? true)
             let hasSubs = !(inFlightSubscribers[idx]?.isEmpty ?? true)
             if !hasWaiters && !hasSubs {
@@ -968,14 +1009,15 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                 }
             }
         }
-        if chunks.count > 12 {
-            let staleChunks = lruOrder.filter { $0 > 0 && $0 < minCachedKeep }
-            for victim in staleChunks {
+        while chunks.count > Self.maxCachedChunks {
+            if let victimIndex = lruOrder.firstIndex(where: { $0 != 0 && !isProtected($0) }) {
+                let victim = lruOrder.remove(at: victimIndex)
                 chunks.removeValue(forKey: victim)
-            }
-            if !staleChunks.isEmpty {
-                let staleSet = Set(staleChunks)
-                lruOrder.removeAll { staleSet.contains($0) }
+            } else if let fallbackIndex = lruOrder.firstIndex(where: { $0 != 0 }) {
+                let victim = lruOrder.remove(at: fallbackIndex)
+                chunks.removeValue(forKey: victim)
+            } else {
+                break
             }
         }
         lock.unlock()
@@ -1199,7 +1241,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         let currentHeaders = headers
         lock.unlock()
 
-        var req = URLRequest(url: upstreamURL, timeoutInterval: 8)
+        var req = URLRequest(url: upstreamURL, timeoutInterval: 15)
         req.httpMethod = "GET"
         for (k, v) in currentHeaders {
             req.setValue(v, forHTTPHeaderField: k)
@@ -1312,276 +1354,5 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             onLog(true, "[proxy][retry] 并发分块 #\(chunkIndex) 自动重试 (第\(attempt + 1)次): \(error.localizedDescription)")
             _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: attempt + 1, initialSubscribers: survivingSubs)
         }
-    }
-}
-
-final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendable {
-    private let connection: NWConnection
-    private let chunkCache: ProxyRouteChunkCache
-    private let rangeStart: Int64
-    private let rangeEnd: Int64
-    private let totalLength: Int64
-    private let hadRangeHeader: Bool
-    private let upstreamHost: String
-    private let enableMP4HEV1Patch: Bool
-    private let onLog: @Sendable (Bool, String) -> Void
-    private let onUnsupportedContainer: (@Sendable (String) -> Void)?
-    private let sendQueue = DispatchQueue(label: "com.glassmpv.localproxy.relay.send", qos: .userInitiated)
-    private let lock = NSLock()
-    private var isCancelled = false
-    private var selfRetain: ParallelChunkedStreamRelay?
-    private var activeSubscription: (chunkIndex: Int, id: UUID)?
-
-    // 仅允许在 serial `sendQueue` 访问以下传输状态
-    private var mp4Patcher: MP4HEV1StreamPatcher
-    private var magicProbeBuffer = Data()
-    private var didFinishMagicProbe = false
-    private var bytesDeliveredInRelay: Int64 = 0
-    private var didPrefetchChunkIndex: Int = -1
-    private var currentChunkBytesReceived: Int = 0
-    private var inFlightSendBytes: Int = 0
-    private var pendingResumeCursor: Int64?
-
-    init(
-        connection: NWConnection,
-        chunkCache: ProxyRouteChunkCache,
-        rangeStart: Int64,
-        rangeEnd: Int64,
-        totalLength: Int64,
-        hadRangeHeader: Bool,
-        upstreamHost: String,
-        enableMP4HEV1Patch: Bool,
-        onLog: @escaping @Sendable (Bool, String) -> Void,
-        onUnsupportedContainer: (@Sendable (String) -> Void)? = nil
-    ) {
-        self.connection = connection
-        self.chunkCache = chunkCache
-        self.rangeStart = rangeStart
-        self.rangeEnd = rangeEnd
-        self.totalLength = totalLength
-        self.hadRangeHeader = hadRangeHeader
-        self.upstreamHost = upstreamHost
-        self.enableMP4HEV1Patch = enableMP4HEV1Patch
-        self.onLog = onLog
-        self.onUnsupportedContainer = onUnsupportedContainer
-        self.mp4Patcher = MP4HEV1StreamPatcher(startsAtFileOffsetZero: rangeStart == 0)
-    }
-
-    func start() {
-        lock.lock()
-        selfRetain = self
-        lock.unlock()
-
-        connection.stateUpdateHandler = { [weak self] state in
-            if case .cancelled = state {
-                self?.markCancelledAndRelease()
-            } else if case .failed = state {
-                self?.markCancelledAndRelease()
-            }
-        }
-
-        let contentLength = rangeEnd - rangeStart + 1
-        let statusLine = hadRangeHeader ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"
-        let contentType = chunkCache.knownContentType ?? "video/mp4"
-        var headerLines = [
-            statusLine,
-            "Content-Type: \(contentType)",
-            "Content-Length: \(contentLength)"
-        ]
-        if hadRangeHeader {
-            headerLines.append("Content-Range: bytes \(rangeStart)-\(rangeEnd)/\(totalLength)")
-        }
-        headerLines.append("Accept-Ranges: bytes")
-        headerLines.append("Connection: close")
-        let headPacket = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-
-        let statusCode = hadRangeHeader ? 206 : 200
-        onLog(false, "[proxy] GET \(upstreamHost) -> 并发分块直传 HTTP \(statusCode) (range=\(rangeStart)-\(rangeEnd)/\(totalLength))")
-
-        connection.send(content: headPacket, completion: .contentProcessed { [weak self] sendError in
-            guard let self else { return }
-            if sendError != nil {
-                self.markCancelledAndRelease()
-                self.connection.cancel()
-                return
-            }
-            self.sendQueue.async {
-                self.sendNextChunk(at: self.rangeStart)
-            }
-        })
-    }
-
-    private func markCancelledAndRelease() {
-        lock.lock()
-        isCancelled = true
-        selfRetain = nil
-        let subToCancel = activeSubscription
-        activeSubscription = nil
-        lock.unlock()
-        if let subToCancel {
-            chunkCache.cancelSubscriber(chunkIndex: subToCancel.chunkIndex, id: subToCancel.id)
-        }
-    }
-
-    func cancelRelay() {
-        markCancelledAndRelease()
-        connection.cancel()
-    }
-
-    private func readCancelled() -> Bool {
-        lock.lock()
-        let cancelled = isCancelled
-        lock.unlock()
-        return cancelled
-    }
-
-    private func clearActiveSubscription(chunkIndex: Int, id: UUID) {
-        lock.lock()
-        if let active = activeSubscription, active.chunkIndex == chunkIndex, active.id == id {
-            activeSubscription = nil
-        }
-        lock.unlock()
-    }
-
-    private func sendNextChunk(at cursor: Int64) {
-        guard !readCancelled() else { return }
-
-        if cursor > rangeEnd {
-            let trailing = enableMP4HEV1Patch ? mp4Patcher.flush() : Data()
-            if !trailing.isEmpty {
-                connection.send(content: trailing, completion: .contentProcessed { [weak self] sendError in
-                    guard let self else { return }
-                    if sendError != nil {
-                        self.markCancelledAndRelease()
-                        self.connection.cancel()
-                        return
-                    }
-                    self.finishConnection()
-                })
-            } else {
-                finishConnection()
-            }
-            return
-        }
-
-        let chunkSize64 = Int64(ProxyRouteChunkCache.chunkSize)
-        let chunkIdx = Int(cursor / chunkSize64)
-        let chunkStart = Int64(chunkIdx) * chunkSize64
-        let sliceStart = Int(cursor - chunkStart)
-        let wantedBytes = Int(min(rangeEnd - cursor + 1, chunkSize64 - Int64(sliceStart)))
-        guard sliceStart >= 0, wantedBytes > 0 else {
-            finishConnection()
-            return
-        }
-
-        currentChunkBytesReceived = 0
-        chunkCache.pruneOutOfWindowTasks(around: chunkIdx)
-        if bytesDeliveredInRelay >= 65_536 || chunkCache.hasCachedChunk(chunkIdx) {
-            didPrefetchChunkIndex = chunkIdx
-            chunkCache.prefetchAhead(startingAfter: chunkIdx)
-        }
-
-        let issuedSubID = UUID()
-        _ = chunkCache.streamChunk(
-            index: chunkIdx,
-            offsetInChunk: sliceStart,
-            maxBytes: wantedBytes,
-            subscriberID: issuedSubID,
-            deliveryQueue: sendQueue,
-            onData: { [weak self] slice in
-                guard let self, !self.readCancelled(), !slice.isEmpty else { return }
-                if self.rangeStart == 0 && !self.didFinishMagicProbe && self.onUnsupportedContainer != nil {
-                    let needed = max(0, 64 - self.magicProbeBuffer.count)
-                    if needed > 0 {
-                        self.magicProbeBuffer.append(slice.prefix(needed))
-                    }
-                    if self.magicProbeBuffer.count >= 8 {
-                        self.didFinishMagicProbe = true
-                        let detected = StreamContainerMagicProbe.detect(
-                            prefix: self.magicProbeBuffer,
-                            contentType: self.chunkCache.knownContentType
-                        )
-                        if !StreamContainerMagicProbe.isNativelyPlayableByAVPlayer(detected) {
-                            let label = StreamContainerMagicProbe.displayName(for: detected)
-                            self.onLog(true, "[proxy][probe] 并发分块检测到非原生封装/数据链接 (\(label))，已极速中止并通知切流")
-                            self.cancelRelay()
-                            self.onUnsupportedContainer?(label)
-                            return
-                        }
-                    }
-                }
-                self.currentChunkBytesReceived += slice.count
-                self.bytesDeliveredInRelay += Int64(slice.count)
-                if self.didPrefetchChunkIndex != chunkIdx && self.bytesDeliveredInRelay >= 65_536 {
-                    self.didPrefetchChunkIndex = chunkIdx
-                    self.chunkCache.prefetchAhead(startingAfter: chunkIdx)
-                }
-
-                let outgoing = self.enableMP4HEV1Patch ? self.mp4Patcher.processChunk(slice) : slice
-                guard !outgoing.isEmpty else { return }
-                let outCount = outgoing.count
-                LocalHTTPStreamProxy.shared.recordProxyBytes(outCount)
-                self.inFlightSendBytes += outCount
-                self.connection.send(content: outgoing, completion: .contentProcessed { [weak self] sendError in
-                    guard let self else { return }
-                    self.sendQueue.async {
-                        guard !self.readCancelled() else { return }
-                        if sendError != nil {
-                            self.cancelRelay()
-                            return
-                        }
-                        self.inFlightSendBytes = max(0, self.inFlightSendBytes - outCount)
-                        if let resumeCursor = self.pendingResumeCursor, self.inFlightSendBytes <= 1 * 1024 * 1024 {
-                            self.pendingResumeCursor = nil
-                            self.sendNextChunk(at: resumeCursor)
-                        }
-                    }
-                })
-            },
-            onComplete: { [weak self] result in
-                guard let self, !self.readCancelled() else { return }
-                self.clearActiveSubscription(chunkIndex: chunkIdx, id: issuedSubID)
-                switch result {
-                case .failure(let error):
-                    let nsErr = error as NSError
-                    if !(nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled) {
-                        self.onLog(true, "[proxy][error] 并发分块直传终止 (#\(chunkIdx)): \(error.localizedDescription)")
-                    }
-                    self.cancelRelay()
-
-                case .success:
-                    let received = self.currentChunkBytesReceived
-                    guard received >= wantedBytes else {
-                        self.onLog(true, "[proxy][warn] 并发分块直传提前结束 (#\(chunkIdx)): received=\(received)/\(wantedBytes)")
-                        self.cancelRelay()
-                        return
-                    }
-                    let nextCursor = cursor + Int64(received)
-                    if self.inFlightSendBytes > 2 * 1024 * 1024 {
-                        self.pendingResumeCursor = nextCursor
-                    } else {
-                        self.sendNextChunk(at: nextCursor)
-                    }
-                }
-            }
-        )
-
-        lock.lock()
-        let cancelledNow = isCancelled
-        if !cancelledNow {
-            activeSubscription = (chunkIndex: chunkIdx, id: issuedSubID)
-        }
-        lock.unlock()
-        if cancelledNow {
-            chunkCache.cancelSubscriber(chunkIndex: chunkIdx, id: issuedSubID)
-        }
-    }
-
-    private func finishConnection() {
-        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
-            guard let self else { return }
-            self.markCancelledAndRelease()
-            self.connection.cancel()
-        })
     }
 }

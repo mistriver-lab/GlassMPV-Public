@@ -118,7 +118,8 @@ extension OpticalFlowPlayerController {
                         }
                     }
                     if self.rawBufferStallCount <= 8 {
-                        self.appendLog("[remote][stall] 缓冲等待(#\(self.rawBufferStallCount)): reason=\(reason), bufferedAhead=\(String(format: "%.1f", aheadSec))s")
+                        let proxyDiag = LocalHTTPStreamProxy.shared.proxyDiagnosticSummary()
+                        self.appendLog("[remote][stall] 缓冲等待(#\(self.rawBufferStallCount)): reason=\(reason), bufferedAhead=\(String(format: "%.1f", aheadSec))s | proxy=[\(proxyDiag)]")
                     }
                 }
             }
