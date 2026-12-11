@@ -135,10 +135,6 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
     private let highWaterBytes: Int = 4 * 1024 * 1024
     private let lowWaterBytes: Int = 1 * 1024 * 1024
 
-    private var isPrimaryStreamRange: Bool {
-        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
-    }
-
     init(
         connection: NWConnection,
         upstreamURL: URL,
@@ -591,10 +587,6 @@ final class ChunkStreamSubscriber: @unchecked Sendable {
     let onData: @Sendable (Data) -> Void
     let onComplete: @Sendable (Result<Void, Error>) -> Void
 
-    private var isPrimaryStreamRange: Bool {
-        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
-    }
-
     init(
         id: UUID = UUID(),
         cursorOffset: Int,
@@ -626,10 +618,6 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
     private var statusCode: Int = 0
     private var didComplete = false
     private var terminalError: Error?
-
-    private var isPrimaryStreamRange: Bool {
-        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
-    }
 
     init(
         headers: [String: String],
@@ -882,10 +870,6 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     private var activeTasks: [Int: UpstreamChunkFetchTask] = [:]
     private var lastPrefetchAnchorChunk: Int = -1
     private var isInvalidated = false
-
-    private var isPrimaryStreamRange: Bool {
-        (rangeEnd - rangeStart + 1) >= Int64(8 * 1024 * 1024)
-    }
 
     init(
         upstreamURL: URL,
