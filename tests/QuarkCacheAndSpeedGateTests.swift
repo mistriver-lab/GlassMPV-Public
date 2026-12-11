@@ -11,17 +11,10 @@ final class QuarkCacheAndSpeedGateTests: XCTestCase {
         XCTAssertEqual(filled?.absoluteString, "https://video-play-h-zb.drive.quark.cn/seg/0.ts?auth_key=abc&t=123")
 
         let partialQuery = try XCTUnwrap(URL(string: "https://video-play-h-zb.drive.quark.cn/seg/0.ts?x=1"))
-        let merged = LocalHTTPStreamProxy.buildHLSSegmentRetryURL(
-            originalURL: partialQuery,
-            fallbackQuery: "x=999&auth_key=abc"
-        )
-        XCTAssertEqual(merged?.absoluteString, "https://video-play-h-zb.drive.quark.cn/seg/0.ts?x=1&auth_key=abc")
-
-        let alreadyComplete = try XCTUnwrap(URL(string: "https://video-play-h-zb.drive.quark.cn/seg/0.ts?auth_key=abc"))
         XCTAssertNil(
             LocalHTTPStreamProxy.buildHLSSegmentRetryURL(
-                originalURL: alreadyComplete,
-                fallbackQuery: "auth_key=def"
+                originalURL: partialQuery,
+                fallbackQuery: "x=999&auth_key=abc"
             )
         )
 

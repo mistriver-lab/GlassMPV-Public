@@ -2,32 +2,14 @@ import Foundation
 
 extension LocalHTTPStreamProxy {
     static func buildHLSSegmentRetryURL(originalURL: URL, fallbackQuery: String?) -> URL? {
-        guard let rawQuery = fallbackQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard originalURL.query?.isEmpty != false,
+              let rawQuery = fallbackQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawQuery.isEmpty else {
             return nil
         }
-        if originalURL.query?.isEmpty != false {
-            var comps = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)
-            comps?.percentEncodedQuery = rawQuery
-            return comps?.url
-        }
-        guard var comps = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        var fallbackComps = URLComponents()
-        fallbackComps.percentEncodedQuery = rawQuery
-        let fallbackItems = fallbackComps.queryItems ?? []
-        guard !fallbackItems.isEmpty else { return nil }
-        var existingItems = comps.queryItems ?? []
-        let existingNames = Set(existingItems.map(\.name))
-        var appended = false
-        for item in fallbackItems where !existingNames.contains(item.name) {
-            existingItems.append(item)
-            appended = true
-        }
-        guard appended else { return nil }
-        comps.queryItems = existingItems
-        return comps.url
+        var comps = URLComponents(url: originalURL, resolvingAgainstBaseURL: false)
+        comps?.percentEncodedQuery = rawQuery
+        return comps?.url
     }
 
     static func rewriteHLSManifest(
