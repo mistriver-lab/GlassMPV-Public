@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.69"
+    static let releaseTag = "0.1.0-beta.70"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.70",
+            date: "2026-12-12",
+            highlights: [
+                "根治夸克 4K 多路并发缓存抖动与缓冲恢复误降分辨率 (`ProxyUpstreamRelays` + `ProxyParallelChunkedRelay` + `RemoteStreamOpticalFlowWorker`)：为每路主连接登记独立锚点与自适应收束 `effectivePrefetchAhead`、统一 `handleFetchFinished` 保护窗防热块互踢、有实时需求时节流预取并发优先保障播放流、新增 `relays=[start->cur/end]` 诊断，并在 >1.5s 卡顿/画中画恢复后自动重置光流预算窗口防止误降 864p"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.69",
             date: "2026-12-12",

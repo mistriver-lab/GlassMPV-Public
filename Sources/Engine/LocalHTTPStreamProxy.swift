@@ -264,6 +264,7 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         let port = listeningPort
         let routeCount = routes.count
         let relayCount = activeRelays.values.filter { $0.relay != nil }.count
+        let relayTags = Array(activeRelays.values.compactMap { $0.relay?.relayDiagnosticTag }.prefix(4))
         let bytesMB = Double(totalBytesRelayed) / (1024.0 * 1024.0)
         let hits = chunkCacheHits
         let misses = chunkCacheMisses
@@ -272,10 +273,14 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
         lock.unlock()
         let statusText = status > 0 ? "HTTP \(status)" : "--"
         let rateText = NetworkSpeedFormatter.format(bytesPerSecond: rateBps)
-        return String(
+        var summary = String(
             format: "port=%u | routes=%d | activeRelays=%d | relayed=%.1fMB | rate=%@ | cache(hit=%d,miss=%d) | retries=%d | lastStatus=%@",
             port, routeCount, relayCount, bytesMB, rateText, hits, misses, retries, statusText
         )
+        if !relayTags.isEmpty {
+            summary += " | relays=[\(relayTags.joined(separator: ", "))]"
+        }
+        return summary
     }
 
     static func isLoopbackPortAccepting(_ port: UInt16) -> Bool {

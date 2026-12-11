@@ -17,6 +17,7 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
     private var isCancelled = false
     private var selfRetain: ParallelChunkedStreamRelay?
     private var activeSubscription: (chunkIndex: Int, id: UUID)?
+    private var lastActiveCursor: Int64
 
     // 仅允许在 serial `sendQueue` 访问以下传输状态
     private var mp4Patcher: MP4HEV1StreamPatcher
@@ -54,7 +55,18 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
         self.enableMP4HEV1Patch = enableMP4HEV1Patch
         self.onLog = onLog
         self.onUnsupportedContainer = onUnsupportedContainer
+        self.lastActiveCursor = rangeStart
         self.mp4Patcher = MP4HEV1StreamPatcher(startsAtFileOffsetZero: rangeStart == 0)
+    }
+
+    var relayDiagnosticTag: String? {
+        lock.lock()
+        let cur = lastActiveCursor
+        lock.unlock()
+        let sMB = rangeStart / 1_048_576
+        let cMB = cur / 1_048_576
+        let eMB = rangeEnd / 1_048_576
+        return "\(sMB)M->\(cMB)M/\(eMB)M"
     }
 
     func start() {
@@ -123,6 +135,7 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
         if let subToCancel {
             chunkCache.cancelSubscriber(chunkIndex: subToCancel.chunkIndex, id: subToCancel.id)
         }
+        chunkCache.unregisterRelayAnchor(id: ObjectIdentifier(self))
     }
 
     func cancelRelay() {
@@ -177,7 +190,11 @@ final class ParallelChunkedStreamRelay: CancellableProxyRelay, @unchecked Sendab
         }
 
         currentChunkBytesReceived = 0
+        lock.lock()
+        lastActiveCursor = cursor
+        lock.unlock()
         if isPrimaryStreamRange {
+            chunkCache.registerRelayAnchor(id: ObjectIdentifier(self), chunkIndex: chunkIdx)
             chunkCache.pruneOutOfWindowTasks(around: chunkIdx)
             if bytesDeliveredInRelay >= 65_536 || chunkCache.hasCachedChunk(chunkIdx) {
                 didPrefetchChunkIndex = chunkIdx

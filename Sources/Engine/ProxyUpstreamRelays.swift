@@ -3,6 +3,11 @@ import Network
 
 protocol CancellableProxyRelay: AnyObject, Sendable {
     func cancelRelay()
+    var relayDiagnosticTag: String? { get }
+}
+
+extension CancellableProxyRelay {
+    var relayDiagnosticTag: String? { nil }
 }
 
 protocol ProxySessionTaskHandler: AnyObject, Sendable {
@@ -868,8 +873,22 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
     private var inFlightSubscribers: [Int: [ChunkStreamSubscriber]] = [:]
     private var prefetchOnlyIndices: Set<Int> = []
     private var activeTasks: [Int: UpstreamChunkFetchTask] = [:]
+    private var activeRelayAnchors: [ObjectIdentifier: Int] = [:]
     private var lastPrefetchAnchorChunk: Int = -1
     private var isInvalidated = false
+
+    static func effectivePrefetchAhead(
+        activeRelayCount: Int,
+        maxCachedChunks: Int = ProxyRouteChunkCache.maxCachedChunks
+    ) -> Int {
+        if activeRelayCount <= 1 {
+            return min(12, prefetchAheadCount)
+        }
+        if activeRelayCount == 2 {
+            return 6
+        }
+        return max(2, (maxCachedChunks / max(activeRelayCount, 1)) - 2)
+    }
 
     init(
         upstreamURL: URL,
@@ -924,6 +943,18 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         return hit
     }
 
+    func registerRelayAnchor(id: ObjectIdentifier, chunkIndex: Int) {
+        lock.lock()
+        activeRelayAnchors[id] = chunkIndex
+        lock.unlock()
+    }
+
+    func unregisterRelayAnchor(id: ObjectIdentifier) {
+        lock.lock()
+        activeRelayAnchors.removeValue(forKey: id)
+        lock.unlock()
+    }
+
     func invalidate() {
         lock.lock()
         isInvalidated = true
@@ -934,6 +965,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         let pendingSubGroups = Array(inFlightSubscribers.values)
         inFlightSubscribers.removeAll()
         prefetchOnlyIndices.removeAll()
+        activeRelayAnchors.removeAll()
         chunks.removeAll()
         lruOrder.removeAll()
         lock.unlock()
@@ -968,17 +1000,44 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         lock.unlock()
     }
 
-    func pruneOutOfWindowTasks(around centerChunk: Int) {
-        lock.lock()
-        var protectedRanges: [ClosedRange<Int>] = [
-            (centerChunk - 1)...(centerChunk + Self.prefetchAheadCount + 1)
-        ]
+    private func buildProtectedRangesLocked(extraCenter: Int? = nil) -> [ClosedRange<Int>] {
+        let ahead = Self.effectivePrefetchAhead(activeRelayCount: activeRelayAnchors.count)
+        var protectedRanges: [ClosedRange<Int>] = []
+        if let extraCenter {
+            protectedRanges.append((extraCenter - 1)...(extraCenter + ahead + 1))
+        }
+        for anchor in activeRelayAnchors.values {
+            protectedRanges.append((anchor - 1)...(anchor + ahead + 1))
+        }
         for idx in inFlightSubscribers.keys {
-            protectedRanges.append((idx - 1)...(idx + Self.prefetchAheadCount + 1))
+            protectedRanges.append((idx - 1)...(idx + ahead + 1))
         }
         for idx in inFlightWaiters.keys {
-            protectedRanges.append((idx - 1)...(idx + Self.prefetchAheadCount + 1))
+            protectedRanges.append((idx - 1)...(idx + ahead + 1))
         }
+        return protectedRanges
+    }
+
+    private func evictExcessChunksLocked(protectedRanges: [ClosedRange<Int>]) {
+        let isProtected: (Int) -> Bool = { idx in
+            protectedRanges.contains { $0.contains(idx) }
+        }
+        while chunks.count > Self.maxCachedChunks {
+            if let victimIndex = lruOrder.firstIndex(where: { $0 != 0 && !isProtected($0) }) {
+                let victim = lruOrder.remove(at: victimIndex)
+                chunks.removeValue(forKey: victim)
+            } else if let fallbackIndex = lruOrder.firstIndex(where: { $0 != 0 }) {
+                let victim = lruOrder.remove(at: fallbackIndex)
+                chunks.removeValue(forKey: victim)
+            } else {
+                break
+            }
+        }
+    }
+
+    func pruneOutOfWindowTasks(around centerChunk: Int) {
+        lock.lock()
+        let protectedRanges = buildProtectedRangesLocked(extraCenter: centerChunk)
         let isProtected: (Int) -> Bool = { idx in
             protectedRanges.contains { $0.contains(idx) }
         }
@@ -993,17 +1052,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                 }
             }
         }
-        while chunks.count > Self.maxCachedChunks {
-            if let victimIndex = lruOrder.firstIndex(where: { $0 != 0 && !isProtected($0) }) {
-                let victim = lruOrder.remove(at: victimIndex)
-                chunks.removeValue(forKey: victim)
-            } else if let fallbackIndex = lruOrder.firstIndex(where: { $0 != 0 }) {
-                let victim = lruOrder.remove(at: fallbackIndex)
-                chunks.removeValue(forKey: victim)
-            } else {
-                break
-            }
-        }
+        evictExcessChunksLocked(protectedRanges: protectedRanges)
         lock.unlock()
         for task in staleTasks {
             task.cancel()
@@ -1022,14 +1071,17 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                 count += 1
             }
         }
-        let availableSlots = max(0, Self.maxConcurrentPrefetchTasks - activePrefetchCount)
+        let hasRealtimeDemand = !inFlightSubscribers.isEmpty || !inFlightWaiters.isEmpty
+        let maxSlots = hasRealtimeDemand ? min(2, Self.maxConcurrentPrefetchTasks) : Self.maxConcurrentPrefetchTasks
+        let availableSlots = max(0, maxSlots - activePrefetchCount)
         guard availableSlots > 0 else {
             lock.unlock()
             return
         }
+        let ahead = Self.effectivePrefetchAhead(activeRelayCount: activeRelayAnchors.count)
         var toFetch: [(index: Int, total: Int64)] = []
         toFetch.reserveCapacity(availableSlots)
-        for offset in 1...Self.prefetchAheadCount {
+        for offset in 1...ahead {
             let idx = chunkIndex + offset
             guard idx >= 0, Int64(idx) * Int64(Self.chunkSize) < totalLen else { break }
             let alreadyDownloading = (activeTasks[idx] != nil || inFlightWaiters[idx] != nil || !(inFlightSubscribers[idx]?.isEmpty ?? true))
@@ -1289,10 +1341,10 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
                     lruOrder.removeAll { $0 == chunkIndex }
                     lruOrder.append(chunkIndex)
                 }
-                while chunks.count > Self.maxCachedChunks, let victim = lruOrder.first {
-                    lruOrder.removeFirst()
-                    chunks.removeValue(forKey: victim)
-                }
+                let protectedRanges = buildProtectedRangesLocked(
+                    extraCenter: lastPrefetchAnchorChunk >= 0 ? lastPrefetchAnchorChunk : nil
+                )
+                evictExcessChunksLocked(protectedRanges: protectedRanges)
             }
             let anchor = (!invalidated && lastPrefetchAnchorChunk >= 0) ? lastPrefetchAnchorChunk : nil
             lock.unlock()

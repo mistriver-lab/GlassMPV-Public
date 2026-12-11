@@ -89,4 +89,46 @@ final class QuarkCacheAndSpeedGateTests: XCTestCase {
         XCTAssertFalse(non4K.is4KGatedDirectDraw)
         XCTAssertEqual(non4K.params, base)
     }
+
+    func testMultiRelayAnchorProtectionAndStallGapBudgetReset() throws {
+        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 1), 12)
+        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 2), 6)
+        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 3), 6)
+        XCTAssertLessThanOrEqual(
+            3 * (ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 3) + 2),
+            ProxyRouteChunkCache.maxCachedChunks
+        )
+
+        let url = try XCTUnwrap(URL(string: "https://dl-pc-zb.drive.quark.cn/file/test.mp4"))
+        let cache = ProxyRouteChunkCache(
+            upstreamURL: url,
+            headers: [:],
+            onCookieResponse: { _ in },
+            onLog: { _, _ in }
+        )
+        let sample = Data(repeating: 0x22, count: 64)
+        let tokenA = NSObject()
+        let tokenB = NSObject()
+        cache.registerRelayAnchor(id: ObjectIdentifier(tokenA), chunkIndex: 80)
+        cache.registerRelayAnchor(id: ObjectIdentifier(tokenB), chunkIndex: 120)
+
+        for idx in 80...85 {
+            cache.debugSeedCachedChunk(idx, data: sample)
+        }
+        for idx in 120...125 {
+            cache.debugSeedCachedChunk(idx, data: sample)
+        }
+        for idx in 200..<218 {
+            cache.debugSeedCachedChunk(idx, data: sample)
+        }
+        cache.pruneOutOfWindowTasks(around: 210)
+        XCTAssertTrue(cache.hasCachedChunk(80), "多路活跃锚点 A 分块不得被另一路 B/远端缓存淘汰")
+        XCTAssertTrue(cache.hasCachedChunk(120), "多路活跃锚点 B 分块不得被淘汰")
+        cache.unregisterRelayAnchor(id: ObjectIdentifier(tokenA))
+        cache.unregisterRelayAnchor(id: ObjectIdentifier(tokenB))
+
+        XCTAssertFalse(RemoteStreamOpticalFlowWorker.shouldResetBudgetAfterStallGap(lastCompletedTime: 0, now: 10))
+        XCTAssertFalse(RemoteStreamOpticalFlowWorker.shouldResetBudgetAfterStallGap(lastCompletedTime: 100.0, now: 100.8))
+        XCTAssertTrue(RemoteStreamOpticalFlowWorker.shouldResetBudgetAfterStallGap(lastCompletedTime: 100.0, now: 102.0))
+    }
 }

@@ -700,6 +700,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var stageSRMs: Double = 0
     private var stageTotalMs: Double = 0
     private var stagePairs: Int = 0
+    private var lastBudgetPairCompletedTime: CFTimeInterval = 0
+
+    static func shouldResetBudgetAfterStallGap(
+        lastCompletedTime: CFTimeInterval,
+        now: CFTimeInterval,
+        thresholdSeconds: CFTimeInterval = 1.5
+    ) -> Bool {
+        lastCompletedTime > 0 && (now - lastCompletedTime) > thresholdSeconds
+    }
     private var metalFlowEngine: MetalPyramidOpticalFlowEngine?
     private var metalFlowFailedForSession: Bool = false
     private var consecutiveLowLatencyErrors: Int = 0
@@ -1079,6 +1088,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             sessionMonotonicPTS = 0
             phaseScheduler = OpticalFlowPhaseScheduler(targetTier: targetFPS, sourceFPS: sourceFPS)
             budgetGuard.reset()
+            lastBudgetPairCompletedTime = 0
             warmupPairsRemaining = 8
             totalInterpolationMs = 0
             batchCount = 0
@@ -1708,8 +1718,16 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             ) || (renderBusyOverload && canDowngradeRes)
                             if readIsTemporarySpeedBoost() || OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(playbackSpeed) {
                                 budgetGuard.reset()
+                                lastBudgetPairCompletedTime = 0
                                 return nil
                             }
+                            let budgetNow = CACurrentMediaTime()
+                            if Self.shouldResetBudgetAfterStallGap(lastCompletedTime: lastBudgetPairCompletedTime, now: budgetNow) {
+                                budgetGuard.reset()
+                                lastBudgetPairCompletedTime = budgetNow
+                                return nil
+                            }
+                            lastBudgetPairCompletedTime = budgetNow
                             let action = budgetGuard.recordPair(
                                 processMs: elapsedMs,
                                 sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(

@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.70] - 2026-12-12
+
+### 根治夸克 4K 多路并发缓存互踢与缓冲恢复误降 ANE 分辨率
+- **多路并发缓存防互踢与实时流优先 (`ProxyUpstreamRelays.swift` + `ProxyParallelChunkedRelay.swift` + `LocalHTTPStreamProxy.swift`)**：
+  - `ProxyRouteChunkCache` 新增 `activeRelayAnchors` 多路主连接游标跟踪与 `effectivePrefetchAhead` 自适应窗口收缩（单路 `12`、双路 `6`、三路以上按 `maxCachedChunks` 均分），防止多路保护窗总和超过 `24` 块上限触发热块自我驱逐；
+  - `handleFetchFinished` 统一复用 `evictExcessChunksLocked` 尊重活跃保护窗，消除无视保护窗直接淘汰首块导致的缓存抖动；
+  - 存在实时播放器 `inFlightSubscribers`/`inFlightWaiters` 时将预取并发槽收紧至 `2`，优先保障当前播放点带宽；
+  - `CancellableProxyRelay` 新增 `relayDiagnosticTag`并在 `proxyDiagnosticSummary` 输出 `relays=[start->cur/end]` 字节偏移追踪。
+- **缓冲/画中画恢复防误降分辨率 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - 新增 `shouldResetBudgetAfterStallGap`：当连续两对光流完成间隔 `> 1.5s`（缓冲卡顿、暂停或 PiP 切换恢复）时自动重置 `budgetGuard` 并跳过恢复首对毛刺记账，避免将正常的 `1080p` 误降为 `864p`。
+
 ## [v0.1.0-beta.69] - 2026-12-12
 
 ### 根治夸克 4K 缓存卡顿 / HLS 400 与补帧超分倍速联动缺陷
