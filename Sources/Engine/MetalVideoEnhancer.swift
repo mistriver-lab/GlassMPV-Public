@@ -385,8 +385,9 @@ final class MetalVideoEnhancer {
     }
 
     nonisolated static func recommendedMaxInFlightDrawables(outputFPS: Double, isSpatialUpscale: Bool, isHUDTransitioning: Bool) -> Int {
-        _ = (outputFPS, isSpatialUpscale)
-        return isHUDTransitioning ? 1 : 3
+        _ = outputFPS
+        if isHUDTransitioning { return 1 }
+        return isSpatialUpscale ? 2 : 3
     }
 
     /// 根据输入分辨率、屏幕 Drawable 物理像素与输出帧率规划 MetalFX 超分目标尺寸（已取消发热限制）

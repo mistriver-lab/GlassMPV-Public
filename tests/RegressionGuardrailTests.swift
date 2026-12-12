@@ -443,7 +443,7 @@ final class RegressionGuardrailTests: XCTestCase {
             candidateIndex: 2, processMs: 16.6, sourceIntervalMs: 41.7,
             thermalState: .nominal, abundantStreak: 60, upgradesPerformed: 0
         ))
-        XCTAssertFalse(RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
+        XCTAssertTrue(RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
             candidateIndex: 2, processMs: 16.6, sourceIntervalMs: 41.7,
             thermalState: .fair, abundantStreak: 60, upgradesPerformed: 0
         ))

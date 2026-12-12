@@ -550,7 +550,7 @@ extension RemoteStreamOpticalFlowWorker {
         thermalNow: ProcessInfo.ThermalState
     ) {
 #if !targetEnvironment(simulator)
-        if candidateIndex > 0 && elapsedMs < sourceIntervalMs * 0.52 && thermalNow == .nominal {
+        if candidateIndex > 0 && elapsedMs < sourceIntervalMs * 0.52 {
             abundantUpgradeStreak += 1
         } else {
             abundantUpgradeStreak = 0
@@ -617,9 +617,9 @@ extension RemoteOpticalFlowBudgetPlanner {
         upgradesPerformed: Int,
         maxUpgradesPerSession: Int = 2
     ) -> Bool {
+        _ = thermalState
         guard candidateIndex > 0,
               upgradesPerformed < maxUpgradesPerSession,
-              thermalState == .nominal,
               processMs.isFinite,
               sourceIntervalMs > 1.0,
               processMs < sourceIntervalMs * 0.52 else {

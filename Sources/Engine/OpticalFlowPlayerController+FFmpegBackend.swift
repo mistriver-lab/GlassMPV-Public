@@ -403,7 +403,10 @@ extension OpticalFlowPlayerController {
                 skippedStaleBurst = true
             }
         }
-        let gentleLag: Double? = (isInterp && effectiveTargetFPS == .fps120) ? 0.045 : nil
+        let gentleLag = OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(
+            isInterpolationEnabled: isInterp,
+            targetFPS: effectiveTargetFPS
+        )
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,

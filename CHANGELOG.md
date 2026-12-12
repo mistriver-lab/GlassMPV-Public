@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.72] - 2026-12-12
+
+### 移除残留温控拦截与消除 2×/60fps MetalFX HDR 掉帧延迟锁死（画质无损）
+- **彻底干掉温控画质回升拦截 (`RemoteStreamOpticalFlowWorker+Sessions.swift`)**：
+  - 移除 `handleKeepAndMaybeUpgradeResolution` 与 `shouldAttemptResolutionUpgrade` 中的 `thermalState == .nominal` 限制，机身温热时算力富余依然自动回升至高分辨率。
+- **消除 `2×`/`60fps` `avDelta=-140ms` 掉帧螺旋 (`OpticalFlowSchedulingAndPacing.swift` + `OpticalFlowPlayerController+FFmpegBackend.swift` + `OpticalFlowPlayerController+RemoteStream.swift`)**：
+  - 新增 `OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds`，在 `2×`/`60fps` 下启用 `80ms` 平滑单帧泄压（`120fps` 保持 `45ms`），在积压初期消化 1 帧避免拖到 `-140ms` 后连续丢帧。
+- **消除 MetalFX HDR 重型渲染 `busy` 抢占 (`MetalVideoEnhancer.swift`)**：
+  - `recommendedMaxInFlightDrawables` 对 `isSpatialUpscale == true` 的重型 MetalFX/超分管线恢复双缓冲 `2`（普通直绘维持 `3`），为 `CAMetalLayer` 留出空闲 drawable 降低排队延迟。
+
 ## [v0.1.0-beta.71] - 2026-12-12
 
 ### 根治夸克 4K 小 Range 绕过缓存与单块下载卡死

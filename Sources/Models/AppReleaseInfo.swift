@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.71"
+    static let releaseTag = "0.1.0-beta.72"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.72",
+            date: "2026-12-12",
+            highlights: [
+                "彻底移除残留温控画质回升拦截并消除 2×/60fps MetalFX HDR 掉帧延迟锁死 (`RemoteStreamOpticalFlowWorker+Sessions` + `OpticalFlowSchedulingAndPacing` + `MetalVideoEnhancer`)：取消 `shouldAttemptResolutionUpgrade` 中的 `thermalState == .nominal` 限制，确保温热时仍可自动回升分辨率；为 `2×`/`60fps` 开启 `80ms` 平滑单帧泄压 (`recommendedGentleCatchupLagSeconds`) 防止 `avDelta` 锁死 -140ms；重型 MetalFX/超分管线回归双缓冲 (`2` in-flight drawables) 消除 `busy` 抢占"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.71",
             date: "2026-12-12",

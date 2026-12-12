@@ -750,7 +750,7 @@ extension OpticalFlowPlayerController {
             }
         }
         let lateGraceSeconds = currentRemoteLateGraceSeconds()
-        let gentleCatchupLag: Double? = (effectiveTargetFPS == .fps120) ? 0.045 : nil
+        let gentleCatchupLag = OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(isInterpolationEnabled: true, targetFPS: effectiveTargetFPS)
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,

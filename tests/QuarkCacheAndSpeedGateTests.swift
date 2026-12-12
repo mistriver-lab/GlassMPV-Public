@@ -140,5 +140,10 @@ final class QuarkCacheAndSpeedGateTests: XCTestCase {
 
         XCTAssertFalse(UpstreamChunkFetchTask.isChunkFetchStalled(now: 100.0, lastProgressTimestamp: 96.5))
         XCTAssertTrue(UpstreamChunkFetchTask.isChunkFetchStalled(now: 100.0, lastProgressTimestamp: 95.5))
+
+        XCTAssertNil(OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(isInterpolationEnabled: false, targetFPS: .x2))
+        XCTAssertEqual(OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(isInterpolationEnabled: true, targetFPS: .x2), 0.080)
+        XCTAssertEqual(OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(isInterpolationEnabled: true, targetFPS: .fps60), 0.080)
+        XCTAssertEqual(OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(isInterpolationEnabled: true, targetFPS: .fps120), 0.045)
     }
 }

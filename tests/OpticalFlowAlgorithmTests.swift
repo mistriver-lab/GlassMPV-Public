@@ -87,8 +87,8 @@ final class OpticalFlowAlgorithmTests: XCTestCase {
 
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: false, isHUDTransitioning: true), 1)
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: true), 1)
-        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: false), 3)
-        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: true, isHUDTransitioning: false), 3)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: true, isHUDTransitioning: false), 2)
+        XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 120, isSpatialUpscale: true, isHUDTransitioning: false), 2)
         XCTAssertEqual(MetalVideoEnhancer.recommendedMaxInFlightDrawables(outputFPS: 48, isSpatialUpscale: false, isHUDTransitioning: false), 3)
 
         let coordinator = PlayerCoordinator()

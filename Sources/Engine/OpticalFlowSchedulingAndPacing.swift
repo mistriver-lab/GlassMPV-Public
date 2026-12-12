@@ -83,6 +83,19 @@ struct OpticalFlowPTSReorderBuffer<Frame> {
 
 /// 跨平台送显帧步进调度器：开启光流时每 VSync 至多弹出 1 帧并保留 55ms 容错窗口，防止轻微抖动整批丢帧坍缩至 24fps
 enum OpticalFlowFramePacer {
+    static func recommendedGentleCatchupLagSeconds(
+        isInterpolationEnabled: Bool,
+        targetFPS: OpticalFlowTargetFPS
+    ) -> Double? {
+        guard isInterpolationEnabled else { return nil }
+        switch targetFPS {
+        case .fps120:
+            return 0.045
+        case .x2, .fps60:
+            return 0.080
+        }
+    }
+
     static func dequeueNextFrame<Frame>(
         from queue: inout [(pts: Double, buffer: Frame)],
         now: Double,
