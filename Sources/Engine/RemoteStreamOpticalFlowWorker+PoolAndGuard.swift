@@ -1,5 +1,6 @@
 import Foundation
 import CoreVideo
+import QuartzCore
 
 extension RemoteOpticalFlowBudgetPlanner {
     static func shouldDisableVTSROnResolutionDowngrade(renderBusyOverload: Bool) -> Bool {
