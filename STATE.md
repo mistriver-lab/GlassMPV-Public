@@ -3,14 +3,14 @@
 
 ## 📌 项目基本元数据
 - **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `2c07514` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `2c07514` | 最新交付 IPA `dist/GlassMPV-0.1.0-beta.69-b200-unsigned.ipa`）
-- **当前阶段**：`已完成夸克 4K 多路并发缓存互踢与缓冲恢复误降分辨率修复（v0.1.0-beta.70）：① ProxyRouteChunkCache 多路锚点保护 + 自适应收缩预取窗 + 实时流优先节流 + relays 偏移诊断；② RemoteStreamOpticalFlowWorker >1.5s 断流恢复重置预算门控`
-- **最后活跃时间**：`2026-12-12 02:40:00` | **最近安全快照**：`2c07514`（准备推送 `beta.70` 验证）
+- **当前阶段**：`已完成夸克 4K 小 Range 绕过缓存与单块下载卡死根治（v0.1.0-beta.71）：① shouldUseChunkedCacheRelay 将所有非探针 Range 纳入 ProxyRouteChunkCache 复用；② UpstreamChunkFetchTask 新增 4.0s 停滞看门狗与超时收紧（8s/10s）及直传诊断标签`
+- **最后活跃时间**：`2026-12-12 02:38:07` | **最近安全快照**：`2c07514`（准备推送 `beta.70` 验证）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
 
 ## 🎯 当前核心推进焦点 (Active Focus)
-`已完成夸克 4K 缓存卡顿/HLS 400 与补帧超分倍速联动双问题根治（2c07514）：公开仓 CI Run 48838256053 并行双 Job 全绿交付 Build 200 无签 IPA`
+`已完成夸克 4K 小 Range 绕过缓存与单块下载卡死根治（v0.1.0-beta.71）：准备推送验证 CI 双 Job 并交付无签 IPA`
 - 最近交付闭环（更早的 5 项历史里程碑已归档至 [CHANGELOG.md](file:///C:/Users/21920/Desktop/ipa开发/CHANGELOG.md)）：
     - **纯 Metal 多 Pass Anime4K 超分与 Infuse 级 5 项零依赖标配 (`v0.1.0-beta.36`, Build 110)**：
       - [Sources/Metal/Anime4KSuperRes.metal](Sources/Metal/Anime4KSuperRes.metal)、[Sources/Engine/MetalVideoEnhancer+Anime4K.swift](Sources/Engine/MetalVideoEnhancer+Anime4K.swift)、[Sources/Models/VideoEnhancementOptions.swift](Sources/Models/VideoEnhancementOptions.swift)、[Sources/Engine/MetalVideoEnhancer.swift](Sources/Engine/MetalVideoEnhancer.swift)：3 Pass 半精度 Compute Kernel（`anime4KClampAndLumaGrad` / `anime4KThinLines` / `anime4KRefineAndDarken`），兼容 SDR/EDR 与分屏对比；`recommendedAnime4KTier` 按档位与温控异构调度 `Full`（原画 3-Pass）/ `Fast`（`2×`/`60fps` 2-Pass 协同）/ `Lite`（`120fps`/高温稳帧）。
@@ -46,5 +46,5 @@
 
 <!-- AGY_AUTO_RECENT_START -->
 ## 🔄 最近会话自动同步 (Auto-Sync)
-- **时间**: `2026-12-12 01:37:04` | **会话**: `c5a2c856` | **最新焦点**: `直接我们自己解决吧` | **近期文件**: `ProxyUpstreamRelays.swift, LocalHTTPStreamProxy.swift, OpticalFlowPlayerController+RemoteStream.swift`
+- **时间**: `2026-12-12 02:38:07` | **会话**: `5f0d7ef2` | **最新焦点**: `在查看还有其他 bug 么一并修复` | **近期文件**: `ProxyUpstreamRelays.swift, ProxyParallelChunkedRelay.swift, LocalHTTPStreamProxy.swift`
 <!-- AGY_AUTO_RECENT_END -->

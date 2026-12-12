@@ -28,7 +28,7 @@ final class ProxyUpstreamSessionPool: NSObject, URLSessionDataDelegate, @uncheck
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 1800
         config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -170,6 +170,11 @@ final class UpstreamStreamRelay: ProxySessionTaskHandler, CancellableProxyRelay,
         self.onResponse = onResponse
         self.onLog = onLog
         self.onUnsupportedContainer = onUnsupportedContainer
+    }
+
+    var relayDiagnosticTag: String? {
+        let rangeLabel = rangeHeader ?? (requestMethod == "HEAD" ? "HEAD" : "full")
+        return "direct(\(rangeLabel))"
     }
 
     func cancelRelay() {
@@ -610,6 +615,17 @@ final class ChunkStreamSubscriber: @unchecked Sendable {
 }
 
 final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable {
+    private static let watchdogQueue = DispatchQueue(label: "com.glassmpv.localproxy.chunk.watchdog", qos: .utility)
+
+    static func isChunkFetchStalled(
+        now: CFAbsoluteTime,
+        lastProgressTimestamp: CFAbsoluteTime,
+        stallTimeoutSeconds: CFTimeInterval = 4.0
+    ) -> Bool {
+        guard lastProgressTimestamp > 0 else { return false }
+        return (now - lastProgressTimestamp) >= stallTimeoutSeconds
+    }
+
     private let headers: [String: String]
     private let rangeHeader: String
     private let expectRangeStart: Int64
@@ -623,6 +639,8 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
     private var statusCode: Int = 0
     private var didComplete = false
     private var terminalError: Error?
+    private var lastProgressTimestamp: CFAbsoluteTime = 0
+    private var watchdogTimer: DispatchSourceTimer?
 
     init(
         headers: [String: String],
@@ -644,6 +662,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
     }
 
     func start(with request: URLRequest) {
+        let now = CFAbsoluteTimeGetCurrent()
         let task = ProxyUpstreamSessionPool.shared.startTask(with: request, handler: self)
         lock.lock()
         if didComplete {
@@ -653,7 +672,36 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
             return
         }
         self.dataTask = task
+        self.lastProgressTimestamp = now
+        let timer = DispatchSource.makeTimerSource(queue: Self.watchdogQueue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            self?.checkStallWatchdog()
+        }
+        self.watchdogTimer = timer
         lock.unlock()
+        timer.resume()
+    }
+
+    private func checkStallWatchdog() {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        guard !didComplete,
+              Self.isChunkFetchStalled(now: now, lastProgressTimestamp: lastProgressTimestamp) else {
+            lock.unlock()
+            return
+        }
+        let task = dataTask
+        dataTask = nil
+        let timer = watchdogTimer
+        watchdogTimer = nil
+        lock.unlock()
+        timer?.cancel()
+        if let task {
+            ProxyUpstreamSessionPool.shared.removeTask(withIdentifier: task.taskIdentifier)
+            task.cancel()
+        }
+        finish(with: .failure(URLError(.timedOut)))
     }
 
     func attachSubscriber(_ subscriber: ChunkStreamSubscriber) {
@@ -724,9 +772,12 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
         terminalError = cancelErr
         let task = dataTask
         dataTask = nil
+        let timer = watchdogTimer
+        watchdogTimer = nil
         subscribers.removeAll()
         buffer.removeAll(keepingCapacity: false)
         lock.unlock()
+        timer?.cancel()
         if let task {
             ProxyUpstreamSessionPool.shared.removeTask(withIdentifier: task.taskIdentifier)
             task.cancel()
@@ -759,6 +810,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
         LocalHTTPStreamProxy.shared.recordProxyStatus(http.statusCode)
         lock.lock()
         statusCode = http.statusCode
+        lastProgressTimestamp = CFAbsoluteTimeGetCurrent()
         lock.unlock()
         guard (200...299).contains(http.statusCode) else {
             completionHandler(.cancel)
@@ -784,6 +836,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
             lock.unlock()
             return
         }
+        lastProgressTimestamp = CFAbsoluteTimeGetCurrent()
         buffer.append(data)
         let currentLen = buffer.count
         var i = 0
@@ -831,6 +884,8 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
         }
         didComplete = true
         dataTask = nil
+        let timer = watchdogTimer
+        watchdogTimer = nil
         let activeSubs = subscribers
         subscribers.removeAll()
         switch result {
@@ -850,6 +905,7 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
             buffer.removeAll(keepingCapacity: false)
         }
         lock.unlock()
+        timer?.cancel()
         onComplete(result)
     }
 }
@@ -1277,7 +1333,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         let currentHeaders = headers
         lock.unlock()
 
-        var req = URLRequest(url: upstreamURL, timeoutInterval: 15)
+        var req = URLRequest(url: upstreamURL, timeoutInterval: 8)
         req.httpMethod = "GET"
         for (k, v) in currentHeaders {
             req.setValue(v, forHTTPHeaderField: k)
@@ -1388,6 +1444,7 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             inFlightSubscribers[chunkIndex] = survivingSubs.isEmpty ? nil : survivingSubs
             lock.unlock()
             onLog(true, "[proxy][retry] 并发分块 #\(chunkIndex) 自动重试 (第\(attempt + 1)次): \(error.localizedDescription)")
+            LocalHTTPStreamProxy.shared.recordProxyRetry()
             _ = launchFetchTask(chunkIndex: chunkIndex, totalLength: totalLength, attempt: attempt + 1, initialSubscribers: survivingSubs)
         }
     }

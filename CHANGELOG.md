@@ -2,6 +2,15 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.71] - 2026-12-12
+
+### 根治夸克 4K 小 Range 绕过缓存与单块下载卡死
+- **小 Range 纳入内存分块缓存复用 (`LocalHTTPStreamProxy.swift`)**：
+  - 新增 `shouldUseChunkedCacheRelay`：所有非清单且总长 `>= 4MB`、请求长度 `> 2` 字节的 Range 请求统一走 `ParallelChunkedStreamRelay` + `ProxyRouteChunkCache`，消除 `<= 1MB` 音频/小块 Range 跌落 `UpstreamStreamRelay` 直连夸克 CDN 导致的冷建连与单连接限速卡顿；同时保持 `>= 8MB` 才注册主播放锚点，不污染主播放缓存窗口。
+- **4.0s 停滞看门狗与直传诊断标签 (`ProxyUpstreamRelays.swift`)**：
+  - `UpstreamChunkFetchTask` 新增 `isChunkFetchStalled` 与 1.0s 周期的 `DispatchSourceTimer` 停滞看门狗（`4.0s` 无新字节即取消并触发自动重试与 `recordProxyRetry` 遥测），同时将 `ProxyUpstreamSessionPool.timeoutIntervalForRequest` 收紧至 `10s`、分块请求超时收紧至 `8s`；
+  - `UpstreamStreamRelay` 补齐 `relayDiagnosticTag` (`direct(...)`)，消除 `relays=[]` 诊断盲区。
+
 ## [v0.1.0-beta.70] - 2026-12-12
 
 ### 根治夸克 4K 多路并发缓存互踢与缓冲恢复误降 ANE 分辨率

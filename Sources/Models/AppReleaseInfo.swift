@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.70"
+    static let releaseTag = "0.1.0-beta.71"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.71",
+            date: "2026-12-12",
+            highlights: [
+                "根治夸克 4K 小 Range 绕过缓存与单块下载卡死 (`LocalHTTPStreamProxy` + `ProxyUpstreamRelays`)：将所有非 2 字节探针的 Range 请求统一纳入 `ProxyRouteChunkCache` 零延迟复用，避免音频/小块 Range 跌落直连遭遇冷建连与限速；为 `UpstreamChunkFetchTask` 新增 4.0s 停滞看门狗与超时收紧（8s/10s），断流立即自动重试并补齐直传诊断标签"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.70",
             date: "2026-12-12",

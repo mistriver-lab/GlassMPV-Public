@@ -131,4 +131,14 @@ final class QuarkCacheAndSpeedGateTests: XCTestCase {
         XCTAssertFalse(RemoteStreamOpticalFlowWorker.shouldResetBudgetAfterStallGap(lastCompletedTime: 100.0, now: 100.8))
         XCTAssertTrue(RemoteStreamOpticalFlowWorker.shouldResetBudgetAfterStallGap(lastCompletedTime: 100.0, now: 102.0))
     }
+
+    func testSmallRangeUsesChunkCacheAndFetchStallWatchdog() {
+        XCTAssertFalse(LocalHTTPStreamProxy.shouldUseChunkedCacheRelay(rangeLength: 2, totalLength: 100_000_000, isManifest: false))
+        XCTAssertTrue(LocalHTTPStreamProxy.shouldUseChunkedCacheRelay(rangeLength: 65_536, totalLength: 100_000_000, isManifest: false))
+        XCTAssertTrue(LocalHTTPStreamProxy.shouldUseChunkedCacheRelay(rangeLength: 1_048_576, totalLength: 100_000_000, isManifest: false))
+        XCTAssertFalse(LocalHTTPStreamProxy.shouldUseChunkedCacheRelay(rangeLength: 65_536, totalLength: 100_000_000, isManifest: true))
+
+        XCTAssertFalse(UpstreamChunkFetchTask.isChunkFetchStalled(now: 100.0, lastProgressTimestamp: 96.5))
+        XCTAssertTrue(UpstreamChunkFetchTask.isChunkFetchStalled(now: 100.0, lastProgressTimestamp: 95.5))
+    }
 }

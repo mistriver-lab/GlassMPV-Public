@@ -744,7 +744,11 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
            totalLen >= 4 * 1024 * 1024,
            let byteRange = parsed.rangeHeader.flatMap({ Self.parseByteRangeHeader($0, totalLength: totalLen) })
                ?? (parsed.rangeHeader == nil ? (start: Int64(0), end: totalLen - 1) : nil),
-           (byteRange.end - byteRange.start + 1) > Int64(1 * 1024 * 1024) {
+           Self.shouldUseChunkedCacheRelay(
+               rangeLength: byteRange.end - byteRange.start + 1,
+               totalLength: totalLen,
+               isManifest: isManifest
+           ) {
             let parallelRelay = ParallelChunkedStreamRelay(
                 connection: connection, chunkCache: routeChunkCache, rangeStart: byteRange.start, rangeEnd: byteRange.end,
                 totalLength: totalLen, hadRangeHeader: parsed.rangeHeader != nil, upstreamHost: upstreamHost,
@@ -843,6 +847,14 @@ final class LocalHTTPStreamProxy: @unchecked Sendable {
     }
 
     // MARK: - Pure Testable Helpers
+
+    static func shouldUseChunkedCacheRelay(
+        rangeLength: Int64,
+        totalLength: Int64,
+        isManifest: Bool
+    ) -> Bool {
+        !isManifest && totalLength >= 4 * 1024 * 1024 && rangeLength > 2
+    }
 
     static func parseContentRangeTotalLength(_ contentRange: String?) -> Int64? {
         guard let contentRange else { return nil }
