@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.73"
+    static let releaseTag = "0.1.0-beta.74"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.74",
+            date: "2026-12-12",
+            highlights: [
+                "根治长程播放内存爬升、GPU 降档 VTSR 反弹、2× 边界误降档与前台恢复倒退 6.8 秒 (`RemoteStreamOpticalFlowWorker` + `FFmpegDemuxDecodeSession` + `MetalVideoEnhancer`)：为全链路 `CVPixelBufferPool` 启用 3 秒老化上限并每 240 对定期 `flushExcessPixelBufferPools`；GPU 渲染拥堵降档时同步禁用 VTSR 防止画幅反弹回 1080p，且在 2× 倍速期间屏蔽并清零拥堵计数；新增 `FFmpegSeekPrerollPolicy` 精准跳过关键帧前置帧，消除切后台返回前台时的进度回退"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.73",
             date: "2026-12-12",

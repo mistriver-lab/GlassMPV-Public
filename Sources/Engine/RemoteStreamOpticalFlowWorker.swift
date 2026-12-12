@@ -653,15 +653,15 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
     private var targetFPS: OpticalFlowTargetFPS
     private var sourceFPS: Double
-    private var playbackSpeed: Double = 1.0
+    var playbackSpeed: Double = 1.0
     var isTemporarySpeedBoost: Bool = false
     private var requestedSpatial2x: Bool
     var spatial2xHardwareUnsupported: Bool = false
     private var preferQualityEnhancementCoop: Bool = false
     private var useArchivedLowResHighFPS: Bool = false
-    private var lastSourceLongSide: Int = 0
-    private var pendingRenderBusyDrops: Int = 0
-    private var renderBusyWindowStart: CFTimeInterval = 0
+    var lastSourceLongSide: Int = 0
+    var pendingRenderBusyDrops: Int = 0
+    var renderBusyWindowStart: CFTimeInterval = 0
     private var enginePreference: InterpolationEnginePreference
     let screenMaxLongSide: Int
     let screenMaxShortSide: Int
@@ -864,15 +864,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         }
     }
 
-    func notifyRenderBusyDrop() {
-        let now = CACurrentMediaTime()
-        lock.lock()
-        if renderBusyWindowStart <= 0 || (now - renderBusyWindowStart) > 3.0 {
-            renderBusyWindowStart = now; pendingRenderBusyDrops = 1
-        } else { pendingRenderBusyDrops += 1 }
-        lock.unlock()
-    }
-
     func readPreferQualityEnhancementCoop() -> Bool {
         lock.lock()
         let enabled = preferQualityEnhancementCoop
@@ -899,27 +890,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
     func readUseArchivedLowResHighFPS() -> Bool {
         lock.lock(); let v = useArchivedLowResHighFPS; lock.unlock(); return v
-    }
-
-    private func consumeRenderBusyOverloadAndRecordSource(_ srcLongSide: Int) -> Bool {
-        let now = CACurrentMediaTime()
-        lock.lock()
-        lastSourceLongSide = max(lastSourceLongSide, srcLongSide)
-        if renderBusyWindowStart > 0 && (now - renderBusyWindowStart) > 3.0 {
-            pendingRenderBusyDrops = 0; renderBusyWindowStart = 0
-        }
-        let overload = pendingRenderBusyDrops >= 16
-        if overload { pendingRenderBusyDrops = 0; renderBusyWindowStart = 0 }
-        lock.unlock()
-        return overload
-    }
-
-    func updatePlaybackSpeed(_ speed: Double) {
-        let clamped = speed.isFinite ? max(0.25, min(3.0, speed)) : 1.0
-        lock.lock()
-        self.playbackSpeed = clamped
-        self.warmupPairsRemaining = max(self.warmupPairsRemaining, 4)
-        lock.unlock()
     }
 
     func reset() {
@@ -1598,6 +1568,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 stageSRMs = 0
                                 stageTotalMs = 0
                                 stagePairs = 0
+#if !targetEnvironment(simulator)
+                                flushExcessPixelBufferPools()
+#endif
                             }
 
                             autoreleasepool {
@@ -1714,6 +1687,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     vtsrOverloadStreak = 0
                                 }
                             }
+                            if readIsTemporarySpeedBoost() || OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(playbackSpeed) {
+                                clearPendingRenderBusyDrops()
+                                budgetGuard.reset()
+                                lastBudgetPairCompletedTime = 0
+                                return nil
+                            }
                             let canDowngradeRes = RemoteOpticalFlowBudgetPlanner.canDowngradeResolution(
                                 usedVTSR: usedVTSR, candidateIndex: candidateIndex, candidateCount: candidates.count
                             )
@@ -1722,11 +1701,6 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             let catchUpOverload = RemoteOpticalFlowBudgetPlanner.isCatchUpOverload(
                                 skippedInputs: skippedInputs, processMs: elapsedMs, sourceIntervalMs: sourceIntervalMs
                             ) || (renderBusyOverload && canDowngradeRes)
-                            if readIsTemporarySpeedBoost() || OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(playbackSpeed) {
-                                budgetGuard.reset()
-                                lastBudgetPairCompletedTime = 0
-                                return nil
-                            }
                             let budgetNow = CACurrentMediaTime()
                             if Self.shouldResetBudgetAfterStallGap(lastCompletedTime: lastBudgetPairCompletedTime, now: budgetNow) {
                                 budgetGuard.reset()
@@ -1758,13 +1732,23 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     budgetGuard.reset()
                                     totalInterpolationMs = 0
                                     batchCount = 0
-                                    onLog?("[remote][perf] 60fps+VTSR 联合耗时持续超预算 (均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，先关闭 VTSR 保持 60fps（720p + MetalFX HDR）")
+                                    onLog?(RemoteOpticalFlowBudgetPlanner.vtsrBudgetDisabledLogMessage(
+                                        targetTier: targetFPS,
+                                        avgMs: avgMs,
+                                        sourceIntervalMs: sourceIntervalMs,
+                                        renderBusyOverload: renderBusyOverload
+                                    ))
                                     return nil
                                 } else if candidateIndex + 1 < candidates.count {
                                     let prevLabel = activeCandidate.displayLabel
                                     candidateIndex += 1
                                     abundantUpgradeStreak = 0
                                     let nextLabel = candidates[candidateIndex].displayLabel
+                                    if RemoteOpticalFlowBudgetPlanner.shouldDisableVTSROnResolutionDowngrade(renderBusyOverload: renderBusyOverload) {
+                                        vtsrDisabledForSession = true
+                                        vtsrOverloadStreak = 0
+                                        teardownVTSRSession()
+                                    }
                                     teardownSession()
                                     totalInterpolationMs = 0
                                     batchCount = 0
@@ -1945,7 +1929,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 chosenFlowFormat = kCVPixelFormatType_TwoComponent16Half
             }
 
-            let srcPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
+            let srcPoolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 6,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+            ]
             var srcNormAttrs: [String: Any] = [:]
             for (k, v) in config.sourcePixelBufferAttributes {
                 srcNormAttrs[k] = v
@@ -1966,7 +1953,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 continue
             }
 
-            let flowPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 16]
+            let flowPoolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 16,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+            ]
             var flowDstAttrs: [String: Any] = [:]
             for (k, v) in config.destinationPixelBufferAttributes {
                 flowDstAttrs[k] = v

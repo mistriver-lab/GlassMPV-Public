@@ -465,7 +465,8 @@ extension MetalVideoEnhancer {
         let sig = "\(width)x\(height):\(pixelFormat)"
         if sig != outputPoolSignature || outputPool == nil {
             let poolAttrs: [String: Any] = [
-                kCVPixelBufferPoolMinimumBufferCountKey as String: 2
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 2,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
             ]
             let bufferAttrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,

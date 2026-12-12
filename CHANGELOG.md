@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.74] - 2026-12-12
+
+### 根治长程播放内存爬升、GPU 降档 VTSR 反弹、2× 边界误降档与前台恢复进度倒退
+- **抑制长程播放 IOSurface 内存爬升 (`RemoteStreamOpticalFlowWorker+Sessions.swift` + `RemoteStreamOpticalFlowWorker.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift` + `MetalVideoEnhancer+OffscreenPasses.swift`)**：
+  - 为光流、VTSR、Letterbox、FFmpeg NV12 与 MetalFX 离屏 `CVPixelBufferPool` 统一设置 `kCVPixelBufferPoolMaximumBufferAgeKey = 3.0`，并在 `RemoteStreamOpticalFlowWorker` 每完成 240 对调用 `flushExcessPixelBufferPools()` 及时释放多余缓冲区。
+- **修复 GPU 拥堵降档 VTSR 反弹、2× 边界误降档与日志硬编码 (`RemoteStreamOpticalFlowWorker.swift` + `RemoteStreamOpticalFlowWorker+Sessions.swift`)**：
+  - 因 `GPU渲染拥堵丢帧` 降档分辨率时同步置 `vtsrDisabledForSession = true` 并 teardown VTSR，防止降到 720p 后立刻激活 VTSR 1.5× 弹回 1080p；
+  - `notifyRenderBusyDrop()`、`setTemporarySpeedBoost(_:)`、`updatePlaybackSpeed(_:)` 与 `drainLoop` 豁免分支联动屏蔽并清零 2× 倍速期间的拥堵计数；
+  - `vtsrBudgetDisabledLogMessage` 使用 `targetTier.shortBadge` 动态输出（修复 `2×` 场景误打印 `60fps`）。
+- **修复切后台返回前台 / Seek 倒退约 6.8 秒 (`FFmpegAudioCoalescer.swift` + `FFmpegDemuxDecodeSession.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift`)**：
+  - 新增 `FFmpegSeekPrerollPolicy`（视频容差 `0.12s`、音频容差 `0.08s`、18s 安全上限防卡死），在 `av_seek_frame(..., AVSEEK_FLAG_BACKWARD)` 后静默跳过关键帧到目标 PTS 之间的前置帧，再锚定播放时钟并出帧。
+
 ## [v0.1.0-beta.73] - 2026-12-12
 
 ### 根治系统弹窗卡死、修复下拉刷新、加速 GPU 拥堵降档并升级离线下载器

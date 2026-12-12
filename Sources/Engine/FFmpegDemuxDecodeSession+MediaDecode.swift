@@ -169,32 +169,6 @@ extension FFmpegDemuxDecodeSession {
         updateStreamDiscardFlags()
     }
 
-    func performSeek(to targetSeconds: Double) {
-        guard let ctx = fmtCtx else { return }
-        let speed = controlLock.withLock { f -> Double in
-            f.isClockAnchored = false
-            f.isRebuffering = false
-            f.awaitingInitialAudioPrebuffer = hasActiveAudioOutput
-            f.rebufferCount = 0
-            f.lastDecodedVideoPTS = -1
-            return f.speed
-        }
-        onBufferingStateChanged?(false)
-        clockState.reset(pts: targetSeconds, isPaused: true, rate: speed)
-        let targetTS = Int64(targetSeconds * Double(AV_TIME_BASE))
-        let ret = av_seek_frame(ctx, -1, targetTS, AVSEEK_FLAG_BACKWARD)
-        if ret >= 0 {
-            _ = videoPacketQueue.flush()
-            _ = audioPacketQueue.flush()
-            subtitlePacketCache.flush()
-            if let sCtx = subtitleCodecCtx { avcodec_flush_buffers(sCtx) }
-            flushAudioPlayer()
-        }
-        let subGen = controlLock.withLock { $0.subtitleGeneration }
-        onSubtitleLines?([], 0, 0, subGen)
-        onSubtitleBitmap?(nil, subGen)
-    }
-
     @discardableResult
     func decodeSingleVideoPacket(
         _ pkt: UnsafeMutablePointer<AVPacket>,
@@ -217,6 +191,10 @@ extension FFmpegDemuxDecodeSession {
                 ? frame.pointee.best_effort_timestamp
                 : frame.pointee.pts
             let pts = rawTS != ffmpegNoPTS ? max(0, Double(rawTS) * tb) : clockState.currentClockSeconds()
+            if shouldDiscardVideoFrameForSeekPreroll(pts: pts) {
+                av_frame_unref(frame)
+                continue
+            }
 
             if let pixelBuffer = extractOrConvertPixelBuffer(from: frame) {
                 propagateStreamColorAttachmentsIfNeeded(on: pixelBuffer)
@@ -294,7 +272,10 @@ extension FFmpegDemuxDecodeSession {
     func createNV12Buffer(width: Int, height: Int) -> CVPixelBuffer? {
         if swPixelPool == nil || swPixelPoolWidth != width || swPixelPoolHeight != height {
             swPixelPool = nil
-            let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+            ]
             let bufAttrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
@@ -415,6 +396,9 @@ extension FFmpegDemuxDecodeSession {
                             }
                         }
                         for chunk in chunks {
+                            if shouldDiscardAudioChunkForSeekPreroll(startPTS: chunk.startPTS) {
+                                continue
+                            }
                             anchorClockIfNeeded(at: chunk.startPTS)
                             while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
                                 let state = controlLock.withLock { (samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS) }

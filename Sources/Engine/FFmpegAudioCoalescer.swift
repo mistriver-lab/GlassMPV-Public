@@ -131,3 +131,29 @@ enum FFmpegBackpressurePolicy: Sendable {
         return lastVideoPTS <= 0 || (lastVideoPTS - clockPTS > 0.20)
     }
 }
+
+enum FFmpegSeekPrerollPolicy: Sendable {
+    static let videoPrerollToleranceSeconds: Double = 0.12
+    static let audioPrerollToleranceSeconds: Double = 0.08
+    static let maxPrerollSpanSeconds: Double = 18.0
+
+    static func initialPrerollTarget(for seekTargetSeconds: Double) -> Double? {
+        guard seekTargetSeconds.isFinite, seekTargetSeconds > 0.25 else { return nil }
+        return seekTargetSeconds
+    }
+
+    static func shouldDiscardFrame(
+        pts: Double,
+        targetSeconds: Double?,
+        toleranceSeconds: Double
+    ) -> Bool {
+        guard let target = targetSeconds,
+              target.isFinite,
+              pts.isFinite else {
+            return false
+        }
+        let lag = target - pts
+        guard lag > toleranceSeconds else { return false }
+        return lag <= maxPrerollSpanSeconds
+    }
+}

@@ -59,6 +59,8 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var needsVideoCodecReopen: Bool { get { lifecycle.needsVideoCodecReopen } set { lifecycle.needsVideoCodecReopen = newValue } }
         var memoryWarningPausedCaching: Bool = false
         var pendingSeekSeconds: Double?
+        var videoSeekPrerollTargetSeconds: Double? = nil
+        var audioSeekPrerollTargetSeconds: Double? = nil
         var pendingAudioStreamIndex: Int?
         var pendingAudioCodecSwitchStreamIdx: Int32?
         var pendingSubtitleStreamIndex: Int?

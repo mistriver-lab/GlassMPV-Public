@@ -155,7 +155,10 @@ extension RemoteStreamOpticalFlowWorker {
                 chosenDstFormat = OpticalFlowResolutionPlanner.selectOptimalPixelFormat(from: dstSupportedFormats, prefer10Bit: prefer10Bit)
             }
 
-            let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 6,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+            ]
             var srcNormAttrs: [String: Any] = [:]
             for (k, v) in config.sourcePixelBufferAttributes {
                 srcNormAttrs[k] = v
@@ -204,7 +207,10 @@ extension RemoteStreamOpticalFlowWorker {
             var spatialOrigPool: CVPixelBufferPool?
             var spatialOrigXfer: VTPixelTransferSession?
             if candidate.spatial2x {
-                let sPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+                let sPoolAttrs: [String: Any] = [
+                    kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
+                    kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+                ]
                 let sBufAttrs: [String: Any] = [
                     kCVPixelBufferWidthKey as String: dstW,
                     kCVPixelBufferHeightKey as String: dstH,
@@ -231,8 +237,14 @@ extension RemoteStreamOpticalFlowWorker {
                     kCVPixelBufferIOSurfacePropertiesKey as String: [:],
                     kCVPixelBufferMetalCompatibilityKey as String: true
                 ]
-                let cropPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
-                let origPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+                let cropPoolAttrs: [String: Any] = [
+                    kCVPixelBufferPoolMinimumBufferCountKey as String: 6,
+                    kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+                ]
+                let origPoolAttrs: [String: Any] = [
+                    kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
+                    kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+                ]
                 _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, cropPoolAttrs as CFDictionary, lbBufAttrs as CFDictionary, &lbCropPool)
                 VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &lbCropXfer)
                 Self.configureTransferSession(lbCropXfer, scalingMode: kVTScalingMode_CropSourceToCleanAperture)
@@ -443,7 +455,10 @@ extension RemoteStreamOpticalFlowWorker {
             dstAttrs[kCVPixelBufferMetalCompatibilityKey as String] = true
         }
         var srPool: CVPixelBufferPool?
-        let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 8]
+        let poolAttrs: [String: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey as String: 8,
+            kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+        ]
         guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, dstAttrs as CFDictionary, &srPool) == kCVReturnSuccess,
               let srPool else {
             proc.endSession()
@@ -452,7 +467,10 @@ extension RemoteStreamOpticalFlowWorker {
         }
 
         var origPool: CVPixelBufferPool?
-        let origPoolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+        let origPoolAttrs: [String: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
+            kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+        ]
         let origBufAttrs: [String: Any] = [
             kCVPixelBufferWidthKey as String: outW,
             kCVPixelBufferHeightKey as String: outH,
@@ -530,20 +548,6 @@ extension RemoteStreamOpticalFlowWorker {
 #endif
 
 extension RemoteStreamOpticalFlowWorker {
-    func setTemporarySpeedBoost(_ active: Bool) {
-        lock.lock()
-        isTemporarySpeedBoost = active
-        warmupPairsRemaining = max(warmupPairsRemaining, 6)
-        lock.unlock()
-    }
-
-    func readIsTemporarySpeedBoost() -> Bool {
-        lock.lock()
-        let v = isTemporarySpeedBoost
-        lock.unlock()
-        return v
-    }
-
     func handleKeepAndMaybeUpgradeResolution(
         elapsedMs: Double,
         sourceIntervalMs: Double,
