@@ -1193,8 +1193,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         let srcW = CVPixelBufferGetWidth(currBuffer)
         let srcH = CVPixelBufferGetHeight(currBuffer)
         guard srcW >= 64, srcH >= 64 else {
-            let fallbackLabel = (!candidates.isEmpty && candidateIndex < candidates.count) ? candidates[candidateIndex].displayLabel : "远程·ANE准备中"
-            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, fallbackLabel)
+            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "远程·ANE准备中")
             return nil
         }
 
@@ -1735,17 +1734,16 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 return nil
                             }
                             lastBudgetPairCompletedTime = budgetNow
-                            let action: RemoteOpticalFlowBudgetAction = (renderBusyOverload && canDowngradeRes)
-                                ? .downgradeResolution
-                                : budgetGuard.recordPair(
-                                    processMs: elapsedMs,
-                                    sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
-                                        sourceIntervalMs: sourceIntervalMs, usedVTSR: usedVTSR, targetFPS: targetFPS
-                                    ),
-                                    skippedForCatchUp: catchUpOverload,
-                                    canDowngradeResolution: canDowngradeRes,
-                                    canDowngradeTargetFPS: canDowngradeFPS
-                                )
+                            var action = budgetGuard.recordPair(
+                                processMs: elapsedMs,
+                                sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
+                                    sourceIntervalMs: sourceIntervalMs, usedVTSR: usedVTSR, targetFPS: targetFPS
+                                ),
+                                skippedForCatchUp: catchUpOverload,
+                                canDowngradeResolution: canDowngradeRes,
+                                canDowngradeTargetFPS: canDowngradeFPS
+                            )
+                            if renderBusyOverload && canDowngradeRes { action = .downgradeResolution }
                             switch action {
                             case .keep:
                                 handleKeepAndMaybeUpgradeResolution(elapsedMs: elapsedMs, sourceIntervalMs: sourceIntervalMs, thermalNow: thermalNow)
