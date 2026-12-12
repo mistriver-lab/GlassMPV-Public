@@ -4,7 +4,7 @@
 ## 📌 项目基本元数据
 - **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `HEAD` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `HEAD` | 最新交付 `v0.1.0-beta.74`）
 - **当前阶段**：`已完成内存爬升抑制、GPU 降档禁 VTSR、2× 边界清零与前台 Seek 精准预卷（v0.1.0-beta.74）`
-- **最后活跃时间**：`2026-12-12 18:22:00` | **最近安全快照**：`beta.74`（本地门禁待推送）
+- **最后活跃时间**：`2026-12-12 18:45:00` | **最近安全快照**：`66f2e6b`（`beta.74` 已交付）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
@@ -31,7 +31,7 @@
 
 ## 🧪 最近一次自动化门禁状态 (Latest Verification Gate)
 <!-- AGY:REGRESSION:START -->
-> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.72`（`mistriver-lab/GlassMPV-Public` @ `f5518a4`，CI Run `48951695218`）`Build Unsigned IPA`（3m43s）与 `Run Simulator XCTest`（6m11s）并行双 Job 全绿，交付 `dist/GlassMPV-0.1.0-beta.72-b203-unsigned.ipa`（`23,403,859` bytes）
+> 🟢 **[PASS]** `GlassMPV v0.1.0-beta.74`（`mistriver-lab/GlassMPV-Public` @ `66f2e6b`，CI Run `48963662447`）`Build Unsigned IPA`（4m32s）与 `Run Simulator XCTest`（12m14s）并行双 Job 全绿，交付 `dist/GlassMPV-0.1.0-beta.74-b207-unsigned.ipa`（`23,424,476` bytes）
 <!-- AGY:REGRESSION:END -->
 - **门禁评级**：🟢 [PASS]（本地 `swift_preflight 0 issues`、`pytest 20/20`、远程 macOS 并行双 Job 与 Release Beta IPA 交付均已绿灯）
 - **交付与工作区归档**：
@@ -46,5 +46,5 @@
 
 <!-- AGY_AUTO_RECENT_START -->
 ## 🔄 最近会话自动同步 (Auto-Sync)
-- **时间**: `2026-12-12 17:03:39` | **会话**: `31fb19b6` | **最新焦点**: `还有消息弹窗时会爆卡画面直接卡死。全部都修复` | **近期文件**: `CloudMediaLibraryView.swift, InfuseHomeShellView.swift, PlayerCoordinator+PictureInPicture.swift`
+- **时间**: `2026-12-12 18:32:26` | **会话**: `3e942795` | **最新焦点**: `都给我验证测试后在执行` | **近期文件**: `RemoteStreamOpticalFlowWorker+Sessions.swift, MetalVideoEnhancer+OffscreenPasses.swift, FFmpegDemuxDecodeSession+MediaDecode.swift`
 <!-- AGY_AUTO_RECENT_END -->
