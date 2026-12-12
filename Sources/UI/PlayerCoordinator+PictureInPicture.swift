@@ -197,12 +197,13 @@ extension PlayerCoordinator {
         dispatchInteraction(.enterInactive(hasActiveMedia: currentURL != nil, isPaused: activePaused))
         ensurePictureInPictureAttachedIfPossible()
         refreshPictureInPicturePolicy()
+        // 仅在真正由系统触发 PiP (onPrepareStart) 或进入后台 (didEnterBackground) 时隐藏 Metal 并 flush，
+        // 避免通知横幅/系统弹窗触发 willResignActive 时误切渲染管线导致爆卡或卡死。
         if PictureInPicturePolicy.canAutoStartFromInline(
             autoPreferenceEnabled: preferencesStore.autoPictureInPicture,
             hasActiveMedia: currentURL != nil,
             isPaused: activePaused
         ) {
-            opticalFlowController.prepareForPictureInPictureTransition()
             pipCoordinator.invalidatePlaybackState()
         }
     }

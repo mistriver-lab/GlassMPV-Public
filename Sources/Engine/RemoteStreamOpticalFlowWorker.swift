@@ -661,6 +661,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var useArchivedLowResHighFPS: Bool = false
     private var lastSourceLongSide: Int = 0
     private var pendingRenderBusyDrops: Int = 0
+    private var renderBusyWindowStart: CFTimeInterval = 0
     private var enginePreference: InterpolationEnginePreference
     let screenMaxLongSide: Int
     let screenMaxShortSide: Int
@@ -864,8 +865,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     }
 
     func notifyRenderBusyDrop() {
+        let now = CACurrentMediaTime()
         lock.lock()
-        pendingRenderBusyDrops += 1
+        if renderBusyWindowStart <= 0 || (now - renderBusyWindowStart) > 3.0 {
+            renderBusyWindowStart = now; pendingRenderBusyDrops = 1
+        } else { pendingRenderBusyDrops += 1 }
         lock.unlock()
     }
 
@@ -898,12 +902,14 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     }
 
     private func consumeRenderBusyOverloadAndRecordSource(_ srcLongSide: Int) -> Bool {
+        let now = CACurrentMediaTime()
         lock.lock()
         lastSourceLongSide = max(lastSourceLongSide, srcLongSide)
-        let overload = pendingRenderBusyDrops >= 6
-        if overload {
-            pendingRenderBusyDrops = 0
+        if renderBusyWindowStart > 0 && (now - renderBusyWindowStart) > 3.0 {
+            pendingRenderBusyDrops = 0; renderBusyWindowStart = 0
         }
+        let overload = pendingRenderBusyDrops >= 16
+        if overload { pendingRenderBusyDrops = 0; renderBusyWindowStart = 0 }
         lock.unlock()
         return overload
     }
@@ -1187,7 +1193,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         let srcW = CVPixelBufferGetWidth(currBuffer)
         let srcH = CVPixelBufferGetHeight(currBuffer)
         guard srcW >= 64, srcH >= 64 else {
-            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "远程硬解直通")
+            let fallbackLabel = (!candidates.isEmpty && candidateIndex < candidates.count) ? candidates[candidateIndex].displayLabel : "远程·ANE准备中"
+            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, fallbackLabel)
             return nil
         }
 
@@ -1728,15 +1735,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 return nil
                             }
                             lastBudgetPairCompletedTime = budgetNow
-                            let action = budgetGuard.recordPair(
-                                processMs: elapsedMs,
-                                sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
-                                    sourceIntervalMs: sourceIntervalMs, usedVTSR: usedVTSR, targetFPS: targetFPS
-                                ),
-                                skippedForCatchUp: catchUpOverload,
-                                canDowngradeResolution: canDowngradeRes,
-                                canDowngradeTargetFPS: canDowngradeFPS
-                            )
+                            let action: RemoteOpticalFlowBudgetAction = (renderBusyOverload && canDowngradeRes)
+                                ? .downgradeResolution
+                                : budgetGuard.recordPair(
+                                    processMs: elapsedMs,
+                                    sourceIntervalMs: RemoteOpticalFlowBudgetPlanner.effectiveBudgetGuardSourceIntervalMs(
+                                        sourceIntervalMs: sourceIntervalMs, usedVTSR: usedVTSR, targetFPS: targetFPS
+                                    ),
+                                    skippedForCatchUp: catchUpOverload,
+                                    canDowngradeResolution: canDowngradeRes,
+                                    canDowngradeTargetFPS: canDowngradeFPS
+                                )
                             switch action {
                             case .keep:
                                 handleKeepAndMaybeUpgradeResolution(elapsedMs: elapsedMs, sourceIntervalMs: sourceIntervalMs, thermalNow: thermalNow)

@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.72"
+    static let releaseTag = "0.1.0-beta.73"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,13 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(
+            version: "v0.1.0-beta.73",
+            date: "2026-12-12",
+            highlights: [
+                "根治消息弹窗卡死与全面体验修复 (`PlayerCoordinator+PictureInPicture` + `RemoteStreamOpticalFlowWorker` + `CloudOfflineDownloader` + `CloudMediaLibraryView`)：移除 `willResignActive` 误切 Metal/flush 渲染管线导致的弹窗爆卡与卡死；3 秒滑动窗口加速 GPU `busy` 拥堵降档；修复网格/首页下拉刷新；升级支持实时进度与取消的大文件离线下载器"
+            ]
+        ),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.72",
             date: "2026-12-12",

@@ -1432,41 +1432,6 @@ enum WebDAVClient: Sendable {
 
 // MARK: - Cloud Offline Downloader
 
-enum CloudOfflineDownloader: Sendable {
-    static func downloadToSandbox(
-        stream: ResolvedPlaybackStream,
-        suggestedFilename: String,
-        session: URLSession = .shared
-    ) async throws -> URL {
-        if stream.isHLS || stream.url.pathExtension.lowercased() == "m3u8" {
-            throw MediaSourceClientError.serverError("HLS 分片流暂不支持单文件离线缓存，请切换到「原画直链」后缓存。")
-        }
-        var req = URLRequest(url: stream.url, timeoutInterval: 120)
-        for (k, v) in stream.headers {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        let (tempURL, resp) = try await session.download(for: req)
-        try validateHTTPResponse(resp, data: nil, serviceName: "离线缓存")
-
-        try FileManager.default.createDirectory(
-            at: LocalMediaImporter.importsDirectory,
-            withIntermediateDirectories: true
-        )
-        let ext = (suggestedFilename as NSString).pathExtension
-        let safeExt = ext.isEmpty ? "mp4" : ext
-        let baseName = ((suggestedFilename as NSString).deletingPathExtension)
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-        let safeName = baseName.isEmpty ? "cloud_video" : baseName
-        let destURL = LocalMediaImporter.importsDirectory.appendingPathComponent("\(safeName)_\(Int(Date().timeIntervalSince1970)).\(safeExt)")
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
-        }
-        try FileManager.default.moveItem(at: tempURL, to: destURL)
-        return destURL
-    }
-}
-
 private func validateHTTPResponse(_ response: URLResponse, data: Data?, serviceName: String) throws {
     guard let http = response as? HTTPURLResponse else { return }
     guard (200...299).contains(http.statusCode) else {

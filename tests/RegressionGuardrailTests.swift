@@ -499,4 +499,28 @@ final class RegressionGuardrailTests: XCTestCase {
         XCTAssertEqual(nativeBal.casStrength, 0)
         XCTAssertEqual(nativeBal.deblurStrength, 0)
     }
+
+    func testCloudOfflineDownloaderFormatsProgressAndRejectsHLS() async {
+        let known = CloudOfflineDownloader.formatProgressText(title: "Test.mkv", written: 512 * 1024 * 1024, expected: 1024 * 1024 * 1024)
+        XCTAssertTrue(known.contains("50%"))
+        XCTAssertTrue(known.contains("Test.mkv"))
+
+        let unknown = CloudOfflineDownloader.formatProgressText(title: "Test.mkv", written: 10 * 1024 * 1024, expected: -1)
+        XCTAssertTrue(unknown.contains("已下载"))
+
+        let hlsStream = ResolvedPlaybackStream(
+            url: URL(string: "https://example.com/master.m3u8")!,
+            headers: [:],
+            title: "HLS",
+            qualityLabel: "原画",
+            isHLS: true,
+            alternatives: []
+        )
+        do {
+            _ = try await CloudOfflineDownloader.downloadToSandbox(stream: hlsStream, suggestedFilename: "test.mp4")
+            XCTFail("Expected HLS offline download to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("HLS"))
+        }
+    }
 }

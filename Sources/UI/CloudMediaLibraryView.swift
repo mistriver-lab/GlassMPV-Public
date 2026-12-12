@@ -774,6 +774,7 @@ struct CloudDirectoryBrowserView: View {
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var busyMessage: String?
+    @State private var activeDownloadTask: Task<Void, Never>?
     @State private var errorMessage: String?
 
     init(
@@ -897,7 +898,8 @@ struct CloudDirectoryBrowserView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
-                .refreshable { await loadCurrentDirectory(forceRefresh: true) }
+                .scrollBounceBehavior(.always)
+                .refreshable { await refreshCurrentDirectory() }
             } else {
                 List {
                     if let errorMessage {
@@ -935,18 +937,21 @@ struct CloudDirectoryBrowserView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .refreshable { await loadCurrentDirectory(forceRefresh: true) }
+                .refreshable { await refreshCurrentDirectory() }
             }
         }
         .overlay {
             if let busyMessage {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text(busyMessage)
-                        .font(.caption.weight(.medium))
+                    Text(busyMessage).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+                    if activeDownloadTask != nil {
+                        Button("取消", role: .cancel) {
+                            activeDownloadTask?.cancel(); activeDownloadTask = nil; self.busyMessage = nil
+                        }.font(.caption.weight(.semibold))
+                    }
                 }
-                .padding(18)
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .padding(18).glassEffect(.regular, in: .rect(cornerRadius: 18))
             } else if isLoading && items.isEmpty {
                 ProgressView("正在读取目录...")
             }
@@ -977,6 +982,9 @@ struct CloudDirectoryBrowserView: View {
                         }
                         Picker("目录筛选", selection: $filterMode) {
                             Text("全部内容").tag(0); Text("仅看文件夹").tag(1); Text("仅看视频").tag(2)
+                        }
+                        Button { Task { await refreshCurrentDirectory() } } label: {
+                            Label("刷新当前目录", systemImage: "arrow.clockwise")
                         }
                         if crumbs.count > 1 {
                             Button { navigateToCrumb(at: 0) } label: {
@@ -1043,6 +1051,12 @@ struct CloudDirectoryBrowserView: View {
         .buttonStyle(.plain)
     }
 
+    private func refreshCurrentDirectory() async {
+        await Task { @MainActor in
+            await loadCurrentDirectory(forceRefresh: true)
+        }.value
+    }
+
     private func loadCurrentDirectory(forceRefresh: Bool = false) async {
         let key = currentCrumb.folderKey
         if account.kind == .quark && key != "0" {
@@ -1073,6 +1087,7 @@ struct CloudDirectoryBrowserView: View {
             }
             directoryCache[key] = fetched; items = fetched
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { isLoading = false; return }
             errorMessage = error.localizedDescription
         }
         isLoading = false
@@ -1146,37 +1161,29 @@ struct CloudDirectoryBrowserView: View {
 
     private func cacheItemOffline(_ item: CloudMediaItem) {
         guard !item.isDirectory else { return }
-        busyMessage = "正在高速缓存《\(item.name)》到本地..."
+        activeDownloadTask?.cancel()
+        busyMessage = "正在准备离线缓存《\(item.name)》..."
         errorMessage = nil
         let secret = store.secret(for: account.id)
-
-        Task { @MainActor in
+        activeDownloadTask = Task { @MainActor in
+            defer { activeDownloadTask = nil }
             do {
                 let resolved = try await resolveStream(for: item, secret: secret, preferAlternate: false)
-                let targetStream: ResolvedPlaybackStream
-                if resolved.isHLS, let directAlt = resolved.alternatives.first(where: { !$0.isHLS }) {
-                    targetStream = ResolvedPlaybackStream(
-                        url: directAlt.url,
-                        headers: directAlt.headers,
-                        title: resolved.title,
-                        qualityLabel: directAlt.label,
-                        isHLS: false,
-                        alternatives: resolved.alternatives
-                    )
-                } else {
-                    targetStream = resolved
+                let targetStream = resolved.isHLS
+                    ? resolved.alternatives.first(where: { !$0.isHLS }).map {
+                        ResolvedPlaybackStream(url: $0.url, headers: $0.headers, title: resolved.title, qualityLabel: $0.label, isHLS: false, alternatives: resolved.alternatives)
+                    } ?? resolved
+                    : resolved
+                let localURL = try await CloudOfflineDownloader.downloadToSandbox(stream: targetStream, suggestedFilename: item.name) { written, expected in
+                    let text = CloudOfflineDownloader.formatProgressText(title: item.name, written: written, expected: expected)
+                    Task { @MainActor in self.busyMessage = text }
                 }
-                let localURL = try await CloudOfflineDownloader.downloadToSandbox(
-                    stream: targetStream,
-                    suggestedFilename: item.name
-                )
                 busyMessage = nil
-                if showsCloseButton {
-                    dismiss()
-                }
+                if showsCloseButton { dismiss() }
                 onDownloadLocal(localURL)
             } catch {
                 busyMessage = nil
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 errorMessage = error.localizedDescription
             }
         }

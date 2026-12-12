@@ -173,9 +173,8 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
             }
-            .refreshable {
-                reloadOfflineFiles()
-            }
+            .scrollBounceBehavior(.always)
+            .refreshable { await Task { @MainActor in await reloadOfflineFilesAsync() }.value }
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -618,14 +617,12 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
         }
     }
 
-    private func reloadOfflineFiles() {
+    private func reloadOfflineFiles() { Task { @MainActor in await reloadOfflineFilesAsync() } }
+
+    private func reloadOfflineFilesAsync() async {
         let dir = LocalMediaImporter.importsDirectory
-        Task {
-            let items = await Task.detached(priority: .utility) {
-                Self.scanOfflineFiles(in: dir)
-            }.value
-            offlineFiles = items
-        }
+        let items = await Task.detached(priority: .utility) { Self.scanOfflineFiles(in: dir) }.value
+        offlineFiles = items
     }
 
     nonisolated static func scanOfflineFiles(in dir: URL) -> [LocalOfflineVideoItem] {

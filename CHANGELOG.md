@@ -2,6 +2,19 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.73] - 2026-12-12
+
+### 根治系统弹窗卡死、修复下拉刷新、加速 GPU 拥堵降档并升级离线下载器
+- **根治消息弹窗/控制中心触发 `willResignActive` 导致的爆卡与画面卡死 (`PlayerCoordinator+PictureInPicture.swift` + `VTOpticalFlowEngine.swift`)**：
+  - 移除 `handleAppWillResignActiveForPiP()` 中误触发的 `prepareForPictureInPictureTransition()`（不再在通知横幅/系统弹窗时隐藏 `CAMetalLayer` 并 flush 渲染器），仅保留 `AVPictureInPictureControllerDelegate.onPrepareStart` 与 `didEnterBackground` 切换 PiP/后台渲染管线；
+  - `presentFrame` 中 `shouldBypassMetalForBackgroundOrPiP` 生效时不再走同步 `enhancer.process(...)`，防止主线程阻塞。
+- **修复下拉刷新 (`CloudMediaLibraryView.swift` + `InfuseHomeShellView.swift`)**：
+  - 为网格视图与首页 `ScrollView` 补充 `.scrollBounceBehavior(.always)`，隔离 `.refreshable` 异步生命周期并忽略取消异常，同时新增右上角菜单「刷新当前目录」兜底入口。
+- **GPU 渲染拥堵早降档与暂停尾窗遥测防覆盖 (`RemoteStreamOpticalFlowWorker.swift`)**：
+  - `notifyRenderBusyDrop()` 改用 3 秒滑动窗口（累计 `>= 16` 次 `busy` 丢帧即跳过 `budgetGuard` 直接降档分辨率），避免 21 秒持续卡顿；首帧重建兜底不再用 `"远程硬解直通"` 覆盖当前 ANE 后端标签。
+- **升级本地离线下载缓存 (`CloudOfflineDownloader.swift` + `CloudMediaLibraryView.swift`)**：
+  - 重构为基于 `URLSessionDownloadDelegate` 的大文件下载器（`6 小时` 资源超时、实时进度百分比与大小回传、支持随时取消），解决 4K 大文件 120s 超时问题。
+
 ## [v0.1.0-beta.72] - 2026-12-12
 
 ### 移除残留温控拦截与消除 2×/60fps MetalFX HDR 掉帧延迟锁死（画质无损）

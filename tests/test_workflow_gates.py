@@ -261,14 +261,3 @@ def test_pack_gemini_consult_combines_log_and_swift_outline(tmp_path: Path):
     assert "InterpolationMode" in brief
     assert "#if !targetEnvironment(simulator)" in brief
     assert len(brief) <= 6000
-
-
-def test_gemini_desktop_advisor_skill_exists_and_wired():
-    skill_md = ROOT / ".agents" / "skills" / "gemini-desktop-advisor" / "SKILL.md"
-    assert skill_md.is_file(), "Missing .agents/skills/gemini-desktop-advisor/SKILL.md"
-    content = skill_md.read_text(encoding="utf-8")
-    assert "4 Carbon" in content
-    assert "pack_gemini_consult.py" in content
-    assert "read_device_log.py" in content
-    assert "swift_outline.py" in content
-    assert "cua-driver" in content

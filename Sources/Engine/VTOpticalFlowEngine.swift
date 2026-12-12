@@ -2489,7 +2489,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             }
 
             displayContainer?.setMetalOverlayActive(false)
-            if videoEnhancementPreset != .off {
+            if videoEnhancementPreset != .off && !shouldBypassMetalForBackgroundOrPiP {
                 displayBuffer = enhancer.process(
                     buffer,
                     preset: videoEnhancementPreset,
