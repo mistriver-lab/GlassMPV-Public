@@ -185,7 +185,8 @@ struct FFmpegPacketQueueBudget: Equatable, Sendable {
     }
 
     static func pauseCacheMemoryCeilingMB(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Double {
-        physicalMemoryBytes >= 5_500_000_000 ? 520.0 : 380.0
+        // 4K Remux + ANE 光流常态占用约 800~950MB；暂停态仅缓存压缩包（上限 48+12MB），抬高安全水位防误拦
+        physicalMemoryBytes >= 5_500_000_000 ? 1150.0 : 680.0
     }
 
     static func shouldPauseBackgroundCaching(
@@ -210,14 +211,16 @@ enum FFmpegRebufferGate {
     static let resumeVideoPacketsThreshold: Int = 18
 
     static func resumeAudioThreshold(forStallCount stallCount: Int) -> Int {
-        if stallCount >= 3 { return 48_000 }
-        if stallCount == 2 { return 38_400 }
-        return resumeAudioSamplesThreshold
+        if stallCount >= 5 { return 144_000 }  // 3.0s @ 48kHz
+        if stallCount >= 3 { return 120_000 }  // 2.5s @ 48kHz
+        if stallCount == 2 { return 48_000 }   // 1.0s @ 48kHz
+        return resumeAudioSamplesThreshold     // 0.5s @ 48kHz
     }
 
     static func resumeVideoThreshold(forStallCount stallCount: Int) -> Int {
-        if stallCount >= 3 { return 30 }
-        if stallCount == 2 { return 24 }
+        if stallCount >= 5 { return 72 }
+        if stallCount >= 3 { return 60 }
+        if stallCount == 2 { return 30 }
         return resumeVideoPacketsThreshold
     }
 
@@ -227,14 +230,15 @@ enum FFmpegRebufferGate {
         hasActiveAudio: Bool,
         isVideoEOF: Bool,
         isAudioEOF: Bool,
-        stallCount: Int = 0
+        stallCount: Int = 0,
+        isVideoQueueSaturated: Bool = false
     ) -> Bool {
         if isVideoEOF && (!hasActiveAudio || isAudioEOF) {
             return true
         }
         let minVideo = resumeVideoThreshold(forStallCount: stallCount)
         let minAudio = resumeAudioThreshold(forStallCount: stallCount)
-        let videoReady = isVideoEOF || queuedVideoPackets >= minVideo
+        let videoReady = isVideoEOF || isVideoQueueSaturated || queuedVideoPackets >= minVideo
         let audioReady = !hasActiveAudio || isAudioEOF || queuedAudioSamples >= minAudio
         return videoReady && audioReady
     }

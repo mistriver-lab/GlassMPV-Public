@@ -35,14 +35,28 @@ final class SeekPrerollAndGPUBusyGuardTests: XCTestCase {
         worker.notifyRenderBusyDrop()
         XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
 
-        worker.setTemporarySpeedBoost(false)
+        let t0: CFTimeInterval = 1000.0
+        worker.setTemporarySpeedBoost(false, now: t0)
         XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
-        worker.notifyRenderBusyDrop()
+        // 松手回 1× 后 3.0s 冷却豁免期内免疫丢帧计数
+        worker.notifyRenderBusyDrop(now: t0 + 1.5)
+        XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
+        // 冷却窗结束后恢复计数，但不足 1.0s 跨度不得误降档
+        worker.notifyRenderBusyDrop(now: t0 + 3.2)
         XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 1)
+        for _ in 0..<15 { worker.notifyRenderBusyDrop(now: t0 + 3.4) }
+        XCTAssertFalse(worker.consumeRenderBusyOverloadAndRecordSource(3840, now: t0 + 3.4))
+        // 持续跨度 >= 1.0s 且 >= 16 次才触发真拥堵降档
+        XCTAssertTrue(worker.consumeRenderBusyOverloadAndRecordSource(3840, now: t0 + 4.3))
 
-        worker.updatePlaybackSpeed(2.0)
+        // Seek 后 2.5s 冷却窗清零并屏蔽瞬态拥堵
+        worker.reset(now: t0 + 10.0)
+        worker.notifyRenderBusyDrop(now: t0 + 11.0)
         XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
-        worker.notifyRenderBusyDrop()
+
+        worker.updatePlaybackSpeed(2.0, now: t0 + 20.0)
+        XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
+        worker.notifyRenderBusyDrop(now: t0 + 20.5)
         XCTAssertEqual(worker.debugPendingRenderBusyDropsCount, 0)
         worker.shutdown()
     }

@@ -401,12 +401,18 @@ extension FFmpegDemuxDecodeSession {
                             }
                             anchorClockIfNeeded(at: chunk.startPTS)
                             while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
-                                let state = controlLock.withLock { (samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS) }
+                                let state = controlLock.withLock {
+                                    (samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS, isRebuffering: $0.isRebuffering, rebufferCount: $0.rebufferCount)
+                                }
                                 let clockNow = clockState.currentClockSeconds()
+                                let targetMinSamples = state.isRebuffering
+                                    ? FFmpegRebufferGate.resumeAudioThreshold(forStallCount: state.rebufferCount)
+                                    : 0
                                 if !FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
                                     queuedAudioSamples: state.samples,
                                     lastVideoPTS: state.videoPTS,
-                                    clockPTS: clockNow
+                                    clockPTS: clockNow,
+                                    targetMinimumSamples: targetMinSamples
                                 ) {
                                     break
                                 }

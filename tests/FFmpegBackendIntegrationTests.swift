@@ -371,8 +371,8 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         XCTAssertEqual(lowMemBudget.audioMaxBytes, 8 * 1024 * 1024)
         XCTAssertEqual(lowMemBudget.audioMaxCount, 3_600)
 
-        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 520.0)
-        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 380.0)
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 7_500_000_000), 1150.0)
+        XCTAssertEqual(FFmpegPacketQueueBudget.pauseCacheMemoryCeilingMB(physicalMemoryBytes: 4_000_000_000), 680.0)
         XCTAssertFalse(
             FFmpegPacketQueueBudget.shouldPauseBackgroundCaching(
                 currentMemoryMB: 460.0,
@@ -462,8 +462,8 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         )
         XCTAssertTrue(
             FFmpegRebufferGate.shouldResumeFromStarvation(
-                queuedAudioSamples: 38_400,
-                queuedVideoPackets: 24,
+                queuedAudioSamples: 48_000,
+                queuedVideoPackets: 30,
                 hasActiveAudio: true,
                 isVideoEOF: false,
                 isAudioEOF: false,
@@ -471,16 +471,6 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
             )
         )
         XCTAssertFalse(
-            FFmpegRebufferGate.shouldResumeFromStarvation(
-                queuedAudioSamples: 38_400,
-                queuedVideoPackets: 24,
-                hasActiveAudio: true,
-                isVideoEOF: false,
-                isAudioEOF: false,
-                stallCount: 3
-            )
-        )
-        XCTAssertTrue(
             FFmpegRebufferGate.shouldResumeFromStarvation(
                 queuedAudioSamples: 48_000,
                 queuedVideoPackets: 30,
@@ -490,6 +480,17 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
                 stallCount: 3
             )
         )
+        XCTAssertTrue(FFmpegRebufferGate.shouldResumeFromStarvation(
+            queuedAudioSamples: 120_000, queuedVideoPackets: 60, hasActiveAudio: true,
+            isVideoEOF: false, isAudioEOF: false, stallCount: 3
+        ))
+        XCTAssertTrue(FFmpegRebufferGate.shouldResumeFromStarvation(
+            queuedAudioSamples: 144_000, queuedVideoPackets: 72, hasActiveAudio: true,
+            isVideoEOF: false, isAudioEOF: false, stallCount: 5
+        ))
+        XCTAssertFalse(FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
+            queuedAudioSamples: 120_000, lastVideoPTS: 10.0, clockPTS: 9.0, targetMinimumSamples: 144_000
+        ))
     }
 
     func testCrashBlackboxRecorderDetectsSignalAndJetsamAndArchives() throws {

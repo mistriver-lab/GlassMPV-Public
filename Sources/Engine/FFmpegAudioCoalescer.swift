@@ -104,9 +104,10 @@ struct FFmpegAudioPCMCoalescer: Sendable {
 }
 
 enum FFmpegBackpressurePolicy: Sendable {
-    static let audioLowWaterSamples: Int = 14_400   // 300ms @ 48kHz
-    static let audioHighWaterSamples: Int = 57_600  // 1.2s @ 48kHz
-    static let audioHardCapSamples: Int = 72_000    // 1.5s @ 48kHz
+    static let audioLowWaterSamples: Int = 14_400        // 300ms @ 48kHz
+    static let audioHighWaterSamples: Int = 57_600       // 1.2s @ 48kHz
+    static let audioHardCapSamples: Int = 72_000         // 1.5s @ 48kHz
+    static let rebufferAudioHardCapSamples: Int = 168_000 // 3.5s @ 48kHz（再缓冲专属上限防死锁）
 
     static func shouldThrottleVideoDecode(
         videoPTS: Double,
@@ -122,9 +123,15 @@ enum FFmpegBackpressurePolicy: Sendable {
     static func shouldThrottleAudioDecode(
         queuedAudioSamples: Int,
         lastVideoPTS: Double,
-        clockPTS: Double
+        clockPTS: Double,
+        targetMinimumSamples: Int = 0
     ) -> Bool {
-        if queuedAudioSamples >= audioHardCapSamples {
+        let effectiveTarget = min(rebufferAudioHardCapSamples, max(0, targetMinimumSamples))
+        if effectiveTarget > 0 && queuedAudioSamples < effectiveTarget {
+            return false
+        }
+        let hardCap = max(audioHardCapSamples, effectiveTarget)
+        if queuedAudioSamples >= hardCap {
             return true
         }
         guard queuedAudioSamples >= audioHighWaterSamples else { return false }

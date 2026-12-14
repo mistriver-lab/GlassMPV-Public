@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.74"
+    static let releaseTag = "0.1.0-beta.75"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,7 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(version: "v0.1.0-beta.75", date: "2026-12-14", highlights: ["优化限速再缓冲恢复、2×→1×/Seek 冷却豁免窗与倍速直通池回收 (`FFmpegPacketQueues` + `FFmpegAudioCoalescer` + `RemoteStreamOpticalFlowWorker`)：放宽暂停预缓存 `mem-guard` 水位至 1150/680MB 并抬升限速再缓冲阈值与音频背压放行防死锁；新增 2×→1×(3.0s)/Seek(2.5s)/StallGap(2.0s) `renderBusy` 冷却豁免窗与 1.0s 持续跨度门控；2× 原画直通挂载 `autoreleasepool` 并定期/高水位清理多余缓冲池"]),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.74",
             date: "2026-12-12",

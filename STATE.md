@@ -4,7 +4,7 @@
 ## 📌 项目基本元数据
 - **工程名称**：`ipa开发`（私有主线 `mistriver-lab/GlassMPV` @ `HEAD` / 公开 CI 镜像 `mistriver-lab/GlassMPV-Public` @ `HEAD` | 最新交付 `v0.1.0-beta.74`）
 - **当前阶段**：`已完成内存爬升抑制、GPU 降档禁 VTSR、2× 边界清零与前台 Seek 精准预卷（v0.1.0-beta.74）`
-- **最后活跃时间**：`2026-12-12 18:45:00` | **最近安全快照**：`66f2e6b`（`beta.74` 已交付）
+- **最后活跃时间**：`2026-12-14 10:05:01` | **最近安全快照**：`66f2e6b`（`beta.74` 已交付）
 - **运行环境**：`Swift 6.0 / iOS 26+ / XcodeGen + kingslay/FFmpegKit 9.0.2 (SPM) + GitHub Actions macOS CI`
 
 ---
@@ -46,5 +46,5 @@
 
 <!-- AGY_AUTO_RECENT_START -->
 ## 🔄 最近会话自动同步 (Auto-Sync)
-- **时间**: `2026-12-12 18:32:26` | **会话**: `3e942795` | **最新焦点**: `都给我验证测试后在执行` | **近期文件**: `RemoteStreamOpticalFlowWorker+Sessions.swift, MetalVideoEnhancer+OffscreenPasses.swift, FFmpegDemuxDecodeSession+MediaDecode.swift`
+- **时间**: `2026-12-14 10:05:01` | **会话**: `648fa39b` | **最新焦点**: `运行mcp` | **近期文件**: `FFmpegPacketQueues.swift, FFmpegAudioCoalescer.swift, FFmpegDemuxDecodeSession+AudioRebuffer.swift`
 <!-- AGY_AUTO_RECENT_END -->

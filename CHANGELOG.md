@@ -2,6 +2,16 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.75] - 2026-12-14
+
+### 优化限速再缓冲恢复、2×→1×/Seek 冷却豁免窗与倍速直通池回收
+- **限速再缓冲与暂停预缓存水位优化 (`FFmpegPacketQueues.swift` + `FFmpegAudioCoalescer.swift` + `FFmpegDemuxDecodeSession+AudioRebuffer.swift` + `FFmpegDemuxDecodeSession+MediaDecode.swift`)**：
+  - 将 `pauseCacheMemoryCeilingMB` 放宽至 `1150.0 / 680.0` 适配 4K+ANE 常驻基线；
+  - 抬升 `resumeAudioThreshold` / `resumeVideoThreshold` 阶梯阈值，并增加 `isVideoQueueSaturated` 兜底放行与 `rebufferAudioHardCapSamples`（`168_000`）防止再缓冲背压死锁。
+- **2×→1× / Seek 冷却豁免窗与倍速直通池回收 (`RemoteStreamOpticalFlowWorker+PoolAndGuard.swift` + `RemoteStreamOpticalFlowWorker.swift`)**：
+  - 新增 `2× → 1×` 恢复（`3.0s`）、Seek（`2.5s`）、StallGap（`2.0s`）`renderBusy` 冷却豁免窗与 `1.0s` 持续跨度门控；
+  - `2×` 原画直通挂载 `autoreleasepool`、进入/每 96 帧/高水位（`>= 1350.0MB`）主动 `flushExcessPixelBufferPools()` 并复位退出状态。
+
 ## [v0.1.0-beta.74] - 2026-12-12
 
 ### 根治长程播放内存爬升、GPU 降档 VTSR 反弹、2× 边界误降档与前台恢复进度倒退

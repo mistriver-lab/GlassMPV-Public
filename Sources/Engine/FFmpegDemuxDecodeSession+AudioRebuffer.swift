@@ -12,13 +12,15 @@ extension FFmpegDemuxDecodeSession {
         let vCount = videoPacketQueue.snapshotStats().count
         let vEOF = videoPacketQueue.isEOFReached()
         let aEOF = audioPacketQueue.isEOFReached()
+        let vSaturated = !videoPacketQueue.hasHeadroom(reserveCount: 2, reserveBytes: 2 * 1024 * 1024)
         canResume = FFmpegRebufferGate.shouldResumeFromStarvation(
             queuedAudioSamples: flags.queuedAudioSamples,
             queuedVideoPackets: vCount,
             hasActiveAudio: hasActiveAudioOutput,
             isVideoEOF: vEOF,
             isAudioEOF: aEOF,
-            stallCount: flags.rebufferCount
+            stallCount: flags.rebufferCount,
+            isVideoQueueSaturated: vSaturated
         )
 #else
         canResume = true

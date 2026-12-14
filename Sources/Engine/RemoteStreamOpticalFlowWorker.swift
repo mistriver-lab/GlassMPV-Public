@@ -662,6 +662,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var lastSourceLongSide: Int = 0
     var pendingRenderBusyDrops: Int = 0
     var renderBusyWindowStart: CFTimeInterval = 0
+    var renderBusyExemptUntil: CFTimeInterval = 0
+    var wantsPoolFlush: Bool = false
     private var enginePreference: InterpolationEnginePreference
     let screenMaxLongSide: Int
     let screenMaxShortSide: Int
@@ -701,15 +703,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     private var stageSRMs: Double = 0
     private var stageTotalMs: Double = 0
     private var stagePairs: Int = 0
+    private var wasInSpeedBypass: Bool = false
+    var speedBypassFrameCounter: Int = 0
+    var lastBypassPoolFlushLogHost: CFTimeInterval = 0
     private var lastBudgetPairCompletedTime: CFTimeInterval = 0
-
-    static func shouldResetBudgetAfterStallGap(
-        lastCompletedTime: CFTimeInterval,
-        now: CFTimeInterval,
-        thresholdSeconds: CFTimeInterval = 1.5
-    ) -> Bool {
-        lastCompletedTime > 0 && (now - lastCompletedTime) > thresholdSeconds
-    }
     private var metalFlowEngine: MetalPyramidOpticalFlowEngine?
     private var metalFlowFailedForSession: Bool = false
     private var consecutiveLowLatencyErrors: Int = 0
@@ -892,14 +889,18 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.lock(); let v = useArchivedLowResHighFPS; lock.unlock(); return v
     }
 
-    func reset() {
+    func reset(now: CFTimeInterval = CACurrentMediaTime()) {
         lock.lock()
         self.generation &+= 1
         self.pendingInputs.removeAll(keepingCapacity: true)
         self.droppedInputCounter = 0
+        self.pendingRenderBusyDrops = 0
+        self.renderBusyWindowStart = 0
+        self.renderBusyExemptUntil = max(self.renderBusyExemptUntil, now + Self.seekRenderBusyExemptSeconds)
+        self.wantsPoolFlush = true
         // Seek / 时钟跳变仅刷新帧序缓存，不重建 VTFrameProcessor/CVPixelBufferPool、也不重置已自适应的降档分辨率
         self.wantsSeekReset = true
-        self.warmupPairsRemaining = max(self.warmupPairsRemaining, 4)
+        self.warmupPairsRemaining = max(self.warmupPairsRemaining, 6)
         lock.unlock()
     }
 
@@ -1129,6 +1130,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 } else if needsSeekReset {
                     previousFrame = nil
                     phaseScheduler.reset()
+                    wasInSpeedBypass = false
+                    speedBypassFrameCounter = 0
+                    flushExcessPixelBufferPoolsIfAvailable()
+                }
+                if consumePendingPoolFlushRequest() {
+                    flushExcessPixelBufferPoolsIfAvailable()
                 }
                 let effectiveTier = workingTargetFPS ?? jobTargetFPS
                 let updatedTier = await processSingleFrame(
@@ -1171,12 +1178,25 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             sourceFPS: sourceFPS,
             playbackSpeed: playbackSpeed
         ) {
+            let enteringBypass = !wasInSpeedBypass
+            wasInSpeedBypass = true
+            speedBypassFrameCounter += 1
             previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
             phaseScheduler.reset()
             budgetGuard.reset()
-            warmupPairsRemaining = max(warmupPairsRemaining, 4)
-            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "倍速原画直通")
+            warmupPairsRemaining = max(warmupPairsRemaining, 6)
+            autoreleasepool {
+                onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "倍速原画直通")
+            }
+            flushExcessPixelBufferPoolsForSpeedBypassIfNeeded(enteringBypass: enteringBypass)
             return nil
+        } else if wasInSpeedBypass {
+            wasInSpeedBypass = false
+            speedBypassFrameCounter = 0
+            previousFrame = nil
+            phaseScheduler.reset()
+            budgetGuard.reset()
+            flushExcessPixelBufferPoolsIfAvailable()
         }
 
         if let prev = previousFrame {
@@ -1551,18 +1571,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             if stagePairs >= 240 {
                                 let denom = Double(stagePairs)
                                 let vtsrState = usedVTSR ? "ON(\(vtsrOutWidth)x\(vtsrOutHeight))" : "OFF"
-                                onLog?(String(
-                                    format: "[remote][stage] pairs=%d prep=%.1fms ane+orig=%.1fms vtsr=%.1fms total=%.1fms budget=%.1fms vtsr=%@ cand=%dx%d",
-                                    stagePairs,
-                                    stagePrepMs / denom,
-                                    stageANEMs / denom,
-                                    stageSRMs / denom,
-                                    stageTotalMs / denom,
-                                    sourceIntervalMs,
-                                    vtsrState,
-                                    activeCandidate.width,
-                                    activeCandidate.height
-                                ))
+                                onLog?(String(format: "[remote][stage] pairs=%d prep=%.1fms ane+orig=%.1fms vtsr=%.1fms total=%.1fms budget=%.1fms vtsr=%@ cand=%dx%d", stagePairs, stagePrepMs / denom, stageANEMs / denom, stageSRMs / denom, stageTotalMs / denom, sourceIntervalMs, vtsrState, activeCandidate.width, activeCandidate.height))
                                 stagePrepMs = 0
                                 stageANEMs = 0
                                 stageSRMs = 0
@@ -1658,6 +1667,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
 
                             if warmupPairsRemaining > 0 {
+                                clearPendingRenderBusyDrops()
                                 if elapsedMs <= max(4.0, sourceIntervalMs) * 2.2 {
                                     warmupPairsRemaining -= 1
                                     return nil
@@ -1704,6 +1714,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             let budgetNow = CACurrentMediaTime()
                             if Self.shouldResetBudgetAfterStallGap(lastCompletedTime: lastBudgetPairCompletedTime, now: budgetNow) {
                                 budgetGuard.reset()
+                                extendRenderBusyExempt(for: Self.stallGapRenderBusyExemptSeconds, now: budgetNow)
                                 lastBudgetPairCompletedTime = budgetNow
                                 return nil
                             }
