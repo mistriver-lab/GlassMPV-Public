@@ -344,14 +344,23 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(ok.lastProviderDetail, "custom:local")
     }
 
-    // MARK: Demo library
+    // MARK: Artist Normalizer & Anti-Instrumental Guard
 
-    func testDemoTracksExistAndHaveAudioURLs() throws {
-        XCTAssertEqual(DemoLibrary.tracks.count, 9)
-        for track in DemoLibrary.tracks {
-            XCTAssertFalse(track.title.isEmpty)
-            XCTAssertNotNil(track.directAudioURL)
-        }
+    func testArtistNormalizerUnifiesChineseEnglishAndSeparators() {
+        XCTAssertEqual(ArtistNormalizer.normalize("Jay Chou, Landy Wen"), "周杰伦 / 温岚")
+        XCTAssertEqual(ArtistNormalizer.normalize("Stefanie Sun"), "孙燕姿")
+        XCTAssertEqual(ArtistNormalizer.normalize("周杰伦 (Jay Chou)"), "周杰伦")
+        XCTAssertEqual(ArtistNormalizer.primaryArtist(from: "Jay Chou feat. Landy Wen"), "周杰伦")
+        XCTAssertEqual(ArtistNormalizer.audioSearchQuery(title: "屋顶 (Remastered)", artist: "Jay Chou, Landy Wen"), "屋顶 周杰伦")
+    }
+
+    func testStrictAntiInstrumentalRejectsKaraokeAndCovers() {
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "屋顶 KTV 伴奏", expectedTitle: "屋顶"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "屋顶 纯音乐 钢琴版", expectedTitle: "屋顶"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "屋顶 降调 翻唱", expectedTitle: "屋顶"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "周杰伦 温岚 - 屋顶 官方原版 无损", expectedTitle: "屋顶"))
+        // If user explicitly wants instrumental, allow it
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "屋顶 伴奏", expectedTitle: "屋顶 伴奏"))
     }
 
     // MARK: v0.6 PublicMetadata, AppLogger & AudioCandidate regression tests
@@ -495,22 +504,20 @@ final class GlassMusicTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = HomeLayoutStore(defaults: defaults)
-        XCTAssertFalse(store.isVisible(.demo), "Demo tracks section should be hidden by default")
         XCTAssertEqual(store.recommendationSource, .spotify)
+        XCTAssertTrue(store.isVisible(.quickGrid))
 
-        store.setVisible(true, for: .demo)
         store.setVisible(false, for: .recent)
         store.recommendationSource = .netease
         store.moveSections(from: IndexSet(integer: 0), to: 3)
 
         let reloaded = HomeLayoutStore(defaults: defaults)
-        XCTAssertTrue(reloaded.isVisible(.demo))
         XCTAssertFalse(reloaded.isVisible(.recent))
         XCTAssertEqual(reloaded.recommendationSource, .netease)
         XCTAssertEqual(reloaded.sectionOrder, store.sectionOrder)
 
         reloaded.resetToDefault()
-        XCTAssertFalse(reloaded.isVisible(.demo))
+        XCTAssertTrue(reloaded.isVisible(.recent))
         XCTAssertEqual(reloaded.recommendationSource, .spotify)
     }
 }

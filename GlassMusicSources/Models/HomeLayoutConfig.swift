@@ -12,7 +12,6 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
     case guessYouLike = "guess_you_like"
     case recent = "recent"
     case liked = "liked"
-    case demo = "demo"
 
     var id: String { rawValue }
 
@@ -26,7 +25,6 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
         case .guessYouLike: return "猜你喜欢"
         case .recent: return "最近播放"
         case .liked: return "喜欢的歌曲"
-        case .demo: return "演示歌曲（测试音频）"
         }
     }
 
@@ -40,7 +38,6 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
         case .guessYouLike: return "按所选推荐源生成的个性单曲流"
         case .recent: return "最近听过的曲目横向记录"
         case .liked: return "红心收藏歌曲列表"
-        case .demo: return "内置免登录演示音频，平时可关闭"
         }
     }
 
@@ -54,7 +51,6 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
         case .guessYouLike: return "wand.and.stars"
         case .recent: return "clock.arrow.circlepath"
         case .liked: return "heart.fill"
-        case .demo: return "waveform.circle"
         }
     }
 
@@ -67,10 +63,9 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
         .guessYouLike,
         .recent,
         .liked,
-        .demo,
     ]
 
-    static let defaultHidden: Set<HomeSectionID> = [.demo]
+    static let defaultHidden: Set<HomeSectionID> = []
 }
 
 enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Sendable {

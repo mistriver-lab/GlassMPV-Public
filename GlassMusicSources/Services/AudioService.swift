@@ -57,17 +57,45 @@ enum AudioService {
         }
     }
 
-    /// L0 Demo -> L1 Custom -> L2 Bilibili (live full-length MP4) -> L3 NetEase -> L4 YouTube InnerTube -> L5 Piped.
-    /// Every remote resolved URL passes a fast HTTP Range probe to reject 403/HTML/30s VIP previews before AVPlayer loads it.
+    /// Resolves playable audio via:
+    /// 1) User-pinned source (Spotube-style remembered alternative source)
+    /// 2) Configurable priority order from `AudioSourcePriorityStore` (default: Custom -> Bilibili DASH -> NetEase -> YouTube -> Piped)
+    /// Every remote stream passes HTTP Range validation & strict anti-instrumental filtering.
     static func resolve(
         _ track: Track,
         excludingSources: Set<ResolvedSource> = []
     ) async -> ResolvedAudio? {
-        if !excludingSources.contains(.demo), let direct = track.directAudioURL {
-            await AudioDiagnosticsStore.shared.recordSuccess(provider: "demo-direct")
-            return ResolvedAudio(url: direct, source: .demo, format: .mp3, providerDetail: "demo-direct", headers: [:])
+        if let direct = track.directAudioURL, !excludingSources.contains(.custom) {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: "direct")
+            return ResolvedAudio(url: direct, source: .custom, format: .mp3, providerDetail: "direct", headers: [:])
         }
-        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
+
+        // Step 1: Try user-pinned source first (if not excluded)
+        if let pinned = PinnedSourceStore.pinned(for: track),
+           let pinnedSource = ResolvedSource(rawValue: pinned.sourceRaw),
+           !excludingSources.contains(pinnedSource) {
+            let candidate = AudioCandidate(
+                id: "pinned:\(pinned.sourceRaw)",
+                title: pinned.title,
+                artist: pinned.artist,
+                duration: track.duration,
+                source: pinnedSource,
+                confidence: 1.0,
+                videoID: pinned.videoID,
+                neteaseSongID: pinned.neteaseSongID,
+                bvid: pinned.bvid,
+                isLikelyNonOriginal: false
+            )
+            if let pinnedAudio = await resolveCandidate(candidate, expectedDuration: track.duration).audio {
+                let verdict = await probePlayable(pinnedAudio, expectedDuration: track.duration)
+                if verdict.isValid {
+                    await AppLogger.shared.log(.audio, "Hit pinned audio source: \(pinnedAudio.providerDetail)")
+                    return pinnedAudio
+                }
+            }
+        }
+
+        let query = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
         let resolvedVideoID: String?
         if let known = track.youtubeVideoID {
             resolvedVideoID = known
@@ -76,60 +104,71 @@ enum AudioService {
         } else {
             resolvedVideoID = nil
         }
-        if !excludingSources.contains(.custom), CustomResolverConfig.isConfigured {
-            let custom = CustomResolverProvider()
-            switch await custom.resolve(track: track, videoID: resolvedVideoID) {
-            case .success(let audio):
-                let verdict = await probePlayable(audio, expectedDuration: track.duration)
-                if verdict.isValid {
-                    await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
-                    return audio
-                } else {
+
+        for source in AudioSourcePriorityStore.currentOrder() {
+            if excludingSources.contains(source) { continue }
+            switch source {
+            case .custom:
+                guard CustomResolverConfig.isConfigured else { continue }
+                let custom = CustomResolverProvider()
+                switch await custom.resolve(track: track, videoID: resolvedVideoID) {
+                case .success(let audio):
+                    let verdict = await probePlayable(audio, expectedDuration: track.duration)
+                    if verdict.isValid {
+                        await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
+                        return audio
+                    }
                     await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: "流无效：\(verdict.reason)")
+                case .failure(let err):
+                    await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
                 }
-            case .failure(let err):
-                await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
-            }
-        }
-        if !excludingSources.contains(.bilibili), !query.isEmpty {
-            if let bili = await BilibiliAudioResolver.resolve(track: track, query: query) {
-                return bili
-            }
-        }
-        if !excludingSources.contains(.netease), !query.isEmpty {
-            if let netease = await resolveViaNetEase(track: track, query: query) {
-                let verdict = await probePlayable(netease, expectedDuration: track.duration)
-                if verdict.isValid {
-                    return netease
+
+            case .bilibili:
+                guard !query.isEmpty else { continue }
+                if let bili = await BilibiliAudioResolver.resolve(track: track, query: query) {
+                    return bili
                 }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "探活未通过：\(verdict.reason)")
-            }
-        }
-        if !excludingSources.contains(.youtube) {
-            if let ytAudio = await withTimeout(seconds: 7.0, operation: {
-                await resolveViaInnerTube(query: query, knownVideoID: resolvedVideoID)
-            }) ?? nil {
-                let verdict = await probePlayable(ytAudio, expectedDuration: track.duration)
-                if verdict.isValid {
-                    return ytAudio
+
+            case .netease:
+                guard !query.isEmpty else { continue }
+                if let netease = await resolveViaNetEase(track: track, query: query) {
+                    let verdict = await probePlayable(netease, expectedDuration: track.duration)
+                    if verdict.isValid {
+                        return netease
+                    }
+                    await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "探活未通过：\(verdict.reason)")
                 }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "探活未通过：\(verdict.reason)")
-            }
-        }
-        if !excludingSources.contains(.piped) {
-            if let piped = await withTimeout(seconds: 6.0, operation: { () -> ResolvedAudio? in
-                var vid = resolvedVideoID
-                if vid == nil, !query.isEmpty {
-                    let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
-                    vid = scored.candidates.first?.videoID
+
+            case .youtube:
+                if let ytAudio = await withTimeout(seconds: 7.0, operation: {
+                    await resolveViaInnerTube(query: query, expectedTitle: track.title, knownVideoID: resolvedVideoID)
+                }) ?? nil {
+                    let verdict = await probePlayable(ytAudio, expectedDuration: track.duration)
+                    if verdict.isValid {
+                        return ytAudio
+                    }
+                    await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "探活未通过：\(verdict.reason)")
                 }
-                return await RealAudioService.resolveReal(track: track, overrideVideoID: vid)
-            }) ?? nil {
-                let verdict = await probePlayable(piped, expectedDuration: track.duration)
-                if verdict.isValid {
-                    return piped
+
+            case .piped:
+                if let piped = await withTimeout(seconds: 6.0, operation: { () -> ResolvedAudio? in
+                    var vid = resolvedVideoID
+                    if vid == nil, !query.isEmpty {
+                        let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+                        let clean = scored.candidates.first { !isLikelyNonOriginal(candidateTitle: $0.track.title, expectedTitle: track.title) }
+                        vid = clean?.videoID
+                    }
+                    return await RealAudioService.resolveReal(track: track, overrideVideoID: vid)
+                }) ?? nil {
+                    let verdict = await probePlayable(piped, expectedDuration: track.duration)
+                    if verdict.isValid {
+                        return piped
+                    }
+                    await AudioDiagnosticsStore.shared.recordFailure(provider: "Piped", reason: "探活未通过：\(verdict.reason)")
                 }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "Piped", reason: "探活未通过：\(verdict.reason)")
+
+            case .demo, .local:
+                continue
             }
         }
         return nil
@@ -160,10 +199,12 @@ enum AudioService {
     }
 
     private static let nonOriginalKeywords: [String] = [
-        "翻唱", "cover", "伴奏", "消音", "纯音乐", "钢琴版", "钢琴曲", "吉他谱", "吉他弹唱",
-        "教学", "reaction", "解说", "鬼畜", "翻跳", "混剪", "dj版", "加速版", "变速",
-        "sped up", "nightcore", "instrumental", "karaoke", "ktv版", "vocal only", "人声版",
-        "试听", "片段", "铃声", "八音盒", "唢呐", "二胡版", "古筝版"
+        "翻唱", "翻唱版", "cover", "cover by", "伴奏", "纯伴奏", "和声伴奏", "消音", "无人声",
+        "伴唱", "纯音乐", "钢琴版", "钢琴曲", "吉他谱", "吉他弹唱", "吉他版", "指弹",
+        "口琴", "笛子", "小提琴版", "教学", "reaction", "解说", "鬼畜", "翻跳", "混剪",
+        "dj版", "dj ", " dj", "remix", "加速版", "变速", "降调", "升调", "live", "现场版",
+        "sped up", "nightcore", "instrumental", "karaoke", "ktv", "ktv版", "vocal only",
+        "人声版", "试听", "片段", "铃声", "八音盒", "唢呐", "二胡版", "古筝版", "acappella"
     ]
 
     private static let originalBonusKeywords: [String] = [
@@ -506,27 +547,50 @@ enum AudioService {
     }
 
     private static func searchNetEaseCandidates(track: Track, query: String) async -> [AudioCandidate] {
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=5") else { return [] }
+        let effectiveQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
+        let q = effectiveQuery.isEmpty ? query : effectiveQuery
+        guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=12") else { return [] }
         var req = request(url: url, timeout: 8)
         req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if let cookie = neteaseCookieHeader() {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let resp = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data) else { return [] }
         return (resp.result?.songs ?? []).compactMap { song in
             guard let sid = song.id else { return nil }
-            let artist = (song.artists ?? []).compactMap { $0.name }.joined(separator: ", ")
+            let rawTitle = song.name ?? track.title
+            let artist = ArtistNormalizer.normalize((song.artists ?? []).compactMap { $0.name }.joined(separator: " / "))
             let dur = song.duration.map { TimeInterval($0) / 1000.0 }
-            let conf = RealAudioService.scoreQueryMatch(candidateTitle: song.name ?? "", uploader: artist, duration: dur, rawQuery: query, expectedDuration: track.duration)
+            let nonOrig = isLikelyNonOriginal(candidateTitle: rawTitle, expectedTitle: track.title)
+            var conf = RealAudioService.scoreQueryMatch(candidateTitle: rawTitle, uploader: artist, duration: dur, rawQuery: q, expectedDuration: track.duration)
+            conf += originalityAdjustment(candidateTitle: rawTitle, expectedTitle: track.title)
+            conf = min(1.0, max(0.05, conf))
             guard conf >= 0.25 else { return nil }
-            return AudioCandidate(id: "ne:\(sid)", title: song.name ?? track.title, artist: artist, duration: dur, source: .netease, confidence: conf, videoID: nil, neteaseSongID: sid)
+            return AudioCandidate(id: "ne:\(sid)", title: rawTitle, artist: artist, duration: dur, source: .netease, confidence: conf, videoID: nil, neteaseSongID: sid, isLikelyNonOriginal: nonOrig)
         }
     }
 
+    static func neteaseCookieHeader() -> String? {
+        let cookie = KeychainStore.readOrMigrate(
+            keychainKey: "GlassMusic.netease.cookie",
+            legacyDefaultsKey: "GlassMusic.plugin.netease.cookie"
+        )?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cookie, !cookie.isEmpty else { return nil }
+        return cookie.contains("MUSIC_U=") ? cookie : "MUSIC_U=\(cookie)"
+    }
+
     private static func resolveNetEaseSong(id: Int, fullDurationMs: Int?) async -> ResolvedAudio? {
-        guard let url = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(id)]&level=standard") else { return nil }
+        let cookie = neteaseCookieHeader()
+        let level = cookie != nil ? "exhigh" : "standard"
+        guard let url = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(id)]&level=\(level)") else { return nil }
         var req = request(url: url, timeout: 8)
         req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        if let cookie {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let resp = try? JSONDecoder().decode(NetEasePlayerResponse.self, from: data),
               let item = resp.data?.first, let str = item.url, !str.isEmpty, let audioURL = URL(string: str) else { return nil }
@@ -595,10 +659,10 @@ enum AudioService {
         ),
     ]
 
-    static func resolveViaInnerTube(query: String, knownVideoID: String? = nil) async -> ResolvedAudio? {
-        let videoID = (knownVideoID?.isEmpty == false) ? knownVideoID : await innerTubeSearchVideoID(query: query)
+    static func resolveViaInnerTube(query: String, expectedTitle: String = "", knownVideoID: String? = nil) async -> ResolvedAudio? {
+        let videoID = (knownVideoID?.isEmpty == false) ? knownVideoID : await innerTubeSearchVideoID(query: query, expectedTitle: expectedTitle)
         guard let videoID else {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到匹配视频")
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到匹配原唱视频")
             return nil
         }
         return await innerTubeAudio(videoID: videoID)
@@ -631,7 +695,7 @@ enum AudioService {
 
     private static let innerTubeKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
 
-    private static func innerTubeSearchVideoID(query: String) async -> String? {
+    private static func innerTubeSearchVideoID(query: String, expectedTitle: String = "") async -> String? {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?key=\(innerTubeKey)") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -645,15 +709,13 @@ enum AudioService {
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            return Self.firstVideoID(in: json)
+            return Self.bestOriginalVideoID(in: json, expectedTitle: expectedTitle)
         } catch {
             return nil
         }
     }
 
-    private static func firstVideoID(in json: [String: Any]) -> String? {
-        // contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents[]
-        //   -> itemSectionRenderer.contents[] -> videoRenderer.videoId
+    private static func bestOriginalVideoID(in json: [String: Any], expectedTitle: String) -> String? {
         guard
             let contents = json["contents"] as? [String: Any],
             let twoCol = contents["twoColumnSearchResultsRenderer"] as? [String: Any],
@@ -661,16 +723,22 @@ enum AudioService {
             let sectionList = primary["sectionListRenderer"] as? [String: Any],
             let sections = sectionList["contents"] as? [[String: Any]]
         else { return nil }
+        var checked = 0
         for section in sections {
             guard
                 let itemSection = section["itemSectionRenderer"] as? [String: Any],
                 let items = itemSection["contents"] as? [[String: Any]]
             else { continue }
             for item in items {
-                if let renderer = item["videoRenderer"] as? [String: Any],
-                   let videoID = renderer["videoId"] as? String, !videoID.isEmpty {
+                guard let renderer = item["videoRenderer"] as? [String: Any],
+                      let videoID = renderer["videoId"] as? String, !videoID.isEmpty else { continue }
+                checked += 1
+                let titleRuns = (renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]]
+                let titleText = titleRuns?.compactMap { $0["text"] as? String }.joined() ?? ""
+                if !isLikelyNonOriginal(candidateTitle: titleText, expectedTitle: expectedTitle) {
                     return videoID
                 }
+                if checked >= 8 { return nil }
             }
         }
         return nil
@@ -719,28 +787,43 @@ enum AudioService {
     // MARK: - NetEase (scored + filters 30s previews)
 
     static func resolveViaNetEase(track: Track, query: String) async -> ResolvedAudio? {
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let searchURL = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=5") else { return nil }
+        let effectiveQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
+        let q = effectiveQuery.isEmpty ? query : effectiveQuery
+        guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let searchURL = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=12") else { return nil }
+        let cookie = neteaseCookieHeader()
         var request = URLRequest(url: searchURL)
         request.timeoutInterval = 8
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if let cookie {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
             let response = try JSONDecoder().decode(NetEaseSearchResponse.self, from: data)
             let ranked = (response.result?.songs ?? []).compactMap { song -> (NetEaseSong, Double)? in
                 guard song.id != nil else { return nil }
-                let artistStr = (song.artists ?? []).compactMap { $0.name }.joined(separator: " ")
+                let rawTitle = song.name ?? ""
+                // Hard-block instrumentals / KTV / covers on NetEase as well.
+                if isLikelyNonOriginal(candidateTitle: rawTitle, expectedTitle: track.title) {
+                    return nil
+                }
+                let artistStr = ArtistNormalizer.normalize((song.artists ?? []).compactMap { $0.name }.joined(separator: " / "))
                 let durSec = song.duration.map { TimeInterval($0) / 1000.0 }
-                let conf = RealAudioService.scoreQueryMatch(candidateTitle: song.name ?? "", uploader: artistStr, duration: durSec, rawQuery: query, expectedDuration: track.duration)
+                let conf = RealAudioService.scoreQueryMatch(candidateTitle: rawTitle, uploader: artistStr, duration: durSec, rawQuery: q, expectedDuration: track.duration)
                 return conf >= 0.3 ? (song, conf) : nil
             }.sorted { $0.1 > $1.1 }
-            for (song, _) in ranked {
+            let level = cookie != nil ? "exhigh" : "standard"
+            for (song, _) in ranked.prefix(6) {
                 guard let songID = song.id,
-                      let playerURL = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(songID)]&level=standard") else { continue }
+                      let playerURL = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(songID)]&level=\(level)") else { continue }
                 var playerRequest = URLRequest(url: playerURL)
                 playerRequest.timeoutInterval = 8
                 playerRequest.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+                if let cookie {
+                    playerRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+                }
                 let (playerData, _) = try await URLSession.shared.data(for: playerRequest)
                 let player = try JSONDecoder().decode(NetEasePlayerResponse.self, from: playerData)
                 guard let item = player.data?.first, let urlString = item.url, !urlString.isEmpty, let audioURL = URL(string: urlString) else { continue }
@@ -750,7 +833,7 @@ enum AudioService {
                 await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(songID)")
                 return ResolvedAudio(url: audioURL, source: .netease, format: .mp3, providerDetail: "netease:\(songID)", headers: ["Referer": "https://music.163.com"])
             }
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "无可用完整播放地址")
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "无可用原唱完整播放地址")
             return nil
         } catch {
             await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: error.localizedDescription)

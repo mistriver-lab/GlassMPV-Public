@@ -1,0 +1,440 @@
+import Foundation
+
+// MARK: - Multi-Source Aggregated Search & Artist Profile Aggregator
+//
+// Solves sparse single-source iTunes CN search results by fanning out concurrently
+// across NetEase (songs, artists, albums, playlists) + iTunes CN (zh_cn) + QQ Music,
+// then deduplicating and normalizing artist names into a rich unified result set.
+
+struct AggregatedArtist: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var artworkURL: URL?
+    var albumCount: Int?
+    var trackCount: Int?
+    var sourceLabel: String
+}
+
+struct AggregatedPlaylist: Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var creator: String
+    var artworkURL: URL?
+    var trackCount: Int?
+    var sourcePlatform: String // "netease", "spotify", "qq"
+    var remoteID: String
+}
+
+struct AggregatedSearchResult: Sendable {
+    var tracks: [Track] = []
+    var albums: [PublicAlbum] = []
+    var artists: [AggregatedArtist] = []
+    var playlists: [AggregatedPlaylist] = []
+}
+
+struct ArtistProfileData: Sendable {
+    var name: String
+    var artworkURL: URL?
+    var bio: String?
+    var latestRelease: PublicAlbum?
+    var topTracks: [Track] = []
+    var albums: [PublicAlbum] = []
+    var singlesAndEPs: [PublicAlbum] = []
+    var similarArtists: [AggregatedArtist] = []
+}
+
+enum AggregatedSearchService {
+    /// Concurrent multi-source search across NetEase + iTunes (zh_cn) + QQ Music.
+    static func searchAll(query: String, offset: Int = 0) async -> AggregatedSearchResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return AggregatedSearchResult() }
+
+        async let neteaseSongs = searchNetEaseSongs(query: trimmed, limit: 30, offset: offset)
+        async let neteaseArtists = offset == 0 ? searchNetEaseArtists(query: trimmed, limit: 12) : []
+        async let neteaseAlbums = offset == 0 ? searchNetEaseAlbums(query: trimmed, limit: 15) : []
+        async let neteasePlaylists = offset == 0 ? searchNetEasePlaylists(query: trimmed, limit: 15) : []
+        async let itunesSongs = offset == 0 ? PublicMetadataService.searchTracks(query: trimmed, limit: 30) : []
+        async let itunesAlbums = offset == 0 ? PublicMetadataService.searchAlbums(query: trimmed, limit: 15) : []
+
+        let (neTracks, neArtists, neAlbums, nePlaylists, itTracks, itAlbums) = await (
+            neteaseSongs, neteaseArtists, neteaseAlbums, neteasePlaylists, itunesSongs, itunesAlbums
+        )
+
+        // Merge & deduplicate tracks (prefer tracks with high-res artwork, keep original titles clean).
+        var seenTracks = Set<String>()
+        var mergedTracks: [Track] = []
+        for track in interleave(itTracks, neTracks) {
+            let key = "\(ArtistNormalizer.cleanTitleForSearch(track.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: track.artist).lowercased())"
+            if seenTracks.insert(key).inserted {
+                mergedTracks.append(track)
+            }
+        }
+
+        // Merge & deduplicate albums
+        var seenAlbums = Set<String>()
+        var mergedAlbums: [PublicAlbum] = []
+        for album in interleave(itAlbums, neAlbums) {
+            let key = "\(album.name.lowercased())||\(ArtistNormalizer.primaryArtist(from: album.artist).lowercased())"
+            if seenAlbums.insert(key).inserted {
+                mergedAlbums.append(album)
+            }
+        }
+
+        // Deduplicate artists
+        var seenArtists = Set<String>()
+        var mergedArtists: [AggregatedArtist] = []
+        for artist in neArtists {
+            let norm = ArtistNormalizer.normalizeSingle(artist.name)
+            if seenArtists.insert(norm.lowercased()).inserted {
+                var copy = artist
+                copy.name = norm
+                mergedArtists.append(copy)
+            }
+        }
+        // Derive additional artists from tracks if NetEase returned very few
+        if mergedArtists.count < 5 {
+            for track in mergedTracks {
+                for a in track.artistList {
+                    if seenArtists.insert(a.lowercased()).inserted {
+                        mergedArtists.append(AggregatedArtist(
+                            id: "derived:\(a)",
+                            name: a,
+                            artworkURL: track.artworkURL,
+                            albumCount: nil,
+                            trackCount: nil,
+                            sourceLabel: "聚合"
+                        ))
+                    }
+                    if mergedArtists.count >= 12 { break }
+                }
+                if mergedArtists.count >= 12 { break }
+            }
+        }
+
+        return AggregatedSearchResult(
+            tracks: mergedTracks,
+            albums: mergedAlbums,
+            artists: mergedArtists,
+            playlists: nePlaylists
+        )
+    }
+
+    /// Builds a complete Apple Music-style Artist Profile (hero image, latest release, top songs,
+    /// albums, singles & EPs, similar artists, bio) for any artist name.
+    static func fetchArtistProfile(name: String) async -> ArtistProfileData {
+        let normalizedName = ArtistNormalizer.normalizeSingle(name)
+        async let neArtists = searchNetEaseArtists(query: normalizedName, limit: 3)
+        async let itunesTracks = PublicMetadataService.searchTracks(query: normalizedName, limit: 35)
+        async let neTracks = searchNetEaseSongs(query: normalizedName, limit: 30, offset: 0)
+        async let itunesAlbums = PublicMetadataService.searchAlbums(query: normalizedName, limit: 25)
+        async let neAlbums = searchNetEaseAlbums(query: normalizedName, limit: 20)
+
+        let (artists, itT, neT, itA, neA) = await (neArtists, itunesTracks, neTracks, itunesAlbums, neAlbums)
+
+        let targetLower = normalizedName.lowercased()
+        let filterTrack: (Track) -> Bool = { track in
+            track.artistList.contains { $0.lowercased() == targetLower || $0.lowercased().contains(targetLower) }
+        }
+
+        var seenTracks = Set<String>()
+        var topTracks: [Track] = []
+        for t in interleave(itT.filter(filterTrack), neT.filter(filterTrack)) {
+            let key = ArtistNormalizer.cleanTitleForSearch(t.title).lowercased()
+            if seenTracks.insert(key).inserted {
+                topTracks.append(t)
+            }
+        }
+        if topTracks.isEmpty {
+            topTracks = Array(interleave(itT, neT).prefix(20))
+        }
+
+        var seenAlbums = Set<String>()
+        var allAlbums: [PublicAlbum] = []
+        for a in interleave(itA, neA) {
+            let artistMatches = ArtistNormalizer.splitArtists(a.artist).contains {
+                $0.lowercased() == targetLower || $0.lowercased().contains(targetLower)
+            }
+            guard artistMatches else { continue }
+            let key = a.name.lowercased()
+            if seenAlbums.insert(key).inserted {
+                allAlbums.append(a)
+            }
+        }
+
+        let fullAlbums = allAlbums.filter { $0.trackCount >= 5 || $0.trackCount == 0 }
+        let singles = allAlbums.filter { $0.trackCount > 0 && $0.trackCount < 5 }
+        let latest = allAlbums.first
+
+        // Hero artwork: prefer NetEase artist portrait, fallback to latest album / top track cover.
+        let heroArtwork = artists.first?.artworkURL ?? latest?.artworkURL ?? topTracks.first?.artworkURL
+
+        // Similar artists derived from collaborators and related NetEase/iTunes artists
+        var simSeen: Set<String> = [targetLower]
+        var similar: [AggregatedArtist] = []
+        for t in topTracks {
+            for co in t.artistList where simSeen.insert(co.lowercased()).inserted {
+                similar.append(AggregatedArtist(
+                    id: "sim:\(co)",
+                    name: co,
+                    artworkURL: t.artworkURL,
+                    albumCount: nil,
+                    trackCount: nil,
+                    sourceLabel: "合作艺人"
+                ))
+            }
+        }
+        for other in artists.dropFirst() where simSeen.insert(other.name.lowercased()).inserted {
+            similar.append(other)
+        }
+
+        return ArtistProfileData(
+            name: normalizedName,
+            artworkURL: heroArtwork,
+            bio: nil,
+            latestRelease: latest,
+            topTracks: Array(topTracks.prefix(30)),
+            albums: Array(fullAlbums.prefix(15)),
+            singlesAndEPs: Array(singles.prefix(15)),
+            similarArtists: Array(similar.prefix(10))
+        )
+    }
+
+    /// Fetches tracks inside a public NetEase playlist (for Search -> Playlists tapping).
+    static func fetchNetEasePlaylistTracks(playlistID: String) async -> [Track] {
+        guard let url = URL(string: "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=100") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 10)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if let cookie = AudioService.neteaseCookieHeader() {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NEPlaylistDetailResp.self, from: data) else {
+            return []
+        }
+        return (resp.playlist?.tracks ?? []).compactMap { item -> Track? in
+            guard let id = item.id, let name = item.name, !name.isEmpty else { return nil }
+            let artist = ArtistNormalizer.normalize((item.ar ?? []).compactMap(\.name).joined(separator: " / "))
+            let art = item.al?.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+            return Track(
+                id: "ne:\(id)",
+                title: name,
+                artist: artist,
+                album: item.al?.name ?? "",
+                duration: item.dt.map { TimeInterval($0) / 1000.0 },
+                artworkURL: art
+            )
+        }
+    }
+
+    // MARK: - NetEase Search Endpoints (type 1=song, 10=album, 100=artist, 1000=playlist)
+
+    private static func searchNetEaseSongs(query: String, limit: Int, offset: Int) async -> [Track] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=1&limit=\(limit)&offset=\(offset)") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if let cookie = AudioService.neteaseCookieHeader() {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NECloudSongSearchResp.self, from: data) else {
+            return []
+        }
+        return (resp.result?.songs ?? []).compactMap { s -> Track? in
+            guard let id = s.id, let name = s.name, !name.isEmpty else { return nil }
+            let artist = ArtistNormalizer.normalize((s.ar ?? []).compactMap(\.name).joined(separator: " / "))
+            let art = s.al?.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+            return Track(
+                id: "ne:\(id)",
+                title: name,
+                artist: artist,
+                album: s.al?.name ?? "",
+                duration: s.dt.map { TimeInterval($0) / 1000.0 },
+                artworkURL: art
+            )
+        }
+    }
+
+    private static func searchNetEaseArtists(query: String, limit: Int) async -> [AggregatedArtist] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=100&limit=\(limit)&offset=0") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NECloudArtistSearchResp.self, from: data) else {
+            return []
+        }
+        return (resp.result?.artists ?? []).compactMap { a in
+            guard let id = a.id, let name = a.name, !name.isEmpty else { return nil }
+            let picStr = (a.img1v1Url ?? a.picUrl)?.replacingOccurrences(of: "http://", with: "https://")
+            let art = picStr.flatMap { URL(string: $0 + "?param=600y600") }
+            return AggregatedArtist(
+                id: "ne-artist:\(id)",
+                name: ArtistNormalizer.normalizeSingle(name),
+                artworkURL: art,
+                albumCount: a.albumSize,
+                trackCount: a.musicSize,
+                sourceLabel: "网易云"
+            )
+        }
+    }
+
+    private static func searchNetEaseAlbums(query: String, limit: Int) async -> [PublicAlbum] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=10&limit=\(limit)&offset=0") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NECloudAlbumSearchResp.self, from: data) else {
+            return []
+        }
+        return (resp.result?.albums ?? []).compactMap { a in
+            guard let id = a.id, let name = a.name, !name.isEmpty else { return nil }
+            let art = a.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+            return PublicAlbum(
+                id: -id, // Negative ID signals NetEase album lookup
+                name: name,
+                artist: ArtistNormalizer.normalize(a.artist?.name ?? ""),
+                artworkURL: art,
+                trackCount: a.size ?? 0
+            )
+        }
+    }
+
+    private static func searchNetEasePlaylists(query: String, limit: Int) async -> [AggregatedPlaylist] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=1000&limit=\(limit)&offset=0") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NECloudPlaylistSearchResp.self, from: data) else {
+            return []
+        }
+        return (resp.result?.playlists ?? []).compactMap { p in
+            guard let id = p.id, let name = p.name, !name.isEmpty else { return nil }
+            let art = p.coverImgUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+            return AggregatedPlaylist(
+                id: "ne-pl:\(id)",
+                name: name,
+                creator: p.creator?.nickname ?? "网易云歌单",
+                artworkURL: art,
+                trackCount: p.trackCount,
+                sourcePlatform: "netease",
+                remoteID: String(id)
+            )
+        }
+    }
+
+    /// Fetches tracks for a NetEase album (when `PublicAlbum.id < 0`).
+    static func fetchNetEaseAlbumTracks(albumID: Int) async -> [Track] {
+        let absID = abs(albumID)
+        guard let url = URL(string: "https://music.163.com/api/v1/album/\(absID)") else { return [] }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NEAlbumDetailResp.self, from: data) else {
+            return []
+        }
+        let albumArt = resp.album?.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+        let albumName = resp.album?.name ?? ""
+        return (resp.songs ?? []).compactMap { s in
+            guard let id = s.id, let name = s.name else { return nil }
+            let artist = ArtistNormalizer.normalize((s.ar ?? []).compactMap(\.name).joined(separator: " / "))
+            let art = s.al?.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") } ?? albumArt
+            return Track(
+                id: "ne:\(id)",
+                title: name,
+                artist: artist,
+                album: s.al?.name ?? albumName,
+                duration: s.dt.map { TimeInterval($0) / 1000.0 },
+                artworkURL: art
+            )
+        }
+    }
+
+    private static func interleave<T>(_ a: [T], _ b: [T]) -> [T] {
+        var out: [T] = []
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            if i < a.count { out.append(a[i]) }
+            if i < b.count { out.append(b[i]) }
+        }
+        return out
+    }
+}
+
+// MARK: - NetEase CloudSearch Decodable Models
+
+private struct NEArtistStub: Decodable { var name: String? }
+private struct NEAlbumStub: Decodable { var name: String?; var picUrl: String? }
+private struct NESongItem: Decodable {
+    var id: Int?
+    var name: String?
+    var ar: [NEArtistStub]?
+    var al: NEAlbumStub?
+    var dt: Int?
+}
+private struct NECloudSongSearchResp: Decodable {
+    struct ResultObj: Decodable { var songs: [NESongItem]? }
+    var result: ResultObj?
+}
+private struct NECloudArtistSearchResp: Decodable {
+    struct ArtistItem: Decodable {
+        var id: Int?
+        var name: String?
+        var picUrl: String?
+        var img1v1Url: String?
+        var albumSize: Int?
+        var musicSize: Int?
+    }
+    struct ResultObj: Decodable { var artists: [ArtistItem]? }
+    var result: ResultObj?
+}
+private struct NECloudAlbumSearchResp: Decodable {
+    struct AlbumItem: Decodable {
+        var id: Int?
+        var name: String?
+        var picUrl: String?
+        var size: Int?
+        var artist: NEArtistStub?
+    }
+    struct ResultObj: Decodable { var albums: [AlbumItem]? }
+    var result: ResultObj?
+}
+private struct NECloudPlaylistSearchResp: Decodable {
+    struct Creator: Decodable { var nickname: String? }
+    struct PlaylistItem: Decodable {
+        var id: Int?
+        var name: String?
+        var coverImgUrl: String?
+        var trackCount: Int?
+        var creator: Creator?
+    }
+    struct ResultObj: Decodable { var playlists: [PlaylistItem]? }
+    var result: ResultObj?
+}
+private struct NEPlaylistDetailResp: Decodable {
+    struct Detail: Decodable { var tracks: [NESongItem]? }
+    var playlist: Detail?
+}
+private struct NEAlbumDetailResp: Decodable {
+    struct AlbumObj: Decodable { var name: String?; var picUrl: String? }
+    var album: AlbumObj?
+    var songs: [NESongItem]?
+}

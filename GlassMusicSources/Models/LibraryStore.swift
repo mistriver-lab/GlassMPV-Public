@@ -12,6 +12,7 @@ enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
     case netease = "网易云"
     case qqMusic = "QQ音乐"
     case spotify = "Spotify"
+    case bilibili = "Bilibili"
     case youtube = "YouTube"
     case local = "本地"
 
@@ -23,6 +24,7 @@ enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
         case .netease: return "cloud.fill"
         case .qqMusic: return "music.quarternote.3"
         case .spotify: return "dot.radiowaves.left.and.right"
+        case .bilibili: return "play.tv.fill"
         case .youtube: return "play.rectangle.fill"
         case .local: return "music.note.list"
         }
@@ -34,20 +36,42 @@ struct LocalPlaylist: Identifiable, Codable, Hashable {
     var name: String
     var tracks: [Track]
     var createdAt: Date
+    var remoteSourceRaw: String?
+    var remoteID: String?
+    var lastSyncedAt: Date?
+    var artworkURL: URL?
 
     var platform: PlaylistPlatform {
-        if id.hasPrefix("plugin:netease:") { return .netease }
-        if id.hasPrefix("plugin:qq:") { return .qqMusic }
-        if id.hasPrefix("plugin:spotify:") { return .spotify }
-        if id.hasPrefix("plugin:youtube:") { return .youtube }
+        if id.hasPrefix("plugin:netease:") || remoteSourceRaw == "netease" { return .netease }
+        if id.hasPrefix("plugin:qq:") || remoteSourceRaw == "qq" { return .qqMusic }
+        if id.hasPrefix("plugin:spotify:") || remoteSourceRaw == "spotify" { return .spotify }
+        if id.hasPrefix("plugin:bilibili:") || remoteSourceRaw == "bilibili" { return .bilibili }
+        if id.hasPrefix("plugin:youtube:") || remoteSourceRaw == "youtube" { return .youtube }
         return .local
     }
 
-    init(id: String = UUID().uuidString, name: String, tracks: [Track] = [], createdAt: Date = Date()) {
+    var effectiveArtworkURL: URL? {
+        artworkURL ?? tracks.first?.artworkURL
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        tracks: [Track] = [],
+        createdAt: Date = Date(),
+        remoteSourceRaw: String? = nil,
+        remoteID: String? = nil,
+        lastSyncedAt: Date? = nil,
+        artworkURL: URL? = nil
+    ) {
         self.id = id
         self.name = name
         self.tracks = tracks
         self.createdAt = createdAt
+        self.remoteSourceRaw = remoteSourceRaw
+        self.remoteID = remoteID
+        self.lastSyncedAt = lastSyncedAt
+        self.artworkURL = artworkURL
     }
 }
 
@@ -244,7 +268,7 @@ final class LibraryStore: ObservableObject {
     var allKnownTracks: [Track] {
         var seen = Set<String>()
         var out: [Track] = []
-        for track in likedTracks + playlists.flatMap({ $0.tracks }) + recentTracks + DemoLibrary.tracks {
+        for track in likedTracks + playlists.flatMap({ $0.tracks }) + recentTracks {
             if seen.insert(track.id).inserted {
                 out.append(track)
             }
@@ -253,8 +277,62 @@ final class LibraryStore: ObservableObject {
     }
 
     var artists: [String] {
-        let names = allKnownTracks.map { $0.displayArtist }.filter { $0 != "未知艺人" }
+        let names = allKnownTracks.flatMap { $0.artistList }
         return Array(Set(names)).sorted()
+    }
+
+    /// Recently added items for Apple Music-style Library grid (likes + latest playlist tracks + recents).
+    var recentlyAddedTracks: [Track] {
+        var seen = Set<String>()
+        var out: [Track] = []
+        let playlistTracks = playlists.sorted(by: { $0.createdAt > $1.createdAt }).flatMap { $0.tracks.prefix(4) }
+        for track in likedTracks + playlistTracks + recentTracks {
+            if seen.insert(track.id).inserted {
+                out.append(track)
+            }
+            if out.count >= 24 { break }
+        }
+        return out
+    }
+
+    /// Exports full library snapshot as JSON for WebDAV cloud sync or local backup.
+    func exportBackupJSON() -> Data? {
+        let snap = SavedData(
+            likedTracks: likedTracks,
+            playlists: playlists,
+            recentTracks: recentTracks,
+            blacklistedTrackIDs: blacklistedTrackIDs,
+            blacklistedArtists: blacklistedArtists
+        )
+        return try? JSONEncoder().encode(snap)
+    }
+
+    /// Merges an imported JSON snapshot (from WebDAV or local backup) without losing existing playlists/likes.
+    @discardableResult
+    func mergeBackupJSON(_ data: Data) -> Bool {
+        guard let snap = try? JSONDecoder().decode(SavedData.self, from: data) else { return false }
+        var likedIDs = Set(likedTracks.map(\.id))
+        for t in snap.likedTracks where likedIDs.insert(t.id).inserted {
+            likedTracks.append(t)
+        }
+        for pl in snap.playlists {
+            if let idx = playlists.firstIndex(where: { $0.id == pl.id }) {
+                if pl.tracks.count >= playlists[idx].tracks.count {
+                    playlists[idx] = pl
+                }
+            } else {
+                playlists.append(pl)
+            }
+        }
+        var recentIDs = Set(recentTracks.map(\.id))
+        for t in snap.recentTracks where recentIDs.insert(t.id).inserted {
+            recentTracks.append(t)
+        }
+        if recentTracks.count > 100 { recentTracks = Array(recentTracks.prefix(100)) }
+        blacklistedTrackIDs = Array(Set(blacklistedTrackIDs + snap.blacklistedTrackIDs))
+        blacklistedArtists = Array(Set(blacklistedArtists + snap.blacklistedArtists))
+        save()
+        return true
     }
 
     var albums: [String] {

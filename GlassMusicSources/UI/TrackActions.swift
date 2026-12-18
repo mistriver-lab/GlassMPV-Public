@@ -1,108 +1,150 @@
 import SwiftUI
 
-// MARK: - Shared track actions (Apple Music 里长按 / "…" 出来的那套操作)
-//
-// FullPlayerView 的 "…" 菜单、搜索结果的长按菜单、资料库里的行菜单
-// 都用同一套按钮，保证到处行为一致。
-//
-// 「新建歌单」不直接在这里弹 alert（菜单内容里弹框不稳）：父视图传
-// onNewPlaylist 回调，自己弹 AddToPlaylistSheet；不传时只显示已有歌单。
+// MARK: - Apple Music Standard Secondary Track Menu (ContextMenu + "..." Button)
 
 struct TrackMenuButtons: View {
     let track: Track
-    var onNewPlaylist: (() -> Void)?
+    var onAddToPlaylist: () -> Void
+    var onOpenArtist: ((String) -> Void)? = nil
 
+    @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var player: AudioPlayerManager
 
     var body: some View {
-        Button {
-            library.toggleLike(track)
-        } label: {
-            Label(library.isLiked(track) ? "取消喜欢" : "喜欢", systemImage: library.isLiked(track) ? "heart.slash" : "heart")
+        Section {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.playNext(track)
+            } label: {
+                Label("下一首播放", systemImage: "text.insert")
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.appendToQueue(track)
+            } label: {
+                Label("最后播放（添加到队尾）", systemImage: "text.append")
+            }
         }
-        Menu("加入歌单") {
-            if library.playlists.isEmpty {
-                Text("还没有歌单")
+
+        Section {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                library.toggleLike(track)
+            } label: {
+                Label(
+                    library.isLiked(track) ? "取消喜欢" : "喜欢",
+                    systemImage: library.isLiked(track) ? "heart.slash" : "heart"
+                )
+            }
+
+            Button(action: onAddToPlaylist) {
+                Label("添加到歌单", systemImage: "text.badge.plus")
+            }
+
+            if downloads.isDownloaded(track) {
+                Button(role: .destructive) {
+                    downloads.delete(track)
+                } label: {
+                    Label("删除本地下载", systemImage: "trash")
+                }
+            } else if downloads.active.contains(track.id) {
+                Label("正在下载…", systemImage: "arrow.down.circle")
             } else {
-                ForEach(library.playlists) { playlist in
-                    Button(playlist.name) {
-                        library.addToPlaylist(track, playlist: playlist)
-                    }
+                Button {
+                    Task { await downloads.download(track) }
+                } label: {
+                    Label("下载到本地", systemImage: "arrow.down.circle")
                 }
             }
-            if let onNewPlaylist {
-                Button("新建歌单…", action: onNewPlaylist)
+        }
+
+        if let onOpenArtist, track.displayArtist != "未知艺人" {
+            Section {
+                Button {
+                    onOpenArtist(ArtistNormalizer.primaryArtist(from: track.displayArtist))
+                } label: {
+                    Label("前往艺人：\(ArtistNormalizer.primaryArtist(from: track.displayArtist))", systemImage: "music.mic")
+                }
             }
         }
-        Button {
-            if downloads.isDownloaded(track) {
-                downloads.deleteDownload(track)
-            } else {
-                let isCurrent = track.id == player.currentTrack?.id
-                let cachedURL = isCurrent ? player.lastResolvedURL : nil
-                let cachedHeaders = isCurrent ? player.lastResolvedHeaders : [:]
-                Task { await downloads.download(track, resolvedURL: cachedURL, headers: cachedHeaders) }
+
+        Section {
+            Button(role: .destructive) {
+                library.toggleBlacklistTrack(track)
+            } label: {
+                Label(
+                    library.isTrackBlacklisted(track) ? "移出歌曲黑名单" : "不再推荐此歌曲",
+                    systemImage: library.isTrackBlacklisted(track) ? "checkmark.circle" : "hand.raised"
+                )
             }
-        } label: {
-            Label(downloads.isDownloaded(track) ? "删除下载" : "下载", systemImage: "arrow.down.circle")
-        }
-        Button {
-            library.toggleBlacklistTrack(track)
-        } label: {
-            Label(library.isBlacklisted(track) ? "移出黑名单" : "加入黑名单", systemImage: "nosign")
+
+            if track.displayArtist != "未知艺人" {
+                let primary = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                Button(role: .destructive) {
+                    library.toggleBlacklistArtist(primary)
+                } label: {
+                    Label(
+                        library.isArtistBlacklisted(primary) ? "移出艺人黑名单" : "不再推荐「\(primary)」",
+                        systemImage: library.isArtistBlacklisted(primary) ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.xmark"
+                    )
+                }
+            }
         }
     }
 }
 
-// MARK: - Add-to-playlist sheet (点「加入歌单」时弹的列表)
+// MARK: - Add to playlist sheet
 
 struct AddToPlaylistSheet: View {
     let track: Track
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @State private var showNewPlaylist = false
-    @State private var newPlaylistName = ""
+    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(library.playlists) { playlist in
-                    Button {
-                        library.addToPlaylist(track, playlist: playlist)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(playlist.name)
-                            Spacer()
-                            Text("\(playlist.tracks.count) 首歌曲")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                Section("新建歌单") {
+                    HStack {
+                        TextField("输入歌单名称", text: $newName)
+                        Button("创建") {
+                            let created = library.createPlaylist(name: newName)
+                            library.addToPlaylist(track, playlist: created)
+                            dismiss()
+                        }
+                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .foregroundStyle(Color.appleMusicPink)
+                    }
+                }
+                if !library.playlists.isEmpty {
+                    Section("添加到已有歌单") {
+                        ForEach(library.playlists) { playlist in
+                            Button {
+                                library.addToPlaylist(track, playlist: playlist)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkView(url: playlist.effectiveArtworkURL, size: 42, cornerRadius: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.name).foregroundStyle(.primary)
+                                        Text("\(playlist.tracks.count) 首歌曲")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                            }
                         }
                     }
                 }
-                Button {
-                    showNewPlaylist = true
-                } label: {
-                    Label("新建歌单", systemImage: "plus")
-                }
             }
-            .navigationTitle("加入歌单")
+            .navigationTitle("添加到歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            .alert("新建歌单", isPresented: $showNewPlaylist) {
-                TextField("歌单名称", text: $newPlaylistName)
-                Button("取消", role: .cancel) { newPlaylistName = "" }
-                Button("创建并加入") {
-                    let playlist = library.createPlaylist(name: newPlaylistName)
-                    library.addToPlaylist(track, playlist: playlist)
-                    newPlaylistName = ""
-                    dismiss()
+                    Button("关闭") { dismiss() }
                 }
             }
         }

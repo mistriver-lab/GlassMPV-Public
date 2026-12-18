@@ -45,7 +45,10 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         self.matchConfidence = matchConfidence
     }
 
-    var displayArtist: String { artist.isEmpty ? "未知艺人" : artist }
+    var displayArtist: String {
+        let normalized = ArtistNormalizer.normalize(artist)
+        return normalized.isEmpty ? "未知艺人" : normalized
+    }
     var displayTitle: String { title.isEmpty ? "未知歌曲" : title }
 }
 
@@ -305,30 +308,14 @@ struct SpotifyUserProfile: Decodable {
     }
 }
 
-// MARK: - Demo library (plays with NO login at all)
-
-// 演示曲目时长为 2026-12-17 用 ffprobe 对 SoundHelix MP3 实测值，
-// 避免 item.duration 不定值时进度条显示 0:00 / 0:00。
-// 2026-12-17 用 curl -I 逐个核过：SoundHelix-Song-1.mp3 到
-// SoundHelix-Song-9.mp3 全部返回 200。Song 3–8 未实测时长，留空，
-// 播放器会从 AVAsset 读真实时长（assetDuration）兜底。
-enum DemoLibrary {
-    static let tracks: [Track] = (1...9).map { number in
-        let durations: [Int: TimeInterval] = [1: 372.7, 2: 426.0, 9: 389.4]
-        return Track(
-            id: "demo:\(number)",
-            title: "SoundHelix Song \(number)",
-            artist: "SoundHelix",
-            album: "Demo",
-            duration: durations[number],
-            directAudioURL: URL(string: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\(number).mp3")
-        )
+extension Track {
+    /// Canonical Chinese-normalized artist display string with unified " / " separator.
+    var normalizedArtist: String {
+        ArtistNormalizer.normalize(artist)
     }
 
-    /// Apple Music「浏览」里的热门歌单入口：全部是本地演示曲目，
-    /// 不登录也能打开、播放、收藏、加歌单。
-    static let featuredPlaylists: [LocalPlaylist] = [
-        LocalPlaylist(id: "demo-playlist:hot", name: "今日热门", tracks: tracks),
-        LocalPlaylist(id: "demo-playlist:chill", name: "深夜轻音乐", tracks: [tracks[0], tracks[2], tracks[4], tracks[6], tracks[8]]),
-    ]
+    /// Individual artist names parsed from `artist`, ready for ArtistDetailView navigation.
+    var artistList: [String] {
+        ArtistNormalizer.splitArtists(artist)
+    }
 }

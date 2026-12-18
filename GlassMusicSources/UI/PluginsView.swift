@@ -6,32 +6,22 @@ struct PluginsCenterView: View {
     @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var player: AudioPlayerManager
+    @StateObject private var accounts = AccountSyncManager.shared
     @Environment(\.openURL) private var openURL
 
     @State private var selectedPlugin: MusicPluginInfo?
+    @State private var loginPlatform: LoginPlatform?
+    @State private var sourceOrder: [AudioService.ResolvedSource] = AudioSourcePriorityStore.currentOrder()
+    @State private var pinnedCount: Int = PinnedSourceStore.allPinned().count
+    @State private var statusBanner: String?
 
     var body: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "puzzlepiece.extension.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.appleMusicPink)
-                        Text("GlassMusic 插件生态")
-                            .font(.headline)
-                    }
-                    Text("参考 Spotube 模块化架构，通过插件连接网易云、Spotify、Apple Music 曲库或自建音源，一键登录并同步你的个人歌单。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
-            }
-
-            if let msg = plugins.syncStatusMessage {
+            if let msg = statusBanner ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage {
                 Section {
                     HStack(spacing: 10) {
-                        if plugins.isSyncing {
+                        if plugins.isSyncing || accounts.isSyncing {
                             ProgressView()
                         } else {
                             Image(systemName: "checkmark.circle.fill")
@@ -43,7 +33,174 @@ struct PluginsCenterView: View {
                 }
             }
 
-            Section("已安装插件") {
+            // MARK: 一键账号登录与歌单同步（Keychain 安全存储）
+            Section {
+                ForEach(LoginPlatform.allCases) { platform in
+                    let signedIn = isSignedIn(platform)
+                    HStack(spacing: 12) {
+                        Image(systemName: platform.iconName)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(platformColor(platform), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(platform.title)
+                                .font(.headline)
+                            Text(accountSubtitle(platform))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if signedIn {
+                            if platform == .netease || platform == .bilibili {
+                                Button("同步歌单") {
+                                    Task {
+                                        if platform == .netease {
+                                            statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
+                                        } else {
+                                            statusBanner = await accounts.syncBilibiliFavorites(into: library)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(Color.appleMusicPink)
+                            }
+                            Button("退出", role: .destructive) {
+                                accounts.signOut(platform)
+                                statusBanner = "已退出 \(platform.title)"
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                        } else {
+                            Button("一键登录") {
+                                loginPlatform = platform
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(Color.appleMusicPink)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("账号登录与个人歌单同步")
+            } footer: {
+                Text("支持 App 内置安全网页登录，凭证加密保存于 iOS Keychain（不存明文），登录后可直接同步个人歌单并解锁更高音质。")
+            }
+
+            // MARK: Spotube 双层音源优先级与平台说明
+            Section {
+                ForEach(sourceOrder, id: \.self) { src in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(src.label)
+                                    .font(.subheadline.weight(.semibold))
+                                if src == .bilibili || src == .netease {
+                                    Text("推荐")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.appleMusicPink, in: Capsule())
+                                }
+                            }
+                            Text(sourceDescription(src))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "line.3.horizontal")
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .onMove { from, to in
+                    sourceOrder.move(fromOffsets: from, toOffset: to)
+                    AudioSourcePriorityStore.saveOrder(sourceOrder)
+                }
+
+                if pinnedCount > 0 {
+                    Button(role: .destructive) {
+                        PinnedSourceStore.clearAll()
+                        pinnedCount = 0
+                        statusBanner = "已清空所有单曲换源记忆"
+                    } label: {
+                        HStack {
+                            Label("清除单曲换源记忆（已记住 \(pinnedCount) 首）", systemImage: "pin.slash")
+                            Spacer()
+                        }
+                    }
+                }
+            } header: {
+                Text("播放音源优先级（对标 Spotube 双层解耦）")
+            } footer: {
+                Text("目录发现与音频播放完全解耦：可上下拖动调整匹配顺序，系统自动过滤伴奏与试听片段，手动换源后自动为该曲永久记忆。")
+            }
+
+            // MARK: 随机算法偏好
+            Section("随机播放算法") {
+                ForEach(ShuffleAlgorithm.allCases) { algo in
+                    Button {
+                        player.setShuffleAlgorithm(algo)
+                    } label: {
+                        HStack {
+                            Image(systemName: algo.iconName)
+                                .foregroundStyle(Color.appleMusicPink)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(algo.title).foregroundStyle(.primary)
+                                Text(algo.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if player.shuffleAlgorithm == algo {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.appleMusicPink)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // MARK: WebDAV 跨设备云同步
+            Section {
+                TextField("WebDAV 目录地址（如坚果云 / Alist）", text: $accounts.webdavURL)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                TextField("用户名 / 邮箱", text: $accounts.webdavUsername)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                SecureField("应用密码（存 Keychain）", text: $accounts.webdavPassword)
+                HStack(spacing: 12) {
+                    Button {
+                        Task { statusBanner = await accounts.uploadLibraryToWebDAV(library) }
+                    } label: {
+                        Label("备份到云端", systemImage: "icloud.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.appleMusicPink)
+                    .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
+
+                    Button {
+                        Task { statusBanner = await accounts.pullLibraryFromWebDAV(library) }
+                    } label: {
+                        Label("从云端合并", systemImage: "icloud.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
+                }
+            } header: {
+                Text("WebDAV 跨设备云同步")
+            } footer: {
+                Text("专为无签自签 IPA 打造，无需 iCloud 付费容器即可跨设备双向同步所有歌单、红心收藏与黑名单。")
+            }
+
+            // MARK: 高级插件配置
+            Section("平台插件与高级配置") {
                 ForEach(PluginManager.builtInPlugins) { plugin in
                     Button {
                         selectedPlugin = plugin
@@ -92,9 +249,62 @@ struct PluginsCenterView: View {
                 }
             }
         }
-        .navigationTitle("插件中心")
+        .navigationTitle("账号与插件中心")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton()
+            }
+        }
         .sheet(item: $selectedPlugin) { plugin in
             PluginConfigSheet(plugin: plugin)
+        }
+        .sheet(item: $loginPlatform) { platform in
+            WebLoginSheet(platform: platform) { cookie in
+                accounts.saveCookie(cookie, for: platform)
+                statusBanner = "\(platform.title) 登录成功，凭证已安全保存至 Keychain"
+            }
+        }
+        .onAppear {
+            accounts.refreshAuthStates()
+            pinnedCount = PinnedSourceStore.allPinned().count
+        }
+    }
+
+    private func isSignedIn(_ platform: LoginPlatform) -> Bool {
+        switch platform {
+        case .netease: return accounts.isNetEaseSignedIn
+        case .bilibili: return accounts.isBilibiliSignedIn
+        case .qq: return accounts.isQQSignedIn
+        }
+    }
+
+    private func accountSubtitle(_ platform: LoginPlatform) -> String {
+        switch platform {
+        case .netease:
+            return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
+        case .bilibili:
+            return accounts.isBilibiliSignedIn ? (accounts.bilibiliAccountName ?? "已安全登录 · 解锁高码率 DASH 音频") : "登录后同步收藏夹并解锁高码率音频"
+        case .qq:
+            return accounts.isQQSignedIn ? "已保存网页授权凭证" : "支持网页登录或直接用公开歌单链接导入"
+        }
+    }
+
+    private func platformColor(_ platform: LoginPlatform) -> Color {
+        switch platform {
+        case .netease: return Color(red: 0.86, green: 0.16, blue: 0.20)
+        case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
+        case .qq: return Color(red: 0.12, green: 0.72, blue: 0.42)
+        }
+    }
+
+    private func sourceDescription(_ source: AudioService.ResolvedSource) -> String {
+        switch source {
+        case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快"
+        case .netease: return "网易云音乐 · 官方原唱纯度高，登录后解锁更高音质"
+        case .youtube: return "YouTube InnerTube · 欧美/日韩与国际冷门曲库最全"
+        case .piped: return "Piped 镜像 · YouTube 隐私代理兜底节点"
+        case .custom: return "自建解析器 · 用户自搭私有无损后端（已配置时生效）"
+        default: return source.label
         }
     }
 

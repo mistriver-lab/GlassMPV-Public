@@ -190,8 +190,6 @@ struct HomeView: View {
             recentSection
         case .liked:
             likedSection
-        case .demo:
-            demoSection
         }
     }
 
@@ -345,7 +343,7 @@ struct HomeView: View {
     }
 
     private var dailyMixPlaylists: [LocalPlaylist] {
-        guard !recommendedTracks.isEmpty else { return DemoLibrary.featuredPlaylists }
+        guard !recommendedTracks.isEmpty else { return [] }
         let firstHalf = Array(recommendedTracks.prefix(12))
         let secondHalf = Array(recommendedTracks.dropFirst(12).prefix(12))
         var mixes = [LocalPlaylist(id: "mix:daily1", name: "每日混音 1 · 个性推荐", tracks: firstHalf)]
@@ -390,17 +388,25 @@ struct HomeView: View {
                                 Text("Spotify 专属推荐").font(.caption).foregroundStyle(Color.appleMusicPink)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ScalePressButtonStyle())
                     }
                     ForEach(dailyMixPlaylists) { mix in
-                        Button { openedLocalPlaylist = mix } label: {
+                        NavigationLink {
+                            AppleMusicPlaylistDetailView(
+                                playlistID: nil,
+                                title: mix.name,
+                                subtitle: "为你定制",
+                                artworkURL: mix.effectiveArtworkURL,
+                                initialTracks: mix.tracks
+                            )
+                        } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 ArtworkView(url: mix.tracks.first?.artworkURL, size: 156, cornerRadius: 14)
-                                Text(mix.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
+                                Text(mix.name).font(.subheadline.bold()).foregroundStyle(.primary).lineLimit(1).frame(width: 156, alignment: .leading)
                                 Text("\(mix.tracks.count) 首精选").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ScalePressButtonStyle())
                     }
                 }
                 .padding(.horizontal)
@@ -418,15 +424,20 @@ struct HomeView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 16) {
                             ForEach(similarArtistGroups, id: \.artist) { group in
-                                Button {
-                                    openedLocalPlaylist = LocalPlaylist(name: group.artist, tracks: group.tracks)
+                                NavigationLink {
+                                    ArtistDetailView(artistName: ArtistNormalizer.primaryArtist(from: group.artist))
                                 } label: {
                                     VStack(spacing: 8) {
                                         ArtworkView(url: group.artwork, size: 88, cornerRadius: 44)
-                                        Text(group.artist).font(.caption.bold()).lineLimit(1).frame(width: 88)
+                                            .clipShape(Circle())
+                                        Text(group.artist)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .frame(width: 88)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(ScalePressButtonStyle())
                             }
                         }
                         .padding(.horizontal)
@@ -642,47 +653,6 @@ struct HomeView: View {
         }
     }
 
-    private var hotPlaylistsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("热门歌单")
-                .font(.headline)
-                .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(DemoLibrary.featuredPlaylists) { playlist in
-                        Button {
-                            openedLocalPlaylist = playlist
-                        } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ZStack {
-                                    LinearGradient(
-                                        colors: [.blue, .purple],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                    Image(systemName: "music.note")
-                                        .font(.largeTitle)
-                                        .foregroundStyle(Color.white)
-                                }
-                                .frame(width: 140, height: 140)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(playlist.name)
-                                    .font(.subheadline.bold())
-                                    .lineLimit(1)
-                                    .frame(width: 140, alignment: .leading)
-                                Text("\(playlist.tracks.count) 首歌曲")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-    }
-
     private var likedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("喜欢的歌曲")
@@ -706,7 +676,7 @@ struct HomeView: View {
                     }
                 }
             } else if library.likedTracks.isEmpty {
-                Text("在播放器点爱心，或长按一首歌选「喜欢」，喜欢的歌会出现在这里，也会同步进「我的音乐」。")
+                Text("在播放器点爱心，或长按一首歌选「喜欢」，喜欢的歌会出现在这里，也会同步进「资料库」。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -720,23 +690,6 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal)
                 }
-            }
-        }
-    }
-
-    private var demoSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("演示歌曲（无需登录）")
-                .font(.headline)
-                .padding(.horizontal)
-            ForEach(DemoLibrary.tracks) { track in
-                Button {
-                    Task { await player.play(track: track, in: DemoLibrary.tracks) }
-                } label: {
-                    TrackRow(track: track)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
             }
         }
     }

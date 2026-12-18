@@ -37,6 +37,10 @@ struct AppleMusicLyricsContent: View {
     let onCloseLyrics: () -> Void
     let onShowQueue: () -> Void
     var showsQueueButton: Bool = true
+    var onCollapsePlayer: (() -> Void)? = nil
+    var onHeaderDragChanged: ((CGFloat) -> Void)? = nil
+    var onHeaderDragEnded: ((CGFloat, CGFloat) -> Void)? = nil
+    var onTapArtist: ((String) -> Void)? = nil
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
@@ -52,8 +56,23 @@ struct AppleMusicLyricsContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            dragHandle
-            headerBar
+            VStack(spacing: 0) {
+                dragHandle
+                headerBar
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onChanged { value in
+                        let dy = value.translation.height
+                        let dx = abs(value.translation.width)
+                        guard dy > 4, dy > dx else { return }
+                        onHeaderDragChanged?(dy)
+                    }
+                    .onEnded { value in
+                        onHeaderDragEnded?(value.translation.height, value.predictedEndTranslation.height)
+                    }
+            )
             if player.lyricLines.isEmpty {
                 emptyState
             } else {
@@ -79,12 +98,18 @@ struct AppleMusicLyricsContent: View {
 
     private var dragHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.32))
-            .frame(width: 36, height: 5)
+            .fill(Color.white.opacity(0.38))
+            .frame(width: 38, height: 5)
             .padding(.top, 8)
             .padding(.bottom, 10)
-            .contentShape(Rectangle().inset(by: -12))
-            .onTapGesture(perform: onCloseLyrics)
+            .contentShape(Rectangle().inset(by: -16))
+            .onTapGesture {
+                if let onCollapsePlayer {
+                    onCollapsePlayer()
+                } else {
+                    onCloseLyrics()
+                }
+            }
     }
 
     private var headerBar: some View {
@@ -96,13 +121,25 @@ struct AppleMusicLyricsContent: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(player.currentTrack?.displayTitle ?? "歌词")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
-                Text(player.currentTrack?.displayArtist ?? "")
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                Button(action: onCloseLyrics) {
+                    Text(player.currentTrack?.displayTitle ?? "歌词")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                if let artist = player.currentTrack?.displayArtist, !artist.isEmpty {
+                    Button {
+                        let primary = ArtistNormalizer.primaryArtist(from: artist)
+                        onTapArtist?(primary)
+                    } label: {
+                        Text(artist)
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                }
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -577,21 +614,22 @@ struct AppleMusicScrubber: View {
     }
 
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
-                let height: CGFloat = isDragging ? 10 : 6
+                let height: CGFloat = isDragging ? 14 : 7
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.26))
+                        .fill(Color.white.opacity(0.24))
                         .frame(height: height)
                     Capsule()
-                        .fill(Color.white.opacity(isDragging ? 1.0 : 0.86))
-                        .frame(width: width * fraction, height: height)
+                        .fill(Color.white.opacity(isDragging ? 1.0 : 0.88))
+                        .frame(width: max(height, width * fraction), height: height)
+                        .shadow(color: isDragging ? Color.white.opacity(0.35) : .clear, radius: 6)
                 }
                 .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
+                .contentShape(Rectangle().inset(by: -10))
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             if !isDragging {
@@ -609,15 +647,16 @@ struct AppleMusicScrubber: View {
                             onSeek(target)
                         }
                 )
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
+                .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isDragging)
             }
-            .frame(height: 18)
+            .frame(height: 28)
 
             HStack {
                 Text(currentTime.mmss)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.65))
+                    .foregroundStyle(Color.white.opacity(isDragging ? 0.98 : 0.65))
                     .scaleEffect(isDragging ? 1.08 : 1.0, anchor: .leading)
+                    .offset(y: isDragging ? 3 : 0)
                     .monospacedDigit()
                 Spacer()
                 if let badgeText, !badgeText.isEmpty {
@@ -630,9 +669,9 @@ struct AppleMusicScrubber: View {
                             Text(badgeText)
                                 .font(.system(size: 10, weight: .bold))
                         }
-                        .foregroundStyle(Color.white.opacity(0.9))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
                         .background(Color.white.opacity(0.18), in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -640,11 +679,12 @@ struct AppleMusicScrubber: View {
                 }
                 Text(remainingText)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.65))
+                    .foregroundStyle(Color.white.opacity(isDragging ? 0.98 : 0.65))
                     .scaleEffect(isDragging ? 1.08 : 1.0, anchor: .trailing)
+                    .offset(y: isDragging ? 3 : 0)
                     .monospacedDigit()
             }
-            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
+            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isDragging)
         }
     }
 }

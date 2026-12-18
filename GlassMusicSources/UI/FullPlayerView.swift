@@ -128,6 +128,7 @@ struct FullPlayerView: View {
     @State private var showQueue = false
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
+    @State private var selectedArtistName: String?
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var artworkSwipeOffset: CGFloat = 0
@@ -152,7 +153,20 @@ struct FullPlayerView: View {
                             }
                         },
                         onShowQueue: { showQueue = true },
-                        showsQueueButton: true
+                        showsQueueButton: true,
+                        onCollapsePlayer: {
+                            collapseSmoothly(screenHeight: geo.size.height)
+                        },
+                        onHeaderDragChanged: { dy in
+                            if !isDismissDragging { isDismissDragging = true }
+                            dismissDragOffset = max(0, dy)
+                        },
+                        onHeaderDragEnded: { dy, predicted in
+                            finishDismissDrag(dy: dy, predicted: predicted, screenHeight: geo.size.height)
+                        },
+                        onTapArtist: { artistName in
+                            selectedArtistName = artistName
+                        }
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
@@ -195,18 +209,11 @@ struct FullPlayerView: View {
                     }
                     .onEnded { value in
                         guard !showLyrics, isDismissDragging else { return }
-                        let shouldDismiss = value.translation.height > 105
-                            || value.predictedEndTranslation.height > 220
-                        if shouldDismiss {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            isDismissDragging = false
-                            onCollapse()
-                        } else {
-                            withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.84)) {
-                                dismissDragOffset = 0
-                                isDismissDragging = false
-                            }
-                        }
+                        finishDismissDrag(
+                            dy: value.translation.height,
+                            predicted: value.predictedEndTranslation.height,
+                            screenHeight: geo.size.height
+                        )
                     }
             )
             .sheet(isPresented: $showQueue) {
@@ -222,6 +229,43 @@ struct FullPlayerView: View {
                     AlternativeSourcesSheet(track: track)
                 }
             }
+            .sheet(item: Binding(
+                get: { selectedArtistName.map { ArtistNavTarget(name: $0) } },
+                set: { selectedArtistName = $0?.name }
+            )) { target in
+                NavigationStack {
+                    ArtistDetailView(artistName: target.name)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { selectedArtistName = nil }
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private func finishDismissDrag(dy: CGFloat, predicted: CGFloat, screenHeight: CGFloat) {
+        let shouldDismiss = dy > 105 || predicted > 220
+        if shouldDismiss {
+            collapseSmoothly(screenHeight: screenHeight)
+        } else {
+            withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.84)) {
+                dismissDragOffset = 0
+                isDismissDragging = false
+            }
+        }
+    }
+
+    private func collapseSmoothly(screenHeight: CGFloat) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeOut(duration: 0.22)) {
+            dismissDragOffset = max(screenHeight, 600)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 190_000_000)
+            isDismissDragging = false
+            onCollapse()
         }
     }
 
@@ -282,19 +326,34 @@ struct FullPlayerView: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
-                Text(player.currentTrack?.displayArtist ?? "")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color.white.opacity(0.7))
-                    .lineLimit(1)
+                if let track = player.currentTrack {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        selectedArtistName = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(track.displayArtist)
+                                .font(.system(size: 18))
+                                .foregroundStyle(Color.white.opacity(0.76))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.42))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             Spacer()
             if let track = player.currentTrack {
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     library.toggleLike(track)
                 } label: {
                     Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
                         .font(.title3)
                         .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white)
+                        .symbolEffect(.bounce, value: library.isLiked(track))
                 }
                 Menu {
                     Button {
@@ -970,6 +1029,17 @@ private struct AlternativeSourcesSheet: View {
                         .padding()
                 } else {
                     List {
+                        Section {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("音源平台说明")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                Text("• Bilibili（推荐）：DASH 纯音频直出，华语原唱主力\n• NetEase（推荐）：网易云官方原唱，登录后解锁高音质\n• YouTube / Piped：欧美日韩曲库兜底\n点选后自动为本曲永久记住，下次直接播放。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
                         if isLoading {
                             HStack(spacing: 10) {
                                 ProgressView()
@@ -980,6 +1050,7 @@ private struct AlternativeSourcesSheet: View {
                             }
                             .listRowBackground(Color.clear)
                         }
+                        let bestOriginalID = candidates.first(where: { !$0.isLikelyNonOriginal })?.id
                         ForEach(candidates) { item in
                             Button {
                                 player.startSwitchSource(to: item)
@@ -997,8 +1068,14 @@ private struct AlternativeSourcesSheet: View {
                                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                                 .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
                                                 .foregroundStyle(Color.appleMusicPink)
-                                            if item.isLikelyNonOriginal {
-                                                Text("疑似翻唱/伴奏")
+                                            if item.id == bestOriginalID {
+                                                Text("✨ 推荐原唱")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                                    .background(Color.green.opacity(0.20), in: Capsule())
+                                                    .foregroundStyle(Color.green)
+                                            } else if item.isLikelyNonOriginal {
+                                                Text("伴奏/非原唱")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                                     .background(Color.orange.opacity(0.20), in: Capsule())

@@ -18,6 +18,7 @@ enum PublicMetadataService {
             URLQueryItem(name: "entity", value: "song"),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "lang", value: "zh_cn"),
         ]
         guard let url = components?.url else { return [] }
         do {
@@ -45,6 +46,7 @@ enum PublicMetadataService {
             URLQueryItem(name: "entity", value: "album"),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "country", value: "cn"),
+            URLQueryItem(name: "lang", value: "zh_cn"),
         ]
         guard let url = components?.url else { return [] }
         do {
@@ -57,11 +59,16 @@ enum PublicMetadataService {
     }
 
     static func fetchAlbumTracks(collectionID: Int) async -> [Track] {
+        if collectionID < 0 {
+            return await AggregatedSearchService.fetchNetEaseAlbumTracks(albumID: collectionID)
+        }
         var components = URLComponents(string: "https://itunes.apple.com/lookup")
         components?.queryItems = [
             URLQueryItem(name: "id", value: String(collectionID)),
             URLQueryItem(name: "entity", value: "song"),
             URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "country", value: "cn"),
+            URLQueryItem(name: "lang", value: "zh_cn"),
         ]
         guard let url = components?.url else { return [] }
         do {

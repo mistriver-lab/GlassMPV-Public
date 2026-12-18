@@ -1,561 +1,501 @@
 import SwiftUI
 
-// MARK: - Search (Apple Music 搜索：歌曲 / 专辑 / 艺人 / 歌单 四类筛选)
-//
-// 登录后用 Spotify 搜全四类；没登录用 Piped 搜歌，专辑/艺人从结果里
-// 归类，歌单搜本地歌单。所有结果都能播、能喜欢、能加歌单、能下载。
-
-enum SearchCategory: String, CaseIterable {
-    case tracks = "歌曲"
-    case albums = "专辑"
-    case artists = "艺人"
-    case playlists = "歌单"
-}
+// MARK: - 1:1 Apple Music Search View (Multi-Source Aggregated + Visual Category Grid)
 
 struct SearchView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
 
+    enum Scope: String, CaseIterable, Identifiable {
+        case tracks = "歌曲"
+        case artists = "艺人"
+        case albums = "专辑"
+        case playlists = "歌单"
+        var id: String { rawValue }
+    }
+
     @State private var query = ""
-    @State private var category: SearchCategory = .tracks
-    @State private var trackResults: [Track] = []
-    @State private var albumResults: [SpotifyAlbum] = []
-    @State private var publicAlbums: [PublicAlbum] = []
-    @State private var artistResults: [SpotifyArtist] = []
-    @State private var playlistResults: [SpotifyPlaylist] = []
+    @State private var scope: Scope = .tracks
+    @State private var result = AggregatedSearchResult()
+    @State private var spotifyPlaylists: [SpotifyPlaylist] = []
     @State private var isSearching = false
+    @State private var isLoadingMore = false
+    @State private var currentOffset = 0
     @State private var searched = false
-    @State private var searchInstance: String?
-    @State private var searchError: String?
     @State private var addSheetTrack: Track?
-    @State private var openedAlbum: SpotifyAlbum?
-    @State private var openedPublicAlbum: PublicAlbum?
-    @State private var openedArtist: SpotifyArtist?
-    @State private var openedPlaylist: SpotifyPlaylist?
-    @State private var openedLocalPlaylist: LocalPlaylist?
+    @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "GlassMusic.recentSearches") ?? []
+
+    private let hotSearches = ["周杰伦", "孙燕姿", "陈奕迅", "林俊杰", "邓紫棋", "屋顶", "告五人", "Taylor Swift"]
+    private let categoryColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                searchBar
-                categoryChips
-                if isSearching {
-                    ProgressView("正在搜索…")
-                        .padding(.top, 32)
-                } else if searched && isCurrentEmpty {
-                    VStack(spacing: 8) {
-                        Text("没有找到结果，换个歌名或艺人试试")
-                            .foregroundStyle(.secondary)
-                        if let searchError {
-                            Text("音源错误：\(searchError)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else if let searchInstance {
-                            Text("已尝试 \(searchInstance)，未返回匹配结果")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 32)
+            Group {
+                if !searched && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    browseDiscoveryBody
                 } else {
-                    resultsList
+                    searchResultsBody
                 }
-                Spacer()
             }
             .navigationTitle("搜索")
+            .searchable(text: $query, prompt: "艺人、歌曲、专辑以及更多内容")
+            .onSubmit(of: .search) {
+                Task { await performSearch(reset: true) }
+            }
+            .onChange(of: query) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                    clearResults()
+                }
+            }
             .toolbar {
-                ToolbarItem(placement: .bottomBar) {
-                    Text(searchFooterText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        PluginsCenterView()
+                    } label: {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
                 }
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
             }
-            .sheet(item: $openedAlbum) { album in
-                SpotifyAlbumSheet(album: album)
-            }
-            .sheet(item: $openedArtist) { artist in
-                SpotifyArtistSheet(artist: artist)
-            }
-            .sheet(item: $openedPlaylist) { playlist in
-                SpotifyPlaylistSheet(playlist: playlist)
-            }
-            .sheet(item: $openedPublicAlbum) { album in
-                PublicAlbumSheet(album: album)
-            }
-            .sheet(item: $openedLocalPlaylist) { playlist in
-                LocalPlaylistSheet(playlist: playlist)
-            }
         }
     }
 
-    private var searchFooterText: String {
-        if spotify.isLoggedIn { return "Spotify 元数据 · 免费音源播放" }
-        if let host = searchInstance?.replacingOccurrences(of: "https://", with: "") {
-            return "Piped 回退（\(host)）"
-        }
-        return "iTunes 600×600 高清封面 · 免费音源播放"
-    }
+    // MARK: - Empty State: Recent Searches + Hot Keywords + 2-Column Apple Music Category Cards
 
-    private var isCurrentEmpty: Bool {
-        switch category {
-        case .tracks: return trackResults.isEmpty
-        case .albums: return albumResults.isEmpty && publicAlbums.isEmpty && localAlbums.isEmpty
-        case .artists: return artistResults.isEmpty && localArtists.isEmpty
-        case .playlists: return playlistResults.isEmpty && localPlaylists.isEmpty
-        }
-    }
+    private var browseDiscoveryBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if !recentQueries.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("最近搜索")
+                                .font(.headline)
+                            Spacer()
+                            Button("清空") {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                    recentQueries = []
+                                    UserDefaults.standard.removeObject(forKey: "GlassMusic.recentSearches")
+                                }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(Color.appleMusicPink)
+                        }
+                        .padding(.horizontal, 16)
 
-    // MARK: - Search bar + chips
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(recentQueries, id: \.self) { term in
+                                    Button {
+                                        query = term
+                                        Task { await performSearch(reset: true) }
+                                    } label: {
+                                        Text(term)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 7)
+                                            .liquidGlassCapsule()
+                                    }
+                                    .buttonStyle(ScalePressButtonStyle())
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
 
-    private var searchBar: some View {
-        HStack {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("搜索歌曲、艺人、专辑", text: $query)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { Task { await search() } }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                    clearResults()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("热门搜索")
+                        .font(.headline)
+                        .padding(.horizontal, 16)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(hotSearches, id: \.self) { term in
+                                Button {
+                                    query = term
+                                    Task { await performSearch(reset: true) }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "magnifyingglass")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.appleMusicPink)
+                                        Text(term)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                    }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .liquidGlassCapsule()
+                                }
+                                .buttonStyle(ScalePressButtonStyle())
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("浏览分类")
+                        .font(.title3.bold())
+                        .padding(.horizontal, 16)
+
+                    LazyVGrid(columns: categoryColumns, spacing: 12) {
+                        ForEach(MusicCatalogCategories.all) { category in
+                            NavigationLink {
+                                AppleMusicGenreDetailView(category: category)
+                            } label: {
+                                ZStack(alignment: .bottomLeading) {
+                                    LinearGradient(
+                                        colors: category.colors,
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    Image(systemName: category.icon)
+                                        .font(.system(size: 52, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.20))
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                                        .padding(14)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(category.title)
+                                            .font(.headline.bold())
+                                            .foregroundStyle(.white)
+                                        Text(category.subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.82))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(14)
+                                }
+                                .frame(height: 112)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: category.colors.first?.opacity(0.22) ?? .clear, radius: 8, y: 4)
+                            }
+                            .buttonStyle(ScalePressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, 16)
                 }
             }
+            .padding(.top, 8)
+            .padding(.bottom, 110)
         }
-        .padding(10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .padding()
     }
 
-    private var categoryChips: some View {
+    // MARK: - Active Search Results
+
+    private var searchResultsBody: some View {
+        VStack(spacing: 0) {
+            scopeBar
+
+            if isSearching {
+                ProgressView("正在全网聚合检索…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isCurrentScopeEmpty {
+                ContentUnavailableView(
+                    "未找到相关内容",
+                    systemImage: "magnifyingglass",
+                    description: Text("试试换个关键词，或切换上方「歌曲 / 艺人 / 专辑 / 歌单」标签。")
+                )
+            } else {
+                resultsList
+            }
+        }
+    }
+
+    private var scopeBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(SearchCategory.allCases, id: \.self) { item in
+                ForEach(Scope.allCases) { item in
+                    let isSelected = scope == item
                     Button {
-                        category = item
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                            scope = item
+                        }
                     } label: {
-                        Text(item.rawValue)
-                            .font(.subheadline.bold())
-                            .padding(.horizontal, 14)
+                        Text(scopeLabel(item))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .padding(.horizontal, 15)
                             .padding(.vertical, 7)
-                            .background(
-                                category == item ? Color.appleMusicPink : Color.white.opacity(0.12),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(Color.white)
+                            .liquidGlassCapsule(selected: isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ScalePressButtonStyle())
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .padding(.bottom, 8)
     }
 
-    // MARK: - Results
+    private func scopeLabel(_ s: Scope) -> String {
+        switch s {
+        case .tracks: return result.tracks.isEmpty ? "歌曲" : "歌曲 (\(result.tracks.count))"
+        case .artists: return result.artists.isEmpty ? "艺人" : "艺人 (\(result.artists.count))"
+        case .albums: return result.albums.isEmpty ? "专辑" : "专辑 (\(result.albums.count))"
+        case .playlists:
+            let total = result.playlists.count + spotifyPlaylists.count
+            return total == 0 ? "歌单" : "歌单 (\(total))"
+        }
+    }
+
+    private var isCurrentScopeEmpty: Bool {
+        switch scope {
+        case .tracks: return result.tracks.isEmpty
+        case .artists: return result.artists.isEmpty
+        case .albums: return result.albums.isEmpty
+        case .playlists: return result.playlists.isEmpty && spotifyPlaylists.isEmpty
+        }
+    }
 
     @ViewBuilder
     private var resultsList: some View {
-        switch category {
+        switch scope {
         case .tracks:
-            List(trackResults) { track in
-                Button {
-                    Task { await player.play(track: track, in: trackResults) }
-                } label: {
-                    HStack {
-                        TrackRow(track: track)
-                        Spacer()
-                        if let confidence = track.matchConfidence {
-                            Text("匹配 \(Int(confidence * 100))%")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(
-                                    confidence >= 0.6 ? Color.green.opacity(0.25) : Color.orange.opacity(0.25),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(confidence >= 0.6 ? Color.green : Color.orange)
+            List {
+                ForEach(result.tracks) { track in
+                    HStack(spacing: 12) {
+                        Button {
+                            Task { await player.play(track: track, in: result.tracks) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkView(url: track.artworkURL, size: 50, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(track.displayTitle)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 4) {
+                                        Text(track.displayArtist)
+                                        if !track.album.isEmpty {
+                                            Text("· \(track.album)")
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Menu {
+                            TrackMenuButtons(track: track) {
+                                addSheetTrack = track
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                        }
+                    }
+                    .contextMenu {
+                        TrackMenuButtons(track: track) {
+                            addSheetTrack = track
                         }
                     }
                 }
-                .contextMenu {
-                    TrackMenuButtons(track: track) {
-                        addSheetTrack = track
+
+                if !result.tracks.isEmpty {
+                    Button {
+                        Task { await performSearch(reset: false) }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isLoadingMore {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("加载更多歌曲")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.appleMusicPink)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
                     }
                 }
             }
             .listStyle(.plain)
-        case .albums:
-            List {
-                ForEach(albumResults) { album in
-                    Button { openedAlbum = album } label: {
-                        albumRow(name: album.name, subtitle: album.artists?.map { $0.name }.joined(separator: ", ") ?? "", artworkURL: album.artworkURL)
-                    }
-                }
-                ForEach(publicAlbums) { album in
-                    Button { openedPublicAlbum = album } label: {
-                        let meta = [album.artist, album.releaseYear].compactMap { $0 }.joined(separator: " · ")
-                        albumRow(name: album.title, subtitle: meta, artworkURL: album.artworkURL)
-                    }
-                }
-                ForEach(localAlbums, id: \.self) { album in
-                    let tracks = matchingTracks(forAlbum: album)
-                    Button { openedLocalPlaylist = LocalPlaylist(name: album, tracks: tracks) } label: {
-                        albumRow(name: album, subtitle: "\(tracks.count) 首歌曲", artworkURL: tracks.first?.artworkURL)
-                    }
-                }
-            }
-            .listStyle(.plain)
+
         case .artists:
             List {
-                ForEach(artistResults) { artist in
-                    Button { openedArtist = artist } label: {
-                        artistRow(name: artist.name, artworkURL: artist.images?.first?.url.flatMap { URL(string: $0) })
-                    }
-                }
-                ForEach(localArtists, id: \.self) { artist in
-                    let tracks = matchingTracks(forArtist: artist)
-                    Button {
-                        openedLocalPlaylist = LocalPlaylist(name: artist, tracks: tracks)
+                ForEach(result.artists) { artist in
+                    NavigationLink {
+                        ArtistDetailView(artistName: artist.name)
                     } label: {
-                        artistRow(name: artist, artworkURL: tracks.first?.artworkURL)
-                    }
-                }
-            }
-            .listStyle(.plain)
-        case .playlists:
-            List {
-                ForEach(playlistResults) { playlist in
-                    Button { openedPlaylist = playlist } label: {
-                        albumRow(name: playlist.name, subtitle: playlist.trackCount.map { "\($0) 首歌曲" } ?? "", artworkURL: playlist.artworkURL)
-                    }
-                }
-                ForEach(localPlaylists) { playlist in
-                    Button { openedLocalPlaylist = playlist } label: {
-                        albumRow(name: playlist.name, subtitle: "\(playlist.tracks.count) 首歌曲", artworkURL: nil)
-                    }
-                }
-            }
-            .listStyle(.plain)
-        }
-    }
-
-    private func albumRow(name: String, subtitle: String, artworkURL: URL?) -> some View {
-        HStack(spacing: 12) {
-            ArtworkView(url: artworkURL, size: 48)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).lineLimit(1)
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func artistRow(name: String, artworkURL: URL?) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Color(red: 0.16, green: 0.16, blue: 0.20))
-                if let artworkURL {
-                    AsyncImage(url: artworkURL) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Image(systemName: "person.fill").foregroundStyle(Color.white)
+                        HStack(spacing: 12) {
+                            ArtworkView(url: artist.artworkURL, size: 50, cornerRadius: 25)
+                                .clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(artist.name)
+                                    .font(.body.weight(.medium))
+                                if let albums = artist.albumCount, let tracks = artist.trackCount {
+                                    Text("\(tracks) 首歌曲 · \(albums) 张专辑")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("艺人")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
-                } else {
-                    Image(systemName: "person.fill").foregroundStyle(Color.white)
                 }
             }
-            .frame(width: 48, height: 48)
-            .clipShape(Circle())
-            Text(name).lineLimit(1)
-            Spacer()
-            Image(systemName: "chevron.right")
-                .foregroundStyle(.secondary)
+            .listStyle(.plain)
+
+        case .albums:
+            List {
+                ForEach(result.albums) { album in
+                    NavigationLink {
+                        AppleMusicAlbumDetailView(album: album)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ArtworkView(url: album.artworkURL, size: 52, cornerRadius: 9)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(album.name)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(1)
+                                Text(ArtistNormalizer.normalize(album.artist))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+
+        case .playlists:
+            List {
+                ForEach(result.playlists) { pl in
+                    NavigationLink {
+                        AppleMusicPlaylistDetailView(
+                            playlistID: nil,
+                            title: pl.name,
+                            subtitle: pl.creator,
+                            artworkURL: pl.artworkURL,
+                            initialTracks: [],
+                            remotePlaylistToFetch: pl
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            ArtworkView(url: pl.artworkURL, size: 52, cornerRadius: 9)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(pl.name)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(1)
+                                Text("\(pl.creator)\(pl.trackCount.map { " · \($0) 首" } ?? "")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                ForEach(spotifyPlaylists) { pl in
+                    NavigationLink {
+                        AppleMusicPlaylistDetailView(
+                            playlistID: nil,
+                            title: pl.name,
+                            subtitle: "Spotify 歌单",
+                            artworkURL: pl.artworkURL,
+                            initialTracks: []
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            ArtworkView(url: pl.artworkURL, size: 52, cornerRadius: 9)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(pl.name).font(.body.weight(.medium)).lineLimit(1)
+                                Text("Spotify").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
         }
     }
 
-    // MARK: - Local fallbacks (no login: derive from Piped results + library)
-
-    private var localAlbums: [String] {
-        let names = trackResults.map { $0.album }.filter { !$0.isEmpty }
-        return Array(Set(names)).sorted()
-    }
-
-    private var localArtists: [String] {
-        let names = trackResults.map { $0.displayArtist }.filter { $0 != "未知艺人" }
-        return Array(Set(names)).sorted()
-    }
-
-    private var localPlaylists: [LocalPlaylist] {
-        let q = query.lowercased()
-        let mine = library.playlists.filter { q.isEmpty || $0.name.lowercased().contains(q) }
-        let featured = DemoLibrary.featuredPlaylists.filter { q.isEmpty || $0.name.lowercased().contains(q) }
-        return mine + featured
-    }
-
-    private func matchingTracks(forAlbum album: String) -> [Track] {
-        var seen = Set<String>()
-        let combined = trackResults.filter { $0.album == album } + library.tracks(forAlbum: album)
-        return combined.filter { seen.insert($0.id).inserted }
-    }
-
-    private func matchingTracks(forArtist artist: String) -> [Track] {
-        var seen = Set<String>()
-        let combined = trackResults.filter { $0.displayArtist == artist } + library.tracks(forArtist: artist)
-        return combined.filter { seen.insert($0.id).inserted }
-    }
+    // MARK: - Search Actions
 
     private func clearResults() {
-        trackResults = []
-        albumResults = []
-        publicAlbums = []
-        artistResults = []
-        playlistResults = []
-        searchError = nil
+        result = AggregatedSearchResult()
+        spotifyPlaylists = []
+        currentOffset = 0
         searched = false
     }
 
-    private func search() async {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+    private func saveRecentQuery(_ term: String) {
+        var list = recentQueries.filter { $0.lowercased() != term.lowercased() }
+        list.insert(term, at: 0)
+        if list.count > 10 { list = Array(list.prefix(10)) }
+        recentQueries = list
+        UserDefaults.standard.set(list, forKey: "GlassMusic.recentSearches")
+    }
+
+    private func performSearch(reset: Bool) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        searchError = nil
-        searchInstance = nil
-        isSearching = true
-        defer { isSearching = false }
-        if spotify.isLoggedIn {
-            let all = await spotify.searchAll(trimmed)
-            trackResults = all.tracks
-            albumResults = all.albums
-            publicAlbums = []
-            artistResults = all.artists
-            playlistResults = all.playlists
+
+        if reset {
+            saveRecentQuery(trimmed)
+            isSearching = true
+            currentOffset = 0
         } else {
-            async let itunesTracks = PublicMetadataService.searchTracks(query: trimmed, limit: 25)
-            async let itunesAlbums = PublicMetadataService.searchAlbums(query: trimmed, limit: 15)
-            let tracks = await itunesTracks
-            publicAlbums = await itunesAlbums
-            albumResults = []
-            artistResults = []
-            playlistResults = []
-            if !tracks.isEmpty {
-                trackResults = tracks
-            } else {
-                let result = await RealAudioService.searchReal(query: trimmed)
-                trackResults = result.candidates.map { $0.track }
-                searchInstance = result.instanceUsed
-                searchError = result.error
+            guard !isLoadingMore else { return }
+            isLoadingMore = true
+            currentOffset += 30
+        }
+        defer {
+            isSearching = false
+            isLoadingMore = false
+        }
+
+        async let aggregated = AggregatedSearchService.searchAll(query: trimmed, offset: currentOffset)
+        var spTracks: [Track] = []
+        var spPlaylists: [SpotifyPlaylist] = []
+        if reset && spotify.isLoggedIn {
+            let sp = await spotify.searchAll(trimmed)
+            spTracks = sp.tracks
+            spPlaylists = sp.playlists
+        }
+
+        let agg = await aggregated
+        if reset {
+            var seen = Set<String>()
+            var combinedTracks: [Track] = []
+            for t in spTracks + agg.tracks {
+                let k = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: t.artist).lowercased())"
+                if seen.insert(k).inserted { combinedTracks.append(t) }
+            }
+            result = AggregatedSearchResult(
+                tracks: combinedTracks,
+                albums: agg.albums,
+                artists: agg.artists,
+                playlists: agg.playlists
+            )
+            spotifyPlaylists = spPlaylists
+        } else {
+            var seen = Set(result.tracks.map {
+                "\(ArtistNormalizer.cleanTitleForSearch($0.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: $0.artist).lowercased())"
+            })
+            for t in agg.tracks {
+                let k = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: t.artist).lowercased())"
+                if seen.insert(k).inserted { result.tracks.append(t) }
             }
         }
         searched = true
-    }
-}
-
-private struct PublicAlbumSheet: View {
-    let album: PublicAlbum
-    @EnvironmentObject private var player: AudioPlayerManager
-    @Environment(\.dismiss) private var dismiss
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("正在加载专辑曲目…")
-                } else if tracks.isEmpty {
-                    Text("未找到这张专辑的曲目。").foregroundStyle(.secondary)
-                } else {
-                    List(tracks) { track in
-                        Button {
-                            Task { await player.play(track: track, in: tracks); dismiss() }
-                        } label: { TrackRow(track: track) }
-                    }.listStyle(.plain)
-                }
-            }
-            .navigationTitle(album.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .task { tracks = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id); isLoading = false }
-        }
-    }
-}
-
-// MARK: - Spotify detail sheets
-
-private struct SpotifyAlbumSheet: View {
-    let album: SpotifyAlbum
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var spotify: SpotifyService
-    @Environment(\.dismiss) private var dismiss
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("正在加载歌曲…")
-                } else if tracks.isEmpty {
-                    Text("这张专辑没有找到歌曲。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    List(tracks) { track in
-                        Button {
-                            Task {
-                                await player.play(track: track, in: tracks)
-                                dismiss()
-                            }
-                        } label: {
-                            TrackRow(track: track)
-                        }
-                    }
-                    .listStyle(.plain)
-                }
-            }
-            .navigationTitle(album.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task {
-                tracks = await spotify.fetchAlbumTracks(album.id)
-                isLoading = false
-            }
-        }
-    }
-}
-
-private struct SpotifyArtistSheet: View {
-    let artist: SpotifyArtist
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var spotify: SpotifyService
-    @Environment(\.dismiss) private var dismiss
-    @State private var albums: [SpotifyAlbum] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("正在加载专辑…")
-                } else if albums.isEmpty {
-                    Text("没有找到这位艺人的专辑。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    List(albums) { album in
-                        NavigationLink(album.name) {
-                            SpotifyAlbumTracksView(album: album)
-                        }
-                    }
-                    .listStyle(.plain)
-                }
-            }
-            .navigationTitle(artist.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task {
-                albums = await spotify.fetchArtistAlbums(artist.id)
-                isLoading = false
-            }
-        }
-    }
-}
-
-private struct SpotifyAlbumTracksView: View {
-    let album: SpotifyAlbum
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var spotify: SpotifyService
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        Group {
-            if isLoading {
-                ProgressView("正在加载歌曲…")
-            } else if tracks.isEmpty {
-                Text("这张专辑没有找到歌曲。")
-                    .foregroundStyle(.secondary)
-            } else {
-                List(tracks) { track in
-                    Button {
-                        Task { await player.play(track: track, in: tracks) }
-                    } label: {
-                        TrackRow(track: track)
-                    }
-                }
-                .listStyle(.plain)
-            }
-        }
-        .navigationTitle(album.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            tracks = await spotify.fetchAlbumTracks(album.id)
-            isLoading = false
-        }
-    }
-}
-
-private struct SpotifyPlaylistSheet: View {
-    let playlist: SpotifyPlaylist
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var spotify: SpotifyService
-    @Environment(\.dismiss) private var dismiss
-    @State private var tracks: [Track] = []
-    @State private var isLoading = true
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("正在加载歌曲…")
-                } else if tracks.isEmpty {
-                    Text("这个歌单里没有歌曲，或加载失败。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    List(tracks) { track in
-                        Button {
-                            Task {
-                                await player.play(track: track, in: tracks)
-                                dismiss()
-                            }
-                        } label: {
-                            TrackRow(track: track)
-                        }
-                    }
-                    .listStyle(.plain)
-                }
-            }
-            .navigationTitle(playlist.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task {
-                tracks = await spotify.fetchPlaylistTracks(playlist.id)
-                isLoading = false
-            }
-        }
     }
 }

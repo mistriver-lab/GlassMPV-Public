@@ -237,6 +237,8 @@ final class AudioPlayerManager: ObservableObject {
             resolveError = "切换至 \(candidate.source.label) 失败：\(result.failureReason ?? "请尝试其他候选音源")"
             return
         }
+        // Remember the user's verified manual choice (Spotube-style pinned source).
+        PinnedSourceStore.pin(candidate: candidate, for: track)
         attachAndPlay(
             resolved: resolved,
             generation: generation,
@@ -435,6 +437,47 @@ final class AudioPlayerManager: ObservableObject {
         } else {
             currentIndex = max(currentIndex - removedBefore, 0)
             if shuffleEnabled { rebuildShuffleOrder(anchoring: currentIndex) }
+        }
+    }
+
+    /// 下一首插播（Apple Music「下一首播放」）。若当前队列为空则直接播放。
+    func playNext(_ track: Track) {
+        if queue.isEmpty || currentTrack == nil {
+            Task { await play(track: track, in: [track]) }
+            return
+        }
+        let insertIndex = min(currentIndex + 1, queue.count)
+        queue.insert(track, at: insertIndex)
+        if shuffleEnabled {
+            // Shift indices >= insertIndex and place the new track right after shuffleCursor.
+            shuffleOrder = shuffleOrder.map { $0 >= insertIndex ? $0 + 1 : $0 }
+            let nextCursor = min(shuffleCursor + 1, shuffleOrder.count)
+            shuffleOrder.insert(insertIndex, at: nextCursor)
+        }
+    }
+
+    /// 添加到队尾（Apple Music「最后播放」）。若当前队列为空则直接播放。
+    func appendToQueue(_ track: Track) {
+        if queue.isEmpty || currentTrack == nil {
+            Task { await play(track: track, in: [track]) }
+            return
+        }
+        let newIndex = queue.count
+        queue.append(track)
+        if shuffleEnabled {
+            shuffleOrder.append(newIndex)
+        }
+    }
+
+    /// 队列页拖拽调整顺序。
+    func moveQueue(from source: IndexSet, to destination: Int) {
+        let currentID = currentTrack?.id
+        queue.move(fromOffsets: source, toOffset: destination)
+        if let currentID, let newIdx = queue.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIdx
+        }
+        if shuffleEnabled {
+            rebuildShuffleOrder(anchoring: currentIndex)
         }
     }
 

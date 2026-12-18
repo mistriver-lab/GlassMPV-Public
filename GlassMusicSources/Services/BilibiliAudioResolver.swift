@@ -1,19 +1,39 @@
 import Foundation
 
-// MARK: - Bilibili Full-Track Audio Resolver (SPI buvid3/4 + Search + Progressive MP4/AAC)
+// MARK: - Bilibili Full-Track Audio Resolver (SPI buvid3/4 + User SESSDATA + DASH M4A + Progressive MP4)
 //
-// Live-verified 2026-12-18:
-//  * /x/frontend/finger/spi issues anonymous buvid3/buvid4 cookies without login.
-//  * /x/web-interface/search/type returns full-length music videos (Chinese & English).
-//  * /x/player/playurl?fnval=1&platform=html5&high_quality=1 returns a progressive
-//    ftypisom MP4/AAC URL (HTTP 206 Range supported) that iOS AVPlayer plays natively.
+// Upgrades:
+//  * Merges user-authenticated SESSDATA from Keychain when signed in (unlocks 30280 / Hi-Res streams).
+//  * Prefers DASH audio-only M4A/AAC streams (`fnval=16`) — dramatically raises hit rate for songs whose
+//    videos no longer expose legacy progressive `durl` MP4 (e.g. Jay Chou tracks like "屋顶").
+//  * Falls back seamlessly to progressive HTML5 MP4 (`fnval=1&platform=html5`).
+//  * Strictly rejects instrumentals, KTV, covers, and sped-up edits during automatic playback unless
+//    explicitly requested by the track title.
 
 actor BilibiliCookieStore {
     static let shared = BilibiliCookieStore()
-    private var cachedCookie: String?
+    static let sessdataKeychainKey = "GlassMusic.bilibili.sessdata"
+    private var cachedAnonCookie: String?
+
+    func invalidate() {
+        cachedAnonCookie = nil
+    }
 
     func cookieHeader() async -> String {
-        if let cachedCookie { return cachedCookie }
+        let base = await anonymousCookieHeader()
+        if let sess = KeychainStore.read(forKey: Self.sessdataKeychainKey),
+           !sess.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = sess.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.contains("SESSDATA=") {
+                return "\(base); \(trimmed)"
+            }
+            return "\(base); SESSDATA=\(trimmed)"
+        }
+        return base
+    }
+
+    private func anonymousCookieHeader() async -> String {
+        if let cachedAnonCookie { return cachedAnonCookie }
         guard let url = URL(string: "https://api.bilibili.com/x/frontend/finger/spi") else {
             return "buvid3=glassmusic0000infoc"
         }
@@ -25,7 +45,7 @@ actor BilibiliCookieStore {
             if let b3 = resp.data?.b_3, !b3.isEmpty {
                 let b4 = resp.data?.b_4 ?? ""
                 let cookie = b4.isEmpty ? "buvid3=\(b3)" : "buvid3=\(b3); buvid4=\(b4)"
-                cachedCookie = cookie
+                cachedAnonCookie = cookie
                 return cookie
             }
         } catch {
@@ -40,10 +60,36 @@ enum BilibiliAudioResolver {
     static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     static func searchCandidates(track: Track, query: String) async -> [AudioService.AudioCandidate] {
+        let primaryQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
+        let effectiveQuery = primaryQuery.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : primaryQuery
+        var candidates = await fetchSearchBatch(track: track, query: effectiveQuery, pageSize: 12)
+
+        // If first pass returned no clean original candidates, retry with explicit "原唱" hint.
+        let hasOriginal = candidates.contains { !$0.isLikelyNonOriginal && $0.confidence >= 0.42 }
+        if !hasOriginal {
+            let fallbackQuery = "\(effectiveQuery) 原唱"
+            let extra = await fetchSearchBatch(track: track, query: fallbackQuery, pageSize: 10)
+            var seen = Set(candidates.map(\.id))
+            for item in extra where seen.insert(item.id).inserted {
+                candidates.append(item)
+            }
+        }
+
+        let sorted = candidates.sorted { lhs, rhs in
+            if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
+                return !lhs.isLikelyNonOriginal
+            }
+            return lhs.confidence > rhs.confidence
+        }
+        await AppLogger.shared.log(.audio, "Bilibili search '\(effectiveQuery)' -> \(sorted.count) candidates (originals: \(sorted.filter { !$0.isLikelyNonOriginal }.count))")
+        return sorted
+    }
+
+    private static func fetchSearchBatch(track: Track, query: String, pageSize: Int) async -> [AudioService.AudioCandidate] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=\(encoded)&page=1&page_size=6")
+              let url = URL(string: "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=\(encoded)&page=1&page_size=\(pageSize)")
         else { return [] }
 
         let cookie = await BilibiliCookieStore.shared.cookieHeader()
@@ -66,7 +112,6 @@ enum BilibiliAudioResolver {
                 let cleanTitle = stripHTMLTags(item.title ?? "")
                 let author = item.author ?? ""
                 let dur = parseDuration(item.duration)
-                // Prefer full-length original songs; strongly penalize covers, instrumentals, reactions, and duration mismatches.
                 let nonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
                 var conf = RealAudioService.scoreQueryMatch(
                     candidateTitle: cleanTitle,
@@ -80,14 +125,16 @@ enum BilibiliAudioResolver {
                     if let expected = track.duration, expected >= 60 {
                         let diff = abs(dur - expected)
                         if diff <= 12 {
-                            conf += 0.18
-                        } else if diff > 35 {
-                            conf -= 0.25
+                            conf += 0.20
+                        } else if diff <= 25 {
+                            conf += 0.08
+                        } else if diff > 40 {
+                            conf -= 0.30
                         }
-                    } else if dur >= 90 && dur <= 480 {
-                        conf += 0.12
-                    } else if dur < 45 || dur > 900 {
-                        conf -= 0.25
+                    } else if dur >= 105 && dur <= 450 {
+                        conf += nonOrig ? 0.0 : 0.10
+                    } else if dur < 50 || dur > 720 {
+                        conf -= 0.28
                     }
                 }
                 conf = min(1.0, max(0.05, conf))
@@ -104,14 +151,7 @@ enum BilibiliAudioResolver {
                     isLikelyNonOriginal: nonOrig
                 ))
             }
-            let sorted = candidates.sorted { lhs, rhs in
-                if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
-                    return !lhs.isLikelyNonOriginal
-                }
-                return lhs.confidence > rhs.confidence
-            }
-            await AppLogger.shared.log(.audio, "Bilibili search '\(trimmed)' -> \(sorted.count) candidates")
-            return sorted
+            return candidates
         } catch {
             await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-search", reason: error.localizedDescription)
             await AppLogger.shared.log(.audio, "Bilibili search error: \(error.localizedDescription)")
@@ -121,7 +161,9 @@ enum BilibiliAudioResolver {
 
     static func resolve(track: Track, query: String) async -> ResolvedAudio? {
         let candidates = await searchCandidates(track: track, query: query)
-        for candidate in candidates.prefix(4) {
+        // Hard-block instrumentals / KTV / covers during automatic resolution so we never silently play karaoke tracks.
+        let strictOriginals = candidates.filter { !$0.isLikelyNonOriginal }
+        for candidate in strictOriginals.prefix(6) {
             if let bvid = candidate.bvid, let audio = await resolveBvid(bvid) {
                 let verdict = await AudioService.probePlayable(audio, expectedDuration: track.duration)
                 if verdict.isValid {
@@ -149,7 +191,13 @@ enum BilibiliAudioResolver {
                 return nil
             }
 
-            // Step 2: fetch progressive HTML5 MP4 stream (AVPlayer native)
+            // Step 2A: Prefer DASH pure audio stream (M4A/AAC, 30280=192kbps -> 30232=132kbps -> 30216=64kbps).
+            // Works on modern Bilibili videos that no longer serve legacy progressive `durl`.
+            if let dashAudio = await fetchDashAudio(bvid: bvid, cid: cid, cookie: cookie) {
+                return dashAudio
+            }
+
+            // Step 2B: Fallback to progressive HTML5 MP4 stream (AVPlayer native)
             guard let playURL = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1") else {
                 return nil
             }
@@ -163,13 +211,13 @@ enum BilibiliAudioResolver {
             guard let streamStr = playResp.data?.durl?.first?.url,
                   let streamURL = URL(string: streamStr)
             else {
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-playurl", reason: "empty durl for \(bvid)")
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-playurl", reason: "empty dash & durl for \(bvid)")
                 return nil
             }
 
             let detail = "bili:\(bvid)"
             await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
-            await AppLogger.shared.log(.audio, "Bilibili resolved \(detail)")
+            await AppLogger.shared.log(.audio, "Bilibili resolved progressive \(detail)")
             return ResolvedAudio(
                 url: streamURL,
                 source: .bilibili,
@@ -185,6 +233,54 @@ enum BilibiliAudioResolver {
             await AppLogger.shared.log(.audio, "Bilibili resolve \(bvid) failed: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    private static func fetchDashAudio(bvid: String, cid: Int, cookie: String) async -> ResolvedAudio? {
+        guard let url = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=80&fnval=16&fnver=0&fourk=1") else {
+            return nil
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            let resp = try JSONDecoder().decode(BiliPlayURLResponse.self, from: data)
+            let audios = resp.data?.dash?.audio ?? []
+            // Prefer AAC/MP4A streams playable natively by AVPlayer, sorted by highest bandwidth/id.
+            let playable = audios
+                .filter { item in
+                    let mime = (item.mimeType ?? "").lowercased()
+                    let codecs = (item.codecs ?? "").lowercased()
+                    return mime.contains("mp4") || codecs.contains("mp4a") || codecs.isEmpty
+                }
+                .sorted { ($0.bandwidth ?? $0.id ?? 0) > ($1.bandwidth ?? $1.id ?? 0) }
+
+            for item in playable {
+                let candidateURLs = ([item.baseUrl, item.base_url] + (item.backupUrl ?? []) + (item.backup_url ?? []))
+                    .compactMap { $0 }
+                    .compactMap { URL(string: $0) }
+                if let bestURL = candidateURLs.first {
+                    let detail = "bili-dash:\(bvid)"
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
+                    await AppLogger.shared.log(.audio, "Bilibili resolved DASH audio \(detail) id=\(item.id ?? 0)")
+                    return ResolvedAudio(
+                        url: bestURL,
+                        source: .bilibili,
+                        format: .aacMP4,
+                        providerDetail: detail,
+                        headers: [
+                            "Referer": "https://www.bilibili.com/",
+                            "User-Agent": desktopUA,
+                        ]
+                    )
+                }
+            }
+        } catch {
+            await AppLogger.shared.log(.audio, "Bilibili DASH fetch \(bvid) failed: \(error.localizedDescription)")
+        }
+        return nil
     }
 
     private static func stripHTMLTags(_ text: String) -> String {
@@ -238,8 +334,22 @@ private struct BiliPlayURLResponse: Decodable {
     struct DurlItem: Decodable {
         var url: String?
     }
+    struct DashAudioItem: Decodable {
+        var id: Int?
+        var baseUrl: String?
+        var base_url: String?
+        var backupUrl: [String]?
+        var backup_url: [String]?
+        var bandwidth: Int?
+        var mimeType: String?
+        var codecs: String?
+    }
+    struct DashObj: Decodable {
+        var audio: [DashAudioItem]?
+    }
     struct DataObj: Decodable {
         var durl: [DurlItem]?
+        var dash: DashObj?
     }
     var data: DataObj?
 }
