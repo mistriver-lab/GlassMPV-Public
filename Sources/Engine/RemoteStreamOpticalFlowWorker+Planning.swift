@@ -1,4 +1,43 @@
+import CoreVideo
 import Foundation
+
+enum RemoteOpticalFlowPayload: @unchecked Sendable {
+    case pixelBuffer(CVPixelBuffer)
+    case detailAssistedPixelBuffer(buffer: CVPixelBuffer, prevRaw: CVPixelBuffer, currRaw: CVPixelBuffer, phase: Float)
+    case flowWarped(
+        prevBuffer: CVPixelBuffer, currBuffer: CVPixelBuffer,
+        forwardFlow: CVPixelBuffer, backwardFlow: CVPixelBuffer,
+        phase: Float, flowSignX: Float = 1.0, flowSignY: Float = 1.0, isNormalizedUV: Bool = false
+    )
+    case metalFlowWarped(
+        prevBuffer: CVPixelBuffer, currBuffer: CVPixelBuffer,
+        forwardFlow: SendableMetalTexture, backwardFlow: SendableMetalTexture,
+        phase: Float, isSceneCut: Bool = false
+    )
+}
+
+struct RemoteOpticalFlowOutputFrame: @unchecked Sendable {
+    let pts: Double
+    let payload: RemoteOpticalFlowPayload
+    let seekGeneration: UInt64
+
+    init(pts: Double, payload: RemoteOpticalFlowPayload, seekGeneration: UInt64 = 0) {
+        self.pts = pts; self.payload = payload; self.seekGeneration = seekGeneration
+    }
+
+    init(pts: Double, buffer: CVPixelBuffer, seekGeneration: UInt64 = 0) {
+        self.pts = pts; self.payload = .pixelBuffer(buffer); self.seekGeneration = seekGeneration
+    }
+
+    var rawFallbackBuffer: CVPixelBuffer {
+        switch payload {
+        case .pixelBuffer(let buffer): return buffer
+        case .detailAssistedPixelBuffer(let buffer, _, _, _): return buffer
+        case .flowWarped(_, let currBuffer, _, _, _, _, _, _): return currBuffer
+        case .metalFlowWarped(_, let currBuffer, _, _, _, _): return currBuffer
+        }
+    }
+}
 
 extension RemoteOpticalFlowBudgetPlanner {
     static func shouldAttachRawDetailReference(sourceWidth: Int, sourceHeight: Int, candidateWidth: Int, candidateHeight: Int) -> Bool {

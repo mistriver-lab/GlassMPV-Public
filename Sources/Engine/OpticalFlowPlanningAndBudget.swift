@@ -194,7 +194,7 @@ enum OpticalFlowResolutionPlanner: Sendable {
         return (1000.0 / safeFPS) / safeSpeed
     }
 
-    /// 高倍速光流自动旁路策略：加速播放且倍速 >=1.5x 或真实源帧率已达 >=45fps 时直通原画 4K，避免叠乘插帧超预算降画质
+    /// 高倍速光流自动旁路策略：保留 24/30fps @ 1.5x 实时补帧；仅在 >=1.95x 或源帧率×倍速 >=58fps 时直通原画
     static func shouldBypassOpticalFlowForPlaybackSpeed(
         sourceFPS: Double,
         playbackSpeed: Double
@@ -202,7 +202,26 @@ enum OpticalFlowResolutionPlanner: Sendable {
         let safeFPS = max(12.0, sourceFPS.isFinite ? sourceFPS : 24.0)
         let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(0.25, playbackSpeed)) : 1.0
         guard safeSpeed > 1.05 else { return false }
-        return safeSpeed >= 1.49 || (safeFPS * safeSpeed) >= 45.0
+        return safeSpeed >= 1.95 || (safeFPS * safeSpeed) >= 58.0
+    }
+
+    /// 倍速播放时临时封顶光流目标档位，避免媒体时间轴插帧叠加倍速超出物理屏幕上限（如 120fps × 1.5x = 180fps）
+    static func speedCappedTargetTier(
+        requestedTier: OpticalFlowTargetFPS,
+        sourceFPS: Double,
+        playbackSpeed: Double,
+        maxScreenFPS: Int = 120
+    ) -> OpticalFlowTargetFPS {
+        let safeSrc = max(12.0, sourceFPS.isFinite ? sourceFPS : 24.0)
+        let safeSpeed = (playbackSpeed.isFinite && playbackSpeed > 0) ? min(3.0, max(0.25, playbackSpeed)) : 1.0
+        guard safeSpeed > 1.05 else { return requestedTier }
+        let capHz = Double(max(60, maxScreenFPS)) + 2.0
+        var tier = requestedTier
+        while tier.effectiveTargetFPS(sourceFPS: safeSrc) * safeSpeed > capHz,
+              let lower = tier.nextLowerTier {
+            tier = lower
+        }
+        return tier
     }
 
     /// 低倍速（如 1.25x）禁止 budgetGuard 因墙钟预算压缩而永久降分辨率

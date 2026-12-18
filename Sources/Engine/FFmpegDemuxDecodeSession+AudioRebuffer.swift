@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import os
+import QuartzCore
 
 extension FFmpegDemuxDecodeSession {
     func tryResumeFromRebufferingIfReady() {
@@ -41,22 +42,52 @@ extension FFmpegDemuxDecodeSession {
 
     func tryFinishInitialAudioPrebufferIfReady(forceOnEnd: Bool = false) {
         let aEOF: Bool
+        let vEOF: Bool
 #if canImport(FFmpegKit)
         aEOF = forceOnEnd || audioPacketQueue.isEOFReached()
+        vEOF = forceOnEnd || videoPacketQueue.isEOFReached()
 #else
         aEOF = true
+        vEOF = true
 #endif
-        let ready = controlLock.withLock { f -> Bool in
-            guard f.awaitingInitialAudioPrebuffer, !f.paused, !f.stopped else { return false }
-            let enough = aEOF || f.queuedAudioSamples >= FFmpegRebufferGate.initialPrebufferAudioSamples
-            if enough {
-                f.awaitingInitialAudioPrebuffer = false
+        let nowHost = CACurrentMediaTime()
+        let releaseInfo = controlLock.withLock { f -> (anchorPTS: Double?, rate: Double, timedOut: Bool)? in
+            guard f.awaitingInitialAudioPrebuffer, !f.paused, !f.stopped else { return nil }
+            guard f.requestedSeekGeneration == f.committedSeekGeneration else { return nil }
+            let audioEnough = aEOF || f.queuedAudioSamples >= FFmpegRebufferGate.initialPrebufferAudioSamples
+            guard audioEnough else { return nil }
+            let videoTimedOut = f.awaitingInitialVideoReady && f.avSyncGateDeadlineHost > 0 && nowHost >= f.avSyncGateDeadlineHost
+            let videoReady = !f.awaitingInitialVideoReady || vEOF || videoTimedOut
+            guard videoReady else { return nil }
+            f.awaitingInitialAudioPrebuffer = false
+            f.awaitingInitialVideoReady = false
+            let anchorTarget = f.firstReadyAudioPTS ?? f.firstReadyVideoPTS
+            if let anchorTarget, anchorTarget.isFinite, anchorTarget >= 0 {
+                f.isClockAnchored = true
+                return (anchorTarget, f.speed, videoTimedOut)
             }
-            return enough
+            return (nil, f.speed, videoTimedOut)
         }
-        guard ready else { return }
+        guard let releaseInfo else { return }
+        if releaseInfo.timedOut {
+            onLog?("[ffmpeg][sync] 视频起播闸门超时(1.8s)，先行放行音频时钟防卡死")
+        }
+        if let anchorPTS = releaseInfo.anchorPTS {
+            clockState.reset(pts: anchorPTS, isPaused: false, rate: releaseInfo.rate)
+        }
         clockState.setAudioStarved(false)
         safePlayAudioNodeIfRunning()
+    }
+
+    func pollAVSyncGateTimeoutIfNeeded() {
+        let shouldRelease = controlLock.withLock { f -> Bool in
+            guard f.awaitingInitialAudioPrebuffer, f.awaitingInitialVideoReady, !f.paused, !f.stopped,
+                  f.requestedSeekGeneration == f.committedSeekGeneration, f.avSyncGateDeadlineHost > 0 else { return false }
+            return CACurrentMediaTime() >= f.avSyncGateDeadlineHost
+        }
+        if shouldRelease {
+            audioQueue.async { [weak self] in self?.tryFinishInitialAudioPrebufferIfReady() }
+        }
     }
 
     func scheduleAudioChunk(_ chunk: FFmpegAudioPCMChunk, generation: UInt64) {
@@ -134,6 +165,11 @@ extension FFmpegDemuxDecodeSession {
     }
 
     func resumeAudioOutputAfterUnpause() {
+        controlLock.withLock { f in
+            if f.awaitingInitialAudioPrebuffer && f.awaitingInitialVideoReady && !f.paused && !f.stopped {
+                f.avSyncGateDeadlineHost = CACurrentMediaTime() + 1.8
+            }
+        }
         tryFinishInitialAudioPrebufferIfReady()
         tryResumeFromRebufferingIfReady()
         let flags = controlLock.withLock { $0 }

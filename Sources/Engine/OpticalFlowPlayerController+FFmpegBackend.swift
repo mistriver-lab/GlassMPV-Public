@@ -53,6 +53,15 @@ extension OpticalFlowPlayerController {
         ffmpegVideoWidthSnapshot = 0
         bufferLock.unlock()
 
+        let session = FFmpegDemuxDecodeSession(
+            url: playbackURL,
+            headers: sessionHeaders,
+            startAt: startAt,
+            autoPlay: autoPlay,
+            speed: Double(playbackSpeed)
+        )
+        session.setAudioEnhancementPreset(audioEnhancementPreset)
+
         if enableInterpolation {
             let resolvedFPS = targetFPS.effectiveTargetFPS(sourceFPS: 24.0)
             let limits = OpticalFlowResolutionPlanner.recommendedQueueLimits(targetFPS: resolvedFPS)
@@ -75,7 +84,13 @@ extension OpticalFlowPlayerController {
             remoteFlowWorker = makeRemoteFlowWorker(
                 targetFPS: targetFPS,
                 sourceFPS: 24.0,
-                token: token
+                token: token,
+                seekGenerationValidator: { [weak session] gen in
+                    session?.matchesActiveSeekGeneration(gen) ?? false
+                },
+                onFirstBatchEnqueued: { [weak session] gen, firstPTS in
+                    session?.markVideoReadyForStart(generation: gen, firstVideoPTS: firstPTS)
+                }
             )
         } else {
             bufferLock.lock()
@@ -84,15 +99,6 @@ extension OpticalFlowPlayerController {
             bufferLock.unlock()
             remoteFlowWorker = nil
         }
-
-        let session = FFmpegDemuxDecodeSession(
-            url: playbackURL,
-            headers: sessionHeaders,
-            startAt: startAt,
-            autoPlay: autoPlay,
-            speed: Double(playbackSpeed)
-        )
-        session.setAudioEnhancementPreset(audioEnhancementPreset)
         session.canAcceptMoreVideoFrames = { [weak self] in
             guard let self, self.isTokenValid(token) else { return false }
             self.bufferLock.lock()
@@ -206,12 +212,15 @@ extension OpticalFlowPlayerController {
                     )
                     self.updateFFmpegQueueLagSnapshot(self.remotePacerLagSeconds)
                     worker.updatePlaybackSpeed(Double(self.playbackSpeed))
-                    worker.reconfigure(
-                        targetFPS: tier,
-                        sourceFPS: safeFPS,
-                        spatial2x: self.enableSpatial2xUpscale,
-                        enginePreference: self.interpolationEnginePreference
-                    )
+                    if abs(safeFPS - 24.0) > 0.5 || tier != self.requestedTargetFPS {
+                        session.resetVideoReadyGateForWorkerReconfigure()
+                        worker.reconfigure(
+                            targetFPS: tier,
+                            sourceFPS: safeFPS,
+                            spatial2x: self.enableSpatial2xUpscale,
+                            enginePreference: self.interpolationEnginePreference
+                        )
+                    }
                 }
 
                 self.ffmpegSubtitleTrackHandler?(meta.subtitleTracks)
@@ -223,9 +232,9 @@ extension OpticalFlowPlayerController {
             }
         }
 
-        session.onVideoFrame = { [weak self] pts, box in
-            guard let self, self.isTokenValid(token) else { return }
-            self.handleFFmpegDecodedVideoFrame(pts: pts, box: box, token: token)
+        session.onVideoFrame = { [weak self, weak session] pts, box, seekGeneration in
+            guard let self, let session, self.isTokenValid(token) else { return }
+            self.handleFFmpegDecodedVideoFrame(pts: pts, box: box, seekGeneration: seekGeneration, session: session, token: token)
         }
 
         session.onSubtitleLines = { [weak self, weak session] lines, startTime, expiresAt, subGen in
@@ -317,38 +326,40 @@ extension OpticalFlowPlayerController {
     private func handleFFmpegDecodedVideoFrame(
         pts: Double,
         box: RemoteSendablePixelBuffer,
+        seekGeneration: UInt64,
+        session: FFmpegDemuxDecodeSession,
         token: UUID
     ) {
+        guard session.matchesActiveSeekGeneration(seekGeneration) else { return }
         var shouldSubmitToWorker = false
+        var shouldMarkPassthroughReady = false
         var shouldNotifyMainFrame = false
 
         let decodedWidth = CVPixelBufferGetWidth(box.buffer)
         bufferLock.lock()
+        guard session.matchesActiveSeekGeneration(seekGeneration) else {
+            bufferLock.unlock()
+            return
+        }
         ffmpegVideoWidthSnapshot = decodedWidth
-        let seekPending = remoteIsSeekPendingSnapshot
         let interpActive = remoteInterpolationActiveFlag && remoteFlowWorker != nil
-        if !seekPending {
-            if interpActive {
-                shouldSubmitToWorker = true
-            } else {
-                let cap = 16
-                if remoteFrameQueue.count >= cap {
-                    remoteFrameQueue.removeFirst()
-                }
-                remoteFrameQueue.append((pts: pts, buffer: .pixelBuffer(box.buffer)))
-                if pts > lastEnqueuedPTS {
-                    lastEnqueuedPTS = pts
-                }
-            }
+        if interpActive {
+            shouldSubmitToWorker = true
+        } else {
+            let cap = 16
+            if remoteFrameQueue.count >= cap { remoteFrameQueue.removeFirst() }
+            remoteFrameQueue.append((pts: pts, buffer: .pixelBuffer(box.buffer)))
+            if pts > lastEnqueuedPTS { lastEnqueuedPTS = pts }
+            shouldMarkPassthroughReady = true
         }
         shouldNotifyMainFrame = !didNotifyFFmpegFirstFrame
-        if shouldNotifyMainFrame {
-            didNotifyFFmpegFirstFrame = true
-        }
+        if shouldNotifyMainFrame { didNotifyFFmpegFirstFrame = true }
         bufferLock.unlock()
 
         if shouldSubmitToWorker, let worker = remoteFlowWorker {
-            worker.submitFrame(pts: pts, box: box)
+            worker.submitFrame(pts: pts, box: box, seekGeneration: seekGeneration)
+        } else if shouldMarkPassthroughReady {
+            session.markVideoReadyForStart(generation: seekGeneration, firstVideoPTS: pts)
         }
 
         if shouldNotifyMainFrame {
@@ -373,6 +384,7 @@ extension OpticalFlowPlayerController {
     @MainActor
     func handleFFmpegDisplayTick(on layer: AVSampleBufferDisplayLayer) {
         guard let session = ffmpegSession else { return }
+        session.pollAVSyncGateTimeoutIfNeeded()
         let hostTime = CACurrentMediaTime()
         let clockPTS = session.currentPlaybackClockSeconds()
         updateLatestAudioTime(clockPTS)
@@ -382,12 +394,13 @@ extension OpticalFlowPlayerController {
         }
 
         let isInterp = isInterpolationEnabled && remoteFlowWorker != nil
-        let effectiveLag = isInterp
+        let speedFactor = max(1.0, min(3.0, Double(playbackSpeed)))
+        let effectiveLag = (isInterp
             ? RemoteOpticalFlowBudgetPlanner.effectiveFFmpegPacerLagSeconds(
                 pacerLagSeconds: remotePacerLagSeconds,
                 targetFPS: effectiveTargetFPS
             )
-            : 0
+            : 0) * speedFactor
         let ffmpegDecodeLead = isInterp ? max(0.032, effectiveLag * 0.45) : 0
         let pacerNow = max(0, clockPTS - effectiveLag)
 
@@ -397,8 +410,8 @@ extension OpticalFlowPlayerController {
         remoteDecodeLeadSnapshotSeconds = ffmpegDecodeLead
         remoteActiveClockSnapshotPTS = clockPTS
         remoteIsSeekPendingSnapshot = false
-        if remoteFrameQueue.count > 2, pacerNow - remoteFrameQueue[0].pts > 0.40 {
-            while remoteFrameQueue.count > 2, remoteFrameQueue[0].pts < pacerNow - 0.06 {
+        if remoteFrameQueue.count > 2, pacerNow - remoteFrameQueue[0].pts > 0.40 * speedFactor {
+            while remoteFrameQueue.count > 2, remoteFrameQueue[0].pts < pacerNow - 0.06 * speedFactor {
                 remoteFrameQueue.removeFirst()
                 skippedStaleBurst = true
             }
@@ -406,12 +419,12 @@ extension OpticalFlowPlayerController {
         let gentleLag = OpticalFlowFramePacer.recommendedGentleCatchupLagSeconds(
             isInterpolationEnabled: isInterp,
             targetFPS: effectiveTargetFPS
-        )
+        ).map { $0 * speedFactor }
         let paceResult = OpticalFlowFramePacer.dequeueNextFrame(
             from: &remoteFrameQueue,
             now: pacerNow,
             isInterpolationEnabled: isInterp,
-            maxLateGraceSeconds: isInterp ? currentRemoteLateGraceSeconds() : 0.250,
+            maxLateGraceSeconds: isInterp ? currentRemoteLateGraceSeconds() : (0.250 * speedFactor),
             gentleCatchupLagSeconds: gentleLag
         )
         bufferLock.unlock()
@@ -520,12 +533,15 @@ extension OpticalFlowPlayerController {
         updateLatestAudioTime(clamped)
         lastCurrentTimePublishTimestamp = CACurrentMediaTime()
 
+        let nextSeekGen = session.beginSeekFence(targetSeconds: clamped)
+
         bufferLock.lock()
-        remoteIsSeekPendingSnapshot = true
+        remoteIsSeekPendingSnapshot = false
         didNotifyFFmpegFirstFrame = false
+        remoteActiveClockSnapshotPTS = clamped
         bufferLock.unlock()
 
-        remoteFlowWorker?.reset()
+        remoteFlowWorker?.reset(seekGeneration: nextSeekGen)
         clearBufferedFrames()
         remoteCadenceGuard.reset()
         lastRemoteSamplePTS = -1
@@ -536,14 +552,9 @@ extension OpticalFlowPlayerController {
         didLogFirstRemoteFrame = false
         displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
 
-        session.seek(to: clamped)
-
-        bufferLock.lock()
-        remoteIsSeekPendingSnapshot = false
-        remoteActiveClockSnapshotPTS = clamped
-        bufferLock.unlock()
+        session.enqueueSeek(to: clamped, generation: nextSeekGen)
         syncDisplayLinkState()
-        appendLog("[ffmpeg][seek] 跳转至 \(String(format: "%.2f", clamped))s")
+        appendLog("[ffmpeg][seek] 跳转至 \(String(format: "%.2f", clamped))s (gen=#\(nextSeekGen))")
     }
 
     private func updateFFmpegQueueLagSnapshot(_ lag: Double) {

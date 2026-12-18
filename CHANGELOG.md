@@ -2,6 +2,18 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.76] - 2026-12-18
+
+### 根治起播/快拖音画不同步定格与 1.5× 倍速补帧误旁路
+- **跨模块 Seek 代次围栏 (`FFmpegDemuxDecodeSession` + `OpticalFlowPlayerController+FFmpegBackend` + `RemoteStreamOpticalFlowWorker`)**：
+  - 引入两阶段 `seekGeneration` 围栏（`beginSeekFence` → 重置 worker/队列/单调时钟守卫 → `enqueueSeek`），在解封装、音视频解码、光流 Worker 与入队回调全链路拦截旧代次 PTS 帧，根治快速拖动后旧帧堵塞队列或锁死 `RemoteDisplayCadenceGuard` 导致的“有声无画/定格”。
+- **A/V 起播同步双闸门 (`FFmpegDemuxDecodeSession+AudioRebuffer` + `FFmpegDemuxDecodeSession+MediaDecode` + `OpticalFlowPlayerController+RemoteStream`)**：
+  - 禁止音频预缓冲在视频/光流首帧就绪前抢跑锚定并推进时钟（附 1.8s 超时兜底防死锁），合闸时以音频首包 PTS 统一锚定 `FFmpegClockStateBox`；
+  - 区分 `"远程·ANE准备中"` 种子帧与就绪帧，避免 `startAt == 0` 提前误开同步闸门，并按倍速等比缩放视频背压与 Pacer 容错窗口。
+- **1.5× 倍速保留实时补帧与自动封顶 (`OpticalFlowPlanningAndBudget` + `OpticalFlowPlayerController+PlaybackAndPiP` + `RemoteStreamOpticalFlowWorker`)**：
+  - 将 `shouldBypassOpticalFlowForPlaybackSpeed` 旁路阈值上调至 `>= 1.95×` 或 `sourceFPS × speed >= 58fps`，保留 24/30fps @ 1.5× 的 2× 补帧；
+  - 新增 `speedCappedTargetTier` 在倍速下临时封顶至屏幕物理刷新率上限（如 `120fps × 1.5×` 自动封顶 `60fps` 档），并在倍速期间临时跳过 VTSR 避免永久熔断。
+
 ## [v0.1.0-beta.75] - 2026-12-14
 
 ### 优化限速再缓冲恢复、2×→1×/Seek 冷却豁免窗与倍速直通池回收

@@ -118,13 +118,13 @@ final class RemoteStreamSuperResAndFallbackTests: XCTestCase {
             accuracy: 0.01
         )
 
-        // 高倍速（>=1.5x 或加速后真实源帧率 >=45fps）自动旁路光流；低倍速保留插帧并抑制 budgetGuard 降分辨率
+        // 高倍速（>=1.95x 或加速后真实源帧率 >=58fps）自动旁路光流；24/25/30fps @ 1.5x 保留实时补帧，120fps @ 1.5x 自动封顶至 60fps 档
         XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.0)); XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 60.0, playbackSpeed: 1.0))
-        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.25)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.5))
-        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 2.0)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 40.0, playbackSpeed: 1.25))
-        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.0))
-        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.25))
-        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.5))
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.25)); XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 1.5))
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 30.0, playbackSpeed: 1.5)); XCTAssertFalse(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 40.0, playbackSpeed: 1.25))
+        XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 25.0, playbackSpeed: 2.0)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: 40.0, playbackSpeed: 1.5))
+        XCTAssertEqual(OpticalFlowResolutionPlanner.speedCappedTargetTier(requestedTier: .fps120, sourceFPS: 24.0, playbackSpeed: 1.5), .fps60); XCTAssertEqual(OpticalFlowResolutionPlanner.speedCappedTargetTier(requestedTier: .fps60, sourceFPS: 24.0, playbackSpeed: 1.5), .fps60); XCTAssertEqual(OpticalFlowResolutionPlanner.speedCappedTargetTier(requestedTier: .x2, sourceFPS: 24.0, playbackSpeed: 1.5), .x2)
+        XCTAssertFalse(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.0)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.25)); XCTAssertTrue(OpticalFlowResolutionPlanner.shouldSuppressResolutionDowngradeForPlaybackSpeed(1.5))
     }
 
     @MainActor

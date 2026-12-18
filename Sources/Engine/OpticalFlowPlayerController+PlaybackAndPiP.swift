@@ -39,14 +39,23 @@ extension OpticalFlowPlayerController {
     @MainActor
     func resolvedDisplayTargetRateForCurrentSpeed(baseTargetRate: Double) -> Double {
         let safeSrc = sourceFPS > 1.0 ? sourceFPS : 24.0
-        let effectiveBase = (isInterpolationEnabled
-            && OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
+        let speed = Double(playbackSpeed)
+        let effectiveBase: Double
+        if !isInterpolationEnabled {
+            effectiveBase = baseTargetRate
+        } else if OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(sourceFPS: safeSrc, playbackSpeed: speed) {
+            effectiveBase = safeSrc
+        } else {
+            let cappedTier = OpticalFlowResolutionPlanner.speedCappedTargetTier(
+                requestedTier: effectiveTargetFPS,
                 sourceFPS: safeSrc,
-                playbackSpeed: Double(playbackSpeed)
-            )) ? safeSrc : baseTargetRate
+                playbackSpeed: speed
+            )
+            effectiveBase = min(baseTargetRate, cappedTier.effectiveTargetFPS(sourceFPS: safeSrc))
+        }
         return OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
             baseTargetFPS: effectiveBase,
-            playbackSpeed: Double(playbackSpeed),
+            playbackSpeed: speed,
             isPictureInPictureActive: isPictureInPictureActive
         )
     }
@@ -63,14 +72,20 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func currentEstimatedOutputBatchSize(sourceFPS safeSrc: Double) -> Int {
+        let speed = Double(playbackSpeed)
         if OpticalFlowResolutionPlanner.shouldBypassOpticalFlowForPlaybackSpeed(
             sourceFPS: safeSrc,
-            playbackSpeed: Double(playbackSpeed)
+            playbackSpeed: speed
         ) {
             return 1
         }
-        let baseTargetFPS = effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
-        let speedFactor = max(1.0, min(3.0, Double(playbackSpeed)))
+        let cappedTier = OpticalFlowResolutionPlanner.speedCappedTargetTier(
+            requestedTier: effectiveTargetFPS,
+            sourceFPS: safeSrc,
+            playbackSpeed: speed
+        )
+        let baseTargetFPS = cappedTier.effectiveTargetFPS(sourceFPS: safeSrc)
+        let speedFactor = max(1.0, min(3.0, speed))
         return max(1, Int(ceil((baseTargetFPS * speedFactor) / max(12.0, safeSrc))))
     }
 
@@ -100,9 +115,14 @@ extension OpticalFlowPlayerController {
                 sourceFPS: safeSrc,
                 playbackSpeed: speed
             )
+            let cappedTier = OpticalFlowResolutionPlanner.speedCappedTargetTier(
+                requestedTier: effectiveTargetFPS,
+                sourceFPS: safeSrc,
+                playbackSpeed: speed
+            )
             let baseTarget = bypassed
                 ? safeSrc
-                : effectiveTargetFPS.effectiveTargetFPS(sourceFPS: safeSrc)
+                : cappedTier.effectiveTargetFPS(sourceFPS: safeSrc)
             let displayRate = OpticalFlowResolutionPlanner.effectiveDisplayRefreshTargetFPS(
                 baseTargetFPS: baseTarget,
                 playbackSpeed: speed,

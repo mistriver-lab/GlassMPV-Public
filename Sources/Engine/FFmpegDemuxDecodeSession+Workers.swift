@@ -37,7 +37,7 @@ extension FFmpegDemuxDecodeSession {
             return
         }
         if initialSeekSeconds > 0.25 {
-            performSeek(to: initialSeekSeconds)
+            performSeek(to: initialSeekSeconds, targetGeneration: 0)
         }
         if !initialPaused {
             audioQueue.async { [weak self] in
@@ -95,12 +95,22 @@ extension FFmpegDemuxDecodeSession {
         }
 
         while !isStopped() {
+            let pendingSeek: (target: Double, generation: UInt64)? = controlLock.withLock { f in
+                guard let target = f.pendingSeekSeconds else { return nil }
+                let gen = f.pendingSeekGeneration ?? f.requestedSeekGeneration
+                f.pendingSeekSeconds = nil
+                f.pendingSeekGeneration = nil
+                return (target, gen)
+            }
+            if let pendingSeek {
+                performSeek(to: pendingSeek.target, targetGeneration: pendingSeek.generation)
+                progressTracker.resetForSeek(to: pendingSeek.target, nowHostTime: CACurrentMediaTime())
+                onBufferedTimeUpdate?(pendingSeek.target)
+                continue
+            }
             let flags = controlLock.withLock { $0 }
-            if let seekTarget = flags.pendingSeekSeconds {
-                controlLock.withLock { $0.pendingSeekSeconds = nil }
-                performSeek(to: seekTarget)
-                progressTracker.resetForSeek(to: seekTarget, nowHostTime: CACurrentMediaTime())
-                onBufferedTimeUpdate?(seekTarget)
+            if flags.requestedSeekGeneration != flags.committedSeekGeneration {
+                Thread.sleep(forTimeInterval: 0.004)
                 continue
             }
             if let audioIdx = flags.pendingAudioStreamIndex {
@@ -181,7 +191,9 @@ extension FFmpegDemuxDecodeSession {
                 }
                 let enqueued = videoPacketQueue.enqueueClone(of: pkt) { [weak self] in
                     guard let self else { return true }
-                    return self.isStopped() || self.controlLock.withLock { $0.pendingSeekSeconds != nil }
+                    return self.isStopped() || self.controlLock.withLock {
+                        $0.pendingSeekSeconds != nil || $0.requestedSeekGeneration != $0.committedSeekGeneration
+                    }
                 }
                 if enqueued,
                    let streamsPtr = ctx.pointee.streams,
@@ -210,6 +222,7 @@ extension FFmpegDemuxDecodeSession {
                     return self.isStopped()
                         || self.controlLock.withLock {
                             $0.pendingSeekSeconds != nil
+                                || $0.requestedSeekGeneration != $0.committedSeekGeneration
                                 || $0.pendingAudioStreamIndex != nil
                                 || $0.pendingAudioCodecSwitchStreamIdx != nil
                         }
@@ -306,18 +319,29 @@ extension FFmpegDemuxDecodeSession {
         var lastDecoderRecoveryHost: CFTimeInterval = 0
 
         while !isStopped() {
-            let suspendAndPaused = controlLock.withLock { (suspended: $0.videoDecodingSuspended, paused: $0.paused) }
-            if suspendAndPaused.suspended {
+            let vState = controlLock.withLock {
+                (suspended: $0.videoDecodingSuspended, paused: $0.paused, seekPending: $0.requestedSeekGeneration != $0.committedSeekGeneration)
+            }
+            if vState.suspended {
                 Thread.sleep(forTimeInterval: 0.025)
                 continue
             }
-            if suspendAndPaused.paused && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
+            if vState.seekPending {
+                Thread.sleep(forTimeInterval: 0.005)
+                continue
+            }
+            if vState.paused && !needsSeekPreviewFrame && videoPacketQueue.currentSerial() == localSerial {
                 Thread.sleep(forTimeInterval: 0.015)
                 continue
             }
             guard let item = videoPacketQueue.dequeueBlocking(shouldAbort: { [weak self] in
-                self?.isStopped() ?? true
+                guard let self else { return true }
+                return self.isStopped() || self.controlLock.withLock { $0.requestedSeekGeneration != $0.committedSeekGeneration }
             }) else {
+                if !isStopped(), controlLock.withLock({ $0.requestedSeekGeneration != $0.committedSeekGeneration }) {
+                    Thread.sleep(forTimeInterval: 0.005)
+                    continue
+                }
                 break
             }
             var pktPtr: UnsafeMutablePointer<AVPacket>? = item.packet
@@ -343,8 +367,9 @@ extension FFmpegDemuxDecodeSession {
                 consecutiveDecodeErrors = 0
             }
             if let pkt = pktPtr {
+                let activeGen = controlLock.withLock { $0.committedSeekGeneration }
                 let decodeRes = autoreleasepool {
-                    decodeSingleVideoPacket(pkt, frame: frame, packetSerial: localSerial)
+                    decodeSingleVideoPacket(pkt, frame: frame, packetSerial: localSerial, seekGeneration: activeGen)
                 }
                 if decodeRes.emitted > 0 {
                     needsSeekPreviewFrame = false
@@ -390,14 +415,24 @@ extension FFmpegDemuxDecodeSession {
                 onLog?("[ffmpeg][audio] 切换音轨 -> stream #\(pendingStream)")
             }
 
-            if controlLock.withLock({ $0.paused }) && audioPacketQueue.currentSerial() == localSerial {
+            let aState = controlLock.withLock { (paused: $0.paused, seekPending: $0.requestedSeekGeneration != $0.committedSeekGeneration) }
+            if aState.seekPending {
+                Thread.sleep(forTimeInterval: 0.005)
+                continue
+            }
+            if aState.paused && audioPacketQueue.currentSerial() == localSerial {
                 Thread.sleep(forTimeInterval: 0.015)
                 continue
             }
 
             guard let item = audioPacketQueue.dequeueBlocking(shouldAbort: { [weak self] in
-                self?.isStopped() ?? true
+                guard let self else { return true }
+                return self.isStopped() || self.controlLock.withLock { $0.requestedSeekGeneration != $0.committedSeekGeneration }
             }) else {
+                if !isStopped(), controlLock.withLock({ $0.requestedSeekGeneration != $0.committedSeekGeneration }) {
+                    Thread.sleep(forTimeInterval: 0.005)
+                    continue
+                }
                 break
             }
             var pktPtr: UnsafeMutablePointer<AVPacket>? = item.packet
@@ -410,8 +445,9 @@ extension FFmpegDemuxDecodeSession {
                 localSerial = item.serial
             }
             if let pkt = pktPtr {
+                let activeGen = controlLock.withLock { $0.committedSeekGeneration }
                 autoreleasepool {
-                    decodeSingleAudioPacket(pkt, frame: frame, packetSerial: localSerial)
+                    decodeSingleAudioPacket(pkt, frame: frame, packetSerial: localSerial, seekGeneration: activeGen)
                 }
             }
         }

@@ -347,9 +347,8 @@ extension OpticalFlowPlayerController {
 
     @MainActor
     func makeRemoteFlowWorker(
-        targetFPS: OpticalFlowTargetFPS,
-        sourceFPS: Double,
-        token: UUID
+        targetFPS: OpticalFlowTargetFPS, sourceFPS: Double, token: UUID,
+        seekGenerationValidator: (@Sendable (UInt64) -> Bool)? = nil, onFirstBatchEnqueued: (@Sendable (UInt64, Double) -> Void)? = nil
     ) -> RemoteStreamOpticalFlowWorker {
         let nativeSize = displayContainer?.window?.windowScene?.screen.nativeBounds.size
             ?? UIApplication.shared.connectedScenes
@@ -438,23 +437,13 @@ extension OpticalFlowPlayerController {
                 }
             }
         ) { [weak self] frames, delta, avgMs, label in
-            guard let self else { return }
-            self.enqueueRemoteInterpolatedFrames(
-                frames,
-                interpolatedDelta: delta,
-                avgMs: avgMs,
-                backendLabel: label,
-                token: token
-            )
+            self?.enqueueRemoteInterpolatedFrames(frames, interpolatedDelta: delta, avgMs: avgMs, backendLabel: label, token: token, seekGenerationValidator: seekGenerationValidator, onFirstBatchEnqueued: onFirstBatchEnqueued)
         }
     }
 
     func enqueueRemoteInterpolatedFrames(
-        _ frames: [RemoteOpticalFlowOutputFrame],
-        interpolatedDelta: Int,
-        avgMs: Double,
-        backendLabel: String,
-        token: UUID
+        _ frames: [RemoteOpticalFlowOutputFrame], interpolatedDelta: Int, avgMs: Double, backendLabel: String, token: UUID,
+        seekGenerationValidator: (@Sendable (UInt64) -> Bool)? = nil, onFirstBatchEnqueued: (@Sendable (UInt64, Double) -> Void)? = nil
     ) {
         guard isTokenValid(token) else { return }
         let hasFlowWarped = frames.contains {
@@ -469,14 +458,20 @@ extension OpticalFlowPlayerController {
             if case .metalFlowWarped = $0.payload { return true }
             return false
         }
+        let batchSeekGen = frames.first?.seekGeneration ?? 0
         bufferLock.lock()
         guard remoteInterpolationActiveFlag, !remoteIsSeekPendingSnapshot else {
             bufferLock.unlock()
             return
         }
-        if remoteActiveClockSnapshotPTS >= 0,
-           let first = frames.first,
-           abs(first.pts - remoteActiveClockSnapshotPTS) > 8.0 {
+        if let validator = seekGenerationValidator {
+            guard validator(batchSeekGen) else {
+                bufferLock.unlock()
+                return
+            }
+        } else if remoteActiveClockSnapshotPTS >= 0,
+                  let first = frames.first,
+                  abs(first.pts - remoteActiveClockSnapshotPTS) > 8.0 {
             bufferLock.unlock()
             return
         }
@@ -512,7 +507,12 @@ extension OpticalFlowPlayerController {
         if let maxEnqueued = enqueueResult.maxEnqueuedPTS, maxEnqueued > lastEnqueuedPTS {
             lastEnqueuedPTS = maxEnqueued
         }
+        let headPTSForSync = remoteFrameQueue.first?.pts ?? frames.first?.pts
+        let isVideoReadyBatch = (interpolatedDelta > 0) || (backendLabel != "远程·ANE准备中")
         bufferLock.unlock()
+        if isVideoReadyBatch, let headPTSForSync {
+            onFirstBatchEnqueued?(batchSeekGen, headPTSForSync)
+        }
         let droppedFromQueue = enqueueResult.overflowDropped
 
         Task { @MainActor [weak self] in

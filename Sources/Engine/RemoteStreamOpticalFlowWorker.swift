@@ -14,62 +14,6 @@ struct RemoteScaleJob: @unchecked Sendable {
     let session: VTPixelTransferSession
 }
 
-enum RemoteOpticalFlowPayload: @unchecked Sendable {
-    case pixelBuffer(CVPixelBuffer)
-    case detailAssistedPixelBuffer(
-        buffer: CVPixelBuffer,
-        prevRaw: CVPixelBuffer,
-        currRaw: CVPixelBuffer,
-        phase: Float
-    )
-    case flowWarped(
-        prevBuffer: CVPixelBuffer,
-        currBuffer: CVPixelBuffer,
-        forwardFlow: CVPixelBuffer,
-        backwardFlow: CVPixelBuffer,
-        phase: Float,
-        flowSignX: Float = 1.0,
-        flowSignY: Float = 1.0,
-        isNormalizedUV: Bool = false
-    )
-    case metalFlowWarped(
-        prevBuffer: CVPixelBuffer,
-        currBuffer: CVPixelBuffer,
-        forwardFlow: SendableMetalTexture,
-        backwardFlow: SendableMetalTexture,
-        phase: Float,
-        isSceneCut: Bool = false
-    )
-}
-
-struct RemoteOpticalFlowOutputFrame: @unchecked Sendable {
-    let pts: Double
-    let payload: RemoteOpticalFlowPayload
-
-    init(pts: Double, payload: RemoteOpticalFlowPayload) {
-        self.pts = pts
-        self.payload = payload
-    }
-
-    init(pts: Double, buffer: CVPixelBuffer) {
-        self.pts = pts
-        self.payload = .pixelBuffer(buffer)
-    }
-
-    var rawFallbackBuffer: CVPixelBuffer {
-        switch payload {
-        case .pixelBuffer(let buffer):
-            return buffer
-        case .detailAssistedPixelBuffer(let buffer, _, _, _):
-            return buffer
-        case .flowWarped(_, let currBuffer, _, _, _, _, _, _):
-            return currBuffer
-        case .metalFlowWarped(_, let currBuffer, _, _, _, _):
-            return currBuffer
-        }
-    }
-}
-
 struct FlowVectorCalibration: Equatable, Sendable {
     var signX: Float = 1.0
     var signY: Float = 1.0
@@ -668,7 +612,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     let screenMaxLongSide: Int
     let screenMaxShortSide: Int
     private var generation: UInt64 = 0
-    private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer)] = []
+    private var activeSeekGeneration: UInt64 = 0
+    private var pendingInputs: [(pts: Double, box: RemoteSendablePixelBuffer, seekGeneration: UInt64)] = []
     private var isProcessing = false
     private var isShutDown = false
     private var wantsReconfigure = false
@@ -889,9 +834,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.lock(); let v = useArchivedLowResHighFPS; lock.unlock(); return v
     }
 
-    func reset(now: CFTimeInterval = CACurrentMediaTime()) {
+    func reset(now: CFTimeInterval = CACurrentMediaTime(), seekGeneration: UInt64? = nil) {
         lock.lock()
         self.generation &+= 1
+        if let seekGeneration {
+            self.activeSeekGeneration = seekGeneration
+        }
         self.pendingInputs.removeAll(keepingCapacity: true)
         self.droppedInputCounter = 0
         self.pendingRenderBusyDrops = 0
@@ -949,10 +897,14 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 #endif
     }
 
-    func submitFrame(pts: Double, box: RemoteSendablePixelBuffer) {
+    func submitFrame(pts: Double, box: RemoteSendablePixelBuffer, seekGeneration: UInt64 = 0) {
         var didDropInput = false
         lock.lock()
         guard !isShutDown else {
+            lock.unlock()
+            return
+        }
+        if activeSeekGeneration > 0 && seekGeneration != activeSeekGeneration {
             lock.unlock()
             return
         }
@@ -961,7 +913,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             droppedInputCounter += 1
             didDropInput = true
         }
-        pendingInputs.append((pts: pts, box: box))
+        pendingInputs.append((pts: pts, box: box, seekGeneration: seekGeneration))
         let shouldLaunch = !isProcessing
         if shouldLaunch {
             isProcessing = true
@@ -985,6 +937,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             pts: Double,
             box: RemoteSendablePixelBuffer,
             generation: UInt64,
+            seekGeneration: UInt64,
             targetFPS: OpticalFlowTargetFPS,
             sourceFPS: Double,
             playbackSpeed: Double,
@@ -1022,6 +975,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             pts: next.pts,
             box: next.box,
             generation: generation,
+            seekGeneration: next.seekGeneration,
             targetFPS: targetFPS,
             sourceFPS: sourceFPS,
             playbackSpeed: playbackSpeed,
@@ -1115,6 +1069,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 let pts,
                 let box,
                 let jobGeneration,
+                let jobSeekGeneration,
                 let jobTargetFPS,
                 let jobSourceFPS,
                 let jobPlaybackSpeed,
@@ -1137,11 +1092,20 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                 if consumePendingPoolFlushRequest() {
                     flushExcessPixelBufferPoolsIfAvailable()
                 }
-                let effectiveTier = workingTargetFPS ?? jobTargetFPS
+                let baseTier = workingTargetFPS ?? jobTargetFPS
+                let effectiveTier = OpticalFlowResolutionPlanner.speedCappedTargetTier(
+                    requestedTier: baseTier,
+                    sourceFPS: jobSourceFPS,
+                    playbackSpeed: jobPlaybackSpeed
+                )
+                if phaseScheduler.targetTier != effectiveTier {
+                    phaseScheduler = OpticalFlowPhaseScheduler(targetTier: effectiveTier, sourceFPS: jobSourceFPS)
+                }
                 let updatedTier = await processSingleFrame(
                     pts: pts,
                     currBuffer: box.buffer,
                     jobGeneration: jobGeneration,
+                    jobSeekGeneration: jobSeekGeneration,
                     targetFPS: effectiveTier,
                     sourceFPS: jobSourceFPS,
                     playbackSpeed: jobPlaybackSpeed,
@@ -1160,6 +1124,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         pts currPTS: Double,
         currBuffer: CVPixelBuffer,
         jobGeneration: UInt64,
+        jobSeekGeneration: UInt64,
         targetFPS: OpticalFlowTargetFPS,
         sourceFPS: Double,
         playbackSpeed: Double,
@@ -1167,10 +1132,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         enginePreference: InterpolationEnginePreference,
         skippedInputs: Int
     ) async -> OpticalFlowTargetFPS? {
+        guard readGeneration() == jobGeneration else { return nil }
         let srcW = CVPixelBufferGetWidth(currBuffer)
         let srcH = CVPixelBufferGetHeight(currBuffer)
         guard srcW >= 64, srcH >= 64 else {
-            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "远程·ANE准备中")
+            guard readGeneration() == jobGeneration else { return nil }
+            onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, 0, "远程·ANE准备中")
             return nil
         }
 
@@ -1185,8 +1152,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             phaseScheduler.reset()
             budgetGuard.reset()
             warmupPairsRemaining = max(warmupPairsRemaining, 6)
+            guard readGeneration() == jobGeneration else { return nil }
             autoreleasepool {
-                onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "倍速原画直通")
+                onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, 0, "倍速原画直通")
             }
             flushExcessPixelBufferPoolsForSpeedBypassIfNeeded(enteringBypass: enteringBypass)
             return nil
@@ -1204,7 +1172,8 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             if dt <= 0.008 || dt >= 0.35 {
                 previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
                 phaseScheduler.reset()
-                onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, 0, "远程硬解直通")
+                guard readGeneration() == jobGeneration else { return nil }
+                onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, 0, "远程硬解直通")
                 return nil
             }
 
@@ -1251,8 +1220,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
                 if step.interpolatedSlots.isEmpty {
                     previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
+                    guard readGeneration() == jobGeneration else { return nil }
                     let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0
-                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, emittedLabel)
+                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, avg, emittedLabel)
                     return nil
                 }
 
@@ -1294,12 +1264,13 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     backwardFlow: flowResult.backwardFlow,
                                     phase: slot.phase,
                                     isSceneCut: flowResult.isSceneCut
-                                )
+                                ),
+                                seekGeneration: jobSeekGeneration
                             )
                         )
                     }
                     if step.shouldEmitOriginalFrame || outFrames.isEmpty {
-                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer))
+                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration))
                     }
 
                     previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
@@ -1349,8 +1320,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
 #if targetEnvironment(simulator)
         previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
+        guard readGeneration() == jobGeneration else { return nil }
         let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0
-        onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, "远程硬解直通")
+        onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, avg, "远程硬解直通")
         return nil
 #else
         if let prev = previousFrame {
@@ -1435,6 +1407,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     let tAfterPrep = CACurrentMediaTime()
                         let thermalNow = ProcessInfo.processInfo.thermalState
                         let shouldRunVTSR = !activeCandidate.spatial2x
+                            && playbackSpeed <= 1.05
                             && RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
                                 targetFPS: targetFPS,
                                 sourceWidth: srcW,
@@ -1606,10 +1579,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                                 prevRaw: prev.rawBuffer,
                                                 currRaw: currBuffer,
                                                 phase: slot.phase
-                                            )
+                                            ),
+                                            seekGeneration: jobSeekGeneration
                                         ))
                                     } else {
-                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf))
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: slot.pts, buffer: frameBuf, seekGeneration: jobSeekGeneration))
                                     }
                                 }
                                 if step.shouldEmitOriginalFrame || outFrames.isEmpty {
@@ -1646,10 +1620,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                                 prevRaw: prev.rawBuffer,
                                                 currRaw: currBuffer,
                                                 phase: 1.0
-                                            )
+                                            ),
+                                            seekGeneration: jobSeekGeneration
                                         ))
                                     } else {
-                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer))
+                                        outFrames.append(RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: originalOutBuffer, seekGeneration: jobSeekGeneration))
                                     }
                                 }
                                 let emittedLabel = usedVTSR
@@ -1847,16 +1822,20 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                         }
                 } else if step.interpolatedSlots.isEmpty {
                     previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
+                    guard readGeneration() == jobGeneration else { return nil }
                     let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0
-                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, "ANE神经·\(activeCandidate.displayLabel)")
+                    onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, avg, "ANE神经·\(activeCandidate.displayLabel)")
                     return nil
                 }
             }
         }
 
+        let isWarmupSeed = (previousFrame == nil) && !lowLatencyFailedForSession
         previousFrame = (pts: currPTS, rawBuffer: currBuffer, preparedBuffer: nil, preparedWidth: 0, preparedHeight: 0, preparedFormat: 0)
+        guard readGeneration() == jobGeneration else { return nil }
         let avg = batchCount > 0 ? totalInterpolationMs / Double(batchCount) : 0
-        onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer)], 0, avg, "远程硬解直通")
+        let fallbackLabel = isWarmupSeed ? "远程·ANE准备中" : "远程硬解直通"
+        onBatch([RemoteOpticalFlowOutputFrame(pts: currPTS, buffer: currBuffer, seekGeneration: jobSeekGeneration)], 0, avg, fallbackLabel)
         return nil
 #endif
     }

@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import os
+import QuartzCore
 
 #if canImport(FFmpegKit)
 import FFmpegKit
@@ -173,7 +174,8 @@ extension FFmpegDemuxDecodeSession {
     func decodeSingleVideoPacket(
         _ pkt: UnsafeMutablePointer<AVPacket>,
         frame: UnsafeMutablePointer<AVFrame>,
-        packetSerial: UInt64
+        packetSerial: UInt64,
+        seekGeneration: UInt64
     ) -> (emitted: Int, errorCode: Int32) {
         guard let vCtx = videoCodecCtx,
               let streamsPtr = fmtCtx?.pointee.streams,
@@ -183,7 +185,9 @@ extension FFmpegDemuxDecodeSession {
         let tb = rationalToDouble(vStream.pointee.time_base)
         var emittedFrames = 0
         var lastErr: Int32 = 0
-        while !isStopped() && videoPacketQueue.currentSerial() == packetSerial {
+        while !isStopped()
+                && videoPacketQueue.currentSerial() == packetSerial
+                && controlLock.withLock({ $0.requestedSeekGeneration == seekGeneration && $0.committedSeekGeneration == seekGeneration }) {
             let recvRet = avcodec_receive_frame(vCtx, frame)
             if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF { break }
             if recvRet < 0 { lastErr = recvRet; break }
@@ -198,22 +202,28 @@ extension FFmpegDemuxDecodeSession {
 
             if let pixelBuffer = extractOrConvertPixelBuffer(from: frame) {
                 propagateStreamColorAttachmentsIfNeeded(on: pixelBuffer)
+                let stillCurrent = controlLock.withLock { f -> Bool in
+                    guard f.requestedSeekGeneration == seekGeneration,
+                          f.committedSeekGeneration == seekGeneration else { return false }
+                    if f.firstReadyVideoPTS == nil { f.firstReadyVideoPTS = pts }
+                    f.lastDecodedVideoPTS = pts
+                    return true
+                }
+                guard stillCurrent else { av_frame_unref(frame); break }
                 anchorClockIfNeeded(at: pts)
-                controlLock.withLock { $0.lastDecodedVideoPTS = pts }
                 hasReportedFirstFrame = true
                 emittedFrames += 1
                 incrementDecodedVideoFrames()
-                onVideoFrame?(pts, RemoteSendablePixelBuffer(buffer: pixelBuffer))
+                onVideoFrame?(pts, RemoteSendablePixelBuffer(buffer: pixelBuffer), seekGeneration)
 
-                // 零驱逐视频背压：下游队列满或超前时钟 > 0.30s 时温和让渡，绝不挤出尚未送显的前排帧
-                while !isStopped()
-                        && videoPacketQueue.currentSerial() == packetSerial
-                        && !controlLock.withLock({ $0.paused }) {
+                while !isStopped() && videoPacketQueue.currentSerial() == packetSerial {
+                    let st = controlLock.withLock {
+                        (paused: $0.paused, valid: $0.requestedSeekGeneration == seekGeneration && $0.committedSeekGeneration == seekGeneration, speed: max(1.0, $0.speed))
+                    }
+                    if st.paused || !st.valid { break }
                     let canQueueMore = canAcceptMoreVideoFrames?() ?? true
                     let clockNow = clockState.currentClockSeconds()
-                    if canQueueMore && (pts - clockNow <= 0.30) {
-                        break
-                    }
+                    if canQueueMore && (pts - clockNow <= 0.30 * st.speed) { break }
                     Thread.sleep(forTimeInterval: 0.004)
                 }
             }
@@ -325,7 +335,8 @@ extension FFmpegDemuxDecodeSession {
     func decodeSingleAudioPacket(
         _ pkt: UnsafeMutablePointer<AVPacket>,
         frame: UnsafeMutablePointer<AVFrame>,
-        packetSerial: UInt64
+        packetSerial: UInt64,
+        seekGeneration: UInt64
     ) {
         guard let aCtx = audioCodecCtx,
               let streamsPtr = fmtCtx?.pointee.streams,
@@ -333,7 +344,9 @@ extension FFmpegDemuxDecodeSession {
         guard avcodec_send_packet(aCtx, pkt) >= 0 else { return }
         let tb = rationalToDouble(aStream.pointee.time_base)
 
-        while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
+        while !isStopped()
+                && audioPacketQueue.currentSerial() == packetSerial
+                && controlLock.withLock({ $0.requestedSeekGeneration == seekGeneration && $0.committedSeekGeneration == seekGeneration }) {
             let recvRet = avcodec_receive_frame(aCtx, frame)
             if recvRet == ffmpegEAGAIN || recvRet == ffmpegEOF || recvRet < 0 {
                 break
@@ -396,36 +409,36 @@ extension FFmpegDemuxDecodeSession {
                             }
                         }
                         for chunk in chunks {
-                            if shouldDiscardAudioChunkForSeekPreroll(startPTS: chunk.startPTS) {
-                                continue
+                            if shouldDiscardAudioChunkForSeekPreroll(startPTS: chunk.startPTS) { continue }
+                            let dec = controlLock.withLock { f -> (valid: Bool, allowAnchor: Bool) in
+                                guard f.requestedSeekGeneration == seekGeneration, f.committedSeekGeneration == seekGeneration else { return (false, false) }
+                                if f.firstReadyAudioPTS == nil { f.firstReadyAudioPTS = chunk.startPTS }
+                                return (true, !f.awaitingInitialVideoReady)
                             }
-                            anchorClockIfNeeded(at: chunk.startPTS)
+                            guard dec.valid else { break }
+                            if dec.allowAnchor { anchorClockIfNeeded(at: chunk.startPTS) }
                             while !isStopped() && audioPacketQueue.currentSerial() == packetSerial {
                                 let state = controlLock.withLock {
-                                    (samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS, isRebuffering: $0.isRebuffering, rebufferCount: $0.rebufferCount)
+                                    (valid: $0.requestedSeekGeneration == seekGeneration && $0.committedSeekGeneration == seekGeneration,
+                                     samples: $0.queuedAudioSamples, videoPTS: $0.lastDecodedVideoPTS,
+                                     isRebuffering: $0.isRebuffering, rebufferCount: $0.rebufferCount)
                                 }
-                                let clockNow = clockState.currentClockSeconds()
-                                let targetMinSamples = state.isRebuffering
-                                    ? FFmpegRebufferGate.resumeAudioThreshold(forStallCount: state.rebufferCount)
-                                    : 0
+                                guard state.valid else { break }
+                                let targetMinSamples = state.isRebuffering ? FFmpegRebufferGate.resumeAudioThreshold(forStallCount: state.rebufferCount) : 0
                                 if !FFmpegBackpressurePolicy.shouldThrottleAudioDecode(
-                                    queuedAudioSamples: state.samples,
-                                    lastVideoPTS: state.videoPTS,
-                                    clockPTS: clockNow,
-                                    targetMinimumSamples: targetMinSamples
-                                ) {
-                                    break
-                                }
+                                    queuedAudioSamples: state.samples, lastVideoPTS: state.videoPTS,
+                                    clockPTS: clockState.currentClockSeconds(), targetMinimumSamples: targetMinSamples
+                                ) { break }
                                 Thread.sleep(forTimeInterval: 0.005)
                             }
                             guard !isStopped() && audioPacketQueue.currentSerial() == packetSerial else { break }
-                            let gen = controlLock.withLock { f -> UInt64 in
+                            let gen = controlLock.withLock { f -> UInt64? in
+                                guard f.requestedSeekGeneration == seekGeneration, f.committedSeekGeneration == seekGeneration else { return nil }
                                 f.queuedAudioSamples += chunk.frameCount
                                 return f.audioGeneration
                             }
-                            audioQueue.async { [weak self] in
-                                self?.scheduleAudioChunk(chunk, generation: gen)
-                            }
+                            guard let gen else { break }
+                            audioQueue.async { [weak self] in self?.scheduleAudioChunk(chunk, generation: gen) }
                         }
                     }
                 }

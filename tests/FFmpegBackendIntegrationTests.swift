@@ -56,7 +56,7 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
             }
         }
 
-        session.onVideoFrame = { _, pbBox in
+        session.onVideoFrame = { _, pbBox, _ in
             let w = CVPixelBufferGetWidth(pbBox.buffer)
             let h = CVPixelBufferGetHeight(pbBox.buffer)
             let shouldFulfill = box.lock.withLock { () -> Bool in

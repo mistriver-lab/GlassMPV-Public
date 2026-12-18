@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.75"
+    static let releaseTag = "0.1.0-beta.76"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,14 +24,9 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(version: "v0.1.0-beta.76", date: "2026-12-18", highlights: ["根治起播/快拖音画不同步定格与 1.5× 倍速补帧误旁路 (`FFmpegDemuxDecodeSession` + `RemoteStreamOpticalFlowWorker` + `OpticalFlowPlanningAndBudget`)：新增两阶段 `seekGeneration` 全链路围栏彻底隔离快拖旧帧；新增 A/V 起播同步双闸门（1.8s 超时兜底）禁止音频抢跑推时钟；将倍速旁路阈值上调至 1.95×/58fps 并新增 `speedCappedTargetTier` 封顶保护，保留 24/30fps @ 1.5× 实时补帧"]),
         ReleaseNoteEntry(version: "v0.1.0-beta.75", date: "2026-12-14", highlights: ["优化限速再缓冲恢复、2×→1×/Seek 冷却豁免窗与倍速直通池回收 (`FFmpegPacketQueues` + `FFmpegAudioCoalescer` + `RemoteStreamOpticalFlowWorker`)：放宽暂停预缓存 `mem-guard` 水位至 1150/680MB 并抬升限速再缓冲阈值与音频背压放行防死锁；新增 2×→1×(3.0s)/Seek(2.5s)/StallGap(2.0s) `renderBusy` 冷却豁免窗与 1.0s 持续跨度门控；2× 原画直通挂载 `autoreleasepool` 并定期/高水位清理多余缓冲池"]),
-        ReleaseNoteEntry(
-            version: "v0.1.0-beta.74",
-            date: "2026-12-12",
-            highlights: [
-                "根治长程播放内存爬升、GPU 降档 VTSR 反弹、2× 边界误降档与前台恢复倒退 6.8 秒 (`RemoteStreamOpticalFlowWorker` + `FFmpegDemuxDecodeSession` + `MetalVideoEnhancer`)：为全链路 `CVPixelBufferPool` 启用 3 秒老化上限并每 240 对定期 `flushExcessPixelBufferPools`；GPU 渲染拥堵降档时同步禁用 VTSR 防止画幅反弹回 1080p，且在 2× 倍速期间屏蔽并清零拥堵计数；新增 `FFmpegSeekPrerollPolicy` 精准跳过关键帧前置帧，消除切后台返回前台时的进度回退"
-            ]
-        ),
+        ReleaseNoteEntry(version: "v0.1.0-beta.74", date: "2026-12-12", highlights: ["根治长程播放内存爬升、GPU 降档 VTSR 反弹、2× 边界误降档与前台恢复倒退 6.8 秒 (`RemoteStreamOpticalFlowWorker` + `FFmpegDemuxDecodeSession` + `MetalVideoEnhancer`)：为全链路 `CVPixelBufferPool` 启用 3 秒老化上限并每 240 对定期 `flushExcessPixelBufferPools`；GPU 渲染拥堵降档时同步禁用 VTSR 防止画幅反弹回 1080p，且在 2× 倍速期间屏蔽并清零拥堵计数；新增 `FFmpegSeekPrerollPolicy` 精准跳过关键帧前置帧，消除切后台返回前台时的进度回退"]),
         ReleaseNoteEntry(
             version: "v0.1.0-beta.73",
             date: "2026-12-12",

@@ -59,6 +59,13 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         var needsVideoCodecReopen: Bool { get { lifecycle.needsVideoCodecReopen } set { lifecycle.needsVideoCodecReopen = newValue } }
         var memoryWarningPausedCaching: Bool = false
         var pendingSeekSeconds: Double?
+        var pendingSeekGeneration: UInt64?
+        var requestedSeekGeneration: UInt64 = 0
+        var committedSeekGeneration: UInt64 = 0
+        var awaitingInitialVideoReady: Bool = false
+        var firstReadyVideoPTS: Double? = nil
+        var firstReadyAudioPTS: Double? = nil
+        var avSyncGateDeadlineHost: CFTimeInterval = 0
         var videoSeekPrerollTargetSeconds: Double? = nil
         var audioSeekPrerollTargetSeconds: Double? = nil
         var pendingAudioStreamIndex: Int?
@@ -75,7 +82,7 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
     }
 
     var onReady: (@Sendable (FFmpegMediaMetadata) -> Void)?
-    var onVideoFrame: (@Sendable (_ pts: Double, _ box: RemoteSendablePixelBuffer) -> Void)?
+    var onVideoFrame: (@Sendable (_ pts: Double, _ box: RemoteSendablePixelBuffer, _ seekGeneration: UInt64) -> Void)?
     var canAcceptMoreVideoFrames: (@Sendable () -> Bool)?
     var onSubtitleLines: (@Sendable (_ lines: [String], _ startTime: Double, _ expiresAt: Double, _ generation: UInt64) -> Void)?
     var onSubtitleBitmap: (@Sendable (_ bitmap: FFmpegSubtitleBitmapFrame?, _ generation: UInt64) -> Void)?
@@ -227,21 +234,6 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
             self?.audioTimePitch?.rate = Float(clamped)
             self?.audioTimePitch?.bypass = abs(clamped - 1.0) < 0.01
         }
-    }
-
-    func seek(to seconds: Double) {
-        let target = max(0, seconds.isFinite ? seconds : 0)
-        let speed = controlLock.withLock { f -> Double in
-            f.pendingSeekSeconds = target
-            f.queuedAudioSamples = 0
-            f.audioGeneration &+= 1
-            f.isClockAnchored = false
-            f.rebufferCount = 0
-            f.lastDecodedVideoPTS = -1
-            f.memoryWarningPausedCaching = false
-            return f.speed
-        }
-        clockState.reset(pts: target, isPaused: true, rate: speed)
     }
 
     func selectAudioTrack(optionIndex: Int) {
@@ -591,6 +583,10 @@ final class FFmpegDemuxDecodeSession: @unchecked Sendable {
         let hasAudio = hasActiveAudioOutput
         controlLock.withLock { f in
             f.awaitingInitialAudioPrebuffer = hasAudio
+            f.awaitingInitialVideoReady = hasAudio
+            f.firstReadyVideoPTS = nil
+            f.firstReadyAudioPTS = nil
+            f.avSyncGateDeadlineHost = hasAudio ? (CACurrentMediaTime() + 1.8) : 0
             f.rebufferCount = 0
         }
         updateStreamDiscardFlags()

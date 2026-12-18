@@ -97,10 +97,13 @@ extension OpticalFlowPlayerController {
         remoteDecodeLeadSnapshotSeconds = ffmpegLead
         remoteIsSeekPendingSnapshot = false
         bufferLock.unlock()
+        let activeSession = ffmpegSession
         remoteFlowWorker = makeRemoteFlowWorker(
             targetFPS: targetFPS,
             sourceFPS: safeSrc,
-            token: currentSessionToken()
+            token: currentSessionToken(),
+            seekGenerationValidator: activeSession.map { s in { [weak s] gen in s?.matchesActiveSeekGeneration(gen) ?? false } },
+            onFirstBatchEnqueued: activeSession.map { s in { [weak s] gen, firstPTS in s?.markVideoReadyForStart(generation: gen, firstVideoPTS: firstPTS) } }
         )
         activeBackendLabel = "FFmpeg·ANE准备中"
         syncDisplayLinkState()
