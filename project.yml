@@ -55,3 +55,44 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GlassMPV.app/GlassMPV"
         BUNDLE_LOADER: "$(TEST_HOST)"
+
+  GlassMusic:
+    type: application
+    platform: iOS
+    sources:
+      - path: GlassMusicSources
+        excludes:
+          - Info.plist
+      - path: GlassMusicResources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.music
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: GlassMusicSources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: "YES"
+    scheme:
+      testTargets:
+        - GlassMusicTests
+
+  GlassMusicTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GlassMusicTests
+        includes:
+          - "**/*.swift"
+    dependencies:
+      - target: GlassMusic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.music.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GlassMusic.app/GlassMusic"
+        BUNDLE_LOADER: "$(TEST_HOST)"

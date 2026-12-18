@@ -1,0 +1,356 @@
+import XCTest
+@testable import GlassMusic
+
+// MARK: - Null-tolerance regression tests
+//
+// Spotube v6.2.0 crashed with JsonDecodingException when Spotify returned
+// biography.text = null for an artist. Every test below proves GlassMusic
+// parses the same null-heavy payloads without crashing.
+
+final class GlassMusicTests: XCTestCase {
+
+    // MARK: Spotify null fields
+
+    func testSpotifyArtistWithNullBiographyParses() throws {
+        let json = """
+        {
+          "data": {
+            "artistUnion": {
+              "profile": {
+                "biography": { "text": null, "type": "BIOGRAPHY" }
+              }
+            }
+          }
+        }
+        """
+        struct Wrapper: Decodable {
+            struct Data: Decodable {
+                var artistUnion: SpotifyArtist.Union?
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    artistUnion = try c.decodeIfPresent(SpotifyArtist.Union.self, forKey: .artistUnion)
+                }
+                enum CodingKeys: String, CodingKey { case artistUnion }
+            }
+            var data: Data?
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                data = try c.decodeIfPresent(Data.self, forKey: .data)
+            }
+            enum CodingKeys: String, CodingKey { case data }
+        }
+        let decoded = try JSONDecoder().decode(Wrapper.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.data?.artistUnion?.profile?.biography?.text)
+        XCTAssertEqual(decoded.data?.artistUnion?.profile?.biography?.type, "BIOGRAPHY")
+    }
+
+    func testSpotifyTrackWithNullFieldsParses() throws {
+        let json = """
+        {
+          "id": "abc123",
+          "name": "Test Song",
+          "artists": null,
+          "album": { "id": null, "name": null, "images": null, "artists": null },
+          "duration_ms": null,
+          "preview_url": null,
+          "explicit": null,
+          "popularity": null
+        }
+        """
+        let track = try JSONDecoder().decode(SpotifyTrack.self, from: Data(json.utf8))
+        XCTAssertEqual(track.id, "abc123")
+        XCTAssertEqual(track.name, "Test Song")
+        XCTAssertNil(track.artists)
+        XCTAssertNil(track.durationMs)
+        XCTAssertNil(track.previewURL)
+        XCTAssertFalse(track.explicit)
+        let appTrack = track.asTrack()
+        XCTAssertEqual(appTrack.displayTitle, "Test Song")
+        XCTAssertEqual(appTrack.displayArtist, "未知艺人")
+        XCTAssertNil(appTrack.artworkURL)
+    }
+
+    func testSpotifyPlaylistWithNullDescriptionAndImagesParses() throws {
+        let json = """
+        {
+          "id": "pl1",
+          "name": "Discover Weekly",
+          "description": null,
+          "images": null,
+          "tracks": { "total": null },
+          "owner": null
+        }
+        """
+        let playlist = try JSONDecoder().decode(SpotifyPlaylist.self, from: Data(json.utf8))
+        XCTAssertEqual(playlist.name, "Discover Weekly")
+        XCTAssertNil(playlist.description)
+        XCTAssertNil(playlist.images)
+        XCTAssertNil(playlist.trackCount)
+        XCTAssertNil(playlist.ownerName)
+    }
+
+    func testSpotifyTrackMissingKeysEntirelyParses() throws {
+        let json = "{}"
+        let track = try JSONDecoder().decode(SpotifyTrack.self, from: Data(json.utf8))
+        XCTAssertEqual(track.id, "")
+        XCTAssertEqual(track.asTrack().displayTitle, "未知歌曲")
+    }
+
+    // MARK: LRC parser
+
+    func testLRCParserHandlesMalformedLines() throws {
+        let lrc = """
+        [offset:+500]
+        [00:01.00]Hello
+        this line has no timestamp
+        [bad timestamp]
+        [00:05.00]
+        [00:10.00]World
+        [ti:Some Title]
+        """
+        let lines = LyricParser.parse(lrc)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0].text, "Hello")
+        XCTAssertEqual(lines[0].time, 1.5, accuracy: 0.001)
+        XCTAssertEqual(lines[1].text, "World")
+        XCTAssertEqual(lines[1].time, 10.5, accuracy: 0.001)
+    }
+
+    func testLRCParserMultipleTimestampsOnOneLine() throws {
+        let lines = LyricParser.parse("[00:01.00][00:05.00]Chorus")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0].time, 1.0, accuracy: 0.001)
+        XCTAssertEqual(lines[1].time, 5.0, accuracy: 0.001)
+        XCTAssertEqual(lines[0].text, "Chorus")
+        XCTAssertEqual(lines[1].text, "Chorus")
+    }
+
+    func testLRCParserEmptyAndNilInput() throws {
+        XCTAssertTrue(LyricParser.parse(nil).isEmpty)
+        XCTAssertTrue(LyricParser.parse("").isEmpty)
+        XCTAssertTrue(LyricParser.parse("[ti:Only metadata]").isEmpty)
+    }
+
+    func testLyricsLineAtTime() throws {
+        let lines = LyricParser.parse("[00:00.00]A\n[00:05.00]B\n[00:10.00]C")
+        XCTAssertEqual(LyricParser.lineIndex(at: 0, in: lines), 0)
+        XCTAssertEqual(LyricParser.lineIndex(at: 7, in: lines), 1)
+        XCTAssertEqual(LyricParser.lineIndex(at: 12, in: lines), 2)
+        XCTAssertNil(LyricParser.lineIndex(at: 3, in: []))
+    }
+
+    func testPlainLyricsFallback() throws {
+        let lines = LyricParser.parsePlain("line one\n\nline two")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0].time, -1)
+        XCTAssertEqual(lines[1].text, "line two")
+    }
+
+    // MARK: Audio source selection (AVPlayer cannot play Opus/WebM)
+
+    func testPipedStreamSelectionPrefersM4AOverOpus() throws {
+        let json = """
+        {
+          "audioStreams": [
+            { "url": "https://example.com/opus.webm", "format": "WEBM", "mimeType": "audio/webm; codecs=opus", "bitrate": 160000 },
+            { "url": "https://example.com/aac128.m4a", "format": "M4A", "mimeType": "audio/mp4", "bitrate": 128000 },
+            { "url": "https://example.com/aac256.m4a", "format": "M4A", "mimeType": "audio/mp4", "bitrate": 256000 }
+          ]
+        }
+        """
+        let response = try JSONDecoder().decode(PipedStreamsResponse.self, from: Data(json.utf8))
+        let best = AudioService.bestMP4AudioURL(from: response.audioStreams)
+        XCTAssertEqual(best?.absoluteString, "https://example.com/aac256.m4a")
+    }
+
+    func testPipedStreamSelectionReturnsNilWhenOnlyOpus() throws {
+        let json = """
+        { "audioStreams": [
+            { "url": "https://example.com/opus.webm", "format": "WEBM", "mimeType": "audio/webm; codecs=opus", "bitrate": 160000 }
+        ] }
+        """
+        let response = try JSONDecoder().decode(PipedStreamsResponse.self, from: Data(json.utf8))
+        XCTAssertNil(AudioService.bestMP4AudioURL(from: response.audioStreams))
+    }
+
+    // MARK: Spotube matching score (v0.4 real audio)
+
+    func testMatchingScorePerfectMatchIsConfident() {
+        let score = RealAudioService.score(
+            candidateTitle: "稻香",
+            uploader: "周杰伦",
+            duration: 224,
+            expectedTitle: "稻香",
+            expectedArtist: "周杰伦",
+            expectedAlbum: "魔杰座",
+            expectedDuration: 223
+        )
+        XCTAssertGreaterThanOrEqual(score, 0.6)
+    }
+
+    func testMatchingScoreWrongSongIsBelowThreshold() {
+        let score = RealAudioService.score(
+            candidateTitle: "青花瓷",
+            uploader: "林俊杰",
+            duration: 239,
+            expectedTitle: "稻香",
+            expectedArtist: "周杰伦",
+            expectedAlbum: "魔杰座",
+            expectedDuration: 223
+        )
+        XCTAssertLessThan(score, 0.3)
+    }
+
+    func testMatchingScoreDurationWithinTenSecondsAddsPoints() {
+        let close = RealAudioService.score(
+            candidateTitle: "稻香",
+            uploader: "周杰伦",
+            duration: 224,
+            expectedTitle: "稻香",
+            expectedArtist: "周杰伦",
+            expectedAlbum: "",
+            expectedDuration: 223
+        )
+        let far = RealAudioService.score(
+            candidateTitle: "稻香",
+            uploader: "周杰伦",
+            duration: 300,
+            expectedTitle: "稻香",
+            expectedArtist: "周杰伦",
+            expectedAlbum: "",
+            expectedDuration: 223
+        )
+        XCTAssertGreaterThan(close, far)
+    }
+
+    func testParseQuerySplitsTitleAndArtist() {
+        let parsed = RealAudioService.parseQuery("稻香 周杰伦")
+        XCTAssertEqual(parsed.title, "稻香")
+        XCTAssertEqual(parsed.artist, "周杰伦")
+        let single = RealAudioService.parseQuery("稻香")
+        XCTAssertEqual(single.title, "稻香")
+        XCTAssertEqual(single.artist, "")
+    }
+
+    func testPipedStreamSelectionPrefersItag140() throws {
+        let json = """
+        {
+          "audioStreams": [
+            { "url": "https://example.com/aac256.m4a", "format": "M4A", "mimeType": "audio/mp4", "bitrate": 256000, "itag": 139 },
+            { "url": "https://example.com/aac140.m4a", "format": "M4A", "mimeType": "audio/mp4", "bitrate": 130000, "itag": 140 }
+          ]
+        }
+        """
+        let response = try JSONDecoder().decode(PipedStreamsResponse.self, from: Data(json.utf8))
+        let best = AudioService.bestMP4AudioURL(from: response.audioStreams)
+        XCTAssertEqual(best?.absoluteString, "https://example.com/aac140.m4a")
+    }
+
+    func testPipedErrorResponseParsesNullTolerantly() throws {
+        let json = """
+        { "error": "org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException: blocked" }
+        """
+        let response = try JSONDecoder().decode(PipedErrorResponse.self, from: Data(json.utf8))
+        XCTAssertNotNil(response.error)
+        let empty = try JSONDecoder().decode(PipedErrorResponse.self, from: Data("{}".utf8))
+        XCTAssertNil(empty.error)
+    }
+
+    // MARK: v0.5 real audio architecture & regression tests
+
+    func testScoreQueryMatchHandlesSingleKeywordAndReversedOrder() {
+        let single = RealAudioService.scoreQueryMatch(
+            candidateTitle: "稻香",
+            uploader: "周杰伦",
+            duration: 223,
+            rawQuery: "稻香"
+        )
+        XCTAssertGreaterThanOrEqual(single, 0.6)
+
+        let reversed = RealAudioService.scoreQueryMatch(
+            candidateTitle: "稻香",
+            uploader: "周杰伦",
+            duration: 223,
+            rawQuery: "周杰伦 稻香"
+        )
+        XCTAssertGreaterThanOrEqual(reversed, 0.6)
+    }
+
+    func testInnerTubeExtractionPrefersItag140AndFallsBackToHLS() {
+        let aacJSON: [String: Any] = [
+            "streamingData": [
+                "adaptiveFormats": [
+                    ["itag": 139, "mimeType": "audio/mp4; codecs=mp4a", "bitrate": 256000, "url": "https://example.com/139.m4a"],
+                    ["itag": 140, "mimeType": "audio/mp4; codecs=mp4a", "bitrate": 130000, "url": "https://example.com/140.m4a"],
+                ]
+            ]
+        ]
+        let aac = AudioService.extractInnerTubeAudio(from: aacJSON)
+        XCTAssertEqual(aac?.url.absoluteString, "https://example.com/140.m4a")
+        XCTAssertEqual(aac?.format, .aacMP4)
+
+        let sabrHLSJSON: [String: Any] = [
+            "streamingData": [
+                "adaptiveFormats": [
+                    ["itag": 140, "mimeType": "audio/mp4; codecs=mp4a", "bitrate": 130000]
+                ],
+                "hlsManifestUrl": "https://example.com/stream.m3u8"
+            ]
+        ]
+        let hls = AudioService.extractInnerTubeAudio(from: sabrHLSJSON)
+        XCTAssertEqual(hls?.url.absoluteString, "https://example.com/stream.m3u8")
+        XCTAssertEqual(hls?.format, .hls)
+    }
+
+    func testCustomResolverResponseNullToleranceAndURLNormalization() throws {
+        let empty = try JSONDecoder().decode(CustomResolverResponse.self, from: Data("{}".utf8))
+        XCTAssertNil(empty.url)
+        XCTAssertNil(empty.error)
+
+        let fullJSON = """
+        { "url": "https://example.com/a.m4a", "format": "aac", "headers": { "User-Agent": "Test" }, "provider": "local-node", "error": null }
+        """
+        let full = try JSONDecoder().decode(CustomResolverResponse.self, from: Data(fullJSON.utf8))
+        XCTAssertEqual(full.url, "https://example.com/a.m4a")
+        XCTAssertEqual(full.headers?["User-Agent"], "Test")
+
+        XCTAssertEqual(CustomResolverConfig.normalizedBaseURL(" 192.168.1.5:8787/ ")?.absoluteString, "http://192.168.1.5:8787")
+        XCTAssertEqual(CustomResolverConfig.normalizedBaseURL("https://audio.example.com/")?.absoluteString, "https://audio.example.com")
+        XCTAssertNil(CustomResolverConfig.normalizedBaseURL("   "))
+    }
+
+    func testNetEasePlayerItemDecodesTimeField() throws {
+        let json = """
+        { "data": [{ "id": 123, "url": "https://example.com/song.mp3", "br": 128000, "time": 30000 }] }
+        """
+        let decoded = try JSONDecoder().decode(NetEasePlayerResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.data?.first?.time, 30000)
+    }
+
+    func testSpotifyFormEncodingEscapesReservedCharacters() throws {
+        let encoded = SpotifyService.formEncoded(["code": "a+b&c=d", "grant_type": "authorization_code"])
+        let text = try XCTUnwrap(encoded.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertEqual(text, "code=a%2Bb%26c%3Dd&grant_type=authorization_code")
+    }
+
+    func testAudioDiagnosticsStoreRecordsAndClearsErrors() async {
+        await AudioDiagnosticsStore.shared.clearErrors()
+        await AudioDiagnosticsStore.shared.recordFailure(provider: "Piped", reason: "timeout")
+        let failed = await AudioDiagnosticsStore.shared.snapshot()
+        XCTAssertEqual(failed.lastResolveError, "[Piped] timeout")
+        await AudioDiagnosticsStore.shared.recordSuccess(provider: "custom:local")
+        let ok = await AudioDiagnosticsStore.shared.snapshot()
+        XCTAssertNil(ok.lastResolveError)
+        XCTAssertEqual(ok.lastProviderDetail, "custom:local")
+    }
+
+    // MARK: Demo library
+
+    func testDemoTracksExistAndHaveAudioURLs() throws {
+        XCTAssertEqual(DemoLibrary.tracks.count, 9)
+        for track in DemoLibrary.tracks {
+            XCTAssertFalse(track.title.isEmpty)
+            XCTAssertNotNil(track.directAudioURL)
+        }
+    }
+}

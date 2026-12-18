@@ -1,0 +1,471 @@
+import AVKit
+import MediaPlayer
+import SwiftUI
+
+// Apple Music 粉色，用于随机 / 循环的激活态和迷你播放器的进度条。
+// 注意：绝不在 .foregroundStyle 里写 .accentColor（那曾导致 CI 崩溃），
+// 永远写 Color.appleMusicPink 或 Color.white 这类完整写法。
+extension Color {
+    static let appleMusicPink = Color(red: 0.98, green: 0.18, blue: 0.28)
+}
+
+// MARK: - Mini player (bottom bar, tap to expand)
+
+struct MiniPlayerView: View {
+    let namespace: Namespace.ID
+    let onExpand: () -> Void
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            Button(action: onExpand) {
+                HStack(spacing: 12) {
+                    ArtworkView(url: player.currentTrack?.artworkURL, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(player.currentTrack?.displayTitle ?? "")
+                            .lineLimit(1)
+                        Text(player.currentTrack?.displayArtist ?? "")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        player.playPause()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.white)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(alignment: .bottom) {
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(Color.appleMusicPink)
+                            .frame(width: geo.size.width * progressFraction, height: 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 2)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var progressFraction: CGFloat {
+        let duration = player.duration
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(player.currentTime() / duration, 0), 1))
+    }
+}
+
+// MARK: - Full player (Apple Music iOS 26)
+
+struct FullPlayerView: View {
+    let namespace: Namespace.ID
+    let onCollapse: () -> Void
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var downloads: DownloadManager
+
+    @State private var showLyrics = false
+    @State private var showQueue = false
+    @State private var showAddSheet = false
+    @State private var isDraggingProgress = false
+    @State private var dragProgress: TimeInterval = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                ZStack {
+                    // 模糊封面铺满背景，不是纯黑。
+                    if let url = player.currentTrack?.artworkURL {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .blur(radius: 80)
+                                    .scaleEffect(1.4)
+                            }
+                        }
+                        .ignoresSafeArea()
+                    } else {
+                        LinearGradient(
+                            colors: [Color(red: 0.16, green: 0.16, blue: 0.20), Color.black],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea()
+                    }
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+
+                    VStack(spacing: 18) {
+                        topBar
+                        Spacer().frame(height: 4)
+                        artwork(width: geo.size.width - 48)
+                        titleRow
+                        progressSection
+                        statusSection
+                        controlsRow
+                        volumeRow
+                        bottomRow
+                        Spacer()
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, geo.safeAreaInsets.top + 8)
+                    .padding(.bottom, geo.safeAreaInsets.bottom + 8)
+                }
+                .sheet(isPresented: $showLyrics) {
+                    LyricsView()
+                }
+                .sheet(isPresented: $showQueue) {
+                    QueueSheet()
+                }
+                .sheet(isPresented: $showAddSheet) {
+                    if let track = player.currentTrack {
+                        AddToPlaylistSheet(track: track)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Top bar — 顶栏，专辑名居中，左右是玻璃圆按钮
+
+    private var topBar: some View {
+        HStack {
+            Button(action: onCollapse) {
+                Image(systemName: "chevron.down")
+                    .font(.title3.bold())
+                    .foregroundStyle(Color.white)
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            Spacer()
+            Button {
+                showQueue = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.title3)
+                    .foregroundStyle(Color.white)
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+        }
+        .overlay(alignment: .center) {
+            Text(albumTitle)
+                .font(.subheadline)
+                .foregroundStyle(Color.white.opacity(0.7))
+                .lineLimit(1)
+                .padding(.horizontal, 56)
+        }
+    }
+
+    private var albumTitle: String {
+        let album = player.currentTrack?.album ?? ""
+        return album.isEmpty ? "正在播放" : album
+    }
+
+    // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 12
+
+    private func artwork(width: CGFloat) -> some View {
+        ArtworkView(
+            url: player.currentTrack?.artworkURL,
+            size: width,
+            cornerRadius: 12
+        )
+        .shadow(color: Color.black.opacity(0.5), radius: 24, x: 0, y: 8)
+    }
+
+    // MARK: Title / artist — 左对齐，右侧喜欢 + "…" 菜单
+
+    private var titleRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(player.currentTrack?.displayTitle ?? "")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(player.currentTrack?.displayArtist ?? "")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .lineLimit(1)
+            }
+            Spacer()
+            if let track = player.currentTrack {
+                Button {
+                    library.toggleLike(track)
+                } label: {
+                    Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
+                        .font(.title3)
+                        .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white)
+                }
+                Menu {
+                    TrackMenuButtons(track: track) {
+                        showAddSheet = true
+                    }
+                    ShareLink(
+                        item: "\(track.displayTitle) - \(track.displayArtist)",
+                        subject: Text(track.displayTitle),
+                        message: Text("在 GlassMusic 里听 \(track.displayTitle)")
+                    ) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }
+                    Menu(sleepTimerLabel) {
+                        Button("关闭") { player.setSleepTimer(minutes: nil) }
+                        ForEach([15, 30, 60], id: \.self) { minutes in
+                            Button("\(minutes) 分钟") { player.setSleepTimer(minutes: minutes) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.title3)
+                        .foregroundStyle(Color.white)
+                }
+            }
+        }
+    }
+
+    private var sleepTimerLabel: String {
+        guard let endsAt = player.sleepEndsAt else { return "睡眠定时" }
+        let remaining = max(endsAt.timeIntervalSinceNow, 0)
+        let total = Int(remaining)
+        return "睡眠定时（还剩 \(total / 60):\(String(format: "%02d", total % 60))）"
+    }
+
+    // MARK: Progress — 已播时间在左，剩余时间带减号在右
+
+    private var displayedTime: TimeInterval {
+        isDraggingProgress ? dragProgress : player.currentTime()
+    }
+
+    private var progressSection: some View {
+        VStack(spacing: 6) {
+            Slider(
+                value: Binding(
+                    get: { displayedTime },
+                    set: { newValue in
+                        dragProgress = newValue
+                        if !isDraggingProgress {
+                            player.seek(to: newValue)
+                        }
+                    }
+                ),
+                in: 0...max(player.duration, 1),
+                onEditingChanged: { editing in
+                    if editing {
+                        dragProgress = player.currentTime()
+                        isDraggingProgress = true
+                    } else {
+                        isDraggingProgress = false
+                        player.seek(to: dragProgress)
+                    }
+                }
+            )
+            .tint(Color.white)
+            HStack {
+                Text(displayedTime.mmss)
+                Spacer()
+                Text(remainingText)
+            }
+            .font(.caption)
+            .foregroundStyle(Color.white.opacity(0.7))
+            .monospacedDigit()
+        }
+    }
+
+    private var remainingText: String {
+        let duration = player.duration
+        guard duration > 0 else { return "-0:00" }
+        let remaining = max(duration - displayedTime, 0)
+        return "-" + remaining.mmss
+    }
+
+    // MARK: Loading / error — 中文
+
+    private var statusSection: some View {
+        Group {
+            if player.isResolving {
+                ProgressView("正在加载音频…")
+                    .tint(Color.white)
+                    .foregroundStyle(Color.white.opacity(0.8))
+            } else if let error = player.resolveError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(Color.appleMusicPink)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            } else if let error = downloads.downloadError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(Color.appleMusicPink)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            } else if let notice = downloads.downloadNotice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(Color.white.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+        }
+        .frame(minHeight: 20)
+    }
+
+    // MARK: Controls — 全白，随机 / 循环激活态为 Apple Music 粉
+
+    private var controlsRow: some View {
+        HStack(spacing: 0) {
+            Button {
+                player.shuffleEnabled.toggle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.title3)
+                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white)
+            }
+            Spacer()
+            Button { player.previous() } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Color.white)
+            }
+            Spacer()
+            Button { player.playPause() } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 54))
+                    .foregroundStyle(Color.white)
+            }
+            Spacer()
+            Button { player.next() } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Color.white)
+            }
+            Spacer()
+            Button { player.cycleRepeat() } label: {
+                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                    .font(.title3)
+                    .foregroundStyle(player.repeatMode == .off ? Color.white : Color.appleMusicPink)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    // MARK: Volume — 系统音量条，两侧扬声器图标
+
+    private var volumeRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .foregroundStyle(Color.white)
+            SystemVolumeView()
+            Image(systemName: "speaker.wave.3.fill")
+                .foregroundStyle(Color.white)
+        }
+    }
+
+    // MARK: Bottom row — 左歌词，右 AirPlay + 播放列表
+
+    private var bottomRow: some View {
+        HStack {
+            Button {
+                showLyrics = true
+            } label: {
+                Image(systemName: "text.quote")
+                    .font(.title3)
+                    .foregroundStyle(Color.white)
+            }
+            Spacer()
+            AirPlayButtonView()
+                .frame(width: 28, height: 28)
+            Button {
+                showQueue = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.title3)
+                    .foregroundStyle(Color.white)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+// MARK: - System volume slider (MPVolumeView, no engine change)
+
+private struct SystemVolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView()
+        view.showsRouteButton = false
+        view.tintColor = .white
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+// MARK: - AirPlay button (AVRoutePickerView)
+
+private struct AirPlayButtonView: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.activeTintColor = .white
+        view.tintColor = .white
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+// MARK: - Queue sheet
+
+private struct QueueSheet: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(player.queue) { track in
+                    Button {
+                        Task {
+                            await player.play(track: track, in: player.queue)
+                            dismiss()
+                        }
+                    } label: {
+                        HStack {
+                            TrackRow(track: track)
+                            if track.id == player.currentTrack?.id {
+                                Image(systemName: "waveform")
+                                    .foregroundStyle(Color.appleMusicPink)
+                            }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    player.removeFromQueue(at: offsets)
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("播放列表")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}

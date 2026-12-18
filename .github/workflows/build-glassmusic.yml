@@ -1,0 +1,144 @@
+name: Build Unsigned GlassMusic IPA
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'GlassMusicSources/**'
+      - 'GlassMusicResources/**'
+      - 'GlassMusicTests/**'
+      - 'project.yml'
+      - '.github/workflows/build-glassmusic.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: build-glassmusic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-glassmusic:
+    name: Run GlassMusic Simulator XCTest (iOS 26+)
+    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Cache Homebrew packages
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-homebrew-xcodegen-
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v5
+        with:
+          path: .spm-cache
+          key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ffmpegkit-
+
+      - name: Run GlassMusic iOS Simulator XCTest
+        run: |
+          SIM_ID=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          best = None
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              ver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      cand = (ver, d["name"], d["udid"])
+                      if best is None or cand > best:
+                          best = cand
+          assert best is not None, "No available iPhone Simulator found"
+          print(f"Selected simulator: {best[1]} ({best[0][0]}.{best[0][1]}) -> {best[2]}", file=sys.stderr)
+          print(best[2])
+          PY
+          )
+          xcodebuild test \
+            -project GlassMPV.xcodeproj \
+            -scheme GlassMusic \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+  build-glassmusic-ipa:
+    name: Build Unsigned GlassMusic IPA (iOS 26+)
+    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Cache Homebrew packages
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-homebrew-xcodegen-
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v5
+        with:
+          path: .spm-cache
+          key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ffmpegkit-
+
+      - name: Build unsigned GlassMusic Release app
+        run: |
+          BUILD_NUM="${GITHUB_RUN_NUMBER:-1}"
+          echo "BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
+          xcodebuild \
+            -project GlassMPV.xcodeproj \
+            -scheme GlassMusic \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
+            MARKETING_VERSION="0.5.0" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build \
+            SYMROOT="$PWD/build"
+
+      - name: Package unsigned GlassMusic IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/GlassMusic.app Payload/
+          rm -rf Payload/GlassMusic.app/Frameworks
+          test -f Payload/GlassMusic.app/Assets.car
+          plutil -p Payload/GlassMusic.app/Info.plist | grep -q UILaunchScreen
+          plutil -p Payload/GlassMusic.app/Info.plist | grep -q CFBundleIcons
+          zip -qry "GlassMusic-0.5.0-b${BUILD_NUM}-unsigned.ipa" Payload
+
+      - name: Upload GlassMusic-unsigned.ipa
+        uses: actions/upload-artifact@v6
+        with:
+          name: GlassMusic-unsigned-ipa
+          path: GlassMusic-*-unsigned.ipa
+          retention-days: 30

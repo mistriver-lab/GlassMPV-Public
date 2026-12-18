@@ -1,0 +1,479 @@
+import Foundation
+
+// MARK: - Audio resolution: Piped first, YouTube InnerTube second, NetEase last
+//
+// Spotube's idea, hardened:
+//  * All requests go through URLSession's default configuration, which
+//    honours the system proxy — in China that is what makes YouTube /
+//    Piped reachable at all (via Loon). No hard-coded IPs.
+//  * iOS AVPlayer CANNOT play Opus/WebM. Piped/YouTube return opus/webm
+//    streams first, so we must explicitly prefer MP4/M4A (AAC) streams.
+//    Returning an opus URL to AVPlayer fails silently — the exact
+//    "stuck at 00:00" symptom the user saw in Spotube v6.2.0.
+//  * Every JSON field is Optional (decodeIfPresent). A null anywhere must
+//    degrade to the next fallback, never crash.
+
+enum AudioService {
+    /// Ordered by live verification from this VM on 2026-12-17:
+    /// the first two return HTTP 200 search results for "稻香" (20 items);
+    /// the rest were dead that day (521 / 410 Gone / 502 / no route) and
+    /// are kept only as last-resort fallbacks. The app tries them in
+    /// order at runtime and uses the first one that answers — never a
+    /// single hard-coded instance.
+    static let pipedInstances = [
+        "https://api.piped.private.coffee",
+        "https://pipedapi.ducks.party",
+        "https://pipedapi.kavin.rocks",
+        "https://pipedapi.adminforge.de",
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.drgns.space",
+        "https://pipedapi.reallyaweso.me",
+        "https://pipedapi.owo.si",
+        "https://pipedapi.orangenet.cc",
+    ]
+
+    /// URLSession.shared honours the system proxy (Loon in China).
+    /// A dedicated session instance would be a non-Sendable static under
+    /// Swift 6 strict concurrency, so per-request timeouts are set instead.
+    static func request(url: URL, timeout: TimeInterval = 12) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        return request
+    }
+
+    enum ResolvedSource: String, Hashable, Sendable {
+        case custom, demo, piped, youtube, netease, local
+
+        var label: String {
+            switch self {
+            case .custom: return "自建解析器"
+            case .demo: return "演示直链"
+            case .piped: return "Piped"
+            case .youtube: return "YouTube"
+            case .netease: return "NetEase"
+            case .local: return "本地已下载"
+            }
+        }
+    }
+
+    /// L0 Demo -> L1 Custom -> L2 InnerTube (IOS/VR/TV + HLS/AAC) -> L3A Piped -> L3B NetEase.
+    static func resolve(
+        _ track: Track,
+        excludingSources: Set<ResolvedSource> = []
+    ) async -> ResolvedAudio? {
+        if !excludingSources.contains(.demo), let direct = track.directAudioURL {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: "demo-direct")
+            return ResolvedAudio(url: direct, source: .demo, format: .mp3, providerDetail: "demo-direct", headers: [:])
+        }
+        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
+        var videoID: String? = track.youtubeVideoID
+        if videoID == nil, track.id.hasPrefix("piped:") {
+            videoID = String(track.id.dropFirst("piped:".count))
+        }
+        if videoID == nil, !query.isEmpty {
+            let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+            videoID = scored.candidates.first?.videoID
+        }
+        if !excludingSources.contains(.custom), CustomResolverConfig.isConfigured {
+            let custom = CustomResolverProvider()
+            switch await custom.resolve(track: track, videoID: videoID) {
+            case .success(let audio):
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
+                return audio
+            case .failure(let err):
+                await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
+            }
+        }
+        if !excludingSources.contains(.youtube) {
+            if let ytAudio = await resolveViaInnerTube(query: query, knownVideoID: videoID) {
+                return ytAudio
+            }
+        }
+        if !excludingSources.contains(.piped) {
+            if let piped = await RealAudioService.resolveReal(track: track, overrideVideoID: videoID) {
+                return piped
+            }
+        }
+        if !excludingSources.contains(.netease) {
+            if let netease = await resolveViaNetEase(track: track, query: query) {
+                return netease
+            }
+        }
+        return nil
+    }
+
+    /// Search used by SearchView when the user is not logged into Spotify.
+    /// v0.4: scored Piped search (Spotube table) — results carry a
+    /// confidence value and a YouTube video ID, sorted best match first.
+    static func searchTracks(_ query: String) async -> [Track] {
+        let result = await RealAudioService.searchReal(query: query)
+        return result.candidates.map { $0.track }
+    }
+
+    // MARK: - Piped stream selection
+
+    /// Prefer MP4/M4A (AAC) — the only audio container AVPlayer reliably
+    /// plays. Never return an opus/webm URL as the first choice.
+    /// itag 140 (AAC 128k) wins outright; otherwise highest bitrate wins.
+    static func bestMP4AudioURL(from streams: [PipedAudioStream]?) -> URL? {
+        guard let streams, !streams.isEmpty else { return nil }
+        let mp4 = streams.filter { stream in
+            let mime = stream.mimeType ?? ""
+            let format = stream.format ?? ""
+            return mime.lowercased().contains("mp4") || format.uppercased().contains("M4A")
+        }
+        if mp4.isEmpty { return nil }
+        let sorted = mp4.sorted { first, second in
+            let firstIs140 = first.itag == 140
+            let secondIs140 = second.itag == 140
+            if firstIs140 != secondIs140 { return firstIs140 }
+            return (first.bitrate ?? 0) > (second.bitrate ?? 0)
+        }
+        if let best = sorted.first, let urlString = best.url, let url = URL(string: urlString) {
+            return url
+        }
+        return nil
+    }
+
+    // MARK: - YouTube InnerTube (multi-client AAC + HLS)
+
+    private struct InnerTubeClientProfile: Sendable {
+        let name: String
+        let version: String
+        let userAgent: String
+        let deviceMake: String?
+        let deviceModel: String?
+        let osName: String?
+        let osVersion: String?
+        let androidSdkVersion: Int?
+        let embedURL: String?
+    }
+
+    private static let innerTubeClients: [InnerTubeClientProfile] = [
+        InnerTubeClientProfile(
+            name: "IOS", version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
+            androidSdkVersion: nil, embedURL: nil
+        ),
+        InnerTubeClientProfile(
+            name: "ANDROID_VR", version: "1.60.19",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: nil,
+            androidSdkVersion: 32, embedURL: nil
+        ),
+        InnerTubeClientProfile(
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", version: "2.0",
+            userAgent: "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15",
+            deviceMake: nil, deviceModel: nil, osName: nil, osVersion: nil,
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+        ),
+    ]
+
+    static func resolveViaInnerTube(query: String, knownVideoID: String? = nil) async -> ResolvedAudio? {
+        let videoID = (knownVideoID?.isEmpty == false) ? knownVideoID : await innerTubeSearchVideoID(query: query)
+        guard let videoID else {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到匹配视频")
+            return nil
+        }
+        return await innerTubeAudio(videoID: videoID)
+    }
+
+    /// Testable parser: prefers audio/mp4 itag 140 -> highest bitrate audio/mp4 -> HLS manifest.
+    static func extractInnerTubeAudio(from json: [String: Any]) -> (url: URL, format: AudioStreamFormat)? {
+        guard let streaming = json["streamingData"] as? [String: Any] else { return nil }
+        if let formats = streaming["adaptiveFormats"] as? [[String: Any]] {
+            let mp4 = formats.filter { format in
+                guard let mime = format["mimeType"] as? String,
+                      let urlString = format["url"] as? String, !urlString.isEmpty else { return false }
+                return mime.lowercased().contains("audio/mp4")
+            }
+            let sorted = mp4.sorted { a, b in
+                let a140 = (a["itag"] as? Int) == 140
+                let b140 = (b["itag"] as? Int) == 140
+                if a140 != b140 { return a140 }
+                return (a["bitrate"] as? Int ?? 0) > (b["bitrate"] as? Int ?? 0)
+            }
+            if let best = sorted.first, let urlString = best["url"] as? String, let url = URL(string: urlString) {
+                return (url, .aacMP4)
+            }
+        }
+        if let hlsString = streaming["hlsManifestUrl"] as? String, let hlsURL = URL(string: hlsString) {
+            return (hlsURL, .hls)
+        }
+        return nil
+    }
+
+    private static let innerTubeKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+
+    private static func innerTubeSearchVideoID(query: String) async -> String? {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?key=\(innerTubeKey)") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20240111.09.00"]],
+            "query": query,
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        do {
+            let (data, _) = try await URLSession.shared.data(for: request)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return Self.firstVideoID(in: json)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func firstVideoID(in json: [String: Any]) -> String? {
+        // contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents[]
+        //   -> itemSectionRenderer.contents[] -> videoRenderer.videoId
+        guard
+            let contents = json["contents"] as? [String: Any],
+            let twoCol = contents["twoColumnSearchResultsRenderer"] as? [String: Any],
+            let primary = twoCol["primaryContents"] as? [String: Any],
+            let sectionList = primary["sectionListRenderer"] as? [String: Any],
+            let sections = sectionList["contents"] as? [[String: Any]]
+        else { return nil }
+        for section in sections {
+            guard
+                let itemSection = section["itemSectionRenderer"] as? [String: Any],
+                let items = itemSection["contents"] as? [[String: Any]]
+            else { continue }
+            for item in items {
+                if let renderer = item["videoRenderer"] as? [String: Any],
+                   let videoID = renderer["videoId"] as? String, !videoID.isEmpty {
+                    return videoID
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
+        var lastReason = "未返回可用流"
+        for profile in innerTubeClients {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 10
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+            var clientDict: [String: Any] = [
+                "clientName": profile.name, "clientVersion": profile.version, "hl": "zh-CN", "gl": "US",
+            ]
+            if let v = profile.deviceMake { clientDict["deviceMake"] = v }
+            if let v = profile.deviceModel { clientDict["deviceModel"] = v }
+            if let v = profile.osName { clientDict["osName"] = v }
+            if let v = profile.osVersion { clientDict["osVersion"] = v }
+            if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
+            var context: [String: Any] = ["client": clientDict]
+            if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
+            let body: [String: Any] = ["context": context, "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let extracted = extractInnerTubeAudio(from: json) {
+                    let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
+                    return ResolvedAudio(url: extracted.url, source: .youtube, format: extracted.format, providerDetail: detail, headers: ["User-Agent": profile.userAgent])
+                }
+                if let status = json["playabilityStatus"] as? [String: Any], let reason = status["reason"] as? String, !reason.isEmpty {
+                    lastReason = "\(profile.name): \(reason)"
+                }
+            } catch {
+                lastReason = "\(profile.name): \(error.localizedDescription)"
+            }
+        }
+        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: lastReason)
+        return nil
+    }
+
+    // MARK: - NetEase (scored + filters 30s previews)
+
+    static func resolveViaNetEase(track: Track, query: String) async -> ResolvedAudio? {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let searchURL = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=5") else { return nil }
+        var request = URLRequest(url: searchURL)
+        request.timeoutInterval = 8
+        request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let response = try JSONDecoder().decode(NetEaseSearchResponse.self, from: data)
+            let ranked = (response.result?.songs ?? []).compactMap { song -> (NetEaseSong, Double)? in
+                guard song.id != nil else { return nil }
+                let artistStr = (song.artists ?? []).compactMap { $0.name }.joined(separator: " ")
+                let durSec = song.duration.map { TimeInterval($0) / 1000.0 }
+                let conf = RealAudioService.scoreQueryMatch(candidateTitle: song.name ?? "", uploader: artistStr, duration: durSec, rawQuery: query, expectedDuration: track.duration)
+                return conf >= 0.3 ? (song, conf) : nil
+            }.sorted { $0.1 > $1.1 }
+            for (song, _) in ranked {
+                guard let songID = song.id,
+                      let playerURL = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(songID)]&level=standard") else { continue }
+                var playerRequest = URLRequest(url: playerURL)
+                playerRequest.timeoutInterval = 8
+                playerRequest.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+                let (playerData, _) = try await URLSession.shared.data(for: playerRequest)
+                let player = try JSONDecoder().decode(NetEasePlayerResponse.self, from: playerData)
+                guard let item = player.data?.first, let urlString = item.url, !urlString.isEmpty, let audioURL = URL(string: urlString) else { continue }
+                if let fullMs = song.duration, fullMs > 60_000, let itemTime = item.time, itemTime > 0, itemTime <= 35_000 {
+                    continue
+                }
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(songID)")
+                return ResolvedAudio(url: audioURL, source: .netease, format: .mp3, providerDetail: "netease:\(songID)", headers: ["Referer": "https://music.163.com"])
+            }
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "无可用完整播放地址")
+            return nil
+        } catch {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: error.localizedDescription)
+            return nil
+        }
+    }
+}
+
+// MARK: - Piped models (all Optional)
+
+struct PipedSearchItem: Decodable {
+    var type: String?
+    var title: String?
+    var url: String?
+    var uploaderName: String?
+    var duration: Int?
+    var thumbnail: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        uploaderName = try c.decodeIfPresent(String.self, forKey: .uploaderName)
+        duration = try c.decodeIfPresent(Int.self, forKey: .duration)
+        thumbnail = try c.decodeIfPresent(String.self, forKey: .thumbnail)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type, title, url, duration, thumbnail
+        case uploaderName = "uploaderName"
+    }
+}
+
+struct PipedSearchResponse: Decodable {
+    var items: [PipedSearchItem]?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decodeIfPresent([PipedSearchItem].self, forKey: .items)
+    }
+    enum CodingKeys: String, CodingKey { case items }
+}
+
+struct PipedAudioStream: Decodable {
+    var url: String?
+    var format: String?
+    var mimeType: String?
+    var bitrate: Int?
+    var quality: String?
+    /// YouTube itag; 140 = AAC 128k, the stream AVPlayer wants.
+    var itag: Int?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        format = try c.decodeIfPresent(String.self, forKey: .format)
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        bitrate = try c.decodeIfPresent(Int.self, forKey: .bitrate)
+        quality = try c.decodeIfPresent(String.self, forKey: .quality)
+        itag = try c.decodeIfPresent(Int.self, forKey: .itag)
+    }
+
+    enum CodingKeys: String, CodingKey { case url, format, mimeType, bitrate, quality, itag }
+}
+
+struct PipedStreamsResponse: Decodable {
+    var audioStreams: [PipedAudioStream]?
+    var title: String?
+    var duration: Int?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        audioStreams = try c.decodeIfPresent([PipedAudioStream].self, forKey: .audioStreams)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        duration = try c.decodeIfPresent(Int.self, forKey: .duration)
+    }
+
+    enum CodingKeys: String, CodingKey { case audioStreams, title, duration }
+}
+
+// MARK: - NetEase models (all Optional)
+
+struct NetEaseArtist: Decodable {
+    var name: String?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+    }
+    enum CodingKeys: String, CodingKey { case name }
+}
+
+struct NetEaseSong: Decodable {
+    var id: Int?
+    var name: String?
+    var artists: [NetEaseArtist]?
+    var duration: Int?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        artists = try c.decodeIfPresent([NetEaseArtist].self, forKey: .artists)
+        duration = try c.decodeIfPresent(Int.self, forKey: .duration)
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, artists, duration }
+}
+
+struct NetEaseSearchResult: Decodable {
+    var songs: [NetEaseSong]?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        songs = try c.decodeIfPresent([NetEaseSong].self, forKey: .songs)
+    }
+    enum CodingKeys: String, CodingKey { case songs }
+}
+
+struct NetEaseSearchResponse: Decodable {
+    var result: NetEaseSearchResult?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        result = try c.decodeIfPresent(NetEaseSearchResult.self, forKey: .result)
+    }
+    enum CodingKeys: String, CodingKey { case result }
+}
+
+struct NetEasePlayerItem: Decodable {
+    var id: Int?
+    var url: String?
+    var br: Int?
+    var time: Int?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        br = try c.decodeIfPresent(Int.self, forKey: .br)
+        time = try c.decodeIfPresent(Int.self, forKey: .time)
+    }
+
+    enum CodingKeys: String, CodingKey { case id, url, br, time }
+}
+
+struct NetEasePlayerResponse: Decodable {
+    var data: [NetEasePlayerItem]?
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        data = try c.decodeIfPresent([NetEasePlayerItem].self, forKey: .data)
+    }
+    enum CodingKeys: String, CodingKey { case data }
+}
