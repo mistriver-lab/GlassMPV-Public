@@ -23,6 +23,7 @@ final class GoogleDriveClientTests: XCTestCase {
         let authStr = authURL.absoluteString
         XCTAssertTrue(authStr.contains("code_challenge_method=S256"))
         XCTAssertTrue(authStr.contains("access_type=offline"))
+        XCTAssertTrue(authStr.contains("select_account"))
         XCTAssertTrue(authStr.contains("drive.readonly"))
 
         let callbackOK = try XCTUnwrap(URL(string: "\(redirect.uri)?code=4%2Fauth_code_123&state=state_xyz"))
@@ -52,6 +53,15 @@ final class GoogleDriveClientTests: XCTestCase {
         let rawFallback = try XCTUnwrap(GoogleDriveClient.decodeCredentials(from: "Bearer ya29.raw_token"))
         XCTAssertEqual(rawFallback.accessToken, "ya29.raw_token")
         XCTAssertFalse(rawFallback.canRefresh)
+
+        // 3b. Snake-case OAuth / rclone JSON import
+        let rcloneJSON = "{\"access_token\":\"ya29.rclone_tok\",\"token_type\":\"Bearer\",\"refresh_token\":\"1//rclone_ref\",\"client_id\":\"cid.apps.googleusercontent.com\",\"expiry\":\"2026-12-19T00:00:00.123456Z\"}"
+        let parsedRclone = try XCTUnwrap(GoogleDriveClient.decodeCredentials(from: rcloneJSON))
+        XCTAssertEqual(parsedRclone.accessToken, "ya29.rclone_tok")
+        XCTAssertEqual(parsedRclone.refreshToken, "1//rclone_ref")
+        XCTAssertEqual(parsedRclone.clientID, "cid.apps.googleusercontent.com")
+        XCTAssertTrue(parsedRclone.canRefresh)
+        XCTAssertNotNil(parsedRclone.expiresAt)
 
         // 4. Token JSON parsing preserves existing refresh token when omitted
         let tokenJSON = Data("{\"access_token\":\"ya29.new_access\",\"expires_in\":3600,\"token_type\":\"Bearer\"}".utf8)

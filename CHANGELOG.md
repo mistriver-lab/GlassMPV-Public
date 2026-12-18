@@ -2,6 +2,17 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.78] - 2026-12-18
+
+### 修复谷歌云盘假活登录按钮并新增多方式登录与账号切换
+- **三合一登录方式 (`GoogleDriveSourceFormSection` + `GoogleDriveClient+OAuth` + `CloudMediaLibraryView`)**：
+  - 修复空 Client ID 时「一键授权登录 Google 账号」按钮被静默禁用却显示亮白色的假活问题，未配置时给出明确提示并自动展开指引；
+  - 新增「快捷登录（免建 Google Cloud 项目）」：一键打开 Google 官方 OAuth Playground 授权选号并支持从剪贴板一键粘贴令牌/JSON 登录；
+  - 「OAuth 一键登录」新增 Client ID 持久化记忆，并将授权参数升级为 `prompt=select_account consent` 强制支持多账号选择与切换；
+  - 「手动 / JSON」全面兼容 `ya29.xxx`、`Bearer`、Google OAuth JSON 与 `rclone` token JSON 自动解析。
+- **云盘内多账号秒切与同邮箱去重 (`CloudAccountSwitcherMenu` + `CloudDirectoryBrowserView`)**：
+  - 谷歌云盘浏览页顶部新增「切换账号」菜单，支持在已登录的多个 Google 账号间即时切换或一键登录新账号；同一邮箱重新授权自动更新原账号令牌不产生重复条目。
+
 ## [v0.1.0-beta.77] - 2026-12-18
 
 ### 新增原生谷歌云盘 (Google Drive API v3) 片源入口与完整播放闭环

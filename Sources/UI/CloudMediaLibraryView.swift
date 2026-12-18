@@ -366,8 +366,9 @@ struct QuarkWebLoginSheet: View {
 struct AddMediaSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: MediaSourceStore
+    var onSavedAccount: ((MediaSourceAccount) -> Void)?
 
-    @State private var selectedKind: MediaSourceKind = .quark
+    @State private var selectedKind: MediaSourceKind
     @State private var displayName: String = ""
 
     // Quark
@@ -375,13 +376,27 @@ struct AddMediaSourceSheet: View {
     @State private var showQuarkWebLogin: Bool = false
 
     // Google Drive
-    @State private var googleClientID: String = ""
+    @State private var googleLoginMode: GoogleDriveLoginMode
+    @State private var googleClientID: String
     @State private var googleClientSecret: String = ""
     @State private var googleManualToken: String = ""
     @State private var googleManualRefreshToken: String = ""
     @State private var isGoogleAuthorizing: Bool = false
     @State private var showGoogleSetupGuide: Bool = false
     @State private var googleOAuthRunner = GoogleDriveOAuthSession()
+
+    init(
+        store: MediaSourceStore,
+        initialKind: MediaSourceKind = .quark,
+        onSavedAccount: ((MediaSourceAccount) -> Void)? = nil
+    ) {
+        self.store = store
+        self.onSavedAccount = onSavedAccount
+        _selectedKind = State(initialValue: initialKind)
+        let savedCID = GoogleDriveClient.loadSavedClientID()
+        _googleClientID = State(initialValue: savedCID)
+        _googleLoginMode = State(initialValue: savedCID.isEmpty ? .quickPlayground : .oauthOneTap)
+    }
 
     // Emby
     @State private var embyServerURL: String = ""
@@ -444,6 +459,7 @@ struct AddMediaSourceSheet: View {
 
                 case .googleDrive:
                     GoogleDriveSourceFormSection(
+                        loginMode: $googleLoginMode,
                         clientID: $googleClientID,
                         clientSecret: $googleClientSecret,
                         manualToken: $googleManualToken,
@@ -451,7 +467,8 @@ struct AddMediaSourceSheet: View {
                         showSetupGuide: $showGoogleSetupGuide,
                         isAuthorizing: isGoogleAuthorizing,
                         isVerifying: isVerifying,
-                        onStartOAuth: startGoogleOAuthLogin
+                        onStartOAuth: startGoogleOAuthLogin,
+                        onPasteAndVerifyToken: pasteAndVerifyGoogleToken
                     )
 
                 case .emby:
@@ -555,19 +572,20 @@ struct AddMediaSourceSheet: View {
                         baseURL: QuarkDriveClient.baseAPIHost
                     )
                     store.addOrUpdate(account: account, secret: verified.refreshedCookie)
+                    onSavedAccount?(account)
                     dismiss()
 
                 case .googleDrive:
-                    let creds = GoogleDriveCredentials(
-                        accessToken: googleManualToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                        refreshToken: googleManualRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                        clientID: googleClientID.trimmingCharacters(in: .whitespacesAndNewlines),
-                        clientSecret: googleClientSecret.trimmingCharacters(in: .whitespacesAndNewlines),
-                        expiresAt: googleManualToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Date.distantPast : nil
+                    let creds = GoogleDriveFormHelper.mergeManualCredentials(
+                        rawTokenInput: googleManualToken,
+                        refreshToken: googleManualRefreshToken,
+                        clientID: googleClientID,
+                        clientSecret: googleClientSecret
                     )
                     guard !creds.accessToken.isEmpty || creds.canRefresh else {
-                        throw MediaSourceClientError.invalidCredentials("请填写 Client ID 并一键授权登录，或展开手动填写令牌")
+                        throw MediaSourceClientError.invalidCredentials("请点击「快捷登录」粘贴令牌，或填写 Client ID 后一键授权登录")
                     }
+                    if !creds.clientID.isEmpty { GoogleDriveClient.saveClientID(creds.clientID) }
                     try await saveGoogleDriveCredentials(creds)
 
                 case .emby:
@@ -642,14 +660,31 @@ struct AddMediaSourceSheet: View {
         }
     }
 
+    private func pasteAndVerifyGoogleToken() {
+        errorMessage = nil
+        let pasted = (UIPasteboard.general.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pasted.isEmpty else {
+            errorMessage = "剪贴板为空，请先在 Google 授权页复制 Access token（或整段 JSON）后再点击此按钮"
+            return
+        }
+        googleManualToken = pasted; verifyAndSave()
+    }
+
     private func startGoogleOAuthLogin() {
-        errorMessage = nil; isGoogleAuthorizing = true
+        errorMessage = nil
         let cid = googleClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cid.isEmpty else {
+            showGoogleSetupGuide = true
+            errorMessage = "请先在上方填入 Google iOS Client ID（或切换到「快捷登录」免建项目直接获取令牌）"
+            return
+        }
+        isGoogleAuthorizing = true
         let csec = googleClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
             defer { isGoogleAuthorizing = false }
             do {
                 let creds = try await googleOAuthRunner.authorize(clientID: cid, clientSecret: csec)
+                GoogleDriveClient.saveClientID(cid)
                 try await saveGoogleDriveCredentials(creds)
             } catch { errorMessage = error.localizedDescription }
         }
@@ -659,13 +694,16 @@ struct AddMediaSourceSheet: View {
     private func saveGoogleDriveCredentials(_ creds: GoogleDriveCredentials) async throws {
         let verified = try await GoogleDriveClient.verifyAccount(secret: GoogleDriveClient.encodeCredentials(creds))
         let finalName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingID = GoogleDriveFormHelper.existingAccountID(forEmail: verified.email, in: store.accounts)
         let account = MediaSourceAccount(
+            id: existingID ?? UUID(),
             kind: .googleDrive,
             name: finalName.isEmpty ? "谷歌云盘 · \(verified.displayName)" : finalName,
             baseURL: GoogleDriveClient.baseAPIHost,
             username: verified.email
         )
         store.addOrUpdate(account: account, secret: verified.updatedSecret)
+        onSavedAccount?(account)
         dismiss()
     }
 }
@@ -680,7 +718,7 @@ private struct CloudFolderCrumb: Identifiable, Hashable {
 
 struct CloudDirectoryBrowserView: View {
     @Environment(\.dismiss) private var dismiss
-    let account: MediaSourceAccount
+    @State private var account: MediaSourceAccount
     @ObservedObject var store: MediaSourceStore
     @ObservedObject var watchHistoryStore: WatchHistoryStore
     @ObservedObject var preferencesStore: UserPreferencesStore
@@ -699,36 +737,36 @@ struct CloudDirectoryBrowserView: View {
     @State private var busyMessage: String?
     @State private var activeDownloadTask: Task<Void, Never>?
     @State private var errorMessage: String?
+    @State private var showSwitchAddAccountSheet: Bool = false
+
+    private static func defaultRootKey(for account: MediaSourceAccount) -> String {
+        switch account.kind {
+        case .quark: return "0"
+        case .googleDrive: return GoogleDriveClient.rootFolderID
+        case .emby: return ""
+        case .webdav: return account.baseURL
+        }
+    }
 
     init(
-        account: MediaSourceAccount,
-        store: MediaSourceStore,
-        watchHistoryStore: WatchHistoryStore,
-        preferencesStore: UserPreferencesStore,
-        initialFolderKey: String? = nil,
-        initialFolderTitle: String? = nil,
-        showsCloseButton: Bool = false,
-        onPlay: @escaping (PlaybackMediaRequest, Double) -> Void,
-        onDownloadLocal: @escaping (URL) -> Void
+        account: MediaSourceAccount, store: MediaSourceStore, watchHistoryStore: WatchHistoryStore,
+        preferencesStore: UserPreferencesStore, initialFolderKey: String? = nil, initialFolderTitle: String? = nil,
+        showsCloseButton: Bool = false, onPlay: @escaping (PlaybackMediaRequest, Double) -> Void, onDownloadLocal: @escaping (URL) -> Void
     ) {
-        self.account = account
-        self.store = store
-        self.watchHistoryStore = watchHistoryStore
-        self.preferencesStore = preferencesStore
-        self.showsCloseButton = showsCloseButton
-        self.onPlay = onPlay
-        self.onDownloadLocal = onDownloadLocal
+        _account = State(initialValue: account)
+        self.store = store; self.watchHistoryStore = watchHistoryStore; self.preferencesStore = preferencesStore
+        self.showsCloseButton = showsCloseButton; self.onPlay = onPlay; self.onDownloadLocal = onDownloadLocal
+        let startKey = initialFolderKey ?? Self.defaultRootKey(for: account)
+        _crumbs = State(initialValue: [CloudFolderCrumb(id: startKey, title: initialFolderTitle ?? account.name, folderKey: startKey)])
+    }
 
-        let defaultRootKey: String
-        switch account.kind {
-        case .quark: defaultRootKey = "0"
-        case .googleDrive: defaultRootKey = GoogleDriveClient.rootFolderID
-        case .emby: defaultRootKey = ""
-        case .webdav: defaultRootKey = account.baseURL
-        }
-        let startKey = initialFolderKey ?? defaultRootKey
-        let startTitle = initialFolderTitle ?? account.name
-        _crumbs = State(initialValue: [CloudFolderCrumb(id: startKey, title: startTitle, folderKey: startKey)])
+    private var sameKindAccounts: [MediaSourceAccount] { store.accounts.filter { $0.kind == account.kind } }
+
+    private func switchToAccount(_ target: MediaSourceAccount) {
+        let rootKey = Self.defaultRootKey(for: target)
+        directoryCache = [:]; items = []; errorMessage = nil; searchText = ""; filterMode = 0
+        account = target
+        crumbs = [CloudFolderCrumb(id: rootKey, title: target.name, folderKey: rootKey)]
     }
 
     private var currentCrumb: CloudFolderCrumb {
@@ -896,6 +934,14 @@ struct CloudDirectoryBrowserView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    if account.kind == .googleDrive || sameKindAccounts.count > 1 {
+                        CloudAccountSwitcherMenu(
+                            currentAccount: account,
+                            sameKindAccounts: sameKindAccounts,
+                            onSelectAccount: switchToAccount,
+                            onAddAccount: { showSwitchAddAccountSheet = true }
+                        )
+                    }
                     Menu {
                         Picker("视图模式", selection: $isGridMode) {
                             Label("海报网格", systemImage: "square.grid.2x2").tag(true)
@@ -929,7 +975,12 @@ struct CloudDirectoryBrowserView: View {
                 }
             }
         }
-        .task(id: currentCrumb.folderKey) { await loadCurrentDirectory() }
+        .task(id: "\(account.id.uuidString)|\(currentCrumb.folderKey)") { await loadCurrentDirectory() }
+        .sheet(isPresented: $showSwitchAddAccountSheet) {
+            AddMediaSourceSheet(store: store, initialKind: account.kind) { saved in
+                switchToAccount(saved)
+            }
+        }
     }
 
     private func navigateToCrumb(at index: Int) {

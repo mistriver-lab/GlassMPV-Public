@@ -44,6 +44,21 @@ struct GoogleDriveCredentials: Codable, Equatable, Sendable {
 // MARK: - OAuth 2.0 (PKCE) & Token Lifecycle Extension
 
 extension GoogleDriveClient {
+    static let savedClientIDKey = "glassmpv.googleDrive.savedClientID"
+    static let oauthPlaygroundURL = URL(
+        string: "https://developers.google.com/oauthplayground/?scope=https://www.googleapis.com/auth/drive.readonly"
+    )!
+
+    static func loadSavedClientID(defaults: UserDefaults = .standard) -> String {
+        (defaults.string(forKey: savedClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func saveClientID(_ clientID: String, defaults: UserDefaults = .standard) {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        defaults.set(trimmed, forKey: savedClientIDKey)
+    }
+
     static func encodeCredentials(_ credentials: GoogleDriveCredentials) -> String {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -62,6 +77,35 @@ extension GoogleDriveClient {
             decoder.dateDecodingStrategy = .iso8601
             if let decoded = try? decoder.decode(GoogleDriveCredentials.self, from: data) {
                 return decoded
+            }
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let access = ((json["access_token"] as? String) ?? (json["accessToken"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let refresh = ((json["refresh_token"] as? String) ?? (json["refreshToken"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let clientID = ((json["client_id"] as? String) ?? (json["clientID"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let clientSecret = ((json["client_secret"] as? String) ?? (json["clientSecret"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                var expiresAt: Date?
+                if let expiryStr = json["expiry"] as? String {
+                    let isoWithFrac = ISO8601DateFormatter()
+                    isoWithFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                    expiresAt = isoWithFrac.date(from: expiryStr) ?? ISO8601DateFormatter().date(from: expiryStr)
+                } else if let expiresIn = json["expires_in"] as? Double, expiresIn > 0 {
+                    expiresAt = Date().addingTimeInterval(expiresIn)
+                } else if let expiresInInt = json["expires_in"] as? Int, expiresInInt > 0 {
+                    expiresAt = Date().addingTimeInterval(Double(expiresInInt))
+                }
+                if !access.isEmpty || (!refresh.isEmpty && !clientID.isEmpty) {
+                    return GoogleDriveCredentials(
+                        accessToken: access,
+                        refreshToken: refresh,
+                        clientID: clientID,
+                        clientSecret: clientSecret,
+                        expiresAt: expiresAt
+                    )
+                }
             }
         }
         let stripped = trimmed.hasPrefix("Bearer ")
@@ -111,7 +155,7 @@ extension GoogleDriveClient {
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "scope", value: driveReadonlyScope),
             URLQueryItem(name: "access_type", value: "offline"),
-            URLQueryItem(name: "prompt", value: "consent"),
+            URLQueryItem(name: "prompt", value: "select_account consent"),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state)
