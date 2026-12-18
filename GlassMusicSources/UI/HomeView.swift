@@ -62,10 +62,22 @@ struct HomeView: View {
     @EnvironmentObject private var plugins: PluginManager
     @Environment(\.openURL) private var openURL
 
+    enum DiscoveryChannel: String, CaseIterable, Identifiable {
+        case apple = "综合精选"
+        case netease = "网易云"
+        case qqMusic = "QQ音乐"
+        case spotify = "Spotify"
+        case youtube = "YouTube"
+        var id: String { rawValue }
+    }
+
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
     @State private var recommendedTracks: [Track] = []
     @State private var topCharts: [Track] = []
+    @State private var selectedChannel: DiscoveryChannel = .apple
+    @State private var channelTracks: [DiscoveryChannel: [Track]] = [:]
+    @State private var isLoadingChannel = false
     @State private var isLoading = false
     @State private var expandedPlaylist: SpotifyPlaylist?
     @State private var expandedTracks: [Track] = []
@@ -76,18 +88,19 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 26) {
+                    spotifyQuickGridSection
                     topPicksHeroSection
+                    topChartsSection
                     recentSection
                     madeForYouSection
                     similarArtistsSection
                     guessYouLikeSection
-                    topChartsSection
                     likedSection
                     demoSection
                 }
                 .padding(.top, 6)
-                .padding(.bottom, 96)
+                .padding(.bottom, 32)
             }
             .navigationTitle("首页")
             .toolbar {
@@ -123,6 +136,59 @@ struct HomeView: View {
             return "下午好"
         } else {
             return "晚上好"
+        }
+    }
+
+    // MARK: - Spotify-style 2x3 Quick Access Grid
+
+    private var quickGridTracks: [Track] {
+        var seen = Set<String>()
+        var result: [Track] = []
+        for t in library.recentTracks + library.likedTracks + topCharts + recommendedTracks {
+            if seen.insert(t.id).inserted {
+                result.append(t)
+                if result.count >= 6 { break }
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private var spotifyQuickGridSection: some View {
+        let items = quickGridTracks
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(greeting)
+                    .font(.title3.bold())
+                    .padding(.horizontal)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(items) { track in
+                        Button {
+                            Task { await player.play(track: track, in: items) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                ArtworkView(url: track.artworkURL, size: 52, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.displayTitle)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(Color.primary)
+                                        .lineLimit(1)
+                                    Text(track.displayArtist)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.trailing, 8)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                    }
+                }
+                .padding(.horizontal)
+            }
         }
     }
 
@@ -319,51 +385,125 @@ struct HomeView: View {
         }
     }
 
+    private var activeChannelTracks: [Track] {
+        switch selectedChannel {
+        case .apple: return topCharts
+        case .spotify:
+            let merged = liked + recommendedTracks
+            return merged.isEmpty ? topCharts : merged
+        default:
+            return channelTracks[selectedChannel] ?? []
+        }
+    }
+
     private var topChartsSection: some View {
-        Group {
-            if !topCharts.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Apple 热门榜单")
-                            .font(.title3.bold())
-                        Spacer()
-                        Button("播放榜单") {
-                            if let first = topCharts.first {
-                                Task { await player.play(track: first, in: topCharts) }
-                            }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("多平台热门发现")
+                    .font(.title3.bold())
+                Spacer()
+                if !activeChannelTracks.isEmpty {
+                    Button("播放全部") {
+                        if let first = activeChannelTracks.first {
+                            Task { await player.play(track: first, in: activeChannelTracks) }
                         }
-                        .font(.subheadline)
-                        .foregroundStyle(Color.appleMusicPink)
                     }
-                    .padding(.horizontal)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(Array(topCharts.prefix(12).enumerated()), id: \.element.id) { idx, track in
-                                Button {
-                                    Task { await player.play(track: track, in: topCharts) }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ZStack(alignment: .topLeading) {
-                                            ArtworkView(url: track.artworkURL, size: 136, cornerRadius: 12)
-                                            Text("#\(idx + 1)")
-                                                .font(.caption2.bold())
-                                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                                .background(.ultraThinMaterial, in: Capsule())
-                                                .foregroundStyle(Color.white)
-                                                .padding(6)
-                                        }
-                                        Text(track.displayTitle).font(.subheadline.bold()).lineLimit(1).frame(width: 136, alignment: .leading)
-                                        Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 136, alignment: .leading)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Color.appleMusicPink)
                 }
             }
+            .padding(.horizontal)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(DiscoveryChannel.allCases) { channel in
+                        let selected = selectedChannel == channel
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                selectedChannel = channel
+                            }
+                            Task { await loadChannelIfNeeded(channel) }
+                        } label: {
+                            Text(channel.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(
+                                    selected ? Color.appleMusicPink : Color.white.opacity(0.10),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(Color.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+
+            if isLoadingChannel && activeChannelTracks.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在拉取 \(selectedChannel.rawValue) 热门榜单…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 16)
+            } else if activeChannelTracks.isEmpty {
+                Text("暂未拉取到 \(selectedChannel.rawValue) 榜单（请检查网络或代理设置后下拉刷新）。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(Array(activeChannelTracks.prefix(14).enumerated()), id: \.element.id) { idx, track in
+                            Button {
+                                Task { await player.play(track: track, in: activeChannelTracks) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .topLeading) {
+                                        ArtworkView(url: track.artworkURL, size: 136, cornerRadius: 12)
+                                        Text("#\(idx + 1)")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 7).padding(.vertical, 3)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .foregroundStyle(Color.white)
+                                            .padding(6)
+                                    }
+                                    Text(track.displayTitle).font(.subheadline.bold()).lineLimit(1).frame(width: 136, alignment: .leading)
+                                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 136, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    private func loadChannelIfNeeded(_ channel: DiscoveryChannel) async {
+        guard channel != .apple, channel != .spotify else { return }
+        if let cached = channelTracks[channel], !cached.isEmpty { return }
+        isLoadingChannel = true
+        defer { isLoadingChannel = false }
+        let fetched: [Track]
+        switch channel {
+        case .netease:
+            fetched = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
+        case .qqMusic:
+            fetched = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
+        case .youtube:
+            fetched = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 14)
+        default:
+            fetched = []
+        }
+        if !fetched.isEmpty {
+            channelTracks[channel] = fetched
         }
     }
 

@@ -10,79 +10,106 @@ extension Color {
     static let appleMusicPink = Color(red: 0.98, green: 0.18, blue: 0.28)
 }
 
-// MARK: - Mini player (bottom bar, tap to expand)
+// MARK: - Mini player (iOS 26 Native Liquid Glass TabView Bottom Accessory, no progress bar)
 
 struct MiniPlayerView: View {
     let namespace: Namespace.ID
     let onExpand: () -> Void
     @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    private var isInline: Bool {
+        placement == .inline
+    }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            Button(action: onExpand) {
-                HStack(spacing: 12) {
-                    ArtworkView(url: player.currentTrack?.artworkURL, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(player.currentTrack?.displayTitle ?? "")
-                            .lineLimit(1)
-                        Text(player.currentTrack?.displayArtist ?? "")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        HStack(spacing: isInline ? 10 : 12) {
+            if let track = player.currentTrack {
+                Button(action: onExpand) {
+                    HStack(spacing: isInline ? 10 : 12) {
+                        ArtworkView(
+                            url: track.artworkURL,
+                            size: isInline ? 30 : 38,
+                            cornerRadius: isInline ? 6 : 8
+                        )
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(track.displayTitle)
+                                .font(.system(size: isInline ? 14 : 15, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                            if !isInline {
+                                Text(track.displayArtist)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
                     }
-                    Spacer()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.playPause()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: isInline ? 17 : 20, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+
+                if !isInline {
                     Button {
-                        player.playPause()
-                    } label: {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.white)
-                    }
-                    .buttonStyle(.plain)
-                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         player.next()
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.white)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 14, x: 0, y: 6)
-                .overlay(alignment: .bottom) {
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(Color.appleMusicPink)
-                            .frame(width: geo.size.width * progressFraction, height: 2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: 2)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.secondary.opacity(0.2))
+                        .frame(width: isInline ? 30 : 38, height: isInline ? 30 : 38)
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .font(.system(size: isInline ? 13 : 16, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    Text("未在播放")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
                 }
             }
-            .buttonStyle(.plain)
-            .gesture(
-                DragGesture(minimumDistance: 16)
-                    .onEnded { value in
-                        if value.translation.height < -24 {
-                            onExpand()
-                        }
-                    }
-            )
         }
+        .padding(.horizontal, isInline ? 10 : 14)
+        .padding(.vertical, isInline ? 4 : 6)
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded { value in
+                    if value.translation.height < -22, player.currentTrack != nil {
+                        onExpand()
+                    }
+                }
+        )
     }
+}
 
-    private var progressFraction: CGFloat {
-        let duration = player.duration
-        guard duration > 0 else { return 0 }
-        return CGFloat(min(max(player.currentTime() / duration, 0), 1))
+private struct AppleMusicControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.84 : 1.0)
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -124,12 +151,11 @@ struct FullPlayerView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
                     TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                        VStack(spacing: 14) {
+                        VStack(spacing: 16) {
                             dragHandle
-                            topBar
-                            Spacer(minLength: 4)
-                            artwork(width: min(geo.size.width - 48, geo.size.height * 0.41))
-                            Spacer(minLength: 4)
+                            Spacer(minLength: 8)
+                            artwork(width: min(geo.size.width - 48, geo.size.height * 0.43))
+                            Spacer(minLength: 8)
                             titleRow
                             progressSection
                             statusSection
@@ -138,8 +164,8 @@ struct FullPlayerView: View {
                             bottomRow
                         }
                         .padding(.horizontal, 26)
-                        .padding(.top, 4)
-                        .padding(.bottom, 14)
+                        .padding(.top, 8)
+                        .padding(.bottom, 16)
                         .frame(width: geo.size.width, height: geo.size.height)
                     }
                     .transition(.opacity)
@@ -183,46 +209,12 @@ struct FullPlayerView: View {
 
     private var dragHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.32))
-            .frame(width: 36, height: 5)
-            .padding(.top, 4)
+            .fill(Color.white.opacity(0.36))
+            .frame(width: 38, height: 5)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+            .contentShape(Rectangle().inset(by: -12))
             .onTapGesture(perform: onCollapse)
-    }
-
-    // MARK: Top bar — 顶栏，专辑名居中，左右是玻璃圆按钮
-
-    private var topBar: some View {
-        HStack {
-            Button(action: onCollapse) {
-                Image(systemName: "chevron.down")
-                    .font(.title3.bold())
-                    .foregroundStyle(Color.white)
-                    .padding(10)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            Spacer()
-            Button {
-                showQueue = true
-            } label: {
-                Image(systemName: "list.bullet")
-                    .font(.title3)
-                    .foregroundStyle(Color.white)
-                    .padding(10)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-        }
-        .overlay(alignment: .center) {
-            Text(albumTitle)
-                .font(.subheadline)
-                .foregroundStyle(Color.white.opacity(0.7))
-                .lineLimit(1)
-                .padding(.horizontal, 56)
-        }
-    }
-
-    private var albumTitle: String {
-        let album = player.currentTrack?.album ?? ""
-        return album.isEmpty ? "正在播放" : album
     }
 
     // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 12
@@ -375,36 +367,56 @@ struct FullPlayerView: View {
     private var controlsRow: some View {
         HStack(spacing: 0) {
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.shuffleEnabled.toggle()
             } label: {
                 Image(systemName: "shuffle")
                     .font(.title3)
-                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white)
+                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.88))
             }
+            .buttonStyle(AppleMusicControlButtonStyle())
             Spacer()
-            Button { player.previous() } label: {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.previous()
+            } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 38))
+                    .font(.system(size: 36))
                     .foregroundStyle(Color.white)
             }
+            .buttonStyle(AppleMusicControlButtonStyle())
             Spacer()
-            Button { player.playPause() } label: {
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                player.playPause()
+            } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 54))
+                    .font(.system(size: 52))
                     .foregroundStyle(Color.white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 60, height: 60)
             }
+            .buttonStyle(AppleMusicControlButtonStyle())
             Spacer()
-            Button { player.next() } label: {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.next()
+            } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 38))
+                    .font(.system(size: 36))
                     .foregroundStyle(Color.white)
             }
+            .buttonStyle(AppleMusicControlButtonStyle())
             Spacer()
-            Button { player.cycleRepeat() } label: {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.cycleRepeat()
+            } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .font(.title3)
-                    .foregroundStyle(player.repeatMode == .off ? Color.white : Color.appleMusicPink)
+                    .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.88) : Color.appleMusicPink)
             }
+            .buttonStyle(AppleMusicControlButtonStyle())
         }
         .padding(.horizontal, 8)
     }
@@ -617,39 +629,70 @@ private struct AlternativeSourcesSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if isLoading {
-                    ProgressView("正在搜索 YouTube / Piped / NetEase 候选音源…")
+                if isLoading && candidates.isEmpty {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在并发搜索 Bilibili / 网易云 / YouTube 候选音源…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 } else if candidates.isEmpty {
                     Text("未找到可用的替代音源，请检查网络或代理设置。")
                         .foregroundStyle(.secondary)
                         .padding()
                 } else {
-                    List(candidates) { item in
-                        Button {
-                            Task {
-                                dismiss()
-                                await player.switchSource(to: item)
+                    List {
+                        if isLoading {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在补充更多音源…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.title).font(.subheadline.bold()).lineLimit(1)
-                                    HStack(spacing: 8) {
-                                        Text(item.source.label)
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
-                                            .foregroundStyle(Color.appleMusicPink)
-                                        Text(item.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .listRowBackground(Color.clear)
+                        }
+                        ForEach(candidates) { item in
+                            Button {
+                                player.startSwitchSource(to: item)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(Color.primary)
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text(item.source.label)
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
+                                                .foregroundStyle(Color.appleMusicPink)
+                                            if item.isLikelyNonOriginal {
+                                                Text("疑似翻唱/伴奏")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                                    .background(Color.orange.opacity(0.20), in: Capsule())
+                                                    .foregroundStyle(Color.orange)
+                                            }
+                                            Text(item.artist)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text("匹配 \(Int(item.confidence * 100))%")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(item.confidence >= 0.6 ? Color.green : Color.orange)
-                                    if let dur = item.duration, dur > 0 {
-                                        Text(dur.mmss).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        Text("匹配 \(Int(item.confidence * 100))%")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(item.confidence >= 0.6 && !item.isLikelyNonOriginal ? Color.green : Color.orange)
+                                        if let dur = item.duration, dur > 0 {
+                                            Text(dur.mmss)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .monospacedDigit()
+                                        }
                                     }
                                 }
                             }
@@ -664,7 +707,20 @@ private struct AlternativeSourcesSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
             .task {
-                candidates = await AudioService.searchCandidates(for: track)
+                var seen = Set<String>()
+                var merged: [AudioService.AudioCandidate] = []
+                for await batch in AudioService.searchCandidatesStream(for: track) {
+                    guard !Task.isCancelled else { break }
+                    for item in batch where seen.insert(item.id).inserted {
+                        merged.append(item)
+                    }
+                    candidates = merged.sorted { lhs, rhs in
+                        if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
+                            return !lhs.isLikelyNonOriginal
+                        }
+                        return lhs.confidence > rhs.confidence
+                    }
+                }
                 isLoading = false
             }
         }

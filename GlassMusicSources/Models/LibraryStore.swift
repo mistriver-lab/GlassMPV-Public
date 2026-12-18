@@ -7,11 +7,41 @@ import Foundation
 // blacklist are local-first by design (Spotube's model: the library is
 // yours even when the metadata source is not signed in).
 
+enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
+    case all = "全部"
+    case netease = "网易云"
+    case qqMusic = "QQ音乐"
+    case spotify = "Spotify"
+    case youtube = "YouTube"
+    case local = "本地"
+
+    var id: String { rawValue }
+
+    var systemIcon: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .netease: return "cloud.fill"
+        case .qqMusic: return "music.quarternote.3"
+        case .spotify: return "dot.radiowaves.left.and.right"
+        case .youtube: return "play.rectangle.fill"
+        case .local: return "music.note.list"
+        }
+    }
+}
+
 struct LocalPlaylist: Identifiable, Codable, Hashable {
     var id: String
     var name: String
     var tracks: [Track]
     var createdAt: Date
+
+    var platform: PlaylistPlatform {
+        if id.hasPrefix("plugin:netease:") { return .netease }
+        if id.hasPrefix("plugin:qq:") { return .qqMusic }
+        if id.hasPrefix("plugin:spotify:") { return .spotify }
+        if id.hasPrefix("plugin:youtube:") { return .youtube }
+        return .local
+    }
 
     init(id: String = UUID().uuidString, name: String, tracks: [Track] = [], createdAt: Date = Date()) {
         self.id = id

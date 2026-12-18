@@ -400,4 +400,25 @@ final class GlassMusicTests: XCTestCase {
         let line = LyricLine(index: 0, time: 1.5, text: "Hello", translation: "你好")
         XCTAssertEqual(line.translation, "你好")
     }
+
+    func testOriginalityFilterPenalizesCoversAndRewardsOfficialAudio() {
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "华晨宇 - 烟火里的尘埃（钢琴翻唱版）", expectedTitle: "烟火里的尘埃"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "烟火里的尘埃 KTV伴奏", expectedTitle: "烟火里的尘埃"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "华晨宇《烟火里的尘埃》官方MV Hi-Res", expectedTitle: "烟火里的尘埃"))
+        XCTAssertGreaterThan(
+            AudioService.originalityAdjustment(candidateTitle: "华晨宇 烟火里的尘埃 官方原版", expectedTitle: "烟火里的尘埃"),
+            AudioService.originalityAdjustment(candidateTitle: "烟火里的尘埃 吉他弹唱翻唱", expectedTitle: "烟火里的尘埃")
+        )
+    }
+
+    func testQQMusicAndYouTubePlaylistIDExtractionAndPlatformTagging() {
+        XCTAssertEqual(QQMusicSyncPlugin.extractPlaylistID(from: "https://y.qq.com/n/ryqq/playlist/7463829102"), "7463829102")
+        XCTAssertEqual(QQMusicSyncPlugin.extractPlaylistID(from: "7463829102"), "7463829102")
+        XCTAssertEqual(YouTubeSyncPlugin.extractPlaylistID(from: "https://www.youtube.com/playlist?list=PL4fGSI1pDJn5kI81J1fYWK5eZRl1zJ5kM"), "PL4fGSI1pDJn5kI81J1fYWK5eZRl1zJ5kM")
+        XCTAssertEqual(LocalPlaylist(id: "plugin:qq:123", name: "QQ").platform, .qqMusic)
+        XCTAssertEqual(LocalPlaylist(id: "plugin:netease:123", name: "NE").platform, .netease)
+        XCTAssertEqual(LocalPlaylist(id: "plugin:spotify:123", name: "SP").platform, .spotify)
+        XCTAssertEqual(LocalPlaylist(id: "plugin:youtube:123", name: "YT").platform, .youtube)
+        XCTAssertEqual(LocalPlaylist(id: "local-1", name: "Local").platform, .local)
+    }
 }

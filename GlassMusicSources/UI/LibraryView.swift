@@ -23,6 +23,7 @@ struct LibraryView: View {
     @State private var showFileImporter = false
     @State private var showSpotifyImport = false
     @State private var importNotice: String?
+    @State private var selectedPlatform: PlaylistPlatform = .all
 
     private static var importableAudioTypes: [UTType] {
         var types: [UTType] = [.mp3, .mpeg4Audio, .audio]
@@ -53,7 +54,7 @@ struct LibraryView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("插件同步歌单")
                                     .font(.headline)
-                                Text("连接网易云 / Spotify / M3U8 导入个人歌单")
+                                Text("连接网易云 / QQ音乐 / Spotify / YouTube / M3U8 统一管理")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -145,8 +146,53 @@ struct LibraryView: View {
 
     // MARK: - Sections
 
+    private var filteredPlaylists: [LocalPlaylist] {
+        guard selectedPlatform != .all else { return library.playlists }
+        return library.playlists.filter { $0.platform == selectedPlatform }
+    }
+
+    private func platformColor(_ platform: PlaylistPlatform) -> Color {
+        switch platform {
+        case .netease: return Color(red: 0.85, green: 0.14, blue: 0.16)
+        case .qqMusic: return Color(red: 0.14, green: 0.76, blue: 0.42)
+        case .spotify: return Color(red: 0.11, green: 0.72, blue: 0.33)
+        case .youtube: return Color(red: 0.94, green: 0.16, blue: 0.16)
+        case .local, .all: return Color.appleMusicPink
+        }
+    }
+
     private var playlistsSection: some View {
-        Section("播放列表") {
+        Section("播放列表（全平台统一）") {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(PlaylistPlatform.allCases) { platform in
+                        let isSelected = selectedPlatform == platform
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                selectedPlatform = platform
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: platform.systemIcon)
+                                    .font(.caption2)
+                                Text(platform.rawValue)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? platformColor(platform) : Color.secondary.opacity(0.16),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+
             Button { showNewPlaylist = true } label: {
                 Label("新建歌单", systemImage: "plus").foregroundStyle(Color.appleMusicPink)
             }
@@ -156,19 +202,44 @@ struct LibraryView: View {
             Button { showFileImporter = true } label: {
                 Label("从「文件」导入 MP3 / M4A / FLAC", systemImage: "doc.badge.plus").foregroundStyle(Color.appleMusicPink)
             }
-            ForEach(library.playlists) { playlist in
+            if filteredPlaylists.isEmpty && selectedPlatform != .all {
+                Text("暂无「\(selectedPlatform.rawValue)」歌单，可前往上方「插件同步歌单」一键导入。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(filteredPlaylists) { playlist in
                 Button {
                     openedPlaylist = playlist
                 } label: {
-                    HStack {
-                        Image(systemName: "music.note.list")
-                            .foregroundStyle(Color.appleMusicPink)
-                            .frame(width: 28)
-                        Text(playlist.name)
+                    HStack(spacing: 12) {
+                        if let coverURL = playlist.tracks.first?.artworkURL {
+                            ArtworkView(url: coverURL, size: 42, cornerRadius: 8)
+                        } else {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(platformColor(playlist.platform).opacity(0.18))
+                                .frame(width: 42, height: 42)
+                                .overlay {
+                                    Image(systemName: playlist.platform.systemIcon)
+                                        .foregroundStyle(platformColor(playlist.platform))
+                                }
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(playlist.name)
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(playlist.platform.rawValue)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(platformColor(playlist.platform).opacity(0.18), in: Capsule())
+                                    .foregroundStyle(platformColor(playlist.platform))
+                                Text("\(playlist.tracks.count) 首歌曲")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
-                        Text("\(playlist.tracks.count) 首歌曲")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
                     }
                 }
                 .contextMenu {

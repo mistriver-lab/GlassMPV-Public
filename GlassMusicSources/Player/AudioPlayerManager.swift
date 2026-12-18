@@ -60,8 +60,11 @@ final class AudioPlayerManager: ObservableObject {
     private var sleepTimer: Timer?
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
+    private var playbackWatchdogTask: Task<Void, Never>?
+    private var pendingResumeAt: TimeInterval?
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
     private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingAnimatedArtwork: Any?
     private var nowPlayingArtworkTrackID: String?
 
     init() {
@@ -105,25 +108,57 @@ final class AudioPlayerManager: ObservableObject {
         await startLoadCurrent()
     }
 
-    func switchSource(to candidate: AudioService.AudioCandidate) async {
-        guard let track = currentTrack else { return }
-        let resumeAt = currentTime()
+    /// Starts source switching on the manager's own lifecycle task so dismissing the sheet never cancels it.
+    func startSwitchSource(to candidate: AudioService.AudioCandidate) {
         loadGeneration += 1
         let generation = loadGeneration
         loadTask?.cancel()
+        playbackWatchdogTask?.cancel()
+        loadTask = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.switchSource(to: candidate, generation: generation)
+        }
+    }
+
+    func switchSource(to candidate: AudioService.AudioCandidate) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        playbackWatchdogTask?.cancel()
+        await switchSource(to: candidate, generation: generation)
+    }
+
+    private func switchSource(to candidate: AudioService.AudioCandidate, generation: Int) async {
+        guard let track = currentTrack else { return }
+        let resumeAt = currentTime()
         isResolving = true
         resolveError = nil
         statusObservation?.invalidate()
         statusObservation = nil
         player.pause()
         await AppLogger.shared.log(.player, "Switching source for '\(track.title)' -> \(candidate.source.label)")
-        guard let resolved = await AudioService.resolveCandidate(candidate) else {
-            guard generation == loadGeneration else { return }
+        let result = await AudioService.resolveCandidate(candidate, expectedDuration: track.duration)
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        guard let resolved = result.audio else {
             isResolving = false
-            resolveError = "切换至 \(candidate.source.label) 失败，请尝试其他候选音源。"
+            isPlaying = false
+            resolveError = "切换至 \(candidate.source.label) 失败：\(result.failureReason ?? "请尝试其他候选音源")"
             return
         }
-        guard generation == loadGeneration else { return }
+        attachAndPlay(
+            resolved: resolved,
+            generation: generation,
+            resumeAt: resumeAt > 2 ? resumeAt : nil,
+            allowAutoFallback: false
+        )
+    }
+
+    private func attachAndPlay(
+        resolved: ResolvedAudio,
+        generation: Int,
+        resumeAt: TimeInterval?,
+        allowAutoFallback: Bool
+    ) {
         resolvedSource = resolved.source
         resolvedProviderDetail = resolved.providerDetail
         lastResolvedURL = resolved.url
@@ -132,11 +167,27 @@ final class AudioPlayerManager: ObservableObject {
             ? AVURLAsset(url: resolved.url)
             : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
         let item = AVPlayerItem(asset: asset)
+        pendingResumeAt = resumeAt
+        statusObservation?.invalidate()
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            guard observedItem.status == .failed else { return }
-            let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
-            Task { @MainActor [weak self] in
-                await self?.handleItemFailed(generation: generation, source: resolved.source, reason: errMsg)
+            if observedItem.status == .readyToPlay {
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == generation, let targetSeconds = self.pendingResumeAt else { return }
+                    self.pendingResumeAt = nil
+                    let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+                    await self.player.seek(to: target)
+                    self.updateNowPlaying()
+                }
+            } else if observedItem.status == .failed {
+                let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
+                Task { @MainActor [weak self] in
+                    await self?.handleItemFailed(
+                        generation: generation,
+                        source: resolved.source,
+                        reason: errMsg,
+                        allowAutoFallback: allowAutoFallback
+                    )
+                }
             }
         }
         if let observer = finishObserver { NotificationCenter.default.removeObserver(observer) }
@@ -144,11 +195,45 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor in self?.handleFinished() }
         }
         player.replaceCurrentItem(with: item)
-        if resumeAt > 2 { seek(to: resumeAt) }
+        Task { [weak self] in
+            if let assetSeconds = try? await item.asset.load(.duration).seconds,
+               assetSeconds.isFinite, assetSeconds > 0 {
+                await MainActor.run {
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.assetDuration = assetSeconds
+                    self.updateNowPlaying()
+                }
+            }
+        }
         player.play()
         isPlaying = true
         isResolving = false
         updateNowPlaying()
+
+        // 8s startup watchdog: prevents infinite spinner if a stream hangs in waitingToPlayAtSpecifiedRate.
+        playbackWatchdogTask?.cancel()
+        if resolved.source != .local && resolved.source != .demo {
+            playbackWatchdogTask = Task<Void, Never> { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.loadGeneration == generation, self.isPlaying else { return }
+                    let currentItem = self.player.currentItem
+                    let stalled = (currentItem?.status != .readyToPlay)
+                        || (self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate && self.currentTime() < 0.2)
+                    if stalled {
+                        Task {
+                            await self.handleItemFailed(
+                                generation: generation,
+                                source: resolved.source,
+                                reason: "缓冲超时（8秒无音频流响应）",
+                                allowAutoFallback: allowAutoFallback
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = []) async {
@@ -344,7 +429,22 @@ final class AudioPlayerManager: ObservableObject {
                     if let loadedImg {
                         self.nowPlayingArtworkTrackID = track.id
                         self.nowPlayingArtwork = Self.makeNowPlayingArtwork(for: loadedImg)
+                        self.nowPlayingAnimatedArtwork = nil
                         self.updateNowPlaying()
+
+                        // Synthesize iOS 26 3:4 Lock Screen full-screen animated poster in background
+                        Task { [weak self] in
+                            guard let assets = await LockScreenArtworkEngine.shared.preparePoster(
+                                trackID: track.id,
+                                sourceImage: loadedImg
+                            ) else { return }
+                            await MainActor.run {
+                                guard let self, self.currentTrack?.id == track.id,
+                                      let animated = LockScreenArtworkEngine.makeAnimatedArtwork(from: assets) else { return }
+                                self.nowPlayingAnimatedArtwork = animated
+                                self.updateNowPlaying()
+                            }
+                        }
                     }
                 }
             }
@@ -370,57 +470,24 @@ final class AudioPlayerManager: ObservableObject {
             }
             return
         }
-        resolvedSource = resolved.source
-        resolvedProviderDetail = resolved.providerDetail
-        lastResolvedURL = resolved.url
-        lastResolvedHeaders = resolved.headers
-
-        let asset: AVURLAsset
-        if resolved.headers.isEmpty {
-            asset = AVURLAsset(url: resolved.url)
-        } else {
-            asset = AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
-        }
-        let item = AVPlayerItem(asset: asset)
-        statusObservation?.invalidate()
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            guard observedItem.status == .failed else { return }
-            let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
-            Task { @MainActor [weak self] in
-                await self?.handleItemFailed(generation: generation, source: resolved.source, reason: errMsg)
-            }
-        }
-        if let observer = finishObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        finishObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.handleFinished() }
-        }
-        player.replaceCurrentItem(with: item)
-        Task { [weak self] in
-            if let assetSeconds = try? await item.asset.load(.duration).seconds,
-               assetSeconds.isFinite, assetSeconds > 0 {
-                await MainActor.run {
-                    guard let self, self.loadGeneration == generation else { return }
-                    self.assetDuration = assetSeconds
-                    self.updateNowPlaying()
-                }
-            }
-        }
-        player.play()
-        isPlaying = true
-        isResolving = false
-        updateNowPlaying()
+        attachAndPlay(
+            resolved: resolved,
+            generation: generation,
+            resumeAt: nil,
+            allowAutoFallback: true
+        )
     }
 
-    private func handleItemFailed(generation: Int, source: AudioService.ResolvedSource, reason: String) async {
+    private func handleItemFailed(
+        generation: Int,
+        source: AudioService.ResolvedSource,
+        reason: String,
+        allowAutoFallback: Bool = true
+    ) async {
         guard generation == loadGeneration else { return }
+        playbackWatchdogTask?.cancel()
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
-        if source != .local && source != .demo && !failedSourcesForTrack.contains(source) {
+        if allowAutoFallback && source != .local && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)
             await startLoadCurrent(excludingSources: failedSourcesForTrack)
             return
@@ -509,8 +576,13 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
             info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-            if nowPlayingArtworkTrackID == track.id, let art = nowPlayingArtwork {
-                info[MPMediaItemPropertyArtwork] = art
+            if nowPlayingArtworkTrackID == track.id {
+                if let art = nowPlayingArtwork {
+                    info[MPMediaItemPropertyArtwork] = art
+                }
+                if let animated = nowPlayingAnimatedArtwork {
+                    info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = animated
+                }
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

@@ -102,7 +102,9 @@ struct PluginsCenterView: View {
         switch id {
         case "apple-music-meta": return Color.appleMusicPink
         case "netease-sync": return Color(red: 0.85, green: 0.14, blue: 0.16)
+        case "qqmusic-sync": return Color(red: 0.14, green: 0.76, blue: 0.42)
         case "spotify-sync": return Color(red: 0.11, green: 0.72, blue: 0.33)
+        case "youtube-sync": return Color(red: 0.94, green: 0.16, blue: 0.16)
         default: return Color.indigo
         }
     }
@@ -111,7 +113,9 @@ struct PluginsCenterView: View {
         switch id {
         case "apple-music-meta": return true
         case "netease-sync": return !plugins.neteaseUID.trimmingCharacters(in: .whitespaces).isEmpty
-        case "spotify-sync": return spotify.isLoggedIn || SpotifyConfig.isConfigured
+        case "qqmusic-sync": return !plugins.qqCookie.trimmingCharacters(in: .whitespaces).isEmpty || library.playlists.contains { $0.platform == .qqMusic }
+        case "spotify-sync": return spotify.isLoggedIn || SpotifyConfig.isConfigured || library.playlists.contains { $0.platform == .spotify }
+        case "youtube-sync": return library.playlists.contains { $0.platform == .youtube }
         case "custom-audio-plugin": return CustomResolverConfig.isConfigured
         default: return false
         }
@@ -123,9 +127,15 @@ struct PluginsCenterView: View {
         case "netease-sync":
             if !plugins.neteaseAccountName.isEmpty { return "已绑定 \(plugins.neteaseAccountName)" }
             return plugins.neteaseUID.isEmpty ? "未绑定" : "UID \(plugins.neteaseUID)"
+        case "qqmusic-sync":
+            let count = library.playlists.filter { $0.platform == .qqMusic }.count
+            return count > 0 ? "已同步 \(count) 歌单" : "免登录/可同步"
         case "spotify-sync":
             if spotify.isLoggedIn { return "已登录" }
             return SpotifyConfig.isConfigured ? "已配 Client ID" : "免登录/待配置"
+        case "youtube-sync":
+            let count = library.playlists.filter { $0.platform == .youtube }.count
+            return count > 0 ? "已同步 \(count) 歌单" : "链接导入就绪"
         case "custom-audio-plugin":
             return CustomResolverConfig.isConfigured ? "已配置后端" : "M3U8 就绪"
         default:
@@ -148,7 +158,9 @@ private struct PluginConfigSheet: View {
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
 
     @State private var singleNetEaseURL = ""
+    @State private var singleQQURL = ""
     @State private var singleSpotifyURL = ""
+    @State private var singleYouTubeURL = ""
     @State private var m3u8Input = ""
 
     var body: some View {
@@ -157,8 +169,12 @@ private struct PluginConfigSheet: View {
                 switch plugin.id {
                 case "netease-sync":
                     neteaseSection
+                case "qqmusic-sync":
+                    qqMusicSection
                 case "spotify-sync":
                     spotifySection
+                case "youtube-sync":
+                    youtubeSection
                 case "apple-music-meta":
                     appleMusicSection
                 default:
@@ -209,6 +225,61 @@ private struct PluginConfigSheet: View {
         }
         Section {
             Text("同步后的歌单会直接出现在「资料库 → 歌单」中，并自动升级为 1000×1000 高清封面；重复同步会原地更新而不产生重复歌单。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var qqMusicSection: some View {
+        Section("粘贴 QQ 音乐歌单链接或 ID") {
+            TextField("https://y.qq.com/n/ryqq/playlist/... 或纯数字 ID", text: $singleQQURL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            SecureField("可选 Cookie（用于私密歌单）", text: $plugins.qqCookie)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button {
+                let target = singleQQURL
+                Task { await plugins.syncQQMusicPlaylist(target, into: library) }
+            } label: {
+                HStack {
+                    Label("同步 QQ 音乐歌单到资料库", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if plugins.isSyncing { ProgressView() }
+                }
+            }
+            .disabled(singleQQURL.trimmingCharacters(in: .whitespaces).isEmpty || plugins.isSyncing)
+            .foregroundStyle(Color.appleMusicPink)
+        }
+        Section {
+            Text("同步后的 QQ 音乐歌单将自动带上「QQ音乐」徽标并与其他平台歌单统一展示；播放时自动匹配高可用免费原唱音源。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var youtubeSection: some View {
+        Section("粘贴 YouTube / YouTube Music 播放列表链接") {
+            TextField("https://www.youtube.com/playlist?list=PL...", text: $singleYouTubeURL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button {
+                let target = singleYouTubeURL
+                Task { await plugins.syncYouTubePlaylist(target, into: library) }
+            } label: {
+                HStack {
+                    Label("同步 YouTube 播放列表", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if plugins.isSyncing { ProgressView() }
+                }
+            }
+            .disabled(singleYouTubeURL.trimmingCharacters(in: .whitespaces).isEmpty || plugins.isSyncing)
+            .foregroundStyle(Color.appleMusicPink)
+        }
+        Section {
+            Text("支持 YouTube 与 YouTube Music 公开播放列表，导入后曲目保留原生 videoId，并可在资料库中按平台一键筛选。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

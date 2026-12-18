@@ -66,7 +66,8 @@ enum BilibiliAudioResolver {
                 let cleanTitle = stripHTMLTags(item.title ?? "")
                 let author = item.author ?? ""
                 let dur = parseDuration(item.duration)
-                // Prefer full-length songs (60s..600s); softly penalize very short/long clips
+                // Prefer full-length original songs; strongly penalize covers, instrumentals, reactions, and duration mismatches.
+                let nonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
                 var conf = RealAudioService.scoreQueryMatch(
                     candidateTitle: cleanTitle,
                     uploader: author,
@@ -74,26 +75,41 @@ enum BilibiliAudioResolver {
                     rawQuery: trimmed,
                     expectedDuration: track.duration
                 )
+                conf += AudioService.originalityAdjustment(candidateTitle: cleanTitle, expectedTitle: track.title)
                 if let dur {
-                    if dur >= 90 && dur <= 480 {
-                        conf = min(1.0, conf + 0.15)
+                    if let expected = track.duration, expected >= 60 {
+                        let diff = abs(dur - expected)
+                        if diff <= 12 {
+                            conf += 0.18
+                        } else if diff > 35 {
+                            conf -= 0.25
+                        }
+                    } else if dur >= 90 && dur <= 480 {
+                        conf += 0.12
                     } else if dur < 45 || dur > 900 {
-                        conf = max(0.05, conf - 0.25)
+                        conf -= 0.25
                     }
                 }
+                conf = min(1.0, max(0.05, conf))
                 candidates.append(AudioService.AudioCandidate(
                     id: "bili:\(bvid)",
                     title: cleanTitle.isEmpty ? track.title : cleanTitle,
                     artist: author.isEmpty ? track.artist : author,
                     duration: dur,
                     source: .bilibili,
-                    confidence: max(conf, 0.35),
+                    confidence: conf,
                     videoID: nil,
                     neteaseSongID: nil,
-                    bvid: bvid
+                    bvid: bvid,
+                    isLikelyNonOriginal: nonOrig
                 ))
             }
-            let sorted = candidates.sorted { $0.confidence > $1.confidence }
+            let sorted = candidates.sorted { lhs, rhs in
+                if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
+                    return !lhs.isLikelyNonOriginal
+                }
+                return lhs.confidence > rhs.confidence
+            }
             await AppLogger.shared.log(.audio, "Bilibili search '\(trimmed)' -> \(sorted.count) candidates")
             return sorted
         } catch {
@@ -105,9 +121,13 @@ enum BilibiliAudioResolver {
 
     static func resolve(track: Track, query: String) async -> ResolvedAudio? {
         let candidates = await searchCandidates(track: track, query: query)
-        for candidate in candidates.prefix(3) {
+        for candidate in candidates.prefix(4) {
             if let bvid = candidate.bvid, let audio = await resolveBvid(bvid) {
-                return audio
+                let verdict = await AudioService.probePlayable(audio, expectedDuration: track.duration)
+                if verdict.isValid {
+                    return audio
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili:\(bvid)", reason: verdict.reason)
             }
         }
         return nil

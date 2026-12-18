@@ -39,23 +39,32 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeView()
-                .tabItem { Label("首页", systemImage: "house.fill") }
-                .tag(0)
-            BrowseView()
-                .tabItem { Label("新发现", systemImage: "square.grid.2x2.fill") }
-                .tag(1)
-            LibraryView()
-                .tabItem { Label("资料库", systemImage: "music.note.list") }
-                .tag(2)
-            SearchView()
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-                .tag(3)
-            SettingsView()
-                .tabItem { Label("插件与设置", systemImage: "puzzlepiece.extension.fill") }
-                .tag(4)
+            Tab("首页", systemImage: "house.fill", value: 0) {
+                HomeView()
+            }
+            Tab("新发现", systemImage: "square.grid.2x2.fill", value: 1) {
+                BrowseView()
+            }
+            Tab("资料库", systemImage: "music.note.list", value: 2) {
+                LibraryView()
+            }
+            Tab("搜索", systemImage: "magnifyingglass", value: 3) {
+                SearchView()
+            }
+            Tab("插件与设置", systemImage: "puzzlepiece.extension.fill", value: 4) {
+                SettingsView()
+            }
         }
         .tint(Color.appleMusicPink)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory {
+            MiniPlayerView(namespace: playerNamespace) {
+                guard player.currentTrack != nil else { return }
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                    showFullPlayer = true
+                }
+            }
+        }
         .task {
             // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单。
             player.onTrackStarted = { track in
@@ -65,26 +74,13 @@ struct ContentView: View {
                 library.isBlacklisted(track)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if player.currentTrack != nil && !showFullPlayer {
-                MiniPlayerView(namespace: playerNamespace) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        showFullPlayer = true
-                    }
-                }
-                .matchedGeometryEffect(id: "playerCard", in: playerNamespace)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 54)
-            }
-        }
         .overlay {
             if showFullPlayer {
                 FullPlayerView(namespace: playerNamespace) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
                         showFullPlayer = false
                     }
                 }
-                .matchedGeometryEffect(id: "playerCard", in: playerNamespace)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

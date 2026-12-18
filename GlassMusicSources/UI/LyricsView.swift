@@ -110,13 +110,10 @@ struct AppleMusicLyricsContent: View {
                 } label: {
                     Image(systemName: library.isLiked(track) ? "star.fill" : "star")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(library.isLiked(track) ? Color.white : Color.white.opacity(0.85))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.16),
-                            in: Circle()
-                        )
+                        .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.92))
+                        .frame(width: 34, height: 34)
                 }
+                .glassEffect(.regular.interactive(), in: .circle)
             }
 
             Menu {
@@ -150,9 +147,9 @@ struct AppleMusicLyricsContent: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.16), in: Circle())
+                    .frame(width: 34, height: 34)
             }
+            .glassEffect(.regular.interactive(), in: .circle)
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 12)
@@ -269,8 +266,8 @@ struct AppleMusicLyricsContent: View {
                     LinearGradient(
                         stops: [
                             .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.09),
-                            .init(color: .black, location: 0.84),
+                            .init(color: .black, location: 0.12),
+                            .init(color: .black, location: 0.80),
                             .init(color: .clear, location: 1.0),
                         ],
                         startPoint: .top,
@@ -279,13 +276,13 @@ struct AppleMusicLyricsContent: View {
                 )
                 .onChange(of: currentIndex) { _, newValue in
                     guard !isUserScrolling, let newValue else { return }
-                    withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
-                        proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.34))
+                    withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
+                        proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.30))
                     }
                 }
                 .onAppear {
                     if let currentIndex {
-                        proxy.scrollTo(currentIndex, anchor: UnitPoint(x: 0.5, y: 0.34))
+                        proxy.scrollTo(currentIndex, anchor: UnitPoint(x: 0.5, y: 0.30))
                     }
                 }
             }
@@ -385,7 +382,7 @@ struct AppleMusicLyricsContent: View {
     }
 }
 
-// MARK: - Single Apple Music Lyric Line with Depth-of-Field Blur & Luminous Sweep
+// MARK: - Single Apple Music Lyric Line (Clean Typography + True Depth-of-Field Blur + Spring Elevation, Zero White-Box Artifact)
 
 private struct AppleMusicLyricRow: View {
     let line: LyricLine
@@ -399,69 +396,53 @@ private struct AppleMusicLyricRow: View {
     private var targetBlur: CGFloat {
         guard isSynced, !isUserScrolling, !isCurrent else { return 0 }
         switch distance {
-        case 1: return 0.9
-        case 2: return 1.8
-        default: return 2.5
+        case 1: return 1.6
+        case 2: return 3.0
+        default: return 4.6
         }
     }
 
     private var targetOpacity: Double {
-        guard isSynced else { return 0.9 }
-        if isUserScrolling { return isCurrent ? 1.0 : 0.72 }
+        guard isSynced else { return 0.92 }
+        if isUserScrolling { return isCurrent ? 1.0 : 0.76 }
         if isCurrent { return 1.0 }
         switch distance {
-        case 1: return 0.46
-        case 2: return 0.34
-        default: return 0.24
+        case 1: return 0.42
+        case 2: return 0.30
+        default: return 0.20
         }
+    }
+
+    private var cascadeDelay: Double {
+        guard !isUserScrolling else { return 0 }
+        return min(Double(distance) * 0.028, 0.14)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .leading) {
-                Text(line.text)
-                    .font(.system(size: 28, weight: .bold, design: .default))
-                    .lineSpacing(4)
-                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.55 : 1.0))
-
-                if isCurrent {
-                    Text(line.text)
-                        .font(.system(size: 28, weight: .bold, design: .default))
-                        .lineSpacing(4)
-                        .foregroundStyle(Color.white)
-                        .shadow(color: Color.white.opacity(0.28), radius: 8, x: 0, y: 0)
-                        .mask(
-                            GeometryReader { geo in
-                                let sweepWidth = max(geo.size.width * min(max(progress + 0.12, 0.12), 1.0), 0)
-                                HStack(spacing: 0) {
-                                    Rectangle().fill(Color.white).frame(width: sweepWidth)
-                                    LinearGradient(
-                                        colors: [Color.white, Color.clear],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                    .frame(width: 28)
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        )
-                }
-            }
+            Text(line.text)
+                .font(.system(size: 31, weight: .bold, design: .default))
+                .lineSpacing(2)
+                .foregroundStyle(Color.white)
 
             if showTranslation, let trans = line.translation, !trans.isEmpty {
                 Text(trans)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold, design: .default))
                     .lineSpacing(2)
-                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.85 : 0.65))
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.62))
             }
         }
-        .scaleEffect(isCurrent ? 1.02 : 0.96, anchor: .leading)
+        .scaleEffect(isCurrent ? 1.03 : 0.97, anchor: .leading)
+        .offset(y: isCurrent ? -1.5 : 0)
         .opacity(targetOpacity)
         .blur(radius: targetBlur)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: isCurrent)
-        .animation(.easeOut(duration: 0.22), value: isUserScrolling)
+        .animation(
+            .spring(response: 0.46, dampingFraction: 0.80).delay(cascadeDelay),
+            value: isCurrent
+        )
+        .animation(.easeOut(duration: 0.16), value: isUserScrolling)
     }
 }
 
@@ -550,7 +531,8 @@ struct AppleMusicScrubber: View {
             HStack {
                 Text(currentTime.mmss)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.65))
+                    .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.65))
+                    .scaleEffect(isDragging ? 1.08 : 1.0, anchor: .leading)
                     .monospacedDigit()
                 Spacer()
                 if let badgeText, !badgeText.isEmpty {
@@ -563,19 +545,21 @@ struct AppleMusicScrubber: View {
                             Text(badgeText)
                                 .font(.system(size: 10, weight: .bold))
                         }
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(Color.white.opacity(0.18), in: Capsule())
                     }
                     .buttonStyle(.plain)
                     Spacer()
                 }
                 Text(remainingText)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.65))
+                    .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.65))
+                    .scaleEffect(isDragging ? 1.08 : 1.0, anchor: .trailing)
                     .monospacedDigit()
             }
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
         }
     }
 }
