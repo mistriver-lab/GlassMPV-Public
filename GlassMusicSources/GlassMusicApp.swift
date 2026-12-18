@@ -8,6 +8,7 @@ struct GlassMusicApp: App {
     @StateObject private var library = LibraryStore()
     @StateObject private var downloads = DownloadManager()
     @StateObject private var plugins = PluginManager()
+    @StateObject private var homeLayout = HomeLayoutStore()
 
     var body: some Scene {
         WindowGroup {
@@ -17,6 +18,7 @@ struct GlassMusicApp: App {
                 .environmentObject(library)
                 .environmentObject(downloads)
                 .environmentObject(plugins)
+                .environmentObject(homeLayout)
                 .tint(Color.appleMusicPink)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
@@ -66,12 +68,18 @@ struct ContentView: View {
             }
         }
         .task {
-            // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单。
+            // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单；提供红心与最近记录供 Spotify 智能随机使用。
             player.onTrackStarted = { track in
                 library.addRecent(track)
             }
             player.isTrackBlocked = { track in
                 library.isBlacklisted(track)
+            }
+            player.likedTrackIDsProvider = {
+                Set(library.likedTracks.map(\.id))
+            }
+            player.recentTrackIDsProvider = {
+                library.recentTracks.map(\.id)
             }
         }
         .overlay {
@@ -92,6 +100,7 @@ struct SettingsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var homeLayout: HomeLayoutStore
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
@@ -161,6 +170,24 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+                Section("播放与随机算法") {
+                    Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
+                        ForEach(ShuffleAlgorithm.allCases) { algo in
+                            Text(algo.title).tag(algo)
+                        }
+                    }
+                    Text(player.shuffleAlgorithm.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Picker("首页推荐风格", selection: $homeLayout.recommendationSource) {
+                        ForEach(HomeRecommendationSource.allCases) { source in
+                            Text(source.title).tag(source)
+                        }
+                    }
+                    Text(homeLayout.recommendationSource.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 Section("音源") {
                     HStack {
@@ -335,7 +362,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Section("关于") {
-                    Text("GlassMusic 0.4.0-beta.1——苹果音乐风格播放器。Spotify 提供歌单与推荐，Piped / YouTube / NetEase 提供免费音频，LRCLIB 提供同步歌词。未上架应用商店，仅可侧载安装（AltStore / Sideloadly / TrollStore）。")
+                    Text("GlassMusic 0.5.0——苹果音乐风格原生播放器。支持自定义首页展示模块、Spotify 均衡/智能随机算法、Apple Music 逐字流光歌词与多平台音源自动故障转移。未上架应用商店，仅可侧载安装（AltStore / Sideloadly / TrollStore）。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

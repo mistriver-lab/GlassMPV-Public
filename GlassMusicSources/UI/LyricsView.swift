@@ -41,6 +41,8 @@ struct AppleMusicLyricsContent: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @AppStorage("GlassMusic.showLyricsTranslation") private var showTranslation = true
+    @AppStorage("GlassMusic.lyricsWordGlow") private var enableWordGlow = true
+    @AppStorage("GlassMusic.lyricsLargeFont") private var useLargeFont = false
 
     @State private var showSearchSheet = false
     @State private var isUserScrolling = false
@@ -81,6 +83,8 @@ struct AppleMusicLyricsContent: View {
             .frame(width: 36, height: 5)
             .padding(.top, 8)
             .padding(.bottom, 10)
+            .contentShape(Rectangle().inset(by: -12))
+            .onTapGesture(perform: onCloseLyrics)
     }
 
     private var headerBar: some View {
@@ -122,6 +126,29 @@ struct AppleMusicLyricsContent: View {
                         showTranslation.toggle()
                     } label: {
                         Label(showTranslation ? "隐藏翻译歌词" : "显示翻译歌词", systemImage: "translate")
+                    }
+                }
+                Button {
+                    enableWordGlow.toggle()
+                } label: {
+                    Label(enableWordGlow ? "关闭逐字流光" : "开启逐字流光", systemImage: "sparkles")
+                }
+                Button {
+                    useLargeFont.toggle()
+                } label: {
+                    Label(useLargeFont ? "切换标准字号" : "切换大号歌词", systemImage: "textformat.size")
+                }
+                if !player.lyricLines.isEmpty {
+                    Button {
+                        let text = player.lyricLines.map { line in
+                            if showTranslation, let trans = line.translation, !trans.isEmpty {
+                                return "\(line.text)\n\(trans)"
+                            }
+                            return line.text
+                        }.joined(separator: "\n")
+                        UIPasteboard.general.string = text
+                    } label: {
+                        Label("复制全部歌词", systemImage: "doc.on.doc")
                     }
                 }
                 Button {
@@ -220,8 +247,11 @@ struct AppleMusicLyricsContent: View {
                                 isSynced: player.lyricsSynced,
                                 distance: distance,
                                 progress: lineProgress,
+                                currentTime: now,
                                 isUserScrolling: isUserScrolling,
-                                showTranslation: showTranslation
+                                showTranslation: showTranslation,
+                                enableWordGlow: enableWordGlow,
+                                useLargeFont: useLargeFont
                             )
                             .id(line.index)
                             .onTapGesture {
@@ -390,24 +420,35 @@ private struct AppleMusicLyricRow: View {
     let isSynced: Bool
     let distance: Int
     let progress: Double
+    let currentTime: TimeInterval
     let isUserScrolling: Bool
     let showTranslation: Bool
+    let enableWordGlow: Bool
+    let useLargeFont: Bool
+
+    private var mainFontSize: CGFloat {
+        useLargeFont ? 35 : 30
+    }
+
+    private var translationFontSize: CGFloat {
+        useLargeFont ? 21 : 18
+    }
 
     private var targetBlur: CGFloat {
         guard isSynced, !isUserScrolling, !isCurrent else { return 0 }
         switch distance {
-        case 1: return 1.6
-        case 2: return 3.0
-        default: return 4.6
+        case 1: return 1.5
+        case 2: return 2.8
+        default: return 4.4
         }
     }
 
     private var targetOpacity: Double {
         guard isSynced else { return 0.92 }
-        if isUserScrolling { return isCurrent ? 1.0 : 0.76 }
+        if isUserScrolling { return isCurrent ? 1.0 : 0.78 }
         if isCurrent { return 1.0 }
         switch distance {
-        case 1: return 0.42
+        case 1: return 0.44
         case 2: return 0.30
         default: return 0.20
         }
@@ -418,16 +459,60 @@ private struct AppleMusicLyricRow: View {
         return min(Double(distance) * 0.028, 0.14)
     }
 
+    /// Apple Music Sing style word-by-word flowing highlight using AttributedString.
+    /// Uses true YRC / Enhanced LRC word timestamps when available, or smooth character interpolation otherwise.
+    private var renderedLyricText: AttributedString {
+        guard isCurrent, isSynced, enableWordGlow else {
+            var plain = AttributedString(line.text)
+            plain.foregroundColor = Color.white
+            return plain
+        }
+
+        if !line.words.isEmpty {
+            var result = AttributedString()
+            for word in line.words {
+                let rawFrac = (currentTime - word.startTime) / max(word.duration, 0.06)
+                let clamped = min(max(rawFrac, 0), 1)
+                let alpha = 0.38 + 0.62 * clamped
+                var segment = AttributedString(word.text)
+                segment.foregroundColor = Color.white.opacity(alpha)
+                result.append(segment)
+            }
+            return result
+        }
+
+        let chars = Array(line.text)
+        guard !chars.isEmpty else { return AttributedString("") }
+        let total = Double(chars.count)
+        let cursor = progress * total
+        let softEdge = 2.4
+        var result = AttributedString()
+        for (idx, ch) in chars.enumerated() {
+            let pos = Double(idx)
+            let local = min(max((cursor - pos + softEdge * 0.5) / softEdge, 0), 1)
+            let alpha = 0.40 + 0.60 * local
+            var segment = AttributedString(String(ch))
+            segment.foregroundColor = Color.white.opacity(alpha)
+            result.append(segment)
+        }
+        return result
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(line.text)
-                .font(.system(size: 31, weight: .bold, design: .default))
-                .lineSpacing(2)
-                .foregroundStyle(Color.white)
+            Text(renderedLyricText)
+                .font(.system(size: mainFontSize, weight: .bold, design: .default))
+                .lineSpacing(3)
+                .shadow(
+                    color: isCurrent && enableWordGlow ? Color.white.opacity(0.28) : .clear,
+                    radius: isCurrent ? 10 : 0,
+                    x: 0,
+                    y: 0
+                )
 
             if showTranslation, let trans = line.translation, !trans.isEmpty {
                 Text(trans)
-                    .font(.system(size: 19, weight: .semibold, design: .default))
+                    .font(.system(size: translationFontSize, weight: .semibold, design: .default))
                     .lineSpacing(2)
                     .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.62))
             }

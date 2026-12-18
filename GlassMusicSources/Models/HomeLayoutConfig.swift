@@ -1,0 +1,217 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Home Screen Customization & Recommendation Source Config
+
+enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
+    case quickGrid = "quick_grid"
+    case topPicks = "top_picks"
+    case multiPlatformCharts = "multi_platform_charts"
+    case dailyMix = "daily_mix"
+    case similarArtists = "similar_artists"
+    case guessYouLike = "guess_you_like"
+    case recent = "recent"
+    case liked = "liked"
+    case demo = "demo"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quickGrid: return "快捷访问（2×3 网格）"
+        case .topPicks: return "为你精选大卡片"
+        case .multiPlatformCharts: return "多平台热门发现"
+        case .dailyMix: return "每日混音 · 为你推荐"
+        case .similarArtists: return "相似艺人"
+        case .guessYouLike: return "猜你喜欢"
+        case .recent: return "最近播放"
+        case .liked: return "喜欢的歌曲"
+        case .demo: return "演示歌曲（测试音频）"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .quickGrid: return "Spotify 风格顶部快速续播入口"
+        case .topPicks: return "Apple Music 风格沉浸式封面推荐卡"
+        case .multiPlatformCharts: return "可自选平台的实时热歌榜单"
+        case .dailyMix: return "每日混音与 Spotify 专属推荐歌单"
+        case .similarArtists: return "根据听歌口味聚合的艺人圆形入口"
+        case .guessYouLike: return "按所选推荐源生成的个性单曲流"
+        case .recent: return "最近听过的曲目横向记录"
+        case .liked: return "红心收藏歌曲列表"
+        case .demo: return "内置免登录演示音频，平时可关闭"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .quickGrid: return "square.grid.2x2.fill"
+        case .topPicks: return "star.square.on.square.fill"
+        case .multiPlatformCharts: return "chart.line.uptrend.xyaxis"
+        case .dailyMix: return "sparkles.rectangle.stack.fill"
+        case .similarArtists: return "person.2.circle.fill"
+        case .guessYouLike: return "wand.and.stars"
+        case .recent: return "clock.arrow.circlepath"
+        case .liked: return "heart.fill"
+        case .demo: return "waveform.circle"
+        }
+    }
+
+    static let defaultOrder: [HomeSectionID] = [
+        .quickGrid,
+        .topPicks,
+        .multiPlatformCharts,
+        .dailyMix,
+        .similarArtists,
+        .guessYouLike,
+        .recent,
+        .liked,
+        .demo,
+    ]
+
+    static let defaultHidden: Set<HomeSectionID> = [.demo]
+}
+
+enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Sendable {
+    case spotify = "spotify"
+    case apple = "apple"
+    case netease = "netease"
+    case qqMusic = "qq_music"
+    case youtube = "youtube"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .spotify: return "Spotify 推荐风格"
+        case .apple: return "综合精选（Apple Music）"
+        case .netease: return "网易云热门口味"
+        case .qqMusic: return "QQ音乐流行精选"
+        case .youtube: return "YouTube 潮流音乐"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .spotify: return "Spotify"
+        case .apple: return "综合精选"
+        case .netease: return "网易云"
+        case .qqMusic: return "QQ音乐"
+        case .youtube: return "YouTube"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .spotify: return "优先 Spotify 每日推荐与均衡分散混音算法，不扎堆同歌手"
+        case .apple: return "Apple Music 区域热榜 + 本地收听历史混合推荐"
+        case .netease: return "融合网易云热歌榜与华语/日韩偏好推荐"
+        case .qqMusic: return "融合 QQ 音乐热歌榜与流行单曲推荐"
+        case .youtube: return "融合 YouTube 热门音乐潮流单曲"
+        }
+    }
+}
+
+@MainActor
+final class HomeLayoutStore: ObservableObject {
+    @Published var sectionOrder: [HomeSectionID] {
+        didSet { persist() }
+    }
+    @Published var hiddenSections: Set<HomeSectionID> {
+        didSet { persist() }
+    }
+    @Published var recommendationSource: HomeRecommendationSource {
+        didSet { persist() }
+    }
+    @Published var enabledChartChannels: [String] {
+        didSet { persist() }
+    }
+
+    private let defaults: UserDefaults
+    private let storageKey = "GlassMusic.homeLayoutConfig.v1"
+
+    private struct Snapshot: Codable {
+        var sectionOrder: [HomeSectionID]
+        var hiddenSections: [HomeSectionID]
+        var recommendationSource: HomeRecommendationSource
+        var enabledChartChannels: [String]
+    }
+
+    static let allChannelRawValues: [String] = ["综合精选", "Spotify", "网易云", "QQ音乐", "YouTube"]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            // Ensure any newly added section IDs are appended so upgrades never drop sections.
+            var normalizedOrder = decoded.sectionOrder.filter { HomeSectionID.allCases.contains($0) }
+            for id in HomeSectionID.defaultOrder where !normalizedOrder.contains(id) {
+                normalizedOrder.append(id)
+            }
+            self.sectionOrder = normalizedOrder
+            self.hiddenSections = Set(decoded.hiddenSections)
+            self.recommendationSource = decoded.recommendationSource
+            let validChannels = decoded.enabledChartChannels.filter { Self.allChannelRawValues.contains($0) }
+            self.enabledChartChannels = validChannels.isEmpty ? Self.allChannelRawValues : validChannels
+        } else {
+            self.sectionOrder = HomeSectionID.defaultOrder
+            self.hiddenSections = HomeSectionID.defaultHidden
+            self.recommendationSource = .spotify
+            self.enabledChartChannels = Self.allChannelRawValues
+        }
+    }
+
+    var visibleSections: [HomeSectionID] {
+        sectionOrder.filter { !hiddenSections.contains($0) }
+    }
+
+    func isVisible(_ section: HomeSectionID) -> Bool {
+        !hiddenSections.contains(section)
+    }
+
+    func setVisible(_ visible: Bool, for section: HomeSectionID) {
+        if visible {
+            hiddenSections.remove(section)
+        } else {
+            hiddenSections.insert(section)
+        }
+    }
+
+    func isChannelEnabled(_ rawValue: String) -> Bool {
+        enabledChartChannels.contains(rawValue)
+    }
+
+    func toggleChannel(_ rawValue: String) {
+        if let idx = enabledChartChannels.firstIndex(of: rawValue) {
+            // Keep at least one chart channel enabled so the section is never blank.
+            guard enabledChartChannels.count > 1 else { return }
+            enabledChartChannels.remove(at: idx)
+        } else {
+            enabledChartChannels.append(rawValue)
+        }
+    }
+
+    func moveSections(from source: IndexSet, to destination: Int) {
+        sectionOrder.move(fromOffsets: source, toOffset: destination)
+    }
+
+    func resetToDefault() {
+        sectionOrder = HomeSectionID.defaultOrder
+        hiddenSections = HomeSectionID.defaultHidden
+        recommendationSource = .spotify
+        enabledChartChannels = Self.allChannelRawValues
+    }
+
+    private func persist() {
+        let snapshot = Snapshot(
+            sectionOrder: sectionOrder,
+            hiddenSections: Array(hiddenSections),
+            recommendationSource: recommendationSource,
+            enabledChartChannels: enabledChartChannels
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+}

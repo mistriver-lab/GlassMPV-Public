@@ -165,22 +165,30 @@ enum LyricsService {
     }
 
     private static func fetchNetEaseSongLyric(id: Int, title: String, artist: String) async -> LyricsSearchOption? {
-        guard let url = URL(string: "https://music.163.com/api/song/lyric?id=\(id)&lv=1&tv=1") else { return nil }
+        guard let url = URL(string: "https://music.163.com/api/song/lyric?id=\(id)&lv=1&tv=1&yv=1") else { return nil }
         var req = AudioService.request(url: url, timeout: 8)
         req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
             let resp = try JSONDecoder().decode(NetEaseLyricPayload.self, from: data)
-            let orig = LyricParser.parse(resp.lrc?.lyric)
+            let yrc = LyricParser.parseNetEaseYRC(resp.yrc?.lyric)
+            let orig = yrc.isEmpty ? LyricParser.parse(resp.lrc?.lyric) : yrc
             let trans = LyricParser.parse(resp.tlyric?.lyric)
             if !orig.isEmpty {
                 let merged = trans.isEmpty ? orig : mergeTranslations(into: orig, from: trans)
                 let hasTrans = merged.contains { $0.translation != nil }
+                let isWordSynced = !yrc.isEmpty
+                let sourceLabel: String
+                if isWordSynced {
+                    sourceLabel = hasTrans ? "网易云 逐字双语" : "网易云 逐字同步"
+                } else {
+                    sourceLabel = hasTrans ? "网易云 双语同步" : "网易云 同步"
+                }
                 return LyricsSearchOption(
                     id: "ne:\(id)",
                     title: title,
                     artist: artist,
-                    sourceName: hasTrans ? "网易云 双语同步" : "网易云 同步",
+                    sourceName: sourceLabel,
                     lines: merged,
                     isSynced: true,
                     hasTranslation: hasTrans
@@ -246,6 +254,7 @@ private struct NetEaseLyricsArtist: Decodable {
 private struct NetEaseLyricPayload: Decodable {
     var lrc: NetEaseLyricText?
     var tlyric: NetEaseLyricText?
+    var yrc: NetEaseLyricText?
 }
 
 private struct NetEaseLyricText: Decodable {

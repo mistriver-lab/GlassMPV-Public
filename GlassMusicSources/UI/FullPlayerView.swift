@@ -1,4 +1,6 @@
+import AVFoundation
 import AVKit
+import CoreImage
 import MediaPlayer
 import SwiftUI
 import UIKit
@@ -126,16 +128,20 @@ struct FullPlayerView: View {
     @State private var showQueue = false
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
-    @State private var isDraggingProgress = false
-    @State private var dragProgress: TimeInterval = 0
     @State private var dismissDragOffset: CGFloat = 0
+    @State private var isDismissDragging = false
+    @State private var artworkSwipeOffset: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
+            let dragFraction = min(max(dismissDragOffset / max(geo.size.height, 1), 0), 1)
+            let dynamicCornerRadius: CGFloat = isDismissDragging ? min(dismissDragOffset * 0.28, 38) : 0
+
             ZStack {
                 AmbientArtworkBackground(
                     url: player.currentTrack?.artworkURL,
-                    isPlaying: player.isPlaying
+                    isPlaying: player.isPlaying,
+                    isPausedForGesture: isDismissDragging
                 )
 
                 if showLyrics {
@@ -150,43 +156,55 @@ struct FullPlayerView: View {
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
-                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                        VStack(spacing: 16) {
-                            dragHandle
-                            Spacer(minLength: 8)
-                            artwork(width: min(geo.size.width - 48, geo.size.height * 0.43))
-                            Spacer(minLength: 8)
-                            titleRow
-                            progressSection
-                            statusSection
-                            controlsRow
-                            volumeRow
-                            bottomRow
-                        }
-                        .padding(.horizontal, 26)
-                        .padding(.top, 8)
-                        .padding(.bottom, 16)
-                        .frame(width: geo.size.width, height: geo.size.height)
+                    VStack(spacing: 16) {
+                        dragHandle
+                        Spacer(minLength: 8)
+                        artwork(width: min(geo.size.width - 48, geo.size.height * 0.43))
+                        Spacer(minLength: 8)
+                        titleRow
+                        PlayerProgressTimelineSection(
+                            qualityBadgeText: qualityBadgeText,
+                            onBadgeTap: { showSourcesSheet = true }
+                        )
+                        statusSection
+                        controlsRow
+                        volumeRow
+                        bottomRow
                     }
+                    .padding(.horizontal, 26)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .transition(.opacity)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
+            .scaleEffect(1.0 - dragFraction * 0.04, anchor: .top)
             .offset(y: max(dismissDragOffset, 0))
             .gesture(
-                DragGesture(minimumDistance: 24)
+                DragGesture(minimumDistance: 10, coordinateSpace: .global)
                     .onChanged { value in
-                        guard !showLyrics, value.translation.height > 0,
-                              abs(value.translation.height) > abs(value.translation.width) else { return }
-                        dismissDragOffset = value.translation.height
+                        guard !showLyrics else { return }
+                        let dy = value.translation.height
+                        let dx = abs(value.translation.width)
+                        if !isDismissDragging {
+                            guard dy > 8, dy > dx * 1.15 else { return }
+                            isDismissDragging = true
+                        }
+                        dismissDragOffset = max(0, dy)
                     }
                     .onEnded { value in
-                        guard !showLyrics else { return }
-                        if value.translation.height > 110 {
-                            dismissDragOffset = 0
+                        guard !showLyrics, isDismissDragging else { return }
+                        let shouldDismiss = value.translation.height > 105
+                            || value.predictedEndTranslation.height > 220
+                        if shouldDismiss {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            isDismissDragging = false
                             onCollapse()
                         } else {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                            withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.84)) {
                                 dismissDragOffset = 0
+                                isDismissDragging = false
                             }
                         }
                     }
@@ -209,15 +227,16 @@ struct FullPlayerView: View {
 
     private var dragHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(0.36))
-            .frame(width: 38, height: 5)
+            .fill(Color.white.opacity(isDismissDragging ? 0.58 : 0.36))
+            .frame(width: isDismissDragging ? 44 : 38, height: 5)
             .padding(.top, 6)
             .padding(.bottom, 4)
-            .contentShape(Rectangle().inset(by: -12))
+            .contentShape(Rectangle().inset(by: -16))
             .onTapGesture(perform: onCollapse)
+            .animation(.easeOut(duration: 0.15), value: isDismissDragging)
     }
 
-    // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 12
+    // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 16，支持水平轻扫切歌
 
     private func artwork(width: CGFloat) -> some View {
         ArtworkView(
@@ -225,9 +244,33 @@ struct FullPlayerView: View {
             size: width,
             cornerRadius: 16
         )
-        .scaleEffect(player.isPlaying ? 1.0 : 0.82)
-        .shadow(color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3), radius: player.isPlaying ? 28 : 14, x: 0, y: 12)
-        .animation(.spring(response: 0.48, dampingFraction: 0.72), value: player.isPlaying)
+        .scaleEffect(player.isPlaying ? 1.0 : 0.84)
+        .offset(x: artworkSwipeOffset)
+        .shadow(color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3), radius: player.isPlaying ? 26 : 12, x: 0, y: 12)
+        .animation(.spring(response: 0.48, dampingFraction: 0.74), value: player.isPlaying)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { value in
+                    guard !isDismissDragging,
+                          abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
+                    artworkSwipeOffset = value.translation.width * 0.35
+                }
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                        artworkSwipeOffset = 0
+                    }
+                    guard abs(dx) > abs(value.translation.height) * 1.2 else { return }
+                    if dx < -65 || predicted < -160 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        player.next()
+                    } else if dx > 65 || predicted > 160 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        player.previous()
+                    }
+                }
+        )
     }
 
     // MARK: Title / artist — 左对齐，右侧喜欢 + "…" 菜单
@@ -291,11 +334,7 @@ struct FullPlayerView: View {
         return "睡眠定时（还剩 \(total / 60):\(String(format: "%02d", total % 60))）"
     }
 
-    // MARK: Progress — 已播时间在左，剩余时间带减号在右
-
-    private var displayedTime: TimeInterval {
-        isDraggingProgress ? dragProgress : player.currentTime()
-    }
+    // MARK: Progress — 独立 TimelineView 隔离，彻底避免拖动手势触发整页重绘
 
     private var qualityBadgeText: String? {
         if let source = player.resolvedSource {
@@ -310,25 +349,6 @@ struct FullPlayerView: View {
             }
         }
         return nil
-    }
-
-    private var progressSection: some View {
-        AppleMusicScrubber(
-            currentTime: displayedTime,
-            duration: max(player.duration, 1),
-            isDragging: $isDraggingProgress,
-            dragValue: $dragProgress,
-            onSeek: { player.seek(to: $0) },
-            badgeText: qualityBadgeText,
-            onBadgeTap: { showSourcesSheet = true }
-        )
-    }
-
-    private var remainingText: String {
-        let duration = player.duration
-        guard duration > 0 else { return "-0:00" }
-        let remaining = max(duration - displayedTime, 0)
-        return "-" + remaining.mmss
     }
 
     // MARK: Loading / error — 中文
@@ -370,11 +390,40 @@ struct FullPlayerView: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.shuffleEnabled.toggle()
             } label: {
-                Image(systemName: "shuffle")
-                    .font(.title3)
-                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.88))
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "shuffle")
+                        .font(.title3)
+                        .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.88))
+                    if player.shuffleEnabled && player.shuffleAlgorithm != .fisherYates {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(Color.appleMusicPink)
+                            .offset(x: 6, y: -5)
+                    }
+                }
             }
             .buttonStyle(AppleMusicControlButtonStyle())
+            .contextMenu {
+                Section("随机播放算法") {
+                    ForEach(ShuffleAlgorithm.allCases) { algo in
+                        Button {
+                            player.setShuffleAlgorithm(algo)
+                        } label: {
+                            Label(
+                                algo.title,
+                                systemImage: player.shuffleAlgorithm == algo ? "checkmark" : algo.iconName
+                            )
+                        }
+                    }
+                }
+                if player.shuffleEnabled {
+                    Button {
+                        player.reshuffleQueue()
+                    } label: {
+                        Label("立即重新洗牌", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+            }
             Spacer()
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -421,21 +470,10 @@ struct FullPlayerView: View {
         .padding(.horizontal, 8)
     }
 
-    // MARK: Volume — 系统音量条，两侧扬声器图标
+    // MARK: Volume — 1:1 Apple Music 极简膨胀胶囊音量条（无丑陋系统大圆球）
 
     private var volumeRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.caption)
-                .foregroundStyle(Color.white.opacity(0.75))
-            SystemVolumeView()
-                .frame(height: 28)
-                .padding(.horizontal, 10)
-                .background(Color.white.opacity(0.14), in: Capsule())
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.caption)
-                .foregroundStyle(Color.white.opacity(0.75))
-        }
+        AppleMusicVolumeSlider()
     }
 
     // MARK: Bottom row — 歌词 / AirPlay / 睡眠定时 / 播放列表
@@ -478,13 +516,93 @@ struct FullPlayerView: View {
     }
 }
 
-// MARK: - Dynamic ambient background (Apple Music multi-layer glow)
+// MARK: - Isolated Progress Timeline (prevents 4Hz full-player redraw during drag gestures)
+
+private struct PlayerProgressTimelineSection: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    let qualityBadgeText: String?
+    let onBadgeTap: () -> Void
+
+    @State private var isDraggingProgress = false
+    @State private var dragProgress: TimeInterval = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let current = isDraggingProgress ? dragProgress : player.currentTime()
+            AppleMusicScrubber(
+                currentTime: current,
+                duration: max(player.duration, 1),
+                isDragging: $isDraggingProgress,
+                dragValue: $dragProgress,
+                onSeek: { player.seek(to: $0) },
+                badgeText: qualityBadgeText,
+                onBadgeTap: onBadgeTap
+            )
+        }
+    }
+}
+
+// MARK: - Pre-Blurred Ambient Background (Zero real-time radius-98 GPU stall at 120Hz)
+
+private actor AmbientBlurCache {
+    static let shared = AmbientBlurCache()
+    private var store: [URL: UIImage] = [:]
+    private var order: [URL] = []
+
+    func image(for url: URL) -> UIImage? {
+        store[url]
+    }
+
+    func set(_ image: UIImage, for url: URL) {
+        if store[url] == nil {
+            order.append(url)
+            if order.count > 24, let evicted = order.first {
+                order.removeFirst()
+                store.removeValue(forKey: evicted)
+            }
+        }
+        store[url] = image
+    }
+}
+
+private enum AmbientBlurEngine {
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// Downscales artwork to 96x96 and applies CoreImage Gaussian blur + saturation boost off the main thread.
+    /// Rendering the resulting tiny pre-blurred texture costs near-zero GPU time during 120Hz drag gestures.
+    static func makePreBlurredImage(from source: UIImage) -> UIImage? {
+        let targetSide: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let small = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format).image { _ in
+            source.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        }
+        guard let ciInput = CIImage(image: small) else { return small }
+        let extent = ciInput.extent
+
+        let saturated = ciInput.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 1.55,
+            kCIInputBrightnessKey: -0.04,
+            kCIInputContrastKey: 1.08,
+        ])
+        let clamped = saturated.clampedToExtent()
+        let blurred = clamped.applyingFilter("CIGaussianBlur", parameters: [
+            kCIInputRadiusKey: 15.0,
+        ]).cropped(to: extent)
+
+        guard let cgImage = ciContext.createCGImage(blurred, from: extent) else { return small }
+        return UIImage(cgImage: cgImage)
+    }
+}
 
 struct AmbientArtworkBackground: View {
     let url: URL?
     let isPlaying: Bool
+    var isPausedForGesture: Bool = false
+
     @State private var drift = false
-    @State private var loadedImage: UIImage?
+    @State private var blurredImage: UIImage?
 
     var body: some View {
         GeometryReader { proxy in
@@ -494,73 +612,195 @@ struct AmbientArtworkBackground: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                if let loadedImage {
-                    ZStack {
-                        Image(uiImage: loadedImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                            .scaleEffect(drift ? 1.65 : 1.42)
-                            .offset(x: drift ? 34 : -28, y: drift ? -26 : 28)
-                            .saturation(1.45)
-                            .blur(radius: 76)
-                            .opacity(0.88)
-                        Image(uiImage: loadedImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                            .scaleEffect(drift ? 1.42 : 1.62)
-                            .rotationEffect(.degrees(drift ? 22 : -18))
-                            .saturation(1.6)
-                            .blur(radius: 98)
-                            .blendMode(.plusLighter)
-                            .opacity(0.32)
-                    }
-                    .transition(.opacity.animation(.easeInOut(duration: 0.5)))
+                if let blurredImage {
+                    Image(uiImage: blurredImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .scaleEffect(drift && !isPausedForGesture ? 1.24 : 1.12)
+                        .offset(
+                            x: drift && !isPausedForGesture ? 18 : -16,
+                            y: drift && !isPausedForGesture ? -14 : 14
+                        )
+                        .opacity(0.92)
+                        .transition(.opacity.animation(.easeInOut(duration: 0.4)))
                 }
                 LinearGradient(
-                    colors: [Color.black.opacity(0.18), Color.black.opacity(0.32), Color.black.opacity(0.58)],
+                    colors: [Color.black.opacity(0.16), Color.black.opacity(0.30), Color.black.opacity(0.56)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
+            .drawingGroup(opaque: true)
         }
         .ignoresSafeArea()
         .task(id: url) {
             guard let url else {
-                loadedImage = nil
+                blurredImage = nil
+                return
+            }
+            if let cached = await AmbientBlurCache.shared.image(for: url) {
+                if !Task.isCancelled {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        blurredImage = cached
+                    }
+                }
                 return
             }
             if let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    loadedImage = img
+                let processed = await Task.detached(priority: .userInitiated) {
+                    AmbientBlurEngine.makePreBlurredImage(from: img)
+                }.value
+                if let processed, !Task.isCancelled {
+                    await AmbientBlurCache.shared.set(processed, for: url)
+                    withAnimation(.easeInOut(duration: 0.4)) {
+                        blurredImage = processed
+                    }
                 }
             }
         }
         .onAppear { startDriftIfNeeded() }
         .onChange(of: isPlaying) { _, _ in startDriftIfNeeded() }
+        .onChange(of: isPausedForGesture) { _, paused in
+            if !paused { startDriftIfNeeded() }
+        }
     }
 
     private func startDriftIfNeeded() {
-        withAnimation(isPlaying ? .easeInOut(duration: 9).repeatForever(autoreverses: true) : .easeOut(duration: 0.8)) {
+        guard !isPausedForGesture else { return }
+        withAnimation(isPlaying ? .easeInOut(duration: 10).repeatForever(autoreverses: true) : .easeOut(duration: 0.6)) {
             drift = isPlaying
         }
     }
 }
 
-// MARK: - System volume slider (MPVolumeView, no engine change)
+// MARK: - 1:1 Apple Music Minimal Expanding Volume Slider (KVO + Hidden MPVolumeView Bridge)
 
-private struct SystemVolumeView: UIViewRepresentable {
+@MainActor
+private final class SystemVolumeController: ObservableObject {
+    @Published var volume: Float = AVAudioSession.sharedInstance().outputVolume
+    weak var systemSlider: UISlider?
+    private var volumeObservation: NSKeyValueObservation?
+    var isUserDragging = false
+
+    init() {
+        let session = AVAudioSession.sharedInstance()
+        volume = session.outputVolume
+        volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] session, _ in
+            let latest = session.outputVolume
+            Task { @MainActor [weak self] in
+                guard let self, !self.isUserDragging else { return }
+                self.volume = latest
+            }
+        }
+    }
+
+    func setSystemVolume(_ newValue: Float) {
+        let clamped = min(max(newValue, 0), 1)
+        volume = clamped
+        systemSlider?.setValue(clamped, animated: false)
+        systemSlider?.sendActions(for: .touchUpInside)
+    }
+}
+
+private struct HiddenSystemVolumeBridge: UIViewRepresentable {
+    let controller: SystemVolumeController
+
     func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         view.showsRouteButton = false
-        view.tintColor = .white
+        view.alpha = 0.001
+        if let slider = view.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            controller.systemSlider = slider
+        }
         return view
     }
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        if controller.systemSlider == nil,
+           let slider = uiView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            controller.systemSlider = slider
+        }
+    }
+}
+
+struct AppleMusicVolumeSlider: View {
+    @StateObject private var controller = SystemVolumeController()
+    @State private var isDragging = false
+    @State private var hitBoundary: Int = 0 // -1 min, 1 max, 0 middle
+
+    private var fraction: CGFloat {
+        CGFloat(min(max(controller.volume, 0), 1))
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.62))
+                .scaleEffect(isDragging && controller.volume <= 0.02 ? 1.22 : 1.0)
+
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                let trackHeight: CGFloat = isDragging ? 10 : 6
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: trackHeight)
+                    Capsule()
+                        .fill(Color.white.opacity(isDragging ? 1.0 : 0.85))
+                        .frame(width: max(width * fraction, 0), height: trackHeight)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle().inset(by: -10))
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !isDragging {
+                                isDragging = true
+                                controller.isUserDragging = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            let pct = Float(min(max(value.location.x / width, 0), 1))
+                            controller.setSystemVolume(pct)
+                            if pct <= 0.005, hitBoundary != -1 {
+                                hitBoundary = -1
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } else if pct >= 0.995, hitBoundary != 1 {
+                                hitBoundary = 1
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } else if pct > 0.02 && pct < 0.98 {
+                                hitBoundary = 0
+                            }
+                        }
+                        .onEnded { value in
+                            let pct = Float(min(max(value.location.x / width, 0), 1))
+                            controller.setSystemVolume(pct)
+                            isDragging = false
+                            controller.isUserDragging = false
+                            hitBoundary = 0
+                        }
+                )
+                .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
+            }
+            .frame(height: 24)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(isDragging ? 0.95 : 0.62))
+                .scaleEffect(isDragging && controller.volume >= 0.98 ? 1.22 : 1.0)
+        }
+        .background {
+            HiddenSystemVolumeBridge(controller: controller)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        }
+        .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
+    }
 }
 
 // MARK: - AirPlay button (AVRoutePickerView)
@@ -576,7 +816,7 @@ struct AirPlayButtonView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - Queue sheet
+// MARK: - Queue sheet (Spotify Shuffle Algorithm Picker + Live Upcoming Order)
 
 private struct QueueSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
@@ -585,28 +825,116 @@ private struct QueueSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(player.queue) { track in
-                    Button {
-                        Task {
-                            await player.play(track: track, in: player.queue)
-                            dismiss()
-                        }
-                    } label: {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            TrackRow(track: track)
-                            if track.id == player.currentTrack?.id {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(Color.appleMusicPink)
+                            Label("随机算法", systemImage: player.shuffleAlgorithm.iconName)
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Toggle("", isOn: $player.shuffleEnabled)
+                                .labelsHidden()
+                                .tint(Color.appleMusicPink)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(ShuffleAlgorithm.allCases) { algo in
+                                    let active = player.shuffleAlgorithm == algo
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        player.setShuffleAlgorithm(algo)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: algo.iconName)
+                                                .font(.caption2.bold())
+                                            Text(algo.shortLabel)
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            active ? Color.appleMusicPink : Color.white.opacity(0.12),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(Color.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        Text(player.shuffleAlgorithm.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    HStack {
+                        Text("播放模式与随机策略")
+                        Spacer()
+                        if player.shuffleEnabled {
+                            Button("重新洗牌") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                player.reshuffleQueue()
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                            .textCase(nil)
+                        }
+                    }
+                }
+
+                if let current = player.currentTrack {
+                    Section("正在播放") {
+                        HStack {
+                            TrackRow(track: current)
+                            Image(systemName: "waveform")
+                                .foregroundStyle(Color.appleMusicPink)
+                        }
+                    }
+                }
+
+                let upcoming = player.upcomingQueueEntries
+                Section(player.shuffleEnabled ? "接下来播放（\(player.shuffleAlgorithm.shortLabel)序 · \(upcoming.count) 首）" : "接下来播放（\(upcoming.count) 首）") {
+                    if upcoming.isEmpty {
+                        Text("队列已到末尾，开启「循环」或「随机」可继续播放。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(upcoming, id: \.queueIndex) { entry in
+                            Button {
+                                Task {
+                                    await player.jumpToQueueIndex(entry.queueIndex)
+                                    dismiss()
+                                }
+                            } label: {
+                                TrackRow(track: entry.track)
                             }
                         }
                     }
                 }
-                .onDelete { offsets in
-                    player.removeFromQueue(at: offsets)
+
+                Section("全部队列（\(player.queue.count) 首 · 左滑移除）") {
+                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, track in
+                        Button {
+                            Task {
+                                await player.jumpToQueueIndex(idx)
+                                dismiss()
+                            }
+                        } label: {
+                            HStack {
+                                TrackRow(track: track)
+                                if idx == player.currentIndex {
+                                    Image(systemName: "waveform")
+                                        .foregroundStyle(Color.appleMusicPink)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        player.removeFromQueue(at: offsets)
+                    }
                 }
             }
-            .listStyle(.plain)
-            .navigationTitle("播放列表")
+            .navigationTitle("播放队列")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

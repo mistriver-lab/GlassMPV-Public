@@ -39,6 +39,9 @@ final class AudioPlayerManager: ObservableObject {
     var onTrackStarted: ((Track) -> Void)?
     /// 自动切歌时是否跳过该曲（ContentView 接黑名单）。
     var isTrackBlocked: ((Track) -> Bool)?
+    /// 供 Spotify 智能加权随机读取用户红心与最近播放冷却信息。
+    var likedTrackIDsProvider: (() -> Set<String>)?
+    var recentTrackIDsProvider: (() -> [String])?
 
     /// 从 AVAsset 读到的真实时长（流式 MP3 的 item.duration 一开始常为不定值）。
     @Published private(set) var assetDuration: TimeInterval = 0
@@ -46,7 +49,32 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyricsSynced = false
     @Published private(set) var lyricsSourceName: String = ""
     @Published private(set) var lyricsHasTranslation = false
-    @Published var shuffleEnabled = false
+    @Published var shuffleEnabled = false {
+        didSet {
+            if shuffleEnabled {
+                rebuildShuffleOrder(anchoring: currentIndex)
+            } else {
+                shuffleOrder = []
+                shuffleCursor = 0
+            }
+        }
+    }
+    @Published var shuffleAlgorithm: ShuffleAlgorithm = {
+        if let raw = UserDefaults.standard.string(forKey: ShuffleAlgorithm.storageKey),
+           let saved = ShuffleAlgorithm(rawValue: raw) {
+            return saved
+        }
+        return .spotifyBalanced
+    }() {
+        didSet {
+            UserDefaults.standard.set(shuffleAlgorithm.rawValue, forKey: ShuffleAlgorithm.storageKey)
+            if shuffleEnabled {
+                rebuildShuffleOrder(anchoring: currentIndex)
+            }
+        }
+    }
+    @Published private(set) var shuffleOrder: [Int] = []
+    @Published private(set) var shuffleCursor: Int = 0
     @Published var repeatMode: RepeatMode = .off
 
     /// Lyrics sync offset in seconds, adjustable in +/-0.5s steps from the UI.
@@ -105,6 +133,70 @@ final class AudioPlayerManager: ObservableObject {
         let index = list.firstIndex(of: track) ?? 0
         queue = list
         currentIndex = index
+        if shuffleEnabled {
+            rebuildShuffleOrder(anchoring: index)
+        }
+        await startLoadCurrent()
+    }
+
+    func setShuffleAlgorithm(_ algorithm: ShuffleAlgorithm) {
+        shuffleAlgorithm = algorithm
+        if !shuffleEnabled {
+            shuffleEnabled = true
+        }
+    }
+
+    func reshuffleQueue() {
+        guard !queue.isEmpty else { return }
+        if !shuffleEnabled {
+            shuffleEnabled = true
+        } else {
+            rebuildShuffleOrder(anchoring: currentIndex)
+        }
+    }
+
+    private func rebuildShuffleOrder(anchoring index: Int) {
+        guard !queue.isEmpty else {
+            shuffleOrder = []
+            shuffleCursor = 0
+            return
+        }
+        let liked = likedTrackIDsProvider?() ?? []
+        let recent = recentTrackIDsProvider?() ?? []
+        shuffleOrder = ShuffleEngine.generateOrder(
+            tracks: queue,
+            currentIndex: index,
+            algorithm: shuffleAlgorithm,
+            likedIDs: liked,
+            recentIDs: recent
+        )
+        shuffleCursor = 0
+    }
+
+    /// Returns the ordered list of upcoming tracks reflecting the active shuffle algorithm.
+    var upcomingQueueEntries: [(queueIndex: Int, track: Track)] {
+        guard !queue.isEmpty else { return [] }
+        if shuffleEnabled, shuffleOrder.count == queue.count {
+            let tail = shuffleOrder.dropFirst(min(shuffleCursor + 1, shuffleOrder.count))
+            return tail.compactMap { idx in
+                guard queue.indices.contains(idx) else { return nil }
+                return (idx, queue[idx])
+            }
+        }
+        guard currentIndex + 1 < queue.count else { return [] }
+        return ((currentIndex + 1)..<queue.count).map { ($0, queue[$0]) }
+    }
+
+    func jumpToQueueIndex(_ targetIndex: Int) async {
+        guard queue.indices.contains(targetIndex) else { return }
+        currentIndex = targetIndex
+        if shuffleEnabled {
+            if let pos = shuffleOrder.firstIndex(of: targetIndex) {
+                shuffleCursor = pos
+            } else {
+                rebuildShuffleOrder(anchoring: targetIndex)
+            }
+        }
         await startLoadCurrent()
     }
 
@@ -267,11 +359,27 @@ final class AudioPlayerManager: ObservableObject {
     func next() {
         guard !queue.isEmpty else { return }
         if shuffleEnabled {
-            var nextIndex = currentIndex
-            if queue.count > 1 {
-                repeat { nextIndex = Int.random(in: 0..<queue.count) } while nextIndex == currentIndex
+            if shuffleOrder.count != queue.count {
+                rebuildShuffleOrder(anchoring: currentIndex)
             }
-            currentIndex = nextIndex
+            var candidateCursor = shuffleCursor + 1
+            var tried = 0
+            while tried < shuffleOrder.count {
+                if candidateCursor >= shuffleOrder.count {
+                    // Reshuffle a fresh cycle while avoiding repeating the just-finished track immediately.
+                    rebuildShuffleOrder(anchoring: currentIndex)
+                    candidateCursor = shuffleOrder.count > 1 ? 1 : 0
+                }
+                let qIdx = shuffleOrder[candidateCursor]
+                if let blocked = isTrackBlocked, blocked(queue[qIdx]) {
+                    candidateCursor += 1
+                    tried += 1
+                    continue
+                }
+                shuffleCursor = candidateCursor
+                currentIndex = qIdx
+                break
+            }
         } else {
             currentIndex = nextPlayableIndex(after: currentIndex)
         }
@@ -296,7 +404,12 @@ final class AudioPlayerManager: ObservableObject {
             seek(to: 0)
             return
         }
-        currentIndex = currentIndex == 0 ? queue.count - 1 : currentIndex - 1
+        if shuffleEnabled, shuffleOrder.count == queue.count, shuffleCursor > 0 {
+            shuffleCursor -= 1
+            currentIndex = shuffleOrder[shuffleCursor]
+        } else {
+            currentIndex = currentIndex == 0 ? queue.count - 1 : currentIndex - 1
+        }
         Task { await startLoadCurrent() }
     }
 
@@ -310,14 +423,18 @@ final class AudioPlayerManager: ObservableObject {
             player.pause()
             isPlaying = false
             currentTrack = nil
+            shuffleOrder = []
+            shuffleCursor = 0
             updateNowPlaying()
             return
         }
         if removedCurrent {
             currentIndex = min(currentIndex, queue.count - 1)
+            if shuffleEnabled { rebuildShuffleOrder(anchoring: currentIndex) }
             Task { await startLoadCurrent() }
         } else {
             currentIndex = max(currentIndex - removedBefore, 0)
+            if shuffleEnabled { rebuildShuffleOrder(anchoring: currentIndex) }
         }
     }
 
@@ -547,7 +664,13 @@ final class AudioPlayerManager: ObservableObject {
         case .all:
             next()
         case .off:
-            if currentIndex + 1 < queue.count {
+            if shuffleEnabled {
+                if shuffleOrder.count == queue.count, shuffleCursor + 1 < shuffleOrder.count {
+                    next()
+                } else {
+                    isPlaying = false
+                }
+            } else if currentIndex + 1 < queue.count {
                 next()
             } else {
                 isPlaying = false

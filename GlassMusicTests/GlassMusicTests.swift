@@ -421,4 +421,96 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(LocalPlaylist(id: "plugin:youtube:123", name: "YT").platform, .youtube)
         XCTAssertEqual(LocalPlaylist(id: "local-1", name: "Local").platform, .local)
     }
+
+    func testSpotifyBalancedShuffleAnchorsCurrentAndSpreadsArtists() {
+        var tracks: [Track] = []
+        for i in 0..<5 {
+            tracks.append(Track(id: "a\(i)", title: "Song A\(i)", artist: "孙燕姿", album: "未完成"))
+        }
+        for i in 0..<5 {
+            tracks.append(Track(id: "b\(i)", title: "Song B\(i)", artist: "周杰伦", album: "叶惠美"))
+        }
+        for i in 0..<5 {
+            tracks.append(Track(id: "c\(i)", title: "Song C\(i)", artist: "陈奕迅", album: "U87"))
+        }
+        let order = ShuffleEngine.generateOrder(
+            tracks: tracks,
+            currentIndex: 2,
+            algorithm: .spotifyBalanced
+        )
+        XCTAssertEqual(order.count, tracks.count)
+        XCTAssertEqual(order.first, 2)
+        XCTAssertEqual(Set(order).count, tracks.count)
+
+        // Verify no artist forms a 3-in-a-row cluster under Spotify balanced spread.
+        var maxRun = 1
+        var currentRun = 1
+        for pos in 1..<order.count {
+            if tracks[order[pos]].artist == tracks[order[pos - 1]].artist {
+                currentRun += 1
+                maxRun = max(maxRun, currentRun)
+            } else {
+                currentRun = 1
+            }
+        }
+        XCTAssertLessThanOrEqual(maxRun, 2, "Spotify balanced shuffle should spread identical artists apart")
+    }
+
+    func testSpotifySmartShuffleGeneratesCompleteValidPermutation() {
+        let tracks = (0..<8).map { i in
+            Track(id: "t\(i)", title: "Track \(i)", artist: "Artist \(i % 3)", album: "Album")
+        }
+        let order = ShuffleEngine.generateOrder(
+            tracks: tracks,
+            currentIndex: 0,
+            algorithm: .spotifySmart,
+            likedIDs: ["t3", "t6"],
+            recentIDs: ["t1", "t2"]
+        )
+        XCTAssertEqual(order.count, tracks.count)
+        XCTAssertEqual(order.first, 0)
+        XCTAssertEqual(Set(order).count, tracks.count)
+    }
+
+    func testWordSyncedLyricsParsingForNetEaseYRCAndEnhancedLRC() {
+        let yrc = "[12500,3200](12500,600,0)我(13100,800,0)不(13900,1800,0)难过"
+        let yrcLines = LyricParser.parseNetEaseYRC(yrc)
+        XCTAssertEqual(yrcLines.count, 1)
+        XCTAssertEqual(yrcLines[0].text, "我不难过")
+        XCTAssertEqual(yrcLines[0].words.count, 3)
+        XCTAssertEqual(yrcLines[0].words[0].text, "我")
+        XCTAssertEqual(yrcLines[0].words[1].startTime, 13.1, accuracy: 0.01)
+
+        let enhanced = "[00:10.00]<00:10.00>Hello <00:10.50>world"
+        let enhancedLines = LyricParser.parse(enhanced)
+        XCTAssertEqual(enhancedLines.count, 1)
+        XCTAssertEqual(enhancedLines[0].text, "Hello world")
+        XCTAssertEqual(enhancedLines[0].words.count, 2)
+    }
+
+    @MainActor
+    func testHomeLayoutStoreVisibilityOrderAndPersistence() {
+        let suiteName = "GlassMusicTests.homeLayout.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = HomeLayoutStore(defaults: defaults)
+        XCTAssertFalse(store.isVisible(.demo), "Demo tracks section should be hidden by default")
+        XCTAssertEqual(store.recommendationSource, .spotify)
+
+        store.setVisible(true, for: .demo)
+        store.setVisible(false, for: .recent)
+        store.recommendationSource = .netease
+        store.moveSections(from: IndexSet(integer: 0), to: 3)
+
+        let reloaded = HomeLayoutStore(defaults: defaults)
+        XCTAssertTrue(reloaded.isVisible(.demo))
+        XCTAssertFalse(reloaded.isVisible(.recent))
+        XCTAssertEqual(reloaded.recommendationSource, .netease)
+        XCTAssertEqual(reloaded.sectionOrder, store.sectionOrder)
+
+        reloaded.resetToDefault()
+        XCTAssertFalse(reloaded.isVisible(.demo))
+        XCTAssertEqual(reloaded.recommendationSource, .spotify)
+    }
 }

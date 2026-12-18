@@ -60,13 +60,14 @@ struct HomeView: View {
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var plugins: PluginManager
+    @EnvironmentObject private var homeLayout: HomeLayoutStore
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
         case apple = "综合精选"
+        case spotify = "Spotify"
         case netease = "网易云"
         case qqMusic = "QQ音乐"
-        case spotify = "Spotify"
         case youtube = "YouTube"
         var id: String { rawValue }
     }
@@ -75,7 +76,7 @@ struct HomeView: View {
     @State private var liked: [Track] = []
     @State private var recommendedTracks: [Track] = []
     @State private var topCharts: [Track] = []
-    @State private var selectedChannel: DiscoveryChannel = .apple
+    @State private var selectedChannel: DiscoveryChannel = .spotify
     @State private var channelTracks: [DiscoveryChannel: [Track]] = [:]
     @State private var isLoadingChannel = false
     @State private var isLoading = false
@@ -84,27 +85,53 @@ struct HomeView: View {
     @State private var isLoadingPlaylist = false
     @State private var openedLocalPlaylist: LocalPlaylist?
     @State private var addSheetTrack: Track?
+    @State private var showCustomizeSheet = false
+
+    private var visibleChannels: [DiscoveryChannel] {
+        let enabled = DiscoveryChannel.allCases.filter { homeLayout.isChannelEnabled($0.rawValue) }
+        return enabled.isEmpty ? DiscoveryChannel.allCases : enabled
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    spotifyQuickGridSection
-                    topPicksHeroSection
-                    topChartsSection
-                    recentSection
-                    madeForYouSection
-                    similarArtistsSection
-                    guessYouLikeSection
-                    likedSection
-                    demoSection
+                    if homeLayout.visibleSections.isEmpty {
+                        VStack(spacing: 14) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 38))
+                                .foregroundStyle(.secondary)
+                            Text("当前隐藏了所有首页模块")
+                                .font(.headline)
+                            Button("自定义首页展示") {
+                                showCustomizeSheet = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.appleMusicPink)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 60)
+                    } else {
+                        ForEach(homeLayout.visibleSections) { section in
+                            sectionView(for: section)
+                        }
+                    }
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 32)
             }
             .navigationTitle("首页")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showCustomizeSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                    .accessibilityLabel("自定义首页")
+
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
@@ -114,8 +141,24 @@ struct HomeView: View {
                     }
                 }
             }
-            .task { await load() }
+            .task {
+                syncSelectedChannelWithSource()
+                await load()
+            }
+            .onChange(of: homeLayout.recommendationSource) { _, _ in
+                syncSelectedChannelWithSource()
+                Task { await load() }
+            }
+            .onChange(of: homeLayout.enabledChartChannels) { _, _ in
+                if !visibleChannels.contains(selectedChannel), let first = visibleChannels.first {
+                    selectedChannel = first
+                    Task { await loadChannelIfNeeded(first) }
+                }
+            }
             .refreshable { await load() }
+            .sheet(isPresented: $showCustomizeSheet) {
+                HomeCustomizationSheet()
+            }
             .sheet(item: $expandedPlaylist) { playlist in
                 PlaylistSheet(playlist: playlist, tracks: expandedTracks, isLoading: isLoadingPlaylist)
             }
@@ -125,6 +168,46 @@ struct HomeView: View {
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionView(for section: HomeSectionID) -> some View {
+        switch section {
+        case .quickGrid:
+            spotifyQuickGridSection
+        case .topPicks:
+            topPicksHeroSection
+        case .multiPlatformCharts:
+            topChartsSection
+        case .dailyMix:
+            madeForYouSection
+        case .similarArtists:
+            similarArtistsSection
+        case .guessYouLike:
+            guessYouLikeSection
+        case .recent:
+            recentSection
+        case .liked:
+            likedSection
+        case .demo:
+            demoSection
+        }
+    }
+
+    private func syncSelectedChannelWithSource() {
+        let preferred: DiscoveryChannel
+        switch homeLayout.recommendationSource {
+        case .spotify: preferred = .spotify
+        case .apple: preferred = .apple
+        case .netease: preferred = .netease
+        case .qqMusic: preferred = .qqMusic
+        case .youtube: preferred = .youtube
+        }
+        if visibleChannels.contains(preferred) {
+            selectedChannel = preferred
+        } else if let first = visibleChannels.first {
+            selectedChannel = first
         }
     }
 
@@ -358,8 +441,13 @@ struct HomeView: View {
             if !recommendedTracks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("猜你喜欢")
-                            .font(.title3.bold())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("猜你喜欢")
+                                .font(.title3.bold())
+                            Text("推荐源：\(homeLayout.recommendationSource.shortLabel) · 均衡打散")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("播放全部") {
                             if let first = recommendedTracks.first {
@@ -416,7 +504,7 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(DiscoveryChannel.allCases) { channel in
+                    ForEach(visibleChannels) { channel in
                         let selected = selectedChannel == channel
                         Button {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
@@ -669,13 +757,47 @@ struct HomeView: View {
         }
         let region = plugins.appleMusicCountry
         async let chartsTask = PublicMetadataService.fetchTopCharts(country: region, limit: 20)
-        async let recTask = PublicMetadataService.buildRecommendations(
+        async let baseRecTask = PublicMetadataService.buildRecommendations(
             recent: library.recentTracks,
             liked: spotify.isLoggedIn ? liked : library.likedTracks,
             spotifyRecommendations: spotifyRecTracks
         )
+
+        let sourceTracks: [Track]
+        switch homeLayout.recommendationSource {
+        case .netease:
+            let fetched = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
+            if !fetched.isEmpty { channelTracks[.netease] = fetched }
+            sourceTracks = fetched
+        case .qqMusic:
+            let fetched = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
+            if !fetched.isEmpty { channelTracks[.qqMusic] = fetched }
+            sourceTracks = fetched
+        case .youtube:
+            let fetched = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 14)
+            if !fetched.isEmpty { channelTracks[.youtube] = fetched }
+            sourceTracks = fetched
+        case .spotify, .apple:
+            sourceTracks = []
+        }
+
         topCharts = await chartsTask
-        recommendedTracks = await recTask
+        let baseRec = await baseRecTask
+        var merged: [Track] = []
+        var seen = Set<String>()
+        let priorityFeed: [Track] = homeLayout.recommendationSource == .spotify
+            ? (spotifyRecTracks + baseRec + topCharts)
+            : (sourceTracks + baseRec + topCharts)
+        for item in priorityFeed {
+            let key = "\(item.title.lowercased())|\(item.artist.lowercased())"
+            if seen.insert(key).inserted {
+                merged.append(item)
+            }
+        }
+        recommendedTracks = ShuffleEngine.spreadTracks(Array(merged.prefix(28)))
+        if selectedChannel != .apple && selectedChannel != .spotify {
+            await loadChannelIfNeeded(selectedChannel)
+        }
     }
 
     private func openPlaylist(_ playlist: SpotifyPlaylist) async {
@@ -727,3 +849,114 @@ private struct PlaylistSheet: View {
 }
 
 extension SpotifyPlaylist: Identifiable {}
+
+// MARK: - Home Customization Sheet (Section Visibility, Order, Recommendation Source & Shuffle)
+
+private struct HomeCustomizationSheet: View {
+    @EnvironmentObject private var homeLayout: HomeLayoutStore
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var editMode: EditMode = .active
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(HomeRecommendationSource.allCases) { source in
+                        Button {
+                            homeLayout.recommendationSource = source
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(source.title)
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(Color.primary)
+                                    Text(source.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if homeLayout.recommendationSource == source {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.appleMusicPink)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("首页推荐主源与风格")
+                } footer: {
+                    Text("决定「为你精选」「每日混音」「猜你喜欢」优先拉取哪一平台的推荐与混音策略。")
+                }
+
+                Section("歌单随机播放算法") {
+                    Picker("随机算法", selection: $player.shuffleAlgorithm) {
+                        ForEach(ShuffleAlgorithm.allCases) { algo in
+                            Text(algo.title).tag(algo)
+                        }
+                    }
+                    Text(player.shuffleAlgorithm.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section {
+                    ForEach(homeLayout.sectionOrder) { section in
+                        HStack(spacing: 12) {
+                            Image(systemName: section.iconName)
+                                .font(.body)
+                                .foregroundStyle(homeLayout.isVisible(section) ? Color.appleMusicPink : .secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(section.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(section.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { homeLayout.isVisible(section) },
+                                set: { homeLayout.setVisible($0, for: section) }
+                            ))
+                            .labelsHidden()
+                            .tint(Color.appleMusicPink)
+                        }
+                    }
+                    .onMove { offsets, destination in
+                        homeLayout.moveSections(from: offsets, to: destination)
+                    }
+                } header: {
+                    Text("首页展示模块（开关 & 右侧拖动排序）")
+                }
+
+                Section("「多平台热门发现」可见平台") {
+                    ForEach(HomeLayoutStore.allChannelRawValues, id: \.self) { channel in
+                        let enabled = homeLayout.isChannelEnabled(channel)
+                        Toggle(channel, isOn: Binding(
+                            get: { enabled },
+                            set: { _ in homeLayout.toggleChannel(channel) }
+                        ))
+                        .tint(Color.appleMusicPink)
+                    }
+                }
+
+                Section {
+                    Button("恢复默认首页布局", role: .destructive) {
+                        homeLayout.resetToDefault()
+                    }
+                }
+            }
+            .environment(\.editMode, $editMode)
+            .navigationTitle("自定义首页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(Color.appleMusicPink)
+                }
+            }
+        }
+    }
+}

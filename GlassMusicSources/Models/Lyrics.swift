@@ -1,6 +1,12 @@
 import Foundation
 
-// MARK: - Synced lyrics (LRC)
+// MARK: - Synced lyrics (LRC + Enhanced LRC + NetEase YRC word-by-word)
+
+struct LyricWord: Hashable, Sendable {
+    let startTime: TimeInterval
+    let duration: TimeInterval
+    let text: String
+}
 
 struct LyricLine: Identifiable, Hashable, Sendable {
     var id: Int { index }
@@ -8,12 +14,20 @@ struct LyricLine: Identifiable, Hashable, Sendable {
     let time: TimeInterval
     let text: String
     var translation: String?
+    var words: [LyricWord]
 
-    init(index: Int, time: TimeInterval, text: String, translation: String? = nil) {
+    init(
+        index: Int,
+        time: TimeInterval,
+        text: String,
+        translation: String? = nil,
+        words: [LyricWord] = []
+    ) {
         self.index = index
         self.time = time
         self.text = text
         self.translation = translation
+        self.words = words
     }
 }
 
@@ -70,7 +84,107 @@ enum LyricParser {
             }
         }
         parsed.sort { $0.0 < $1.0 }
-        return parsed.enumerated().map { LyricLine(index: $0.offset, time: $0.element.0, text: $0.element.1) }
+        return parsed.enumerated().map { idx, item in
+            let (cleanText, words) = extractEnhancedWords(from: item.1, lineStart: item.0)
+            return LyricLine(index: idx, time: item.0, text: cleanText, words: words)
+        }
+    }
+
+    /// Parses NetEase YRC word-by-word synced lyrics:
+    /// `[lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)字(wordStartMs,wordDurMs,0)字...`
+    static func parseNetEaseYRC(_ yrc: String?) -> [LyricLine] {
+        guard let yrc, !yrc.isEmpty else { return [] }
+        let linePattern = #"^\[(\d+),(\d+)\](.+)$"#
+        let wordPattern = #"\((\d+),(\d+),\d+\)([^\(]*)"#
+        guard
+            let lineRegex = try? NSRegularExpression(pattern: linePattern),
+            let wordRegex = try? NSRegularExpression(pattern: wordPattern)
+        else { return [] }
+
+        var parsed: [(TimeInterval, String, [LyricWord])] = []
+        for rawLine in yrc.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("[") else { continue }
+            let fullRange = NSRange(line.startIndex..., in: line)
+            guard let lineMatch = lineRegex.firstMatch(in: line, range: fullRange),
+                  let startRange = Range(lineMatch.range(at: 1), in: line),
+                  let bodyRange = Range(lineMatch.range(at: 3), in: line),
+                  let lineStartMs = Double(line[startRange])
+            else { continue }
+
+            let body = String(line[bodyRange])
+            let bodyNSRange = NSRange(body.startIndex..., in: body)
+            let wordMatches = wordRegex.matches(in: body, range: bodyNSRange)
+            guard !wordMatches.isEmpty else { continue }
+
+            var words: [LyricWord] = []
+            var assembled = ""
+            for wm in wordMatches {
+                guard
+                    let wsRange = Range(wm.range(at: 1), in: body),
+                    let wdRange = Range(wm.range(at: 2), in: body),
+                    let wtRange = Range(wm.range(at: 3), in: body),
+                    let wsMs = Double(body[wsRange]),
+                    let wdMs = Double(body[wdRange])
+                else { continue }
+                let token = String(body[wtRange])
+                guard !token.isEmpty else { continue }
+                words.append(LyricWord(
+                    startTime: wsMs / 1000.0,
+                    duration: max(wdMs / 1000.0, 0.05),
+                    text: token
+                ))
+                assembled += token
+            }
+            let trimmedText = assembled.trimmingCharacters(in: .whitespaces)
+            guard !trimmedText.isEmpty else { continue }
+            parsed.append((lineStartMs / 1000.0, trimmedText, words))
+        }
+        parsed.sort { $0.0 < $1.0 }
+        return parsed.enumerated().map { idx, item in
+            LyricLine(index: idx, time: item.0, text: item.1, words: item.2)
+        }
+    }
+
+    /// Strips `<mm:ss.xx>` enhanced LRC word tags if present and extracts word timings.
+    private static func extractEnhancedWords(from raw: String, lineStart: TimeInterval) -> (String, [LyricWord]) {
+        guard raw.contains("<") else { return (raw, []) }
+        let pattern = #"<(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?>([^<]*)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return (raw, []) }
+        let range = NSRange(raw.startIndex..., in: raw)
+        let matches = regex.matches(in: raw, range: range)
+        guard !matches.isEmpty else { return (raw, []) }
+
+        var rawTokens: [(TimeInterval, String)] = []
+        var assembled = ""
+        for m in matches {
+            guard
+                let minR = Range(m.range(at: 1), in: raw),
+                let secR = Range(m.range(at: 2), in: raw),
+                let txtR = Range(m.range(at: 4), in: raw),
+                let mins = Double(raw[minR]),
+                let secs = Double(raw[secR])
+            else { continue }
+            var frac: Double = 0
+            if m.range(at: 3).location != NSNotFound,
+               let fracR = Range(m.range(at: 3), in: raw),
+               let f = Double(raw[fracR]) {
+                frac = f / pow(10, Double(raw[fracR].count))
+            }
+            let token = String(raw[txtR])
+            guard !token.isEmpty else { continue }
+            rawTokens.append((mins * 60 + secs + frac, token))
+            assembled += token
+        }
+        guard !rawTokens.isEmpty else { return (raw, []) }
+        var words: [LyricWord] = []
+        for i in rawTokens.indices {
+            let start = max(rawTokens[i].0, lineStart)
+            let nextStart = (i + 1 < rawTokens.count) ? rawTokens[i + 1].0 : (start + 0.45)
+            words.append(LyricWord(startTime: start, duration: max(nextStart - start, 0.08), text: rawTokens[i].1))
+        }
+        let clean = assembled.trimmingCharacters(in: .whitespaces)
+        return (clean.isEmpty ? raw : clean, words)
     }
 
     /// Plain (unsynced) lyrics -> one line per row, time = -1 (never auto-highlighted).
