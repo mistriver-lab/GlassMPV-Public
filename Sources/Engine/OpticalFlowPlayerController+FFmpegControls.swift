@@ -97,12 +97,18 @@ extension OpticalFlowPlayerController {
         remoteDecodeLeadSnapshotSeconds = ffmpegLead
         remoteIsSeekPendingSnapshot = false
         bufferLock.unlock()
-        let activeSession = ffmpegSession
-        let validator: (@Sendable (UInt64) -> Bool)? = activeSession.map { s in
-            { [weak s] gen in s?.matchesActiveSeekGeneration(gen) ?? false }
-        }
-        let firstBatchHandler: (@Sendable (UInt64, Double) -> Void)? = activeSession.map { s in
-            { [weak s] gen, firstPTS in s?.markVideoReadyForStart(generation: gen, firstVideoPTS: firstPTS) }
+        let validator: (@Sendable (UInt64) -> Bool)?
+        let firstBatchHandler: (@Sendable (UInt64, Double) -> Void)?
+        if let activeSession = ffmpegSession {
+            validator = { [weak activeSession] gen in
+                activeSession?.matchesActiveSeekGeneration(gen) ?? false
+            }
+            firstBatchHandler = { [weak activeSession] gen, firstPTS in
+                activeSession?.markVideoReadyForStart(generation: gen, firstVideoPTS: firstPTS)
+            }
+        } else {
+            validator = nil
+            firstBatchHandler = nil
         }
         remoteFlowWorker = makeRemoteFlowWorker(
             targetFPS: targetFPS,
