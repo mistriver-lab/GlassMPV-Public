@@ -78,7 +78,7 @@ enum GoogleDriveClient: Sendable {
         )
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let user = root["user"] as? [String: Any] else {
-            throw MediaSourceClientError.parseFailed("Google Drive 账户信息解析失败")
+            throw MediaSourceClientError.serverError("Google Drive 账户信息解析失败")
         }
         let name = (user["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let email = (user["emailAddress"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -212,7 +212,7 @@ enum GoogleDriveClient: Sendable {
 
     static func parseSharedDrivesJSON(_ data: Data) throws -> [CloudMediaItem] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MediaSourceClientError.parseFailed("Google 共享云端硬盘响应格式异常")
+            throw MediaSourceClientError.serverError("Google 共享云端硬盘响应格式异常")
         }
         let drives = root["drives"] as? [[String: Any]] ?? []
         return drives.compactMap { entry -> CloudMediaItem? in
@@ -236,7 +236,7 @@ enum GoogleDriveClient: Sendable {
         accessToken: String = ""
     ) throws -> (items: [CloudMediaItem], nextPageToken: String?) {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MediaSourceClientError.parseFailed("Google Drive 目录响应 JSON 格式异常")
+            throw MediaSourceClientError.serverError("Google Drive 目录响应 JSON 格式异常")
         }
         if let errObj = root["error"] as? [String: Any],
            let message = errObj["message"] as? String {

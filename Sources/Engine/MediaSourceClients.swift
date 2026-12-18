@@ -1432,7 +1432,7 @@ enum WebDAVClient: Sendable {
 
 // MARK: - Cloud Offline Downloader
 
-private func validateHTTPResponse(_ response: URLResponse, data: Data?, serviceName: String) throws {
+func validateHTTPResponse(_ response: URLResponse, data: Data?, serviceName: String) throws {
     guard let http = response as? HTTPURLResponse else { return }
     guard (200...299).contains(http.statusCode) else {
         if http.statusCode == 401 || http.statusCode == 403 {

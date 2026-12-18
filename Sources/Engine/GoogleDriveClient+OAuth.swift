@@ -121,7 +121,7 @@ extension GoogleDriveClient {
 
     static func parseOAuthCallbackURL(_ url: URL, expectedState: String) throws -> String {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            throw MediaSourceClientError.parseFailed("Google 授权回调地址格式无效")
+            throw MediaSourceClientError.serverError("Google 授权回调地址格式无效")
         }
         let items = components.queryItems ?? []
         if let err = items.first(where: { $0.name == "error" })?.value, !err.isEmpty {
@@ -135,7 +135,7 @@ extension GoogleDriveClient {
             }
         }
         guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-            throw MediaSourceClientError.parseFailed("Google 授权回调缺少 code 参数")
+            throw MediaSourceClientError.serverError("Google 授权回调缺少 code 参数")
         }
         return code
     }
@@ -196,14 +196,14 @@ extension GoogleDriveClient {
         now: Date = Date()
     ) throws -> GoogleDriveCredentials {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MediaSourceClientError.parseFailed("Google OAuth 令牌响应格式异常")
+            throw MediaSourceClientError.serverError("Google OAuth 令牌响应格式异常")
         }
         if let err = root["error"] as? String, !err.isEmpty {
             let desc = (root["error_description"] as? String) ?? err
             throw MediaSourceClientError.invalidCredentials("Google 授权失败：\(desc)")
         }
         guard let accessToken = root["access_token"] as? String, !accessToken.isEmpty else {
-            throw MediaSourceClientError.parseFailed("Google OAuth 响应缺少 access_token")
+            throw MediaSourceClientError.serverError("Google OAuth 响应缺少 access_token")
         }
         let refreshToken = (root["refresh_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveRefresh = (refreshToken?.isEmpty == false) ? refreshToken! : existingRefreshToken
@@ -320,7 +320,7 @@ final class GoogleDriveOAuthSession: NSObject, ASWebAuthenticationPresentationCo
                         return
                     }
                     guard let url else {
-                        continuation.resume(throwing: MediaSourceClientError.parseFailed("未收到 Google 授权回调"))
+                        continuation.resume(throwing: MediaSourceClientError.serverError("未收到 Google 授权回调"))
                         return
                     }
                     continuation.resume(returning: url)
