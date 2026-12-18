@@ -83,6 +83,16 @@ extension PlayerCoordinator {
                             }
                         }
                     )
+                case .googleDrive:
+                    resolved = try await GoogleDriveClient.resolvePlaybackStream(
+                        item: targetItem,
+                        secret: secret,
+                        onCredentialsRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    )
                 case .emby:
                     guard let baseURL = EmbyClient.normalizedBaseURL(account.baseURL) else {
                         throw MediaSourceClientError.invalidURL("Emby 地址无效")
@@ -306,6 +316,16 @@ extension PlayerCoordinator {
                         cookie: secret,
                         preferTranscode: preferTranscode,
                         onCookieRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    )
+                case .googleDrive:
+                    resolved = try await GoogleDriveClient.resolvePlaybackStream(
+                        item: item,
+                        secret: secret,
+                        onCredentialsRefresh: { refreshed in
                             Task { @MainActor in
                                 storeRef.addOrUpdate(account: account, secret: refreshed)
                             }

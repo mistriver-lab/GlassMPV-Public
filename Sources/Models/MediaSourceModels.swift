@@ -2,6 +2,7 @@ import Foundation
 
 enum MediaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case quark = "quark"
+    case googleDrive = "google_drive"
     case emby = "emby"
     case webdav = "webdav"
 
@@ -10,6 +11,7 @@ enum MediaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var displayName: String {
         switch self {
         case .quark: return "夸克网盘"
+        case .googleDrive: return "谷歌云盘"
         case .emby: return "Emby"
         case .webdav: return "WebDAV / Alist"
         }
@@ -18,6 +20,7 @@ enum MediaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var shortBadge: String {
         switch self {
         case .quark: return "夸克"
+        case .googleDrive: return "谷歌云盘"
         case .emby: return "Emby"
         case .webdav: return "WebDAV"
         }
@@ -26,6 +29,7 @@ enum MediaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var iconName: String {
         switch self {
         case .quark: return "cloud.fill"
+        case .googleDrive: return "externaldrive.badge.icloud"
         case .emby: return "film.stack"
         case .webdav: return "externaldrive.connected.to.line.below"
         }
@@ -34,6 +38,7 @@ enum MediaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var accentName: String {
         switch self {
         case .quark: return "cyan"
+        case .googleDrive: return "blue"
         case .emby: return "green"
         case .webdav: return "indigo"
         }

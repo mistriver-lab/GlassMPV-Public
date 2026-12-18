@@ -490,7 +490,10 @@ final class SubtitleManager: ObservableObject {
                 do {
                     let targetURL: URL
                     var headers = candidate.headers
-                    if let existingURL = candidate.directURL {
+                    if candidate.sourceKind == .googleDrive {
+                        let resolved = try await GoogleDriveClient.resolveDownloadTarget(fileId: candidate.id, secret: secret)
+                        targetURL = resolved.url; headers = resolved.headers
+                    } else if let existingURL = candidate.directURL {
                         targetURL = existingURL
                     } else if candidate.sourceKind == .quark {
                         guard !secret.isEmpty else {
@@ -601,16 +604,10 @@ final class SubtitleManager: ObservableObject {
         }
         let authHeaders: [String: String]
         switch account.kind {
-        case .quark:
-            authHeaders = QuarkDriveClient.requestHeaders(cookie: secret)
-        case .emby:
-            authHeaders = EmbyClient.requestHeaders(token: secret)
-        case .webdav:
-            if let auth = WebDAVClient.basicAuthHeader(username: account.username, password: secret) {
-                authHeaders = ["Authorization": auth]
-            } else {
-                authHeaders = [:]
-            }
+        case .quark: authHeaders = QuarkDriveClient.requestHeaders(cookie: secret)
+        case .googleDrive: authHeaders = GoogleDriveClient.decodeCredentials(from: secret).map { GoogleDriveClient.mediaHeaders(accessToken: $0.accessToken) } ?? [:]
+        case .emby: authHeaders = EmbyClient.requestHeaders(token: secret)
+        case .webdav: authHeaders = WebDAVClient.basicAuthHeader(username: account.username, password: secret).map { ["Authorization": $0] } ?? [:]
         }
         let sortedSubs = directorySubtitles.sorted { lhs, rhs in
             let lScore = SubtitleTrackMatcher.score(

@@ -1,144 +1,6 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 import WebKit
-
-// MARK: - Embedded Quark QR + WebView Login & Cookie Extractor
-
-private enum QuarkQRCodeRenderer {
-    private static let ciContext = CIContext()
-
-    static func makeQRCodeImage(from text: String, size: CGFloat = 240) -> UIImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let outputImage = filter.outputImage else { return nil }
-        let scale = max(4.0, floor(size / max(1.0, outputImage.extent.width)))
-        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cgImage = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
-        let rawQR = UIImage(cgImage: cgImage)
-
-        let pad: CGFloat = 24
-        let totalSize = CGSize(width: rawQR.size.width + pad * 2, height: rawQR.size.height + pad * 2)
-        let renderer = UIGraphicsImageRenderer(size: totalSize)
-        return renderer.image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: totalSize))
-            rawQR.draw(at: CGPoint(x: pad, y: pad))
-        }
-    }
-}
-
-@MainActor
-private final class QuarkPhotoSaver: NSObject {
-    private var completion: ((Error?) -> Void)?
-
-    func save(_ image: UIImage, completion: @escaping (Error?) -> Void) {
-        self.completion = completion
-        UIImageWriteToSavedPhotosAlbum(image, self, #selector(handleSave(_:didFinishWithError:contextInfo:)), nil)
-    }
-
-    @objc private func handleSave(
-        _ image: UIImage,
-        didFinishWithError error: Error?,
-        contextInfo: UnsafeMutableRawPointer?
-    ) {
-        let cb = completion
-        completion = nil
-        cb?(error)
-    }
-}
-
-@MainActor
-private struct QuarkLoginWebContainer: UIViewRepresentable {
-    let url: URL
-    let reloadTrigger: Int
-    let preferDesktopMode: Bool
-    let onPageFinished: () -> Void
-
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        var lastReloadTrigger: Int = 0
-        var lastDesktopMode: Bool = false
-        var onPageFinished: () -> Void
-
-        init(onPageFinished: @escaping () -> Void) {
-            self.onPageFinished = onPageFinished
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if navigationAction.targetFrame == nil {
-                webView.load(navigationAction.request)
-            }
-            return nil
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
-            guard let targetURL = navigationAction.request.url,
-                  let scheme = targetURL.scheme?.lowercased() else {
-                return .allow
-            }
-            if scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data" {
-                return .allow
-            }
-            _ = await UIApplication.shared.open(targetURL)
-            return .cancel
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            onPageFinished()
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPageFinished: onPageFinished)
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.defaultWebpagePreferences.preferredContentMode = preferDesktopMode ? .desktop : .mobile
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        context.coordinator.lastDesktopMode = preferDesktopMode
-        applyUserAgent(to: webView, desktop: preferDesktopMode)
-        webView.allowsBackForwardNavigationGestures = true
-        webView.load(URLRequest(url: url))
-        return webView
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        context.coordinator.onPageFinished = onPageFinished
-        if context.coordinator.lastDesktopMode != preferDesktopMode {
-            context.coordinator.lastDesktopMode = preferDesktopMode
-            uiView.configuration.defaultWebpagePreferences.preferredContentMode = preferDesktopMode ? .desktop : .mobile
-            applyUserAgent(to: uiView, desktop: preferDesktopMode)
-            uiView.reload()
-            return
-        }
-        if context.coordinator.lastReloadTrigger != reloadTrigger {
-            context.coordinator.lastReloadTrigger = reloadTrigger
-            uiView.reload()
-        }
-    }
-
-    private func applyUserAgent(to webView: WKWebView, desktop: Bool) {
-        if desktop {
-            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"
-        } else {
-            webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-        }
-    }
-}
 
 private enum QuarkLoginTab: String, CaseIterable, Identifiable {
     case qrScan = "夸克 App 扫码"
@@ -499,7 +361,7 @@ struct QuarkWebLoginSheet: View {
     }
 }
 
-// MARK: - Add Media Source Sheet (Quark / Emby / WebDAV)
+// MARK: - Add Media Source Sheet (Quark / Google Drive / Emby / WebDAV)
 
 struct AddMediaSourceSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -511,6 +373,15 @@ struct AddMediaSourceSheet: View {
     // Quark
     @State private var quarkCookie: String = ""
     @State private var showQuarkWebLogin: Bool = false
+
+    // Google Drive
+    @State private var googleClientID: String = ""
+    @State private var googleClientSecret: String = ""
+    @State private var googleManualToken: String = ""
+    @State private var googleManualRefreshToken: String = ""
+    @State private var isGoogleAuthorizing: Bool = false
+    @State private var showGoogleSetupGuide: Bool = false
+    @State private var googleOAuthRunner = GoogleDriveOAuthSession()
 
     // Emby
     @State private var embyServerURL: String = ""
@@ -534,12 +405,12 @@ struct AddMediaSourceSheet: View {
                 Section("片源类型") {
                     Picker("片源类型", selection: $selectedKind) {
                         ForEach(MediaSourceKind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
+                            Text(kind.shortBadge).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
 
-                    TextField("显示名称（可选，如 客厅 Emby / 我的夸克）", text: $displayName)
+                    TextField("显示名称（可选，如 客厅 Emby / 我的谷歌云盘）", text: $displayName)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
@@ -570,6 +441,18 @@ struct AddMediaSourceSheet: View {
                     } footer: {
                         Text("支持根目录及子文件夹浏览，自动拉取原画直链（可随时切换夸克 4K/1080P 云端转码流）。Cookie 加密存储在系统 Keychain。")
                     }
+
+                case .googleDrive:
+                    GoogleDriveSourceFormSection(
+                        clientID: $googleClientID,
+                        clientSecret: $googleClientSecret,
+                        manualToken: $googleManualToken,
+                        manualRefreshToken: $googleManualRefreshToken,
+                        showSetupGuide: $showGoogleSetupGuide,
+                        isAuthorizing: isGoogleAuthorizing,
+                        isVerifying: isVerifying,
+                        onStartOAuth: startGoogleOAuthLogin
+                    )
 
                 case .emby:
                     Section {
@@ -674,6 +557,19 @@ struct AddMediaSourceSheet: View {
                     store.addOrUpdate(account: account, secret: verified.refreshedCookie)
                     dismiss()
 
+                case .googleDrive:
+                    let creds = GoogleDriveCredentials(
+                        accessToken: googleManualToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                        refreshToken: googleManualRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                        clientID: googleClientID.trimmingCharacters(in: .whitespacesAndNewlines),
+                        clientSecret: googleClientSecret.trimmingCharacters(in: .whitespacesAndNewlines),
+                        expiresAt: googleManualToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Date.distantPast : nil
+                    )
+                    guard !creds.accessToken.isEmpty || creds.canRefresh else {
+                        throw MediaSourceClientError.invalidCredentials("请填写 Client ID 并一键授权登录，或展开手动填写令牌")
+                    }
+                    try await saveGoogleDriveCredentials(creds)
+
                 case .emby:
                     guard let normalizedURL = EmbyClient.normalizedBaseURL(embyServerURL) else {
                         throw MediaSourceClientError.invalidURL("请输入有效的 Emby 服务器地址，例如 http://192.168.1.10:8096")
@@ -745,6 +641,33 @@ struct AddMediaSourceSheet: View {
             isVerifying = false
         }
     }
+
+    private func startGoogleOAuthLogin() {
+        errorMessage = nil; isGoogleAuthorizing = true
+        let cid = googleClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let csec = googleClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            defer { isGoogleAuthorizing = false }
+            do {
+                let creds = try await googleOAuthRunner.authorize(clientID: cid, clientSecret: csec)
+                try await saveGoogleDriveCredentials(creds)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    @MainActor
+    private func saveGoogleDriveCredentials(_ creds: GoogleDriveCredentials) async throws {
+        let verified = try await GoogleDriveClient.verifyAccount(secret: GoogleDriveClient.encodeCredentials(creds))
+        let finalName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = MediaSourceAccount(
+            kind: .googleDrive,
+            name: finalName.isEmpty ? "谷歌云盘 · \(verified.displayName)" : finalName,
+            baseURL: GoogleDriveClient.baseAPIHost,
+            username: verified.email
+        )
+        store.addOrUpdate(account: account, secret: verified.updatedSecret)
+        dismiss()
+    }
 }
 
 // MARK: - Cloud Source Browser Sheet
@@ -799,6 +722,7 @@ struct CloudDirectoryBrowserView: View {
         let defaultRootKey: String
         switch account.kind {
         case .quark: defaultRootKey = "0"
+        case .googleDrive: defaultRootKey = GoogleDriveClient.rootFolderID
         case .emby: defaultRootKey = ""
         case .webdav: defaultRootKey = account.baseURL
         }
@@ -1076,6 +1000,11 @@ struct CloudDirectoryBrowserView: View {
                 fetched = try await QuarkDriveClient.listDirectory(parentFid: key, cookie: secret) { refreshed in
                     Task { @MainActor in storeRef.addOrUpdate(account: accRef, secret: refreshed) }
                 }
+            case .googleDrive:
+                let storeRef = store; let accRef = account
+                fetched = try await GoogleDriveClient.listDirectory(parentId: key, secret: secret) { refreshed in
+                    Task { @MainActor in storeRef.addOrUpdate(account: accRef, secret: refreshed) }
+                }
             case .emby:
                 fetched = key.isEmpty
                     ? try await EmbyClient.listLibraries(account: account, token: secret)
@@ -1203,6 +1132,18 @@ struct CloudDirectoryBrowserView: View {
                 cookie: secret,
                 preferTranscode: preferAlternate,
                 onCookieRefresh: { refreshed in
+                    Task { @MainActor in
+                        storeRef.addOrUpdate(account: accRef, secret: refreshed)
+                    }
+                }
+            )
+        case .googleDrive:
+            let storeRef = store
+            let accRef = account
+            return try await GoogleDriveClient.resolvePlaybackStream(
+                item: item,
+                secret: secret,
+                onCredentialsRefresh: { refreshed in
                     Task { @MainActor in
                         storeRef.addOrUpdate(account: accRef, secret: refreshed)
                     }

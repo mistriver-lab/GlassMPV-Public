@@ -2,6 +2,14 @@
 
 本项目采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.77] - 2026-12-18
+
+### 新增原生谷歌云盘 (Google Drive API v3) 片源入口与完整播放闭环
+- **原生 OAuth 2.0 + PKCE 与自动续期 (`GoogleDriveClient` + `GoogleDriveClient+OAuth`)**：
+  - 零第三方 SDK 依赖，基于 iOS 原生 `ASWebAuthenticationSession` 实现 Google 账号一键安全授权、Refresh Token 加密存储于系统 Keychain 及 401/临期自动续期；同步支持手动填写 Access Token / Refresh Token。
+- **与夸克网盘同级的完整体验 (`CloudMediaLibraryView` + `GoogleDriveSourceFormSection` + `SubtitleManager` + `PlayerCoordinator`)**：
+  - 首页「片源直达」、片源列表与「添加云端片源」面板均新增谷歌云盘入口；支持「我的云端硬盘」「与我共享」「共享云端硬盘」浏览、原画直链流式播放、外挂字幕自动匹配、观看历史续播与本地离线缓存。
+
 ## [v0.1.0-beta.76] - 2026-12-18
 
 ### 根治起播/快拖音画不同步定格与 1.5× 倍速补帧误旁路

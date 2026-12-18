@@ -6,6 +6,7 @@ import ImageIO
 enum WatchHistorySourceKind: String, Codable, Hashable, Sendable {
     case local = "local"
     case quark = "quark"
+    case googleDrive = "google_drive"
     case emby = "emby"
     case webdav = "webdav"
     case streamURL = "streamURL"
@@ -14,6 +15,7 @@ enum WatchHistorySourceKind: String, Codable, Hashable, Sendable {
         switch self {
         case .local: return "本地"
         case .quark: return "夸克"
+        case .googleDrive: return "谷歌云盘"
         case .emby: return "Emby"
         case .webdav: return "WebDAV"
         case .streamURL: return "网络流"

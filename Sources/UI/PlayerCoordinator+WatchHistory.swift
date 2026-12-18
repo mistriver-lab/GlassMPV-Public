@@ -33,6 +33,7 @@ extension PlayerCoordinator {
             let kind: WatchHistorySourceKind
             switch item.sourceKind {
             case .quark: kind = .quark
+            case .googleDrive: kind = .googleDrive
             case .emby: kind = .emby
             case .webdav: kind = .webdav
             }
@@ -70,6 +71,7 @@ extension PlayerCoordinator {
             let kind: WatchHistorySourceKind
             switch req.cloudItem?.sourceKind {
             case .quark: kind = .quark
+            case .googleDrive: kind = .googleDrive
             case .emby: kind = .emby
             case .webdav: kind = .webdav
             case nil: kind = .streamURL
@@ -176,7 +178,7 @@ extension PlayerCoordinator {
             }
             open(url: url, isSecurityScoped: false, seekTo: seekTarget)
 
-        case .quark, .emby, .webdav:
+        case .quark, .googleDrive, .emby, .webdav:
             guard let accountID = entry.accountID,
                   let account = mediaSourceStore.accounts.first(where: { $0.id == accountID }),
                   let itemID = entry.cloudItemID else {
@@ -215,6 +217,16 @@ extension PlayerCoordinator {
                             cookie: secret,
                             preferTranscode: false,
                             onCookieRefresh: { refreshed in
+                                Task { @MainActor in
+                                    storeRef.addOrUpdate(account: account, secret: refreshed)
+                                }
+                            }
+                        )
+                    case .googleDrive:
+                        resolved = try await GoogleDriveClient.resolvePlaybackStream(
+                            item: item,
+                            secret: secret,
+                            onCredentialsRefresh: { refreshed in
                                 Task { @MainActor in
                                     storeRef.addOrUpdate(account: account, secret: refreshed)
                                 }
@@ -316,6 +328,33 @@ extension PlayerCoordinator {
                         parentFid: quarkPid,
                         cookie: secret,
                         onCookieRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    ) {
+                        directoryItems = fetched
+                    }
+                }
+
+            case .googleDrive:
+                if resolvedParentKey == nil || resolvedParentKey?.isEmpty == true {
+                    resolvedParentKey = await GoogleDriveClient.fetchParentFolderID(
+                        fileId: item.id,
+                        secret: secret,
+                        onCredentialsRefresh: { refreshed in
+                            Task { @MainActor in
+                                storeRef.addOrUpdate(account: account, secret: refreshed)
+                            }
+                        }
+                    )
+                }
+                if let parentKey = resolvedParentKey {
+                    let drivePid = parentKey.isEmpty ? GoogleDriveClient.rootFolderID : parentKey
+                    if let fetched = try? await GoogleDriveClient.listDirectory(
+                        parentId: drivePid,
+                        secret: secret,
+                        onCredentialsRefresh: { refreshed in
                             Task { @MainActor in
                                 storeRef.addOrUpdate(account: account, secret: refreshed)
                             }
