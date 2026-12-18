@@ -68,13 +68,17 @@ enum AudioService {
             return ResolvedAudio(url: direct, source: .demo, format: .mp3, providerDetail: "demo-direct", headers: [:])
         }
         let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
-        var videoID: String? = track.youtubeVideoID
-        if videoID == nil, track.id.hasPrefix("piped:") {
-            videoID = String(track.id.dropFirst("piped:".count))
+        let resolvedVideoID: String?
+        if let known = track.youtubeVideoID {
+            resolvedVideoID = known
+        } else if track.id.hasPrefix("piped:") {
+            resolvedVideoID = String(track.id.dropFirst("piped:".count))
+        } else {
+            resolvedVideoID = nil
         }
         if !excludingSources.contains(.custom), CustomResolverConfig.isConfigured {
             let custom = CustomResolverProvider()
-            switch await custom.resolve(track: track, videoID: videoID) {
+            switch await custom.resolve(track: track, videoID: resolvedVideoID) {
             case .success(let audio):
                 let verdict = await probePlayable(audio, expectedDuration: track.duration)
                 if verdict.isValid {
@@ -103,7 +107,7 @@ enum AudioService {
         }
         if !excludingSources.contains(.youtube) {
             if let ytAudio = await withTimeout(seconds: 7.0, operation: {
-                await resolveViaInnerTube(query: query, knownVideoID: videoID)
+                await resolveViaInnerTube(query: query, knownVideoID: resolvedVideoID)
             }) ?? nil {
                 let verdict = await probePlayable(ytAudio, expectedDuration: track.duration)
                 if verdict.isValid {
@@ -114,7 +118,7 @@ enum AudioService {
         }
         if !excludingSources.contains(.piped) {
             if let piped = await withTimeout(seconds: 6.0, operation: { () -> ResolvedAudio? in
-                var vid = videoID
+                var vid = resolvedVideoID
                 if vid == nil, !query.isEmpty {
                     let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
                     vid = scored.candidates.first?.videoID
