@@ -13,20 +13,21 @@ struct LyricsView: View {
     @State private var showSearchSheet = false
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
+            headerBar
+            if player.lyricLines.isEmpty {
+                emptyState
+            } else {
+                lyricsScrollBody
+            }
+            bottomControlBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
             AmbientArtworkBackground(
                 url: player.currentTrack?.artworkURL,
                 isPlaying: player.isPlaying
             )
-            VStack(spacing: 0) {
-                headerBar
-                if player.lyricLines.isEmpty {
-                    emptyState
-                } else {
-                    lyricsScrollBody
-                }
-                bottomControlBar
-            }
         }
         .sheet(isPresented: $showSearchSheet) {
             LyricsSearchSheet(initialQuery: defaultQuery)

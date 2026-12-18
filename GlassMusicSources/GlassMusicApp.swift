@@ -68,7 +68,8 @@ struct ContentView: View {
                     }
                 }
                 .matchedGeometryEffect(id: "playerCard", in: playerNamespace)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 54)
             }
         }
         .overlay {
@@ -144,7 +145,7 @@ struct SettingsView: View {
                     HStack {
                         Text("播放顺序")
                         Spacer()
-                        Text("自建解析器 → YouTube → Piped → NetEase")
+                        Text("自建解析器 → Bilibili → NetEase → YouTube → Piped")
                             .foregroundStyle(.secondary)
                     }
                     HStack {

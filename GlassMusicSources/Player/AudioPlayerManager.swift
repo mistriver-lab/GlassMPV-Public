@@ -304,9 +304,18 @@ final class AudioPlayerManager: ObservableObject {
         statusObservation = nil
         player.pause()
 
-        let lyricsTask: Task<LyricsService.Result, Never>? = excludingSources.isEmpty
-            ? Task { await LyricsService.fetch(for: track) }
-            : nil
+        if excludingSources.isEmpty {
+            Task { [weak self] in
+                let lyrics = await LyricsService.fetch(for: track)
+                await MainActor.run {
+                    guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id else { return }
+                    self.lyricLines = lyrics.lines
+                    self.lyricsSynced = lyrics.isSynced
+                    self.lyricsSourceName = lyrics.sourceName
+                    self.lyricsHasTranslation = lyrics.hasTranslation
+                }
+            }
+        }
 
         let resolved: ResolvedAudio?
         if excludingSources.isEmpty, let local = DownloadManager.localFileURL(for: track) {
@@ -373,16 +382,6 @@ final class AudioPlayerManager: ObservableObject {
         isPlaying = true
         isResolving = false
         updateNowPlaying()
-
-        if let lyricsTask {
-            let lyrics = await lyricsTask.value
-            if generation == loadGeneration, currentTrack?.id == track.id {
-                lyricLines = lyrics.lines
-                lyricsSynced = lyrics.isSynced
-                lyricsSourceName = lyrics.sourceName
-                lyricsHasTranslation = lyrics.hasTranslation
-            }
-        }
     }
 
     private func handleItemFailed(generation: Int, source: AudioService.ResolvedSource, reason: String) async {

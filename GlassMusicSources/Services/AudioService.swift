@@ -42,12 +42,13 @@ enum AudioService {
     }
 
     enum ResolvedSource: String, Hashable, Sendable {
-        case custom, demo, piped, youtube, netease, local
+        case custom, demo, bilibili, piped, youtube, netease, local
 
         var label: String {
             switch self {
             case .custom: return "自建解析器"
             case .demo: return "演示直链"
+            case .bilibili: return "Bilibili"
             case .piped: return "Piped"
             case .youtube: return "YouTube"
             case .netease: return "NetEase"
@@ -56,7 +57,7 @@ enum AudioService {
         }
     }
 
-    /// L0 Demo -> L1 Custom -> L2 InnerTube (IOS/VR/TV + HLS/AAC) -> L3A Piped -> L3B NetEase.
+    /// L0 Demo -> L1 Custom -> L2 Bilibili (live full-length MP4) -> L3 NetEase -> L4 YouTube InnerTube -> L5 Piped.
     static func resolve(
         _ track: Track,
         excludingSources: Set<ResolvedSource> = []
@@ -70,10 +71,6 @@ enum AudioService {
         if videoID == nil, track.id.hasPrefix("piped:") {
             videoID = String(track.id.dropFirst("piped:".count))
         }
-        if videoID == nil, !query.isEmpty {
-            let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
-            videoID = scored.candidates.first?.videoID
-        }
         if !excludingSources.contains(.custom), CustomResolverConfig.isConfigured {
             let custom = CustomResolverProvider()
             switch await custom.resolve(track: track, videoID: videoID) {
@@ -84,19 +81,28 @@ enum AudioService {
                 await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
             }
         }
+        if !excludingSources.contains(.bilibili), !query.isEmpty {
+            if let bili = await BilibiliAudioResolver.resolve(track: track, query: query) {
+                return bili
+            }
+        }
+        if !excludingSources.contains(.netease), !query.isEmpty {
+            if let netease = await resolveViaNetEase(track: track, query: query) {
+                return netease
+            }
+        }
         if !excludingSources.contains(.youtube) {
             if let ytAudio = await resolveViaInnerTube(query: query, knownVideoID: videoID) {
                 return ytAudio
             }
         }
         if !excludingSources.contains(.piped) {
+            if videoID == nil, !query.isEmpty {
+                let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+                videoID = scored.candidates.first?.videoID
+            }
             if let piped = await RealAudioService.resolveReal(track: track, overrideVideoID: videoID) {
                 return piped
-            }
-        }
-        if !excludingSources.contains(.netease) {
-            if let netease = await resolveViaNetEase(track: track, query: query) {
-                return netease
             }
         }
         return nil
@@ -119,27 +125,45 @@ enum AudioService {
         let confidence: Double
         let videoID: String?
         let neteaseSongID: Int?
+        let bvid: String?
+
+        init(
+            id: String,
+            title: String,
+            artist: String,
+            duration: TimeInterval?,
+            source: ResolvedSource,
+            confidence: Double,
+            videoID: String?,
+            neteaseSongID: Int?,
+            bvid: String? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.artist = artist
+            self.duration = duration
+            self.source = source
+            self.confidence = confidence
+            self.videoID = videoID
+            self.neteaseSongID = neteaseSongID
+            self.bvid = bvid
+        }
     }
 
     static func searchCandidates(for track: Track) async -> [AudioCandidate] {
         let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return [] }
-        async let pipedTask = RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+        async let biliTask = BilibiliAudioResolver.searchCandidates(track: track, query: query)
         async let neTask = searchNetEaseCandidates(track: track, query: query)
-        let pipedResult = await pipedTask
+        async let pipedTask = RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+        let biliCandidates = await biliTask
         let neCandidates = await neTask
-        var all: [AudioCandidate] = []
+        let pipedResult = await pipedTask
+        var all: [AudioCandidate] = biliCandidates
         for item in pipedResult.candidates.prefix(4) {
             all.append(AudioCandidate(
                 id: "yt:\(item.videoID)", title: item.track.title, artist: item.track.artist,
                 duration: item.track.duration, source: .youtube, confidence: item.confidence,
-                videoID: item.videoID, neteaseSongID: nil
-            ))
-        }
-        for item in pipedResult.candidates.prefix(2) {
-            all.append(AudioCandidate(
-                id: "piped:\(item.videoID)", title: item.track.title, artist: item.track.artist,
-                duration: item.track.duration, source: .piped, confidence: item.confidence,
                 videoID: item.videoID, neteaseSongID: nil
             ))
         }
@@ -150,6 +174,9 @@ enum AudioService {
 
     static func resolveCandidate(_ candidate: AudioCandidate) async -> ResolvedAudio? {
         switch candidate.source {
+        case .bilibili:
+            guard let bvid = candidate.bvid else { return nil }
+            return await BilibiliAudioResolver.resolveBvid(bvid)
         case .youtube:
             guard let vid = candidate.videoID else { return nil }
             return await innerTubeAudio(videoID: vid)

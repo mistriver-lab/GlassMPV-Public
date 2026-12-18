@@ -90,27 +90,27 @@ struct FullPlayerView: View {
     var body: some View {
         GeometryReader { geo in
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                ZStack {
+                VStack(spacing: 16) {
+                    topBar
+                    Spacer(minLength: 4)
+                    artwork(width: min(geo.size.width - 48, geo.size.height * 0.42))
+                    Spacer(minLength: 4)
+                    titleRow
+                    progressSection
+                    statusSection
+                    controlsRow
+                    volumeRow
+                    bottomRow
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .background {
                     AmbientArtworkBackground(
                         url: player.currentTrack?.artworkURL,
                         isPlaying: player.isPlaying
                     )
-
-                    VStack(spacing: 16) {
-                        topBar
-                        Spacer(minLength: 4)
-                        artwork(width: min(geo.size.width - 48, geo.size.height * 0.42))
-                        Spacer(minLength: 4)
-                        titleRow
-                        progressSection
-                        statusSection
-                        controlsRow
-                        volumeRow
-                        bottomRow
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 8)
-                    .padding(.bottom, 12)
                 }
                 .fullScreenCover(isPresented: $showLyrics) {
                     LyricsView()
@@ -123,7 +123,7 @@ struct FullPlayerView: View {
                         AddToPlaylistSheet(track: track)
                     }
                 }
-                .sheet(isPresented:$showSourcesSheet) {
+                .sheet(isPresented: $showSourcesSheet) {
                     if let track = player.currentTrack {
                         AlternativeSourcesSheet(track: track)
                     }
@@ -423,37 +423,43 @@ struct AmbientArtworkBackground: View {
     @State private var drift = false
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.14, green: 0.12, blue: 0.22), Color.black],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            if let url {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        ZStack {
-                            image.resizable().scaledToFill()
-                                .scaleEffect(drift ? 1.55 : 1.38)
-                                .offset(x: drift ? 28 : -24, y: drift ? -20 : 24)
-                                .blur(radius: 72)
-                                .opacity(0.85)
-                            image.resizable().scaledToFill()
-                                .scaleEffect(drift ? 1.35 : 1.52)
-                                .rotationEffect(.degrees(drift ? 18 : -14))
-                                .blur(radius: 95)
-                                .blendMode(.plusLighter)
-                                .opacity(0.35)
+        GeometryReader { proxy in
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.14, green: 0.12, blue: 0.22), Color.black],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                if let url {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            ZStack {
+                                image.resizable().scaledToFill()
+                                    .frame(width: proxy.size.width, height: proxy.size.height)
+                                    .scaleEffect(drift ? 1.55 : 1.38)
+                                    .offset(x: drift ? 28 : -24, y: drift ? -20 : 24)
+                                    .blur(radius: 72)
+                                    .opacity(0.85)
+                                image.resizable().scaledToFill()
+                                    .frame(width: proxy.size.width, height: proxy.size.height)
+                                    .scaleEffect(drift ? 1.35 : 1.52)
+                                    .rotationEffect(.degrees(drift ? 18 : -14))
+                                    .blur(radius: 95)
+                                    .blendMode(.plusLighter)
+                                    .opacity(0.35)
+                            }
                         }
                     }
                 }
+                RadialGradient(
+                    colors: [Color.clear, Color.black.opacity(0.55)],
+                    center: .center,
+                    startRadius: 80,
+                    endRadius: 520
+                )
             }
-            RadialGradient(
-                colors: [Color.clear, Color.black.opacity(0.55)],
-                center: .center,
-                startRadius: 80,
-                endRadius: 520
-            )
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
         .onAppear { startDriftIfNeeded() }
