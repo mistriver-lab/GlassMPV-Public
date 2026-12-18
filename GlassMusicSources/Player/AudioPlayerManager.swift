@@ -507,6 +507,11 @@ final class AudioPlayerManager: ObservableObject {
         updateNowPlaying()
     }
 
+    func setShuffle(_ enabled: Bool) {
+        guard shuffleEnabled != enabled else { return }
+        toggleShuffle()
+    }
+
     func cycleRepeat() {
         switch repeatMode {
         case .off: repeatMode = .all

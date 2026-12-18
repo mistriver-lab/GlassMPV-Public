@@ -140,7 +140,6 @@ struct AppleMusicLyricsContent: View {
                     }
                     .buttonStyle(.plain)
                 }
-                    .lineLimit(1)
             }
             Spacer(minLength: 8)
 

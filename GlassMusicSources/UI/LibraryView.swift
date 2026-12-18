@@ -191,9 +191,9 @@ struct LibraryView: View {
             Divider().padding(.leading, 56)
 
             NavigationLink {
-                LibrarySongsSubView(title: "已下载", tracks: downloads.downloaded)
+                LibrarySongsSubView(title: "已下载", tracks: downloads.downloads.map(\.track))
             } label: {
-                libraryNavRow(icon: "arrow.down.circle", title: "已下载", count: downloads.downloaded.count)
+                libraryNavRow(icon: "arrow.down.circle", title: "已下载", count: downloads.downloads.count)
             }
         }
         .padding(.horizontal, 16)
@@ -328,7 +328,7 @@ struct LibraryView: View {
                             } else if raw.contains("y.qq.com") || raw.contains("qq.com") {
                                 await plugins.syncQQMusicPlaylist(raw, into: library)
                             } else {
-                                await plugins.syncNetEaseSinglePlaylist(raw, into: library)
+                                await plugins.syncSingleNetEasePlaylist(raw, into: library)
                             }
                             syncBanner = plugins.syncStatusMessage ?? "歌单导入完成"
                             importLinkInput = ""

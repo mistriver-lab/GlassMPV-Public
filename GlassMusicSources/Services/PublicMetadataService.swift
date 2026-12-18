@@ -226,6 +226,8 @@ struct PublicAlbum: Identifiable, Hashable, Sendable {
     let artworkURL: URL?
     let trackCount: Int
     let releaseYear: String?
+
+    var name: String { title }
 }
 
 private struct ITunesSearchResponse: Decodable {

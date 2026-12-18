@@ -305,10 +305,11 @@ enum AggregatedSearchService {
             let art = a.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
             return PublicAlbum(
                 id: -id, // Negative ID signals NetEase album lookup
-                name: name,
+                title: name,
                 artist: ArtistNormalizer.normalize(a.artist?.name ?? ""),
                 artworkURL: art,
-                trackCount: a.size ?? 0
+                trackCount: a.size ?? 0,
+                releaseYear: nil
             )
         }
     }

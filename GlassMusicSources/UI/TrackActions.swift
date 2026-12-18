@@ -49,7 +49,7 @@ struct TrackMenuButtons: View {
                 } label: {
                     Label("删除本地下载", systemImage: "trash")
                 }
-            } else if downloads.active.contains(track.id) {
+            } else if downloads.downloadingIDs.contains(track.id) {
                 Label("正在下载…", systemImage: "arrow.down.circle")
             } else {
                 Button {

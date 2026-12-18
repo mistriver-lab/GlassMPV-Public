@@ -351,16 +351,16 @@ struct BrowseView: View {
         async let loadedTracks: [Track] = {
             switch source {
             case .netease:
-                let list = await NetEaseMusicPlugin.fetchTopChart(limit: 20)
+                let list = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
                 return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
             case .qqMusic:
-                let list = await QQMusicPlugin.fetchTopChart(limit: 20)
+                let list = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
                 return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
             case .spotify:
-                let list = await SpotifyPlugin.fetchPublicChart(limit: 20)
-                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "us", limit: 20) : list
+                let list = await PublicMetadataService.fetchTopCharts(country: "us", limit: 20)
+                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
             case .youtube:
-                let list = await YouTubeMusicPlugin.fetchTrending(limit: 20)
+                let list = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)
                 return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
             case .apple:
                 return await PublicMetadataService.fetchTopCharts(country: plugins.appleMusicCountry, limit: 20)

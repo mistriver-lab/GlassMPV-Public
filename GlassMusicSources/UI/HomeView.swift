@@ -163,7 +163,20 @@ struct HomeView: View {
                 PlaylistSheet(playlist: playlist, tracks: expandedTracks, isLoading: isLoadingPlaylist)
             }
             .sheet(item: $openedLocalPlaylist) { playlist in
-                LocalPlaylistSheet(playlist: playlist)
+                NavigationStack {
+                    AppleMusicPlaylistDetailView(
+                        playlistID: playlist.id,
+                        title: playlist.name,
+                        subtitle: playlist.platform.rawValue,
+                        artworkURL: playlist.effectiveArtworkURL,
+                        initialTracks: playlist.tracks
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { openedLocalPlaylist = nil }
+                        }
+                    }
+                }
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
