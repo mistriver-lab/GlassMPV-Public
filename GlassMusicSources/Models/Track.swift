@@ -7,7 +7,7 @@ import Foundation
 // (Spotube v6.2.0 lesson: Spotify returned biography.text = null and its
 // Kotlin parser threw JsonDecodingException and killed the whole page.)
 
-struct Track: Identifiable, Hashable, Codable {
+struct Track: Identifiable, Hashable, Codable, Sendable {
     var id: String
     var title: String
     var artist: String

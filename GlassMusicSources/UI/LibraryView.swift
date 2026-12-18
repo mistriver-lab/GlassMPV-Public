@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - My Music (Apple Music 资料库)
 //
@@ -19,10 +20,28 @@ struct LibraryView: View {
     @State private var openedArtist: IdentifiableText?
     @State private var openedAlbum: IdentifiableText?
     @State private var addSheetTrack: Track?
+    @State private var showFileImporter = false
+    @State private var showSpotifyImport = false
+    @State private var importNotice: String?
+
+    private static var importableAudioTypes: [UTType] {
+        var types: [UTType] = [.mp3, .mpeg4Audio, .audio]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        return types
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                if let notice = importNotice ?? downloads.downloadNotice ?? downloads.downloadError {
+                    Section {
+                        HStack {
+                            Text(notice).font(.footnote).foregroundStyle(Color.appleMusicPink)
+                            Spacer()
+                            Button("关闭") { importNotice = nil }.font(.caption)
+                        }
+                    }
+                }
                 playlistsSection
                 artistsSection
                 albumsSection
@@ -31,6 +50,45 @@ struct LibraryView: View {
                 downloadsSection
             }
             .navigationTitle("我的音乐")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { showFileImporter = true } label: {
+                            Label("导入本地音频 (MP3/M4A/FLAC)", systemImage: "folder.badge.plus")
+                        }
+                        Button { showSpotifyImport = true } label: {
+                            Label("导入 Spotify 公开歌单", systemImage: "link.badge.plus")
+                        }
+                        Button { showNewPlaylist = true } label: {
+                            Label("新建本地歌单", systemImage: "plus")
+                        }
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: Self.importableAudioTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    Task {
+                        var count = 0
+                        for url in urls {
+                            if await downloads.importLocalFile(from: url) != nil { count += 1 }
+                        }
+                        if count > 0 { importNotice = "已成功导入 \(count) 首本地音频到「已下载」" }
+                    }
+                case .failure(let error):
+                    importNotice = "选择文件失败：\(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showSpotifyImport) {
+                SpotifyPublicImportSheet { message in importNotice = message }
+            }
             .alert("新建歌单", isPresented: $showNewPlaylist) {
                 TextField("歌单名称", text: $newPlaylistName)
                 Button("取消", role: .cancel) { newPlaylistName = "" }
@@ -71,10 +129,14 @@ struct LibraryView: View {
 
     private var playlistsSection: some View {
         Section("播放列表") {
-            Button {
-                showNewPlaylist = true
-            } label: {
-                Label("新建歌单", systemImage: "plus")
+            Button { showNewPlaylist = true } label: {
+                Label("新建歌单", systemImage: "plus").foregroundStyle(Color.appleMusicPink)
+            }
+            Button { showSpotifyImport = true } label: {
+                Label("导入 Spotify 公开歌单链接（免登录）", systemImage: "link").foregroundStyle(Color.appleMusicPink)
+            }
+            Button { showFileImporter = true } label: {
+                Label("从「文件」导入 MP3 / M4A / FLAC", systemImage: "doc.badge.plus").foregroundStyle(Color.appleMusicPink)
             }
             ForEach(library.playlists) { playlist in
                 Button {
@@ -361,6 +423,65 @@ private struct AlbumSongsSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct SpotifyPublicImportSheet: View {
+    let onCompleted: (String) -> Void
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var linkText = ""
+    @State private var isImporting = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("粘贴 Spotify 公开歌单链接或 ID") {
+                    TextField("[https://open.spotify.com/playlist/](https://open.spotify.com/playlist/)...", text: $linkText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    if let errorMessage {
+                        Text(errorMessage).font(.footnote).foregroundStyle(Color.appleMusicPink)
+                    }
+                }
+                Section {
+                    Button {
+                        Task { await runImport() }
+                    } label: {
+                        if isImporting {
+                            ProgressView("正在解析歌单…")
+                        } else {
+                            Text("免登录导入歌单").foregroundStyle(Color.appleMusicPink)
+                        }
+                    }
+                    .disabled(isImporting || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } footer: {
+                    Text("无需配置 Spotify Client ID 或登录账号，直接解析公开歌单曲目并保存到本地资料库。")
+                }
+            }
+            .navigationTitle("导入 Spotify 歌单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
+    }
+
+    private func runImport() async {
+        errorMessage = nil
+        guard let id = PublicMetadataService.extractSpotifyPlaylistID(from: linkText) else {
+            errorMessage = "无法识别 Spotify 歌单链接或 22 位 ID。"
+            return
+        }
+        isImporting = true
+        defer { isImporting = false }
+        guard let imported = await PublicMetadataService.fetchPublicSpotifyPlaylist(id: id) else {
+            errorMessage = "导入失败：请确认歌单为公开状态，且当前网络可访问 open.spotify.com。"
+            return
+        }
+        library.importPlaylist(name: imported.name, tracks: imported.tracks)
+        onCompleted("已导入歌单「\(imported.name)」（\(imported.tracks.count) 首）")
+        dismiss()
     }
 }
 

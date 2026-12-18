@@ -21,15 +21,16 @@ struct SearchView: View {
     @State private var category: SearchCategory = .tracks
     @State private var trackResults: [Track] = []
     @State private var albumResults: [SpotifyAlbum] = []
+    @State private var publicAlbums: [PublicAlbum] = []
     @State private var artistResults: [SpotifyArtist] = []
     @State private var playlistResults: [SpotifyPlaylist] = []
     @State private var isSearching = false
     @State private var searched = false
-    /// v0.4 real search: which Piped instance answered, and its error if any.
     @State private var searchInstance: String?
     @State private var searchError: String?
     @State private var addSheetTrack: Track?
     @State private var openedAlbum: SpotifyAlbum?
+    @State private var openedPublicAlbum: PublicAlbum?
     @State private var openedArtist: SpotifyArtist?
     @State private var openedPlaylist: SpotifyPlaylist?
     @State private var openedLocalPlaylist: LocalPlaylist?
@@ -82,6 +83,9 @@ struct SearchView: View {
             .sheet(item: $openedPlaylist) { playlist in
                 SpotifyPlaylistSheet(playlist: playlist)
             }
+            .sheet(item: $openedPublicAlbum) { album in
+                PublicAlbumSheet(album: album)
+            }
             .sheet(item: $openedLocalPlaylist) { playlist in
                 LocalPlaylistSheet(playlist: playlist)
             }
@@ -89,19 +93,17 @@ struct SearchView: View {
     }
 
     private var searchFooterText: String {
-        if spotify.isLoggedIn {
-            return "使用 Spotify 搜索"
-        }
+        if spotify.isLoggedIn { return "Spotify 元数据 · 免费音源播放" }
         if let host = searchInstance?.replacingOccurrences(of: "https://", with: "") {
-            return "免费音源（Piped · \(host)）"
+            return "Piped 回退（\(host)）"
         }
-        return "未登录——使用免费音源（Piped）搜索"
+        return "iTunes 600×600 高清封面 · 免费音源播放"
     }
 
     private var isCurrentEmpty: Bool {
         switch category {
         case .tracks: return trackResults.isEmpty
-        case .albums: return albumResults.isEmpty && localAlbums.isEmpty
+        case .albums: return albumResults.isEmpty && publicAlbums.isEmpty && localAlbums.isEmpty
         case .artists: return artistResults.isEmpty && localArtists.isEmpty
         case .playlists: return playlistResults.isEmpty && localPlaylists.isEmpty
         }
@@ -195,6 +197,12 @@ struct SearchView: View {
                 ForEach(albumResults) { album in
                     Button { openedAlbum = album } label: {
                         albumRow(name: album.name, subtitle: album.artists?.map { $0.name }.joined(separator: ", ") ?? "", artworkURL: album.artworkURL)
+                    }
+                }
+                ForEach(publicAlbums) { album in
+                    Button { openedPublicAlbum = album } label: {
+                        let meta = [album.artist, album.releaseYear].compactMap { $0 }.joined(separator: " · ")
+                        albumRow(name: album.title, subtitle: meta, artworkURL: album.artworkURL)
                     }
                 }
                 ForEach(localAlbums, id: \.self) { album in
@@ -314,6 +322,7 @@ struct SearchView: View {
     private func clearResults() {
         trackResults = []
         albumResults = []
+        publicAlbums = []
         artistResults = []
         playlistResults = []
         searchError = nil
@@ -324,24 +333,64 @@ struct SearchView: View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         searchError = nil
+        searchInstance = nil
         isSearching = true
         defer { isSearching = false }
         if spotify.isLoggedIn {
             let all = await spotify.searchAll(trimmed)
             trackResults = all.tracks
             albumResults = all.albums
+            publicAlbums = []
             artistResults = all.artists
             playlistResults = all.playlists
         } else {
-            let result = await RealAudioService.searchReal(query: trimmed)
-            trackResults = result.candidates.map { $0.track }
-            searchInstance = result.instanceUsed
-            searchError = result.error
+            async let itunesTracks = PublicMetadataService.searchTracks(query: trimmed, limit: 25)
+            async let itunesAlbums = PublicMetadataService.searchAlbums(query: trimmed, limit: 15)
+            let tracks = await itunesTracks
+            publicAlbums = await itunesAlbums
             albumResults = []
             artistResults = []
             playlistResults = []
+            if !tracks.isEmpty {
+                trackResults = tracks
+            } else {
+                let result = await RealAudioService.searchReal(query: trimmed)
+                trackResults = result.candidates.map { $0.track }
+                searchInstance = result.instanceUsed
+                searchError = result.error
+            }
         }
         searched = true
+    }
+}
+
+private struct PublicAlbumSheet: View {
+    let album: PublicAlbum
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var tracks: [Track] = []
+    @State private var isLoading = true
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    ProgressView("正在加载专辑曲目…")
+                } else if tracks.isEmpty {
+                    Text("未找到这张专辑的曲目。").foregroundStyle(.secondary)
+                } else {
+                    List(tracks) { track in
+                        Button {
+                            Task { await player.play(track: track, in: tracks); dismiss() }
+                        } label: { TrackRow(track: track) }
+                    }.listStyle(.plain)
+                }
+            }
+            .navigationTitle(album.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .task { tracks = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id); isLoading = false }
+        }
     }
 }
 

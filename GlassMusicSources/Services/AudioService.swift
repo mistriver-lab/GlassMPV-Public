@@ -110,6 +110,91 @@ enum AudioService {
         return result.candidates.map { $0.track }
     }
 
+    struct AudioCandidate: Identifiable, Hashable, Sendable {
+        let id: String
+        let title: String
+        let artist: String
+        let duration: TimeInterval?
+        let source: ResolvedSource
+        let confidence: Double
+        let videoID: String?
+        let neteaseSongID: Int?
+    }
+
+    static func searchCandidates(for track: Track) async -> [AudioCandidate] {
+        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return [] }
+        async let pipedTask = RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+        async let neTask = searchNetEaseCandidates(track: track, query: query)
+        let pipedResult = await pipedTask
+        let neCandidates = await neTask
+        var all: [AudioCandidate] = []
+        for item in pipedResult.candidates.prefix(4) {
+            all.append(AudioCandidate(
+                id: "yt:\(item.videoID)", title: item.track.title, artist: item.track.artist,
+                duration: item.track.duration, source: .youtube, confidence: item.confidence,
+                videoID: item.videoID, neteaseSongID: nil
+            ))
+        }
+        for item in pipedResult.candidates.prefix(2) {
+            all.append(AudioCandidate(
+                id: "piped:\(item.videoID)", title: item.track.title, artist: item.track.artist,
+                duration: item.track.duration, source: .piped, confidence: item.confidence,
+                videoID: item.videoID, neteaseSongID: nil
+            ))
+        }
+        all.append(contentsOf: neCandidates)
+        await AppLogger.shared.log(.audio, "searchCandidates '\(query)' -> \(all.count) items")
+        return all.sorted { $0.confidence > $1.confidence }
+    }
+
+    static func resolveCandidate(_ candidate: AudioCandidate) async -> ResolvedAudio? {
+        switch candidate.source {
+        case .youtube:
+            guard let vid = candidate.videoID else { return nil }
+            return await innerTubeAudio(videoID: vid)
+        case .piped:
+            guard let vid = candidate.videoID else { return nil }
+            let dummy = Track(id: candidate.id, title: candidate.title, artist: candidate.artist, youtubeVideoID: vid)
+            return await RealAudioService.resolveReal(track: dummy, overrideVideoID: vid)
+        case .netease:
+            guard let sid = candidate.neteaseSongID else { return nil }
+            return await resolveNetEaseSong(id: sid, fullDurationMs: candidate.duration.map { Int($0 * 1000) })
+        default:
+            return nil
+        }
+    }
+
+    private static func searchNetEaseCandidates(track: Track, query: String) async -> [AudioCandidate] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "[https://music.163.com/api/search/get/web?s=](https://music.163.com/api/search/get/web?s=)\(encoded)&type=1&offset=0&limit=5") else { return [] }
+        var req = request(url: url, timeout: 8)
+        req.setValue("[https://music.163.com](https://music.163.com)", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data) else { return [] }
+        return (resp.result?.songs ?? []).compactMap { song in
+            guard let sid = song.id else { return nil }
+            let artist = (song.artists ?? []).compactMap { $0.name }.joined(separator: ", ")
+            let dur = song.duration.map { TimeInterval($0) / 1000.0 }
+            let conf = RealAudioService.scoreQueryMatch(candidateTitle: song.name ?? "", uploader: artist, duration: dur, rawQuery: query, expectedDuration: track.duration)
+            guard conf >= 0.25 else { return nil }
+            return AudioCandidate(id: "ne:\(sid)", title: song.name ?? track.title, artist: artist, duration: dur, source: .netease, confidence: conf, videoID: nil, neteaseSongID: sid)
+        }
+    }
+
+    private static func resolveNetEaseSong(id: Int, fullDurationMs: Int?) async -> ResolvedAudio? {
+        guard let url = URL(string: "[https://music.163.com/api/song/enhance/player/url/v1?ids=](https://music.163.com/api/song/enhance/player/url/v1?ids=)[\(id)]&level=standard") else { return nil }
+        var req = request(url: url, timeout: 8)
+        req.setValue("[https://music.163.com](https://music.163.com)", forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let resp = try? JSONDecoder().decode(NetEasePlayerResponse.self, from: data),
+              let item = resp.data?.first, let str = item.url, !str.isEmpty, let audioURL = URL(string: str) else { return nil }
+        if let fullMs = fullDurationMs, fullMs > 60_000, let itemTime = item.time, itemTime > 0, itemTime <= 35_000 { return nil }
+        await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(id)")
+        return ResolvedAudio(url: audioURL, source: .netease, format: .mp3, providerDetail: "netease:\(id)", headers: ["Referer": "[https://music.163.com](https://music.163.com)"])
+    }
+
     // MARK: - Piped stream selection
 
     /// Prefer MP4/M4A (AAC) — the only audio container AVPlayer reliably

@@ -2,11 +2,19 @@ import Foundation
 
 // MARK: - Synced lyrics (LRC)
 
-struct LyricLine: Identifiable, Hashable {
+struct LyricLine: Identifiable, Hashable, Sendable {
     var id: Int { index }
     let index: Int
     let time: TimeInterval
     let text: String
+    var translation: String?
+
+    init(index: Int, time: TimeInterval, text: String, translation: String? = nil) {
+        self.index = index
+        self.time = time
+        self.text = text
+        self.translation = translation
+    }
 }
 
 enum LyricParser {

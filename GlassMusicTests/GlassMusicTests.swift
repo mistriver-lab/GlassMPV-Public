@@ -353,4 +353,51 @@ final class GlassMusicTests: XCTestCase {
             XCTAssertNotNil(track.directAudioURL)
         }
     }
+
+    // MARK: v0.6 PublicMetadata, AppLogger & AudioCandidate regression tests
+
+    func testExtractSpotifyPlaylistIDHandlesURLURIAndRawID() {
+        XCTAssertEqual(
+            PublicMetadataService.extractSpotifyPlaylistID(from: "[https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc](https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc)"),
+            "37i9dQZF1DXcBWIGoYBM5M"
+        )
+        XCTAssertEqual(
+            PublicMetadataService.extractSpotifyPlaylistID(from: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+            "37i9dQZF1DXcBWIGoYBM5M"
+        )
+        XCTAssertEqual(
+            PublicMetadataService.extractSpotifyPlaylistID(from: "37i9dQZF1DXcBWIGoYBM5M"),
+            "37i9dQZF1DXcBWIGoYBM5M"
+        )
+        XCTAssertNil(PublicMetadataService.extractSpotifyPlaylistID(from: "[https://example.com/not-spotify](https://example.com/not-spotify)"))
+    }
+
+    func testAppLoggerRecordsExportsAndClears() async {
+        await AppLogger.shared.clear()
+        await AppLogger.shared.log(.player, "unit-test-probe")
+        let entries = await AppLogger.shared.recentEntries()
+        XCTAssertEqual(entries.first?.category, .player)
+        XCTAssertEqual(entries.first?.message, "unit-test-probe")
+        let exported = await AppLogger.shared.exportText()
+        XCTAssertTrue(exported.contains("unit-test-probe"))
+        await AppLogger.shared.clear()
+        let afterClear = await AppLogger.shared.recentEntries()
+        XCTAssertTrue(afterClear.isEmpty)
+    }
+
+    func testAudioCandidateAndBilingualLyricLineConstructCleanly() {
+        let cand = AudioService.AudioCandidate(
+            id: "yt:abc",
+            title: "稻香",
+            artist: "周杰伦",
+            duration: 223,
+            source: .youtube,
+            confidence: 0.9,
+            videoID: "abc",
+            neteaseSongID: nil
+        )
+        XCTAssertEqual(cand.source, .youtube)
+        let line = LyricLine(index: 0, time: 1.5, text: "Hello", translation: "你好")
+        XCTAssertEqual(line.translation, "你好")
+    }
 }

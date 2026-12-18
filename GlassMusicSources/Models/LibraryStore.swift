@@ -98,6 +98,15 @@ final class LibraryStore: ObservableObject {
         return playlist
     }
 
+    @discardableResult
+    func importPlaylist(name: String, tracks: [Track]) -> LocalPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let playlist = LocalPlaylist(name: trimmed.isEmpty ? "导入歌单" : trimmed, tracks: tracks)
+        playlists.insert(playlist, at: 0)
+        save()
+        return playlist
+    }
+
     func renamePlaylist(_ playlist: LocalPlaylist, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,

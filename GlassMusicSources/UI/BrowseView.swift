@@ -12,6 +12,9 @@ struct BrowseView: View {
     @State private var openedPlaylist: LocalPlaylist?
     @State private var openedGenre: IdentifiableText?
     @State private var madeForYou: [SpotifyPlaylist] = []
+    @State private var chartRegion = "cn"
+    @State private var chartTracks: [Track] = []
+    @State private var isLoadingCharts = false
 
     private let genres: [(name: String, color: Color)] = [
         ("流行", Color(red: 0.98, green: 0.18, blue: 0.28)),
@@ -27,7 +30,8 @@ struct BrowseView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 26) {
+                    chartsSection
                     featuredSection
                     genresSection
                     artistsSection
@@ -36,15 +40,74 @@ struct BrowseView: View {
             }
             .navigationTitle("浏览")
             .task {
+                async let charts = loadCharts()
                 if spotify.isLoggedIn {
                     madeForYou = await spotify.fetchMadeForYou()
                 }
+                _ = await charts
+            }
+            .onChange(of: chartRegion) { _, _ in
+                Task { await loadCharts() }
             }
             .sheet(item: $openedPlaylist) { playlist in
                 LocalPlaylistSheet(playlist: playlist)
             }
             .sheet(item:$openedGenre) { item in
                 GenreSearchSheet(genre: item.value)
+            }
+        }
+    }
+
+    private func loadCharts() async {
+        isLoadingCharts = true
+        defer { isLoadingCharts = false }
+        chartTracks = await PublicMetadataService.fetchTopCharts(country: chartRegion, limit: 20)
+    }
+
+    private var chartsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("实时热门榜单")
+                    .font(.title3.bold())
+                Spacer()
+                Picker("地区", selection: $chartRegion) {
+                    Text("华语").tag("cn")
+                    Text("欧美").tag("us")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 132)
+            }
+            .padding(.horizontal)
+            if isLoadingCharts && chartTracks.isEmpty {
+                ProgressView("正在加载热门榜单…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(Array(chartTracks.prefix(15).enumerated()), id: \.element.id) { idx, track in
+                            Button {
+                                Task { await player.play(track: track, in: chartTracks) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .topLeading) {
+                                        ArtworkView(url: track.artworkURL, size: 148, cornerRadius: 14)
+                                        Text("#\(idx + 1)")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 7).padding(.vertical, 3)
+                                            .background(Color.appleMusicPink, in: Capsule())
+                                            .foregroundStyle(Color.white)
+                                            .padding(8)
+                                    }
+                                    Text(track.displayTitle).font(.subheadline.bold()).lineLimit(1).frame(width: 148, alignment: .leading)
+                                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 148, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
             }
         }
     }
@@ -141,29 +204,37 @@ struct BrowseView: View {
         }
     }
 
+    private var featuredArtists: [(name: String, artwork: URL?)] {
+        var seen = Set<String>()
+        var items: [(String, URL?)] = []
+        for track in chartTracks where !track.artist.isEmpty {
+            if seen.insert(track.artist).inserted {
+                items.append((track.artist, track.artworkURL))
+            }
+        }
+        if items.isEmpty {
+            return [("周杰伦", nil), ("林俊杰", nil), ("邓紫棋", nil), ("Taylor Swift", nil), ("The Weeknd", nil)]
+        }
+        return Array(items.prefix(10))
+    }
+
     private var artistsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("推荐艺人")
-                .font(.headline)
+                .font(.title3.bold())
                 .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
-                    ForEach(DemoLibrary.tracks.map { $0.artist }.unique(), id: \.self) { artist in
+                    ForEach(featuredArtists, id: \.name) { artist in
                         Button {
-                            openedGenre = IdentifiableText(value: artist)
+                            openedGenre = IdentifiableText(value: artist.name)
                         } label: {
                             VStack(spacing: 8) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color(red: 0.16, green: 0.16, blue: 0.20))
-                                    Image(systemName: "person.fill")
-                                        .font(.title)
-                                        .foregroundStyle(Color.white)
-                                }
-                                .frame(width: 88, height: 88)
-                                Text(artist)
-                                    .font(.subheadline)
+                                ArtworkView(url: artist.artwork, size: 88, cornerRadius: 44)
+                                Text(artist.name)
+                                    .font(.caption.bold())
                                     .lineLimit(1)
+                                    .frame(width: 88)
                             }
                         }
                         .buttonStyle(.plain)
@@ -265,7 +336,8 @@ private struct GenreSearchSheet: View {
                 }
             }
             .task {
-                results = await AudioService.searchTracks(genre)
+                let meta = await PublicMetadataService.searchTracks(query: genre, limit: 25)
+                results = meta.isEmpty ? await AudioService.searchTracks(genre) : meta
                 isLoading = false
             }
             .sheet(item: $addSheetTrack) { track in

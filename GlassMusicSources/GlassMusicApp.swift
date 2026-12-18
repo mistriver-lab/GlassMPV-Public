@@ -79,7 +79,7 @@ struct ContentView: View {
                     }
                 }
                 .matchedGeometryEffect(id: "playerCard", in: playerNamespace)
-                .ignoresSafeArea()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
     }
@@ -94,6 +94,9 @@ struct SettingsView: View {
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
     @State private var diagnostics = AudioDiagnosticsStore.Snapshot()
+    @State private var logEntries: [AppLogger.Entry] = []
+    @State private var exportedLogText = ""
+    @State private var showLogSheet = false
 
     var body: some View {
         NavigationStack {
@@ -216,6 +219,38 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Section("实时诊断日志") {
+                    HStack {
+                        Text("已记录日志")
+                        Spacer()
+                        Text("\(logEntries.count) 条")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(logEntries.prefix(3)) { entry in
+                        Text(entry.formatted)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Button {
+                        showLogSheet = true
+                    } label: {
+                        Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                    ShareLink(item: exportedLogText, subject: Text("GlassMusic 诊断日志")) {
+                        Label("一键导出诊断日志", systemImage: "square.and.arrow.up")
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                    if !logEntries.isEmpty {
+                        Button("清空诊断日志", role: .destructive) {
+                            Task {
+                                await AppLogger.shared.clear()
+                                await refreshLogs()
+                            }
+                        }
+                    }
+                }
                 Section("黑名单") {
                     if library.blacklistedTrackIDs.isEmpty && library.blacklistedArtists.isEmpty {
                         Text("黑名单是空的。长按一首歌选「加入黑名单」，自动切歌时会跳过它；也可以拉黑整个艺人。")
@@ -272,13 +307,89 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("设置")
-            .task { diagnostics = await AudioDiagnosticsStore.shared.snapshot() }
+            .task {
+                diagnostics = await AudioDiagnosticsStore.shared.snapshot()
+                await refreshLogs()
+            }
             .onChange(of: player.resolvedProviderDetail) { _, _ in
-                Task { diagnostics = await AudioDiagnosticsStore.shared.snapshot() }
+                Task {
+                    diagnostics = await AudioDiagnosticsStore.shared.snapshot()
+                    await refreshLogs()
+                }
             }
             .onChange(of: player.resolveError) { _, _ in
-                Task { diagnostics = await AudioDiagnosticsStore.shared.snapshot() }
+                Task {
+                    diagnostics = await AudioDiagnosticsStore.shared.snapshot()
+                    await refreshLogs()
+                }
+            }
+            .sheet(isPresented: $showLogSheet) {
+                LogViewerSheet()
             }
         }
+    }
+
+    private func refreshLogs() async {
+        logEntries = await AppLogger.shared.recentEntries()
+        exportedLogText = await AppLogger.shared.exportText()
+    }
+}
+
+private struct LogViewerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries: [AppLogger.Entry] = []
+    @State private var exportText = ""
+    @State private var filter: AppLogger.Category? = nil
+
+    private var filteredEntries: [AppLogger.Entry] {
+        guard let filter else { return entries }
+        return entries.filter { $0.category == filter }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        filterChip(title: "全部", category: nil)
+                        ForEach([AppLogger.Category.audio, .player, .lyrics, .metadata, .spotify], id: \.rawValue) { cat in
+                            filterChip(title: cat.rawValue, category: cat)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+                List(filteredEntries) { entry in
+                    Text(entry.formatted)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+                .listStyle(.plain)
+            }
+            .navigationTitle("实时日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
+                    ShareLink(item: exportText, subject: Text("GlassMusic 诊断日志")) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func filterChip(title: String, category: AppLogger.Category?) -> some View {
+        Button(title) { filter = category }
+            .font(.caption.bold())
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(filter == category ? Color.appleMusicPink : Color.white.opacity(0.14), in: Capsule())
+            .foregroundStyle(Color.white)
+    }
+
+    private func reload() async {
+        entries = await AppLogger.shared.recentEntries()
+        exportText = await AppLogger.shared.exportText()
     }
 }

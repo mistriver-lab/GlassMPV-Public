@@ -83,6 +83,7 @@ struct FullPlayerView: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showAddSheet = false
+    @State private var showSourcesSheet = false
     @State private var isDraggingProgress = false
     @State private var dragProgress: TimeInterval = 0
 
@@ -90,46 +91,28 @@ struct FullPlayerView: View {
         GeometryReader { geo in
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 ZStack {
-                    // 模糊封面铺满背景，不是纯黑。
-                    if let url = player.currentTrack?.artworkURL {
-                        AsyncImage(url: url) { phase in
-                            if case .success(let image) = phase {
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                                    .blur(radius: 80)
-                                    .scaleEffect(1.4)
-                            }
-                        }
-                        .ignoresSafeArea()
-                    } else {
-                        LinearGradient(
-                            colors: [Color(red: 0.16, green: 0.16, blue: 0.20), Color.black],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .ignoresSafeArea()
-                    }
-                    Color.black.opacity(0.35)
-                        .ignoresSafeArea()
+                    AmbientArtworkBackground(
+                        url: player.currentTrack?.artworkURL,
+                        isPlaying: player.isPlaying
+                    )
 
-                    VStack(spacing: 18) {
+                    VStack(spacing: 16) {
                         topBar
-                        Spacer().frame(height: 4)
-                        artwork(width: geo.size.width - 48)
+                        Spacer(minLength: 4)
+                        artwork(width: min(geo.size.width - 48, geo.size.height * 0.42))
+                        Spacer(minLength: 4)
                         titleRow
                         progressSection
                         statusSection
                         controlsRow
                         volumeRow
                         bottomRow
-                        Spacer()
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, geo.safeAreaInsets.top + 8)
-                    .padding(.bottom, geo.safeAreaInsets.bottom + 8)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
                 }
-                .sheet(isPresented: $showLyrics) {
+                .fullScreenCover(isPresented: $showLyrics) {
                     LyricsView()
                 }
                 .sheet(isPresented: $showQueue) {
@@ -138,6 +121,11 @@ struct FullPlayerView: View {
                 .sheet(isPresented: $showAddSheet) {
                     if let track = player.currentTrack {
                         AddToPlaylistSheet(track: track)
+                    }
+                }
+                .sheet(isPresented:$showSourcesSheet) {
+                    if let track = player.currentTrack {
+                        AlternativeSourcesSheet(track: track)
                     }
                 }
             }
@@ -186,9 +174,11 @@ struct FullPlayerView: View {
         ArtworkView(
             url: player.currentTrack?.artworkURL,
             size: width,
-            cornerRadius: 12
+            cornerRadius: 16
         )
-        .shadow(color: Color.black.opacity(0.5), radius: 24, x: 0, y: 8)
+        .scaleEffect(player.isPlaying ? 1.0 : 0.82)
+        .shadow(color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3), radius: player.isPlaying ? 28 : 14, x: 0, y: 12)
+        .animation(.spring(response: 0.48, dampingFraction: 0.72), value: player.isPlaying)
     }
 
     // MARK: Title / artist — 左对齐，右侧喜欢 + "…" 菜单
@@ -215,6 +205,11 @@ struct FullPlayerView: View {
                         .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white)
                 }
                 Menu {
+                    Button {
+                        showSourcesSheet = true
+                    } label: {
+                        Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                    }
                     TrackMenuButtons(track: track) {
                         showAddSheet = true
                     }
@@ -370,36 +365,105 @@ struct FullPlayerView: View {
     private var volumeRow: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
-                .foregroundStyle(Color.white)
+                .font(.caption)
+                .foregroundStyle(Color.white.opacity(0.75))
             SystemVolumeView()
+                .frame(height: 28)
+                .padding(.horizontal, 10)
+                .background(Color.white.opacity(0.14), in: Capsule())
             Image(systemName: "speaker.wave.3.fill")
-                .foregroundStyle(Color.white)
+                .font(.caption)
+                .foregroundStyle(Color.white.opacity(0.75))
         }
     }
 
-    // MARK: Bottom row — 左歌词，右 AirPlay + 播放列表
+    // MARK: Bottom row — 歌词 / AirPlay / 睡眠定时 / 播放列表
 
     private var bottomRow: some View {
-        HStack {
+        HStack(spacing: 28) {
             Button {
                 showLyrics = true
             } label: {
-                Image(systemName: "text.quote")
+                Image(systemName: "quote.bubble")
                     .font(.title3)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.white.opacity(0.9))
             }
             Spacer()
             AirPlayButtonView()
                 .frame(width: 28, height: 28)
+            Spacer()
+            Menu {
+                Button("关闭") { player.setSleepTimer(minutes: nil) }
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) 分钟") { player.setSleepTimer(minutes: minutes) }
+                }
+            } label: {
+                Image(systemName: player.sleepEndsAt == nil ? "moon.zzz" : "moon.zzz.fill")
+                    .font(.title3)
+                    .foregroundStyle(player.sleepEndsAt == nil ? Color.white.opacity(0.9) : Color.appleMusicPink)
+            }
+            Spacer()
             Button {
                 showQueue = true
             } label: {
                 Image(systemName: "list.bullet")
                     .font(.title3)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.white.opacity(0.9))
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
+    }
+}
+
+// MARK: - Dynamic ambient background (Apple Music multi-layer glow)
+
+struct AmbientArtworkBackground: View {
+    let url: URL?
+    let isPlaying: Bool
+    @State private var drift = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.14, green: 0.12, blue: 0.22), Color.black],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        ZStack {
+                            image.resizable().scaledToFill()
+                                .scaleEffect(drift ? 1.55 : 1.38)
+                                .offset(x: drift ? 28 : -24, y: drift ? -20 : 24)
+                                .blur(radius: 72)
+                                .opacity(0.85)
+                            image.resizable().scaledToFill()
+                                .scaleEffect(drift ? 1.35 : 1.52)
+                                .rotationEffect(.degrees(drift ? 18 : -14))
+                                .blur(radius: 95)
+                                .blendMode(.plusLighter)
+                                .opacity(0.35)
+                        }
+                    }
+                }
+            }
+            RadialGradient(
+                colors: [Color.clear, Color.black.opacity(0.55)],
+                center: .center,
+                startRadius: 80,
+                endRadius: 520
+            )
+        }
+        .ignoresSafeArea()
+        .onAppear { startDriftIfNeeded() }
+        .onChange(of: isPlaying) { _, _ in startDriftIfNeeded() }
+    }
+
+    private func startDriftIfNeeded() {
+        withAnimation(isPlaying ? .easeInOut(duration: 9).repeatForever(autoreverses: true) : .easeOut(duration: 0.8)) {
+            drift = isPlaying
+        }
     }
 }
 
@@ -465,6 +529,72 @@ private struct QueueSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Alternative sources sheet (Spotube 切换音源)
+
+private struct AlternativeSourcesSheet: View {
+    let track: Track
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var candidates: [AudioService.AudioCandidate] = []
+    @State private var isLoading = true
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    ProgressView("正在搜索 YouTube / Piped / NetEase 候选音源…")
+                } else if candidates.isEmpty {
+                    Text("未找到可用的替代音源，请检查网络或代理设置。")
+                        .foregroundStyle(.secondary)
+                        .padding()
+                } else {
+                    List(candidates) { item in
+                        Button {
+                            Task {
+                                dismiss()
+                                await player.switchSource(to: item)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.title).font(.subheadline.bold()).lineLimit(1)
+                                    HStack(spacing: 8) {
+                                        Text(item.source.label)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
+                                            .foregroundStyle(Color.appleMusicPink)
+                                        Text(item.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    Text("匹配 \(Int(item.confidence * 100))%")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(item.confidence >= 0.6 ? Color.green : Color.orange)
+                                    if let dur = item.duration, dur > 0 {
+                                        Text(dur.mmss).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("切换音源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .task {
+                candidates = await AudioService.searchCandidates(for: track)
+                isLoading = false
             }
         }
     }

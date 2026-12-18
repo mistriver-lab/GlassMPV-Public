@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 // MARK: - Downloads / offline cache (Spotube: freely downloadable tracks)
@@ -25,7 +26,7 @@ final class DownloadManager: ObservableObject {
         var downloads: [DownloadedTrack] = []
     }
 
-    private static let fileExtensions = ["mp3", "m4a", "aac"]
+    private static let fileExtensions = ["mp3", "m4a", "aac", "flac", "wav"]
 
     private var fileURL: URL? {
         guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
@@ -151,6 +152,46 @@ final class DownloadManager: ObservableObject {
             downloadNotice = "已下载，可离线播放。"
         } catch {
             downloadError = "下载失败，请检查网络或代理后重试。"
+        }
+    }
+
+    func importLocalFile(from url: URL) async -> Track? {
+        downloadError = nil
+        downloadNotice = nil
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let dir = Self.downloadsDirectory() else {
+            downloadError = "无法访问本地音乐目录。"
+            return nil
+        }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = url.pathExtension.lowercased()
+            let safeExt = Self.fileExtensions.contains(ext) ? ext : "mp3"
+            let title = url.deletingPathExtension().lastPathComponent
+            let trackID = "local:\(UUID().uuidString)"
+            let base = trackID.replacingOccurrences(of: ":", with: "_")
+            let fileName = "\(base).\(safeExt)"
+            let dest = dir.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: url, to: dest)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+            let sizeBytes = (attrs?[.size] as? Int64) ?? 0
+            let seconds = try? await AVURLAsset(url: dest).load(.duration).seconds
+            let duration = (seconds?.isFinite == true && (seconds ?? 0) > 0) ? seconds : nil
+            let track = Track(id: trackID, title: title.isEmpty ? "本地音频" : title, artist: "本地导入", album: "本地文件", duration: duration, directAudioURL: dest)
+            let entry = DownloadedTrack(id: track.id, track: track, fileName: fileName, sizeBytes: sizeBytes, downloadedAt: Date())
+            downloads.insert(entry, at: 0)
+            save()
+            downloadNotice = "已导入本地音频：\(track.displayTitle)"
+            await AppLogger.shared.log(.player, "Imported local file '\(fileName)' (\(sizeBytes) bytes)")
+            return track
+        } catch {
+            downloadError = "导入失败：\(error.localizedDescription)"
+            await AppLogger.shared.log(.player, "Import failed: \(error.localizedDescription)")
+            return nil
         }
     }
 

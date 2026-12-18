@@ -43,6 +43,8 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var assetDuration: TimeInterval = 0
     @Published private(set) var lyricLines: [LyricLine] = []
     @Published private(set) var lyricsSynced = false
+    @Published private(set) var lyricsSourceName: String = ""
+    @Published private(set) var lyricsHasTranslation = false
     @Published var shuffleEnabled = false
     @Published var repeatMode: RepeatMode = .off
 
@@ -98,6 +100,52 @@ final class AudioPlayerManager: ObservableObject {
         queue = list
         currentIndex = index
         await startLoadCurrent()
+    }
+
+    func switchSource(to candidate: AudioService.AudioCandidate) async {
+        guard let track = currentTrack else { return }
+        let resumeAt = currentTime()
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        isResolving = true
+        resolveError = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
+        player.pause()
+        await AppLogger.shared.log(.player, "Switching source for '\(track.title)' -> \(candidate.source.label)")
+        guard let resolved = await AudioService.resolveCandidate(candidate) else {
+            guard generation == loadGeneration else { return }
+            isResolving = false
+            resolveError = "切换至 \(candidate.source.label) 失败，请尝试其他候选音源。"
+            return
+        }
+        guard generation == loadGeneration else { return }
+        resolvedSource = resolved.source
+        resolvedProviderDetail = resolved.providerDetail
+        lastResolvedURL = resolved.url
+        lastResolvedHeaders = resolved.headers
+        let asset = resolved.headers.isEmpty
+            ? AVURLAsset(url: resolved.url)
+            : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+        let item = AVPlayerItem(asset: asset)
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            guard observedItem.status == .failed else { return }
+            let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
+            Task { @MainActor [weak self] in
+                await self?.handleItemFailed(generation: generation, source: resolved.source, reason: errMsg)
+            }
+        }
+        if let observer = finishObserver { NotificationCenter.default.removeObserver(observer) }
+        finishObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleFinished() }
+        }
+        player.replaceCurrentItem(with: item)
+        if resumeAt > 2 { seek(to: resumeAt) }
+        player.play()
+        isPlaying = true
+        isResolving = false
+        updateNowPlaying()
     }
 
     private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = []) async {
@@ -225,6 +273,13 @@ final class AudioPlayerManager: ObservableObject {
         if lyricsOffset < -5 { lyricsOffset = -5 }
     }
 
+    func applyLyrics(_ option: LyricsSearchOption) {
+        lyricLines = option.lines
+        lyricsSynced = option.isSynced
+        lyricsSourceName = option.sourceName
+        lyricsHasTranslation = option.hasTranslation
+    }
+
     // MARK: - Loading
 
     private func loadCurrent(generation: Int, excludingSources: Set<AudioService.ResolvedSource>) async {
@@ -240,6 +295,8 @@ final class AudioPlayerManager: ObservableObject {
         if excludingSources.isEmpty {
             lyricLines = []
             lyricsSynced = false
+            lyricsSourceName = ""
+            lyricsHasTranslation = false
             onTrackStarted?(track)
         }
         isResolving = true
@@ -322,6 +379,8 @@ final class AudioPlayerManager: ObservableObject {
             if generation == loadGeneration, currentTrack?.id == track.id {
                 lyricLines = lyrics.lines
                 lyricsSynced = lyrics.isSynced
+                lyricsSourceName = lyrics.sourceName
+                lyricsHasTranslation = lyrics.hasTranslation
             }
         }
     }

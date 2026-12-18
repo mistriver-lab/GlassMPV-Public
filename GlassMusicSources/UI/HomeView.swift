@@ -88,24 +88,29 @@ struct HomeView: View {
 
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
+    @State private var recommendedTracks: [Track] = []
+    @State private var topCharts: [Track] = []
     @State private var isLoading = false
     @State private var expandedPlaylist: SpotifyPlaylist?
     @State private var expandedTracks: [Track] = []
     @State private var isLoadingPlaylist = false
     @State private var openedLocalPlaylist: LocalPlaylist?
+    @State private var addSheetTrack: Track?
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 26) {
                     header
+                    recentSection
+                    madeForYouSection
+                    similarArtistsSection
+                    guessYouLikeSection
+                    topChartsSection
+                    likedSection
                     if !spotify.isLoggedIn {
                         loginCard
                     }
-                    recentSection
-                    madeForYouSection
-                    hotPlaylistsSection
-                    likedSection
                     demoSection
                 }
                 .padding(.vertical)
@@ -118,6 +123,9 @@ struct HomeView: View {
             }
             .sheet(item: $openedLocalPlaylist) { playlist in
                 LocalPlaylistSheet(playlist: playlist)
+            }
+            .sheet(item: $addSheetTrack) { track in
+                AddToPlaylistSheet(track: track)
             }
         }
     }
@@ -190,40 +198,173 @@ struct HomeView: View {
         .padding(.horizontal)
     }
 
+    private var dailyMixPlaylists: [LocalPlaylist] {
+        guard !recommendedTracks.isEmpty else { return DemoLibrary.featuredPlaylists }
+        let firstHalf = Array(recommendedTracks.prefix(12))
+        let secondHalf = Array(recommendedTracks.dropFirst(12).prefix(12))
+        var mixes = [LocalPlaylist(id: "mix:daily1", name: "每日混音 1 · 个性推荐", tracks: firstHalf)]
+        if !secondHalf.isEmpty {
+            mixes.append(LocalPlaylist(id: "mix:daily2", name: "每日混音 2 · 相似曲风", tracks: secondHalf))
+        }
+        if !topCharts.isEmpty {
+            mixes.append(LocalPlaylist(id: "mix:charts", name: "今日热歌速递", tracks: Array(topCharts.prefix(15))))
+        }
+        return mixes
+    }
+
+    private var similarArtistGroups: [(artist: String, artwork: URL?, tracks: [Track])] {
+        var order: [String] = []
+        var map: [String: [Track]] = [:]
+        for track in recommendedTracks where !track.artist.isEmpty && track.artist != "SoundHelix" {
+            if map[track.artist] == nil { order.append(track.artist) }
+            map[track.artist, default: []].append(track)
+        }
+        return order.prefix(8).compactMap { artist in
+            guard let list = map[artist], !list.isEmpty else { return nil }
+            return (artist, list.first?.artworkURL, list)
+        }
+    }
+
     private var madeForYouSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("为你推荐")
-                .font(.headline)
+            HStack {
+                Text("每日混音 · 为你推荐")
+                    .font(.title3.bold())
+                Spacer()
+                if isLoading { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(madeForYou, id: \.id) { playlist in
+                        Button { Task { await openPlaylist(playlist) } } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ArtworkView(url: playlist.artworkURL, size: 156, cornerRadius: 14)
+                                Text(playlist.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
+                                Text("Spotify 专属推荐").font(.caption).foregroundStyle(Color.appleMusicPink)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    ForEach(dailyMixPlaylists) { mix in
+                        Button { openedLocalPlaylist = mix } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ArtworkView(url: mix.tracks.first?.artworkURL, size: 156, cornerRadius: 14)
+                                Text(mix.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
+                                Text("\(mix.tracks.count) 首精选").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 .padding(.horizontal)
-            if madeForYou.isEmpty {
-                Text(spotify.isLoggedIn ? "还没有找到每日推荐 / 每日混音。" : "登录 Spotify 后，这里会显示每日推荐和每日混音。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(madeForYou, id: \.id) { playlist in
-                            Button {
-                                Task { await openPlaylist(playlist) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ArtworkView(url: playlist.artworkURL, size: 140)
-                                    Text(playlist.name)
-                                        .font(.subheadline.bold())
-                                        .lineLimit(1)
-                                        .frame(width: 140, alignment: .leading)
-                                    if let count = playlist.trackCount {
-                                        Text("\(count) 首歌曲")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var similarArtistsSection: some View {
+        Group {
+            if !similarArtistGroups.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("相似艺人")
+                        .font(.title3.bold())
+                        .padding(.horizontal)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(similarArtistGroups, id: \.artist) { group in
+                                Button {
+                                    openedLocalPlaylist = LocalPlaylist(name: group.artist, tracks: group.tracks)
+                                } label: {
+                                    VStack(spacing: 8) {
+                                        ArtworkView(url: group.artwork, size: 88, cornerRadius: 44)
+                                        Text(group.artist).font(.caption.bold()).lineLimit(1).frame(width: 88)
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal)
+                    }
+                }
+            }
+        }
+    }
+
+    private var guessYouLikeSection: some View {
+        Group {
+            if !recommendedTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("猜你喜欢")
+                            .font(.title3.bold())
+                        Spacer()
+                        Button("播放全部") {
+                            if let first = recommendedTracks.first {
+                                Task { await player.play(track: first, in: recommendedTracks) }
+                            }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Color.appleMusicPink)
                     }
                     .padding(.horizontal)
+                    ForEach(recommendedTracks.prefix(6)) { track in
+                        Button {
+                            Task { await player.play(track: track, in: recommendedTracks) }
+                        } label: {
+                            TrackRow(track: track)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                        .padding(.horizontal)
+                    }
+                }
+            }
+        }
+    }
+
+    private var topChartsSection: some View {
+        Group {
+            if !topCharts.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Apple 热门榜单")
+                            .font(.title3.bold())
+                        Spacer()
+                        Button("播放榜单") {
+                            if let first = topCharts.first {
+                                Task { await player.play(track: first, in: topCharts) }
+                            }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(Color.appleMusicPink)
+                    }
+                    .padding(.horizontal)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(Array(topCharts.prefix(12).enumerated()), id: \.element.id) { idx, track in
+                                Button {
+                                    Task { await player.play(track: track, in: topCharts) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .topLeading) {
+                                            ArtworkView(url: track.artworkURL, size: 136, cornerRadius: 12)
+                                            Text("#\(idx + 1)")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                                .background(.ultraThinMaterial, in: Capsule())
+                                                .foregroundStyle(Color.white)
+                                                .padding(6)
+                                        }
+                                        Text(track.displayTitle).font(.subheadline.bold()).lineLimit(1).frame(width: 136, alignment: .leading)
+                                        Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 136, alignment: .leading)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
                 }
             }
         }
@@ -376,11 +517,27 @@ struct HomeView: View {
     }
 
     private func load() async {
-        guard spotify.isLoggedIn, !isLoading else { return }
+        guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        madeForYou = await spotify.fetchMadeForYou()
-        liked = await spotify.fetchLikedTracks()
+        var spotifyRecTracks: [Track] = []
+        if spotify.isLoggedIn {
+            async let mfy = spotify.fetchMadeForYou()
+            async let lk = spotify.fetchLikedTracks()
+            madeForYou = await mfy
+            liked = await lk
+            if let first = madeForYou.first {
+                spotifyRecTracks = await spotify.fetchPlaylistTracks(first.id)
+            }
+        }
+        async let chartsTask = PublicMetadataService.fetchTopCharts(country: "cn", limit: 20)
+        async let recTask = PublicMetadataService.buildRecommendations(
+            recent: library.recentTracks,
+            liked: spotify.isLoggedIn ? liked : library.likedTracks,
+            spotifyRecommendations: spotifyRecTracks
+        )
+        topCharts = await chartsTask
+        recommendedTracks = await recTask
     }
 
     private func openPlaylist(_ playlist: SpotifyPlaylist) async {
