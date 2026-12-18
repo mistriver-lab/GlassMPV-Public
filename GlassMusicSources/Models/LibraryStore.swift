@@ -228,6 +228,10 @@ final class LibraryStore: ObservableObject {
             || (!track.artist.isEmpty && blacklistedArtists.contains(track.artist))
     }
 
+    func isTrackBlacklisted(_ track: Track) -> Bool {
+        blacklistedTrackIDs.contains(track.id)
+    }
+
     func isArtistBlacklisted(_ artist: String) -> Bool {
         !artist.isEmpty && blacklistedArtists.contains(artist)
     }
