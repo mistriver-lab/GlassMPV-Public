@@ -49,6 +49,19 @@ actor AppLogger {
 
     func exportText() -> String {
         let header = "=== GlassMusic 诊断日志 (\(Date().ISO8601Format())) ===\n"
+        var persistedTail = ""
+        if let url = logFileURL(),
+           let raw = try? String(contentsOf: url, encoding: .utf8),
+           !raw.isEmpty {
+            let lines = raw.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            let tail = lines.suffix(300).joined(separator: "\n")
+            if !tail.isEmpty {
+                persistedTail = tail + "\n"
+            }
+        }
+        if !persistedTail.isEmpty {
+            return header + persistedTail
+        }
         let body = entries.map(\.formatted).joined(separator: "\n")
         return header + (body.isEmpty ? "(暂无日志)" : body) + "\n"
     }

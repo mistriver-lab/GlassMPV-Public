@@ -128,9 +128,21 @@ struct HomeView: View {
 
     // MARK: - Apple Music "为你精选" Editorial Top Picks Hero Cards
 
+    private var uniqueHeroTracks: [Track] {
+        var seen = Set<String>()
+        var result: [Track] = []
+        for t in topCharts + recommendedTracks + library.recentTracks {
+            if seen.insert(t.id).inserted {
+                result.append(t)
+                if result.count >= 8 { break }
+            }
+        }
+        return result
+    }
+
     @ViewBuilder
     private var topPicksHeroSection: some View {
-        let heroTracks = Array((topCharts + recommendedTracks + library.recentTracks).prefix(8))
+        let heroTracks = uniqueHeroTracks
         if !heroTracks.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text("为你精选")

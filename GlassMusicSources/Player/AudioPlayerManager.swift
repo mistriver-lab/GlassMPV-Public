@@ -289,6 +289,7 @@ final class AudioPlayerManager: ObservableObject {
         guard generation == loadGeneration, !Task.isCancelled, queue.indices.contains(currentIndex) else { return }
         let track = queue[currentIndex]
         currentTrack = track
+        Task { await AppLogger.shared.log(.player, "Loading track '\(track.displayTitle)' by '\(track.displayArtist)'") }
         resolveError = nil
         resolvedSource = nil
         resolvedProviderDetail = nil
@@ -342,7 +343,7 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     if let loadedImg {
                         self.nowPlayingArtworkTrackID = track.id
-                        self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: loadedImg.size) { _ in loadedImg }
+                        self.nowPlayingArtwork = Self.makeNowPlayingArtwork(for: loadedImg)
                         self.updateNowPlaying()
                     }
                 }
@@ -489,6 +490,15 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     // MARK: - Now Playing / remote commands
+
+    /// Must be `nonisolated` so Swift 6 does NOT inject a MainActor executor check into
+    /// `MPMediaItemArtwork`'s requestHandler closure (MediaRemote invokes it on a background XPC queue).
+    nonisolated private static func makeNowPlayingArtwork(for image: UIImage) -> MPMediaItemArtwork {
+        let size = image.size.width > 0 && image.size.height > 0
+            ? image.size
+            : CGSize(width: 600, height: 600)
+        return MPMediaItemArtwork(boundsSize: size) { _ in image }
+    }
 
     func updateNowPlaying() {
         var info: [String: Any] = [:]
