@@ -107,8 +107,9 @@ final class AudioPlayerManager: ObservableObject {
             failedSourcesForTrack = []
         }
         loadTask?.cancel()
-        let task = Task { [weak self] in
-            await self?.loadCurrent(generation: generation, excludingSources: excludingSources)
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.loadCurrent(generation: generation, excludingSources: excludingSources)
         }
         loadTask = task
         await task.value

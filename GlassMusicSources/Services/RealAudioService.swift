@@ -261,7 +261,7 @@ enum RealAudioService {
                 for await outcome in group {
                     if let url = outcome.1 {
                         group.cancelAll()
-                        return (outcome.0, url, nil as String?)
+                        return (outcome.0, url as URL?, nil as String?)
                     }
                     if firstErr == nil { firstErr = outcome.2 }
                 }
