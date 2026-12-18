@@ -107,6 +107,24 @@ final class LibraryStore: ObservableObject {
         return playlist
     }
 
+    /// Upserts a playlist synced from a plugin (e.g. NetEase / Spotify) using a stable external ID
+    /// so repeated syncs update tracks in place instead of creating duplicates.
+    @discardableResult
+    func upsertSyncedPlaylist(id: String, name: String, tracks: [Track]) -> LocalPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = trimmed.isEmpty ? "同步歌单" : trimmed
+        if let idx = playlists.firstIndex(where: { $0.id == id }) {
+            playlists[idx].name = safeName
+            playlists[idx].tracks = tracks
+            save()
+            return playlists[idx]
+        }
+        let playlist = LocalPlaylist(id: id, name: safeName, tracks: tracks)
+        playlists.insert(playlist, at: 0)
+        save()
+        return playlist
+    }
+
     func renamePlaylist(_ playlist: LocalPlaylist, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,

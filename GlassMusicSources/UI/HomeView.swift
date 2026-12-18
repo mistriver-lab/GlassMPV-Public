@@ -39,34 +39,9 @@ struct ArtworkView: View {
     }
 
     var body: some View {
-        Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        fallback
-                    }
-                }
-            } else {
-                fallback
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius ?? size * 0.18))
-    }
-
-    private var fallback: some View {
-        ZStack {
-            LinearGradient(
-                colors: [.blue, .purple],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "music.note")
-                .foregroundStyle(.white)
-        }
+        CachedArtworkImage(url: url)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius ?? size * 0.18, style: .continuous))
     }
 }
 
@@ -84,6 +59,7 @@ struct HomeView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var plugins: PluginManager
     @Environment(\.openURL) private var openURL
 
     @State private var madeForYou: [SpotifyPlaylist] = []
@@ -100,22 +76,31 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    header
+                VStack(alignment: .leading, spacing: 28) {
+                    topPicksHeroSection
                     recentSection
                     madeForYouSection
                     similarArtistsSection
                     guessYouLikeSection
                     topChartsSection
                     likedSection
-                    if !spotify.isLoggedIn {
-                        loginCard
-                    }
                     demoSection
                 }
-                .padding(.vertical)
+                .padding(.top, 6)
+                .padding(.bottom, 96)
             }
             .navigationTitle("首页")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        PluginsCenterView()
+                    } label: {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                }
+            }
             .task { await load() }
             .refreshable { await load() }
             .sheet(item: $expandedPlaylist) { playlist in
@@ -141,61 +126,61 @@ struct HomeView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(greeting)
-                .font(.title2.bold())
-            if let name = spotify.userProfile?.displayName, !name.isEmpty {
-                Text(name)
-                    .foregroundStyle(.secondary)
-            } else if spotify.isLoggedIn {
-                Text("已登录 Spotify")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("演示模式，无需登录")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal)
-    }
+    // MARK: - Apple Music "为你精选" Editorial Top Picks Hero Cards
 
-    private var loginCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Spotify 推荐，免费听歌")
-                .font(.headline)
-            Text("连接 Spotify 后可以看到每日推荐、每日混音和你喜欢的歌曲，音频来自免费音源（Piped / YouTube / NetEase），不需要 Premium。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if SpotifyConfig.isConfigured {
-                Button("连接 Spotify") {
-                    if let url = spotify.authorizationURL() {
-                        openURL(url)
+    @ViewBuilder
+    private var topPicksHeroSection: some View {
+        let heroTracks = Array((topCharts + recommendedTracks + library.recentTracks).prefix(8))
+        if !heroTracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("为你精选")
+                    .font(.title2.bold())
+                    .padding(.horizontal)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(Array(heroTracks.enumerated()), id: \.element.id) { idx, track in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(idx == 0 ? "今日热播精选" : (idx == 1 ? "为你打造" : "热门单曲"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Button {
+                                    Task { await player.play(track: track, in: heroTracks) }
+                                } label: {
+                                    ZStack(alignment: .bottomLeading) {
+                                        CachedArtworkImage(url: track.artworkURL)
+                                            .frame(width: 240, height: 300)
+                                            .clipped()
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(track.displayTitle)
+                                                .font(.headline.bold())
+                                                .foregroundStyle(Color.white)
+                                                .lineLimit(1)
+                                            Text(track.displayArtist)
+                                                .font(.subheadline)
+                                                .foregroundStyle(Color.white.opacity(0.8))
+                                                .lineLimit(1)
+                                        }
+                                        .padding(14)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.ultraThinMaterial)
+                                    }
+                                    .frame(width: 240, height: 300)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.4), radius: 14, x: 0, y: 8)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
-                }
-                .buttonStyle(.borderedProminent)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("现在还登不上 Spotify，需要先填 Client ID，三步：")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("1. 打开 Spotify for Developers，创建一个 App")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("2. 把回调地址填成 glassmusic://spotify-callback")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("3. 把 Client ID 填进 SpotifyService.swift 的 SpotifyConfig.clientID，重新编译安装")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("不填也能用：下面 9 首演示歌曲、搜索、下载、歌单都不需要登录。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal)
                 }
             }
         }
-        .padding()
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal)
     }
 
     private var dailyMixPlaylists: [LocalPlaylist] {
@@ -530,7 +515,8 @@ struct HomeView: View {
                 spotifyRecTracks = await spotify.fetchPlaylistTracks(first.id)
             }
         }
-        async let chartsTask = PublicMetadataService.fetchTopCharts(country: "cn", limit: 20)
+        let region = plugins.appleMusicCountry
+        async let chartsTask = PublicMetadataService.fetchTopCharts(country: region, limit: 20)
         async let recTask = PublicMetadataService.buildRecommendations(
             recent: library.recentTracks,
             liked: spotify.isLoggedIn ? liked : library.likedTracks,

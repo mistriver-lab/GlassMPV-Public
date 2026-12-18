@@ -1,6 +1,7 @@
 import AVKit
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 // Apple Music 粉色，用于随机 / 循环的激活态和迷你播放器的进度条。
 // 注意：绝不在 .foregroundStyle 里写 .accentColor（那曾导致 CI 崩溃），
@@ -49,7 +50,12 @@ struct MiniPlayerView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 14, x: 0, y: 6)
                 .overlay(alignment: .bottom) {
                     GeometryReader { geo in
                         Rectangle()
@@ -58,9 +64,18 @@ struct MiniPlayerView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(height: 2)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
             .buttonStyle(.plain)
+            .gesture(
+                DragGesture(minimumDistance: 16)
+                    .onEnded { value in
+                        if value.translation.height < -24 {
+                            onExpand()
+                        }
+                    }
+            )
         }
     }
 
@@ -86,50 +101,92 @@ struct FullPlayerView: View {
     @State private var showSourcesSheet = false
     @State private var isDraggingProgress = false
     @State private var dragProgress: TimeInterval = 0
+    @State private var dismissDragOffset: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                VStack(spacing: 16) {
-                    topBar
-                    Spacer(minLength: 4)
-                    artwork(width: min(geo.size.width - 48, geo.size.height * 0.42))
-                    Spacer(minLength: 4)
-                    titleRow
-                    progressSection
-                    statusSection
-                    controlsRow
-                    volumeRow
-                    bottomRow
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .background {
-                    AmbientArtworkBackground(
-                        url: player.currentTrack?.artworkURL,
-                        isPlaying: player.isPlaying
+            ZStack {
+                AmbientArtworkBackground(
+                    url: player.currentTrack?.artworkURL,
+                    isPlaying: player.isPlaying
+                )
+
+                if showLyrics {
+                    AppleMusicLyricsContent(
+                        onCloseLyrics: {
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                                showLyrics = false
+                            }
+                        },
+                        onShowQueue: { showQueue = true },
+                        showsQueueButton: true
                     )
-                }
-                .fullScreenCover(isPresented: $showLyrics) {
-                    LyricsView()
-                }
-                .sheet(isPresented: $showQueue) {
-                    QueueSheet()
-                }
-                .sheet(isPresented: $showAddSheet) {
-                    if let track = player.currentTrack {
-                        AddToPlaylistSheet(track: track)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        VStack(spacing: 14) {
+                            dragHandle
+                            topBar
+                            Spacer(minLength: 4)
+                            artwork(width: min(geo.size.width - 48, geo.size.height * 0.41))
+                            Spacer(minLength: 4)
+                            titleRow
+                            progressSection
+                            statusSection
+                            controlsRow
+                            volumeRow
+                            bottomRow
+                        }
+                        .padding(.horizontal, 26)
+                        .padding(.top, 4)
+                        .padding(.bottom, 14)
+                        .frame(width: geo.size.width, height: geo.size.height)
                     }
+                    .transition(.opacity)
                 }
-                .sheet(isPresented: $showSourcesSheet) {
-                    if let track = player.currentTrack {
-                        AlternativeSourcesSheet(track: track)
+            }
+            .offset(y: max(dismissDragOffset, 0))
+            .gesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        guard !showLyrics, value.translation.height > 0,
+                              abs(value.translation.height) > abs(value.translation.width) else { return }
+                        dismissDragOffset = value.translation.height
                     }
+                    .onEnded { value in
+                        guard !showLyrics else { return }
+                        if value.translation.height > 110 {
+                            dismissDragOffset = 0
+                            onCollapse()
+                        } else {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                                dismissDragOffset = 0
+                            }
+                        }
+                    }
+            )
+            .sheet(isPresented: $showQueue) {
+                QueueSheet()
+            }
+            .sheet(isPresented: $showAddSheet) {
+                if let track = player.currentTrack {
+                    AddToPlaylistSheet(track: track)
+                }
+            }
+            .sheet(isPresented: $showSourcesSheet) {
+                if let track = player.currentTrack {
+                    AlternativeSourcesSheet(track: track)
                 }
             }
         }
+    }
+
+    private var dragHandle: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.32))
+            .frame(width: 36, height: 5)
+            .padding(.top, 4)
+            .onTapGesture(perform: onCollapse)
     }
 
     // MARK: Top bar — 顶栏，专辑名居中，左右是玻璃圆按钮
@@ -248,39 +305,31 @@ struct FullPlayerView: View {
         isDraggingProgress ? dragProgress : player.currentTime()
     }
 
-    private var progressSection: some View {
-        VStack(spacing: 6) {
-            Slider(
-                value: Binding(
-                    get: { displayedTime },
-                    set: { newValue in
-                        dragProgress = newValue
-                        if !isDraggingProgress {
-                            player.seek(to: newValue)
-                        }
-                    }
-                ),
-                in: 0...max(player.duration, 1),
-                onEditingChanged: { editing in
-                    if editing {
-                        dragProgress = player.currentTime()
-                        isDraggingProgress = true
-                    } else {
-                        isDraggingProgress = false
-                        player.seek(to: dragProgress)
-                    }
-                }
-            )
-            .tint(Color.white)
-            HStack {
-                Text(displayedTime.mmss)
-                Spacer()
-                Text(remainingText)
+    private var qualityBadgeText: String? {
+        if let source = player.resolvedSource {
+            switch source {
+            case .local: return "离线无损"
+            case .bilibili: return "Bilibili · HQ"
+            case .netease: return "网易云 · HQ"
+            case .custom: return "自建高码率"
+            case .youtube: return "YouTube · AAC"
+            case .piped: return "Piped · Opus"
+            case .demo: return "直连音频"
             }
-            .font(.caption)
-            .foregroundStyle(Color.white.opacity(0.7))
-            .monospacedDigit()
         }
+        return nil
+    }
+
+    private var progressSection: some View {
+        AppleMusicScrubber(
+            currentTime: displayedTime,
+            duration: max(player.duration, 1),
+            isDragging: $isDraggingProgress,
+            dragValue: $dragProgress,
+            onSeek: { player.seek(to: $0) },
+            badgeText: qualityBadgeText,
+            onBadgeTap: { showSourcesSheet = true }
+        )
     }
 
     private var remainingText: String {
@@ -382,7 +431,9 @@ struct FullPlayerView: View {
     private var bottomRow: some View {
         HStack(spacing: 28) {
             Button {
-                showLyrics = true
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    showLyrics = true
+                }
             } label: {
                 Image(systemName: "quote.bubble")
                     .font(.title3)
@@ -421,47 +472,61 @@ struct AmbientArtworkBackground: View {
     let url: URL?
     let isPlaying: Bool
     @State private var drift = false
+    @State private var loadedImage: UIImage?
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 LinearGradient(
-                    colors: [Color(red: 0.14, green: 0.12, blue: 0.22), Color.black],
+                    colors: [Color(red: 0.14, green: 0.10, blue: 0.22), Color(red: 0.04, green: 0.04, blue: 0.07)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                if let url {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            ZStack {
-                                image.resizable().scaledToFill()
-                                    .frame(width: proxy.size.width, height: proxy.size.height)
-                                    .scaleEffect(drift ? 1.55 : 1.38)
-                                    .offset(x: drift ? 28 : -24, y: drift ? -20 : 24)
-                                    .blur(radius: 72)
-                                    .opacity(0.85)
-                                image.resizable().scaledToFill()
-                                    .frame(width: proxy.size.width, height: proxy.size.height)
-                                    .scaleEffect(drift ? 1.35 : 1.52)
-                                    .rotationEffect(.degrees(drift ? 18 : -14))
-                                    .blur(radius: 95)
-                                    .blendMode(.plusLighter)
-                                    .opacity(0.35)
-                            }
-                        }
+                if let loadedImage {
+                    ZStack {
+                        Image(uiImage: loadedImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .scaleEffect(drift ? 1.65 : 1.42)
+                            .offset(x: drift ? 34 : -28, y: drift ? -26 : 28)
+                            .saturation(1.45)
+                            .blur(radius: 76)
+                            .opacity(0.88)
+                        Image(uiImage: loadedImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .scaleEffect(drift ? 1.42 : 1.62)
+                            .rotationEffect(.degrees(drift ? 22 : -18))
+                            .saturation(1.6)
+                            .blur(radius: 98)
+                            .blendMode(.plusLighter)
+                            .opacity(0.32)
                     }
+                    .transition(.opacity.animation(.easeInOut(duration: 0.5)))
                 }
-                RadialGradient(
-                    colors: [Color.clear, Color.black.opacity(0.55)],
-                    center: .center,
-                    startRadius: 80,
-                    endRadius: 520
+                LinearGradient(
+                    colors: [Color.black.opacity(0.18), Color.black.opacity(0.32), Color.black.opacity(0.58)],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
         }
         .ignoresSafeArea()
+        .task(id: url) {
+            guard let url else {
+                loadedImage = nil
+                return
+            }
+            if let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    loadedImage = img
+                }
+            }
+        }
         .onAppear { startDriftIfNeeded() }
         .onChange(of: isPlaying) { _, _ in startDriftIfNeeded() }
     }

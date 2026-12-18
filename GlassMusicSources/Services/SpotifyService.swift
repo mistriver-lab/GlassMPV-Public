@@ -16,10 +16,19 @@ import SwiftUI
 // NOT a secret. Never put a client secret or a password in this app.
 
 enum SpotifyConfig {
-    static let clientID = "YOUR_SPOTIFY_CLIENT_ID"
+    static let clientIDStorageKey = "GlassMusic.plugin.spotify.clientID"
     static let redirectURI = "glassmusic://spotify-callback"
     static let scopes = "user-library-read playlist-read-private user-read-private"
-    static var isConfigured: Bool { clientID != "YOUR_SPOTIFY_CLIENT_ID" && !clientID.isEmpty }
+
+    static var clientID: String {
+        let saved = UserDefaults.standard.string(forKey: clientIDStorageKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved
+    }
+
+    static var isConfigured: Bool {
+        !clientID.isEmpty && clientID != "YOUR_SPOTIFY_CLIENT_ID"
+    }
 }
 
 struct SpotifyTokenResponse: Decodable {

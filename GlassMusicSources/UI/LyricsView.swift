@@ -1,36 +1,70 @@
 import SwiftUI
+import UIKit
 
-// MARK: - Synced lyrics view
+// MARK: - 1:1 Apple Music Synced Lyrics View
 //
-// Current line is highlighted and kept centered. Tap a line to seek.
-// The +/-0.5s offset compensates for sources whose timestamps run
-// consistently early or late.
+// Features matched to Apple Music iOS 18–26:
+// • Continuous dynamic fluid ambient artwork background
+// • Compact top bar: 48x48 crisp cover + bold title + translucent artist + glass "..." menu
+// • Large bold left-aligned San Francisco lyrics (28pt) with depth-of-field Gaussian blur
+// • Active line luminous glow + smooth spring elevation + tap-to-seek with haptic feedback
+// • Instrumental interlude breathing dots (● ● ●) during long gaps (>= 6s)
+// • User-scroll override: dragging clears all blur immediately & pauses auto-scroll for 3.5s
+// • Soft top & bottom gradient fade mask melting lyrics into the backdrop
+// • Clean Apple Music bottom transport bar + active Lyrics / AirPlay / Queue bar
 
 struct LyricsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("GlassMusic.showLyricsTranslation") private var showTranslation = true
-    @State private var showSearchSheet = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            if player.lyricLines.isEmpty {
-                emptyState
-            } else {
-                lyricsScrollBody
-            }
-            bottomControlBar
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        AppleMusicLyricsContent(
+            onCloseLyrics: { dismiss() },
+            onShowQueue: {},
+            showsQueueButton: false
+        )
         .background {
             AmbientArtworkBackground(
                 url: player.currentTrack?.artworkURL,
                 isPlaying: player.isPlaying
             )
         }
+    }
+}
+
+struct AppleMusicLyricsContent: View {
+    let onCloseLyrics: () -> Void
+    let onShowQueue: () -> Void
+    var showsQueueButton: Bool = true
+
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @AppStorage("GlassMusic.showLyricsTranslation") private var showTranslation = true
+
+    @State private var showSearchSheet = false
+    @State private var isUserScrolling = false
+    @State private var scrollResumeTask: Task<Void, Never>?
+    @State private var isDraggingProgress = false
+    @State private var dragProgress: TimeInterval = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            dragHandle
+            headerBar
+            if player.lyricLines.isEmpty {
+                emptyState
+            } else {
+                lyricsScrollBody
+            }
+            bottomTransportSection
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showSearchSheet) {
             LyricsSearchSheet(initialQuery: defaultQuery)
+        }
+        .onDisappear {
+            scrollResumeTask?.cancel()
         }
     }
 
@@ -39,150 +73,514 @@ struct LyricsView: View {
         return "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
     }
 
+    // MARK: - Top drag pill & Apple Music compact header
+
+    private var dragHandle: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.32))
+            .frame(width: 36, height: 5)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+    }
+
     private var headerBar: some View {
         HStack(spacing: 12) {
-            ArtworkView(url: player.currentTrack?.artworkURL, size: 42, cornerRadius: 8)
+            Button(action: onCloseLyrics) {
+                ArtworkView(url: player.currentTrack?.artworkURL, size: 50, cornerRadius: 8)
+                    .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.currentTrack?.displayTitle ?? "歌词")
-                    .font(.headline)
+                    .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
                 Text(player.currentTrack?.displayArtist ?? "")
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.7))
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(Color.white.opacity(0.72))
                     .lineLimit(1)
             }
-            Spacer()
-            if player.lyricsHasTranslation {
+            Spacer(minLength: 8)
+
+            if let track = player.currentTrack {
                 Button {
-                    showTranslation.toggle()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    library.toggleLike(track)
                 } label: {
-                    Text("译")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(showTranslation ? Color.white : Color.white.opacity(0.6))
+                    Image(systemName: library.isLiked(track) ? "star.fill" : "star")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(library.isLiked(track) ? Color.white : Color.white.opacity(0.85))
                         .frame(width: 32, height: 32)
-                        .background(showTranslation ? Color.appleMusicPink : Color.white.opacity(0.16), in: Circle())
+                        .background(
+                            library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.16),
+                            in: Circle()
+                        )
                 }
             }
-            Button {
-                showSearchSheet = true
+
+            Menu {
+                if player.lyricsHasTranslation {
+                    Button {
+                        showTranslation.toggle()
+                    } label: {
+                        Label(showTranslation ? "隐藏翻译歌词" : "显示翻译歌词", systemImage: "translate")
+                    }
+                }
+                Button {
+                    showSearchSheet = true
+                } label: {
+                    Label("搜索替换歌词", systemImage: "magnifyingglass")
+                }
+                Menu("时间轴微调（当前 \(String(format: "%+.1fs", player.lyricsOffset))）") {
+                    Button("提前 0.5 秒 (−0.5s)") { player.adjustLyricsOffset(by: -0.5) }
+                    Button("延后 0.5 秒 (+0.5s)") { player.adjustLyricsOffset(by: 0.5) }
+                    if player.lyricsOffset != 0 {
+                        Button("重置为 0.0s") { player.adjustLyricsOffset(by: -player.lyricsOffset) }
+                    }
+                }
+                if !player.lyricsSourceName.isEmpty {
+                    Label("来源：\(player.lyricsSourceName)", systemImage: "info.circle")
+                }
+                Divider()
+                Button(action: onCloseLyrics) {
+                    Label("返回专辑封面", systemImage: "photo")
+                }
             } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Color.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.16), in: Circle())
-            }
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline.bold())
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white)
                     .frame(width: 32, height: 32)
                     .background(Color.white.opacity(0.16), in: Circle())
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 10)
+        .padding(.horizontal, 22)
         .padding(.bottom, 12)
     }
 
+    // MARK: - Empty state
+
     private var emptyState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             Image(systemName: "quote.bubble")
-                .font(.system(size: 42))
-                .foregroundStyle(Color.white.opacity(0.6))
-            Text("暂未找到匹配歌词")
-                .font(.headline)
-                .foregroundStyle(Color.white)
-            Button("手动搜索替换歌词") {
+                .font(.system(size: 46, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.5))
+            Text("暂无同步歌词")
+                .font(.title3.bold())
+                .foregroundStyle(Color.white.opacity(0.88))
+            Text("可以手动搜索 LRCLIB 或网易云双语歌词")
+                .font(.subheadline)
+                .foregroundStyle(Color.white.opacity(0.55))
+            Button {
                 showSearchSheet = true
+            } label: {
+                Label("搜索替换歌词", systemImage: "magnifyingglass")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.20), in: Capsule())
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.appleMusicPink)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - 1:1 Apple Music Depth-of-Field Lyrics Scroll
+
     private var lyricsScrollBody: some View {
-        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+        TimelineView(.periodic(from: .now, by: 0.08)) { _ in
+            let now = player.currentTime() + player.lyricsOffset
             let currentIndex = player.currentLineIndex()
+            let lines = player.lyricLines
+
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(player.lyricLines) { line in
-                            let isCurrent = line.index == currentIndex
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(line.text)
-                                    .font(isCurrent ? .system(size: 26, weight: .bold) : .system(size: 21, weight: .semibold))
-                                    .foregroundStyle(Color.white)
-                                if showTranslation, let trans = line.translation, !trans.isEmpty {
-                                    Text(trans)
-                                        .font(isCurrent ? .body.weight(.medium) : .subheadline)
-                                        .foregroundStyle(Color.white.opacity(0.78))
-                                }
-                            }
-                            .scaleEffect(isCurrent ? 1.03 : 0.96, anchor: .leading)
-                            .opacity(isCurrent ? 1.0 : 0.42)
-                            .blur(radius: isCurrent || !player.lyricsSynced ? 0 : 1.4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isCurrent)
+                    LazyVStack(alignment: .leading, spacing: 26) {
+                        // Top breathing room so first line centers naturally
+                        Color.clear.frame(height: 54)
+
+                        // Intro interlude dots before first lyric line
+                        if player.lyricsSynced, let first = lines.first, first.time >= 4.0, now < first.time {
+                            InterludeDotsView(
+                                progress: min(max(now / max(first.time, 0.1), 0), 1),
+                                isActive: true
+                            )
+                            .id("intro-dots")
+                        }
+
+                        ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
+                            let isCurrent = player.lyricsSynced && (line.index == currentIndex)
+                            let distance = currentIndex.map { abs(line.index - $0) } ?? 0
+                            let nextTime = (idx + 1 < lines.count) ? lines[idx + 1].time : max(player.duration, line.time + 5)
+                            let lineDuration = max(nextTime - line.time, 0.4)
+                            let lineProgress = isCurrent
+                                ? min(max((now - line.time) / lineDuration, 0), 1)
+                                : (currentIndex.map { line.index < $0 ? 1.0 : 0.0 } ?? 0.0)
+
+                            AppleMusicLyricRow(
+                                line: line,
+                                isCurrent: isCurrent,
+                                isSynced: player.lyricsSynced,
+                                distance: distance,
+                                progress: lineProgress,
+                                isUserScrolling: isUserScrolling,
+                                showTranslation: showTranslation
+                            )
                             .id(line.index)
                             .onTapGesture {
-                                if line.time >= 0 { player.seek(to: line.time) }
+                                guard line.time >= 0 else { return }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                isUserScrolling = false
+                                scrollResumeTask?.cancel()
+                                player.seek(to: max(line.time - player.lyricsOffset, 0))
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                    proxy.scrollTo(line.index, anchor: UnitPoint(x: 0.5, y: 0.34))
+                                }
+                            }
+
+                            // Instrumental gap dots between distant lines (>= 8s gap)
+                            if player.lyricsSynced,
+                               idx + 1 < lines.count,
+                               (nextTime - line.time) >= 8.0,
+                               isCurrent,
+                               now > line.time + 3.2,
+                               now < nextTime - 0.5 {
+                                let gapStart = line.time + 3.2
+                                let gapTotal = max(nextTime - gapStart, 0.5)
+                                InterludeDotsView(
+                                    progress: min(max((now - gapStart) / gapTotal, 0), 1),
+                                    isActive: true
+                                )
                             }
                         }
+
+                        // Bottom breathing room
+                        Color.clear.frame(height: 140)
                     }
                     .padding(.horizontal, 26)
-                    .padding(.vertical, 80)
                 }
-                .onChange(of: currentIndex) { _, newValue in
-                    if let newValue {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            proxy.scrollTo(newValue, anchor: .center)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { _ in
+                            markUserScrolling()
                         }
+                )
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.09),
+                            .init(color: .black, location: 0.84),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .onChange(of: currentIndex) { _, newValue in
+                    guard !isUserScrolling, let newValue else { return }
+                    withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
+                        proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.34))
+                    }
+                }
+                .onAppear {
+                    if let currentIndex {
+                        proxy.scrollTo(currentIndex, anchor: UnitPoint(x: 0.5, y: 0.34))
                     }
                 }
             }
         }
     }
 
-    private var bottomControlBar: some View {
-        HStack(spacing: 14) {
-            Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
-                .font(.caption.bold())
-                .foregroundStyle(Color.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.16), in: Capsule())
-            Text(String(format: "%+.1fs", player.lyricsOffset))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.85))
-            Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
-                .font(.caption.bold())
-                .foregroundStyle(Color.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.16), in: Capsule())
-            Spacer()
-            if !player.lyricsSourceName.isEmpty {
-                Text(player.lyricsSourceName)
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .lineLimit(1)
-            }
-            Button { player.playPause() } label: {
-                Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 32))
-                    .foregroundStyle(Color.white)
+    private func markUserScrolling() {
+        if !isUserScrolling {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isUserScrolling = true
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        scrollResumeTask?.cancel()
+        scrollResumeTask = Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    isUserScrolling = false
+                }
+            }
+        }
+    }
+
+    // MARK: - Apple Music Bottom Transport & Mode Bar
+
+    private var displayedTime: TimeInterval {
+        isDraggingProgress ? dragProgress : player.currentTime()
+    }
+
+    private var bottomTransportSection: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            VStack(spacing: 14) {
+                AppleMusicScrubber(
+                    currentTime: displayedTime,
+                    duration: max(player.duration, 1),
+                    isDragging: $isDraggingProgress,
+                    dragValue: $dragProgress,
+                    onSeek: { player.seek(to: $0) }
+                )
+
+                HStack(spacing: 48) {
+                    Button { player.previous() } label: {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Color.white)
+                    }
+                    Button { player.playPause() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 44, height: 44)
+                    }
+                    Button { player.next() } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Color.white)
+                    }
+                }
+
+                HStack {
+                    Button(action: onCloseLyrics) {
+                        Image(systemName: "quote.bubble.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.black.opacity(0.85))
+                            .frame(width: 34, height: 28)
+                            .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    Spacer()
+                    AirPlayButtonView()
+                        .frame(width: 28, height: 28)
+                    Spacer()
+                    if showsQueueButton {
+                        Button(action: onShowQueue) {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                                .frame(width: 34, height: 28)
+                        }
+                    } else {
+                        Button {
+                            showSearchSheet = true
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                                .frame(width: 34, height: 28)
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+        }
     }
 }
+
+// MARK: - Single Apple Music Lyric Line with Depth-of-Field Blur & Luminous Sweep
+
+private struct AppleMusicLyricRow: View {
+    let line: LyricLine
+    let isCurrent: Bool
+    let isSynced: Bool
+    let distance: Int
+    let progress: Double
+    let isUserScrolling: Bool
+    let showTranslation: Bool
+
+    private var targetBlur: CGFloat {
+        guard isSynced, !isUserScrolling, !isCurrent else { return 0 }
+        switch distance {
+        case 1: return 0.9
+        case 2: return 1.8
+        default: return 2.5
+        }
+    }
+
+    private var targetOpacity: Double {
+        guard isSynced else { return 0.9 }
+        if isUserScrolling { return isCurrent ? 1.0 : 0.72 }
+        if isCurrent { return 1.0 }
+        switch distance {
+        case 1: return 0.46
+        case 2: return 0.34
+        default: return 0.24
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .leading) {
+                Text(line.text)
+                    .font(.system(size: 28, weight: .bold, design: .default))
+                    .lineSpacing(4)
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.55 : 1.0))
+
+                if isCurrent {
+                    Text(line.text)
+                        .font(.system(size: 28, weight: .bold, design: .default))
+                        .lineSpacing(4)
+                        .foregroundStyle(Color.white)
+                        .shadow(color: Color.white.opacity(0.28), radius: 8, x: 0, y: 0)
+                        .mask(
+                            GeometryReader { geo in
+                                let sweepWidth = max(geo.size.width * min(max(progress + 0.12, 0.12), 1.0), 0)
+                                HStack(spacing: 0) {
+                                    Rectangle().fill(Color.white).frame(width: sweepWidth)
+                                    LinearGradient(
+                                        colors: [Color.white, Color.clear],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                    .frame(width: 28)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        )
+                }
+            }
+
+            if showTranslation, let trans = line.translation, !trans.isEmpty {
+                Text(trans)
+                    .font(.system(size: 18, weight: .semibold))
+                    .lineSpacing(2)
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.85 : 0.65))
+            }
+        }
+        .scaleEffect(isCurrent ? 1.02 : 0.96, anchor: .leading)
+        .opacity(targetOpacity)
+        .blur(radius: targetBlur)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: isCurrent)
+        .animation(.easeOut(duration: 0.22), value: isUserScrolling)
+    }
+}
+
+// MARK: - Apple Music Instrumental Interlude Breathing Dots (● ● ●)
+
+private struct InterludeDotsView: View {
+    let progress: Double
+    let isActive: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<3, id: \.self) { idx in
+                let threshold = Double(idx) / 3.0
+                let fill = min(max((progress - threshold) * 3.0, 0), 1)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 11, height: 11)
+                    .scaleEffect(0.72 + 0.38 * fill)
+                    .opacity(0.28 + 0.72 * fill)
+                    .shadow(color: Color.white.opacity(0.35 * fill), radius: 6)
+            }
+        }
+        .padding(.vertical, 6)
+        .animation(.easeInOut(duration: 0.25), value: progress)
+    }
+}
+
+// MARK: - Apple Music Custom Expanding Capsule Scrubber
+
+struct AppleMusicScrubber: View {
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+    @Binding var isDragging: Bool
+    @Binding var dragValue: TimeInterval
+    let onSeek: (TimeInterval) -> Void
+    var badgeText: String? = nil
+    var onBadgeTap: (() -> Void)? = nil
+
+    private var fraction: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(currentTime / duration, 0), 1))
+    }
+
+    private var remainingText: String {
+        guard duration > 0 else { return "-0:00" }
+        return "-" + max(duration - currentTime, 0).mmss
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                let height: CGFloat = isDragging ? 10 : 6
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.26))
+                        .frame(height: height)
+                    Capsule()
+                        .fill(Color.white.opacity(isDragging ? 1.0 : 0.86))
+                        .frame(width: width * fraction, height: height)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !isDragging {
+                                isDragging = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            let pct = min(max(value.location.x / width, 0), 1)
+                            dragValue = Double(pct) * duration
+                        }
+                        .onEnded { value in
+                            let pct = min(max(value.location.x / width, 0), 1)
+                            let target = Double(pct) * duration
+                            dragValue = target
+                            isDragging = false
+                            onSeek(target)
+                        }
+                )
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
+            }
+            .frame(height: 18)
+
+            HStack {
+                Text(currentTime.mmss)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .monospacedDigit()
+                Spacer()
+                if let badgeText, !badgeText.isEmpty {
+                    Button {
+                        onBadgeTap?()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(badgeText)
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.16), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                Text(remainingText)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
+// MARK: - Manual Lyrics Replacement Sheet
 
 private struct LyricsSearchSheet: View {
     let initialQuery: String

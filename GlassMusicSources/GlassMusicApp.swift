@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct GlassMusicApp: App {
@@ -6,6 +7,7 @@ struct GlassMusicApp: App {
     @StateObject private var spotify = SpotifyService()
     @StateObject private var library = LibraryStore()
     @StateObject private var downloads = DownloadManager()
+    @StateObject private var plugins = PluginManager()
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +16,8 @@ struct GlassMusicApp: App {
                 .environmentObject(spotify)
                 .environmentObject(library)
                 .environmentObject(downloads)
+                .environmentObject(plugins)
+                .tint(Color.appleMusicPink)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     Task {
@@ -39,18 +43,19 @@ struct ContentView: View {
                 .tabItem { Label("首页", systemImage: "house.fill") }
                 .tag(0)
             BrowseView()
-                .tabItem { Label("浏览", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("新发现", systemImage: "square.grid.2x2.fill") }
                 .tag(1)
             LibraryView()
-                .tabItem { Label("我的音乐", systemImage: "music.note.list") }
+                .tabItem { Label("资料库", systemImage: "music.note.list") }
                 .tag(2)
             SearchView()
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                 .tag(3)
             SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .tabItem { Label("插件与设置", systemImage: "puzzlepiece.extension.fill") }
                 .tag(4)
         }
+        .tint(Color.appleMusicPink)
         .task {
             // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单。
             player.onTrackStarted = { track in
@@ -102,6 +107,26 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("插件中心与账号同步") {
+                    NavigationLink {
+                        PluginsCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "puzzlepiece.extension.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("插件中心（网易云 / Spotify / M3U8）")
+                                    .font(.headline)
+                                Text("登录账号或绑定 UID 一键同步歌单与高清封面")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 Section("Spotify") {
                     if SpotifyConfig.isConfigured {
                         if spotify.isLoggedIn {
@@ -239,9 +264,21 @@ struct SettingsView: View {
                         Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
                             .foregroundStyle(Color.appleMusicPink)
                     }
-                    ShareLink(item: exportedLogText, subject: Text("GlassMusic 诊断日志")) {
-                        Label("一键导出诊断日志", systemImage: "square.and.arrow.up")
+                    Button {
+                        Task {
+                            if let fileURL = await AppLogger.shared.writeExportFile() {
+                                GlassMusicSharePresenter.present(fileURL: fileURL)
+                            }
+                        }
+                    } label: {
+                        Label("分享日志 .txt 文件（支持微信 / 隔空投送）", systemImage: "square.and.arrow.up")
                             .foregroundStyle(Color.appleMusicPink)
+                    }
+                    Button {
+                        UIPasteboard.general.string = exportedLogText
+                    } label: {
+                        Label("复制日志文本到剪贴板", systemImage: "doc.on.doc")
+                            .foregroundStyle(.secondary)
                     }
                     if !logEntries.isEmpty {
                         Button("清空诊断日志", role: .destructive) {
@@ -372,7 +409,13 @@ private struct LogViewerSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
-                    ShareLink(item: exportText, subject: Text("GlassMusic 诊断日志")) {
+                    Button {
+                        Task {
+                            if let fileURL = await AppLogger.shared.writeExportFile() {
+                                GlassMusicSharePresenter.present(fileURL: fileURL)
+                            }
+                        }
+                    } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
                 }

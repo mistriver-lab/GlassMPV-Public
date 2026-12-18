@@ -42,6 +42,24 @@ struct LibraryView: View {
                         }
                     }
                 }
+                Section {
+                    NavigationLink {
+                        PluginsCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.appleMusicPink)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("插件同步歌单")
+                                    .font(.headline)
+                                Text("连接网易云 / Spotify / M3U8 导入个人歌单")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 playlistsSection
                 artistsSection
                 albumsSection
@@ -49,7 +67,7 @@ struct LibraryView: View {
                 likedSection
                 downloadsSection
             }
-            .navigationTitle("我的音乐")
+            .navigationTitle("资料库")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

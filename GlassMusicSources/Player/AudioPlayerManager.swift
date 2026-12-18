@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 // MARK: - Playback engine (AVPlayer + queue + Now Playing)
 //
@@ -60,6 +61,8 @@ final class AudioPlayerManager: ObservableObject {
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingArtworkTrackID: String?
 
     init() {
         do {
@@ -315,6 +318,35 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsHasTranslation = lyrics.hasTranslation
                 }
             }
+            Task { [weak self] in
+                var bestURL = ArtworkURLUpgrader.upgrade(track.artworkURL)
+                if ArtworkURLUpgrader.needsSquareArtworkBackfill(bestURL),
+                   let backfilled = await ArtworkImageCache.shared.backfillArtworkURL(
+                       title: track.title,
+                       artist: track.artist
+                   ) {
+                    bestURL = backfilled
+                }
+                var loadedImg: UIImage?
+                if let bestURL {
+                    loadedImg = await ArtworkImageCache.shared.image(for: bestURL)
+                }
+                await MainActor.run {
+                    guard let self, self.currentTrack?.id == track.id else { return }
+                    if let bestURL, bestURL != self.currentTrack?.artworkURL {
+                        self.currentTrack?.artworkURL = bestURL
+                        if self.queue.indices.contains(self.currentIndex),
+                           self.queue[self.currentIndex].id == track.id {
+                            self.queue[self.currentIndex].artworkURL = bestURL
+                        }
+                    }
+                    if let loadedImg {
+                        self.nowPlayingArtworkTrackID = track.id
+                        self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: loadedImg.size) { _ in loadedImg }
+                        self.updateNowPlaying()
+                    }
+                }
+            }
         }
 
         let resolved: ResolvedAudio?
@@ -467,6 +499,9 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
             info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            if nowPlayingArtworkTrackID == track.id, let art = nowPlayingArtwork {
+                info[MPMediaItemPropertyArtwork] = art
+            }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -491,6 +526,16 @@ final class AudioPlayerManager: ObservableObject {
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.previous() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let target = posEvent.positionTime
+            Task { @MainActor in
+                self?.seek(to: target)
+            }
             return .success
         }
     }

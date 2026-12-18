@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // MARK: - Structured in-app logger for diagnostics & real-device debugging
 
@@ -52,6 +53,24 @@ actor AppLogger {
         return header + (body.isEmpty ? "(暂无日志)" : body) + "\n"
     }
 
+    /// Writes a timestamped `.txt` file in temporaryDirectory so iOS WeChat / AirDrop / Files
+    /// can receive it natively as a file attachment (WeChat rejects raw long String shares).
+    func writeExportFile() -> URL? {
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        df.locale = Locale(identifier: "en_US_POSIX")
+        let stamp = df.string(from: Date())
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassMusic-Log-\(stamp).txt")
+        let content = exportText()
+        do {
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+            return fileURL
+        } catch {
+            return nil
+        }
+    }
+
     func clear() {
         entries.removeAll()
         if let url = logFileURL() {
@@ -76,5 +95,39 @@ actor AppLogger {
         } else {
             try? data.write(to: url, options: .atomic)
         }
+    }
+}
+
+/// Native UIActivityViewController presenter for sharing `.txt` log files to WeChat, AirDrop, and Files.
+@MainActor
+enum GlassMusicSharePresenter {
+    static func present(fileURL: URL) {
+        let windowScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let activeScene = windowScenes.first { $0.activationState == .foregroundActive }
+            ?? windowScenes.first { $0.activationState == .foregroundInactive }
+            ?? windowScenes.first
+
+        guard let scene = activeScene,
+              let rootWindow = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first,
+              var topVC = rootWindow.rootViewController else {
+            return
+        }
+        while let presented = topVC.presentedViewController, !presented.isBeingDismissed {
+            topVC = presented
+        }
+
+        let activityVC = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let popover = activityVC.popoverPresentationController {
+            popover.sourceView = topVC.view
+            popover.sourceRect = CGRect(
+                x: topVC.view.bounds.midX,
+                y: topVC.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        topVC.present(activityVC, animated: true)
     }
 }

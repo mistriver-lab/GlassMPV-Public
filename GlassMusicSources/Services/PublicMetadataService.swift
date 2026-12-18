@@ -239,11 +239,8 @@ private struct ITunesItem: Decodable {
     var releaseDate: String?
 
     private static func highResArtwork(_ raw: String?) -> URL? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let upgraded = raw
-            .replacingOccurrences(of: "100x100bb", with: "600x600bb")
-            .replacingOccurrences(of: "100x100", with: "600x600")
-        return URL(string: upgraded)
+        guard let raw, !raw.isEmpty, let url = URL(string: raw) else { return nil }
+        return ArtworkURLUpgrader.upgrade(url)
     }
 
     func asTrack() -> Track? {
@@ -290,16 +287,14 @@ private struct AppleRSSItem: Decodable {
 
     func asTrack() -> Track? {
         guard let name, !name.isEmpty else { return nil }
-        let art = artworkUrl100?
-            .replacingOccurrences(of: "100x100bb", with: "600x600bb")
-            .replacingOccurrences(of: "100x100", with: "600x600")
+        let art = artworkUrl100.flatMap { URL(string: $0) }
         return Track(
             id: "rss:\(id ?? name)",
             title: name,
             artist: artistName ?? "未知艺人",
             album: "热门排行榜",
             duration: nil,
-            artworkURL: art.flatMap { URL(string: $0) }
+            artworkURL: ArtworkURLUpgrader.upgrade(art)
         )
     }
 }
