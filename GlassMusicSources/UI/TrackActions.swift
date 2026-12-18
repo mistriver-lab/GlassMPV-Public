@@ -45,7 +45,7 @@ struct TrackMenuButtons: View {
 
             if downloads.isDownloaded(track) {
                 Button(role: .destructive) {
-                    downloads.delete(track)
+                    downloads.deleteDownload(track)
                 } label: {
                     Label("删除本地下载", systemImage: "trash")
                 }
@@ -53,7 +53,10 @@ struct TrackMenuButtons: View {
                 Label("正在下载…", systemImage: "arrow.down.circle")
             } else {
                 Button {
-                    Task { await downloads.download(track) }
+                    Task {
+                        let resolved = await AudioService.resolve(track)
+                        await downloads.download(track, resolvedURL: resolved?.url, headers: resolved?.headers ?? [:])
+                    }
                 } label: {
                     Label("下载到本地", systemImage: "arrow.down.circle")
                 }
