@@ -438,7 +438,7 @@ private struct SpotifyPublicImportSheet: View {
         NavigationStack {
             Form {
                 Section("粘贴 Spotify 公开歌单链接或 ID") {
-                    TextField("[https://open.spotify.com/playlist/](https://open.spotify.com/playlist/)...", text: $linkText)
+                    TextField("https://open.spotify.com/playlist/...", text: $linkText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)

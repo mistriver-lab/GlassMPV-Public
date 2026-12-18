@@ -358,7 +358,7 @@ final class GlassMusicTests: XCTestCase {
 
     func testExtractSpotifyPlaylistIDHandlesURLURIAndRawID() {
         XCTAssertEqual(
-            PublicMetadataService.extractSpotifyPlaylistID(from: "[https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc](https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc)"),
+            PublicMetadataService.extractSpotifyPlaylistID(from: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc"),
             "37i9dQZF1DXcBWIGoYBM5M"
         )
         XCTAssertEqual(
@@ -369,7 +369,7 @@ final class GlassMusicTests: XCTestCase {
             PublicMetadataService.extractSpotifyPlaylistID(from: "37i9dQZF1DXcBWIGoYBM5M"),
             "37i9dQZF1DXcBWIGoYBM5M"
         )
-        XCTAssertNil(PublicMetadataService.extractSpotifyPlaylistID(from: "[https://example.com/not-spotify](https://example.com/not-spotify)"))
+        XCTAssertNil(PublicMetadataService.extractSpotifyPlaylistID(from: "https://example.com/not-spotify"))
     }
 
     func testAppLoggerRecordsExportsAndClears() async {

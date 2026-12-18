@@ -167,9 +167,9 @@ enum AudioService {
 
     private static func searchNetEaseCandidates(track: Track, query: String) async -> [AudioCandidate] {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "[https://music.163.com/api/search/get/web?s=](https://music.163.com/api/search/get/web?s=)\(encoded)&type=1&offset=0&limit=5") else { return [] }
+              let url = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=5") else { return [] }
         var req = request(url: url, timeout: 8)
-        req.setValue("[https://music.163.com](https://music.163.com)", forHTTPHeaderField: "Referer")
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let resp = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data) else { return [] }
@@ -184,15 +184,15 @@ enum AudioService {
     }
 
     private static func resolveNetEaseSong(id: Int, fullDurationMs: Int?) async -> ResolvedAudio? {
-        guard let url = URL(string: "[https://music.163.com/api/song/enhance/player/url/v1?ids=](https://music.163.com/api/song/enhance/player/url/v1?ids=)[\(id)]&level=standard") else { return nil }
+        guard let url = URL(string: "https://music.163.com/api/song/enhance/player/url/v1?ids=[\(id)]&level=standard") else { return nil }
         var req = request(url: url, timeout: 8)
-        req.setValue("[https://music.163.com](https://music.163.com)", forHTTPHeaderField: "Referer")
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let resp = try? JSONDecoder().decode(NetEasePlayerResponse.self, from: data),
               let item = resp.data?.first, let str = item.url, !str.isEmpty, let audioURL = URL(string: str) else { return nil }
         if let fullMs = fullDurationMs, fullMs > 60_000, let itemTime = item.time, itemTime > 0, itemTime <= 35_000 { return nil }
         await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(id)")
-        return ResolvedAudio(url: audioURL, source: .netease, format: .mp3, providerDetail: "netease:\(id)", headers: ["Referer": "[https://music.163.com](https://music.163.com)"])
+        return ResolvedAudio(url: audioURL, source: .netease, format: .mp3, providerDetail: "netease:\(id)", headers: ["Referer": "https://music.163.com"])
     }
 
     // MARK: - Piped stream selection
