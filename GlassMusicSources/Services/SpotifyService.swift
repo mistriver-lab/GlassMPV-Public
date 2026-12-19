@@ -736,7 +736,12 @@ final class SpotifyService: ObservableObject {
 
         // Apply freshly captured token from the single Pathfinder pass, then fetch Web API shelves if we hadn't yet.
         if let freshToken = homeCapture.token, !freshToken.isEmpty {
-            applyWebSession(accessToken: freshToken, clientToken: homeCapture.clientToken, cookieHeader: cookieHeader)
+            _ = await applyWebSession(
+                accessToken: freshToken,
+                clientToken: homeCapture.clientToken,
+                expiresAtMs: nil,
+                spDcCookie: cookieHeader ?? ""
+            )
         }
 
         if !hasValidToken, isLoggedIn, let token = accessToken, !token.isEmpty {
@@ -783,7 +788,7 @@ final class SpotifyService: ObservableObject {
 
     // MARK: - Instant Disk Cache for Spotify Native Home (0ms Cold Start)
 
-    private static let homeCacheKey = "GlassMusic.spotifyNativeHomeCache.v1"
+    nonisolated private static let homeCacheKey = "GlassMusic.spotifyNativeHomeCache.v1"
 
     nonisolated static func loadCachedHomeFeed() -> SpotifyNativeHomeFeed? {
         guard let data = UserDefaults.standard.data(forKey: homeCacheKey),

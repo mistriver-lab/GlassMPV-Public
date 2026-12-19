@@ -471,7 +471,7 @@ private struct AppleMusicLyricRow: View, Equatable {
     let enableWordGlow: Bool
     let useLargeFont: Bool
 
-    static func == (lhs: AppleMusicLyricRow, rhs: AppleMusicLyricRow) -> Bool {
+    nonisolated static func == (lhs: AppleMusicLyricRow, rhs: AppleMusicLyricRow) -> Bool {
         lhs.line.id == rhs.line.id
             && lhs.isCurrent == rhs.isCurrent
             && lhs.isSynced == rhs.isSynced
