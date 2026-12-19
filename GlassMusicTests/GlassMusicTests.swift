@@ -928,13 +928,22 @@ final class GlassMusicTests: XCTestCase {
             LyricLine(index: 0, time: 12.0, text: "Line 1"),
             LyricLine(index: 1, time: 185.0, text: "Line 2")
         ]
+        // Normal small difference or 15s fade-out/outro difference where all lyrics fit should NOT false-positive.
         let ok = LyricSyncDetector.analyze(lines: sample, audioDuration: 186, lyricSourceDuration: 185)
         XCTAssertFalse(ok.isSuspicious)
+        let normalOutroDiff = LyricSyncDetector.analyze(lines: sample, audioDuration: 251, lyricSourceDuration: 266)
+        XCTAssertFalse(normalOutroDiff.isSuspicious)
 
-        let drift = LyricSyncDetector.analyze(lines: sample, audioDuration: 198, lyricSourceDuration: 186)
-        XCTAssertTrue(drift.isSuspicious)
-        XCTAssertEqual(drift.driftSeconds ?? 0, 12, accuracy: 0.1)
+        // Large MV intro/outro (>20s longer) flags suspicious.
+        let longDrift = LyricSyncDetector.analyze(lines: sample, audioDuration: 215, lyricSourceDuration: 186)
+        XCTAssertTrue(longDrift.isSuspicious)
+        XCTAssertEqual(longDrift.driftSeconds ?? 0, 29, accuracy: 0.1)
 
+        // Severely shorter cut (>30s shorter) flags suspicious.
+        let shortCut = LyricSyncDetector.analyze(lines: sample, audioDuration: 190, lyricSourceDuration: 230)
+        XCTAssertTrue(shortCut.isSuspicious)
+
+        // Lyrics ending past audio duration always flag suspicious.
         let tailOver = LyricSyncDetector.analyze(
             lines: [LyricLine(index: 0, time: 10, text: "A"), LyricLine(index: 1, time: 210, text: "B")],
             audioDuration: 180,
@@ -948,6 +957,13 @@ final class GlassMusicTests: XCTestCase {
         ]
         XCTAssertFalse(LyricSyncDetector.isValidSyncedLines(badYRC, expectedDuration: 180))
         XCTAssertTrue(LyricSyncDetector.isValidSyncedLines(sample, expectedDuration: 190))
+    }
+
+    func testArtistNormalizerResolvesCommonCpopRomanizedAliases() {
+        XCTAssertEqual(ArtistNormalizer.normalizeSingle("A Qiao"), "阿悄")
+        XCTAssertEqual(ArtistNormalizer.normalizeSingle("Ben Xi"), "本兮")
+        XCTAssertEqual(ArtistNormalizer.normalizeSingle("Xu Liang"), "徐良")
+        XCTAssertEqual(ArtistNormalizer.normalizeSingle("Ada Zhuang"), "庄心妍")
     }
 
     func testSpotifyTrackIDExtractionHandlesAllPrefixes() {

@@ -397,7 +397,7 @@ struct SearchView: View {
                             ArtworkView(url: artist.artworkURL, size: 50, cornerRadius: 25)
                                 .clipShape(Circle())
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(artist.name)
+                                Text(TextDisplayConverter.display(artist.name))
                                     .font(.body.weight(.medium))
                                 if let albums = artist.albumCount, let tracks = artist.trackCount {
                                     Text("\(tracks) 首歌曲 · \(albums) 张专辑")
@@ -425,10 +425,10 @@ struct SearchView: View {
                         HStack(spacing: 12) {
                             ArtworkView(url: album.artworkURL, size: 52, cornerRadius: 9)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(album.name)
+                                Text(TextDisplayConverter.display(album.name))
                                     .font(.body.weight(.medium))
                                     .lineLimit(1)
-                                Text(ArtistNormalizer.normalize(album.artist))
+                                Text(TextDisplayConverter.display(ArtistNormalizer.normalize(album.artist)))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

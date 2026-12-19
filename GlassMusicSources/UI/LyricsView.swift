@@ -54,34 +54,55 @@ struct AppleMusicLyricsContent: View {
     @State private var isDraggingProgress = false
     @State private var dragProgress: TimeInterval = 0
     @State private var activeLineIndex: Int?
+    @State private var dismissedSyncTrackID: String?
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 dragHandle
                 headerBar
-                if player.lyricsSyncReport.isSuspicious, let reason = player.lyricsSyncReport.reason {
-                    Button {
-                        showSearchSheet = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform.badge.exclamationmark")
-                                .font(.caption2.bold())
-                            Text(reason)
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text("切换")
-                                .font(.caption2.bold())
+                if player.lyricsSyncReport.isSuspicious,
+                   let reason = player.lyricsSyncReport.reason,
+                   dismissedSyncTrackID != player.currentTrack?.id {
+                    HStack(spacing: 6) {
+                        Button {
+                            showSearchSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "waveform.badge.exclamationmark")
+                                    .font(.caption2.bold())
+                                Text(reason)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("切换")
+                                    .font(.caption2.bold())
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(Color.orange)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                dismissedSyncTrackID = player.currentTrack?.id
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(4)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("忽略歌词同步提示")
                     }
-                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.orange)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
                     .padding(.horizontal, 22)
                     .padding(.bottom, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .contentShape(Rectangle())

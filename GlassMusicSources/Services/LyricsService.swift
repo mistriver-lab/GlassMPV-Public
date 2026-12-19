@@ -25,19 +25,9 @@ struct LyricSyncReport: Equatable, Sendable {
 
 enum LyricSyncDetector {
     /// Checks whether lyric timing likely drifts from the playing audio using duration & end-timestamp signals.
+    /// Allows normal mastering/fade-out/outro differences when all lyric lines still fit inside the audio.
     static func analyze(lines: [LyricLine], audioDuration: TimeInterval?, lyricSourceDuration: TimeInterval?) -> LyricSyncReport {
         guard !lines.isEmpty else { return .ok }
-        if let audioDur = audioDuration, audioDur >= 30,
-           let sourceDur = lyricSourceDuration, sourceDur >= 30 {
-            let diff = audioDur - sourceDur
-            if abs(diff) > 6.0 {
-                let absSec = Int(abs(diff).rounded())
-                let msg = diff > 0
-                    ? "当前音源比歌词版本长约 \(absSec)s（可能含 MV 前奏/片尾）"
-                    : "当前音源比歌词版本短约 \(absSec)s（可能是剪辑/电台版）"
-                return LyricSyncReport(isSuspicious: true, driftSeconds: diff, reason: msg)
-            }
-        }
         if let audioDur = audioDuration, audioDur >= 30,
            let lastTime = lines.map(\.time).filter({ $0 >= 0 }).max(),
            lastTime > audioDur + 5.0 {
@@ -47,6 +37,26 @@ enum LyricSyncDetector {
                 driftSeconds: -(lastTime - audioDur),
                 reason: "歌词末尾超出音频 \(over)s，可能匹配到其他版本"
             )
+        }
+        if let audioDur = audioDuration, audioDur >= 30,
+           let sourceDur = lyricSourceDuration, sourceDur >= 30 {
+            let diff = audioDur - sourceDur
+            if diff > 20.0 {
+                let absSec = Int(abs(diff).rounded())
+                return LyricSyncReport(
+                    isSuspicious: true,
+                    driftSeconds: diff,
+                    reason: "当前音源比歌词版本长约 \(absSec)s（可能含 MV 前奏/片尾）"
+                )
+            }
+            if diff < -30.0 {
+                let absSec = Int(abs(diff).rounded())
+                return LyricSyncReport(
+                    isSuspicious: true,
+                    driftSeconds: diff,
+                    reason: "当前音源比歌词版本短约 \(absSec)s（可能是剪辑/电台版）"
+                )
+            }
         }
         return .ok
     }
@@ -330,7 +340,7 @@ enum LyricsService {
                 text: convertLineText(line.text),
                 translation: line.translation.map { convertLineText($0) },
                 words: line.words.map { w in
-                    LyricWord(startTime: w.startTime, duration: w.duration, text: TextDisplayConverter.display(w.text))
+                    LyricWord(startTime: w.startTime, duration: w.duration, text: convertLineText(w.text))
                 }
             )
         }

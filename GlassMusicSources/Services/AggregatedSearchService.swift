@@ -49,42 +49,57 @@ enum AggregatedSearchService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return AggregatedSearchResult() }
 
+        let preferredITunesCountry = NetworkRegionDetector.canUseOverseas ? "us" : "cn"
         async let neteaseSongs = searchNetEaseSongs(query: trimmed, limit: 30, offset: offset)
         async let neteaseArtists = offset == 0 ? searchNetEaseArtists(query: trimmed, limit: 12) : []
         async let neteaseAlbums = offset == 0 ? searchNetEaseAlbums(query: trimmed, limit: 15) : []
         async let neteasePlaylists = offset == 0 ? searchNetEasePlaylists(query: trimmed, limit: 15) : []
-        async let itunesSongs = offset == 0 ? PublicMetadataService.searchTracks(query: trimmed, limit: 30) : []
-        async let itunesAlbums = offset == 0 ? PublicMetadataService.searchAlbums(query: trimmed, limit: 15) : []
+        async let itunesSongs = offset == 0 ? PublicMetadataService.searchTracks(query: trimmed, limit: 30, country: preferredITunesCountry) : []
+        async let itunesAlbums = offset == 0 ? PublicMetadataService.searchAlbums(query: trimmed, limit: 15, country: preferredITunesCountry) : []
 
         let (neTracks, neArtists, neAlbums, nePlaylists, itTracks, itAlbums) = await (
             neteaseSongs, neteaseArtists, neteaseAlbums, neteasePlaylists, itunesSongs, itunesAlbums
         )
 
-        // Merge & deduplicate tracks (prefer tracks with high-res artwork, keep original titles clean).
+        let queryNorm = toSimplifiedLower(trimmed)
+        let queryWantsDerivative = ["粉丝", "教室", "吉他", "钢琴", "伴奏", "翻唱", "dj", "合集", "群星", "电台", "live", "现场", "演唱会", "remix"].contains { queryNorm.contains($0) }
+        let derivativeNoiseKeywords = ["粉丝团", "音乐教室", "伴奏", "翻唱", "吉他教学", "钢琴版", "dj ", "合集", "群星", "官方歌单", "音乐电台", "karaoke", "ktv", "tribute", "cover", "纯音乐", "铃声", "instrumental"]
+
+        // Merge & deduplicate tracks using Traditional/Simplified-insensitive keys, then rank by relevance.
         var seenTracks = Set<String>()
         var mergedTracks: [Track] = []
         for track in interleave(itTracks, neTracks) {
-            let key = "\(ArtistNormalizer.cleanTitleForSearch(track.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: track.artist).lowercased())"
+            let key = "\(toSimplifiedLower(ArtistNormalizer.cleanTitleForSearch(track.title)))||\(toSimplifiedLower(ArtistNormalizer.primaryArtist(from: track.artist)))"
             if seenTracks.insert(key).inserted {
                 mergedTracks.append(track)
             }
         }
+        if offset == 0 {
+            mergedTracks.sort { lhs, rhs in
+                let ls = scoreSearchTrack(lhs, queryNorm: queryNorm, allowDerivative: queryWantsDerivative, noiseKeywords: derivativeNoiseKeywords)
+                let rs = scoreSearchTrack(rhs, queryNorm: queryNorm, allowDerivative: queryWantsDerivative, noiseKeywords: derivativeNoiseKeywords)
+                if ls != rs { return ls > rs }
+                return (lhs.artworkURL != nil ? 1 : 0) > (rhs.artworkURL != nil ? 1 : 0)
+            }
+        }
 
-        // Merge & deduplicate albums
+        // Merge & deduplicate albums using Traditional/Simplified-insensitive keys, then rank by relevance.
         var seenAlbums = Set<String>()
         var mergedAlbums: [PublicAlbum] = []
         for album in interleave(itAlbums, neAlbums) {
-            let key = "\(album.name.lowercased())||\(ArtistNormalizer.primaryArtist(from: album.artist).lowercased())"
+            let key = "\(toSimplifiedLower(album.name))||\(toSimplifiedLower(ArtistNormalizer.primaryArtist(from: album.artist)))"
             if seenAlbums.insert(key).inserted {
                 mergedAlbums.append(album)
             }
         }
+        mergedAlbums.sort { lhs, rhs in
+            let ls = scoreSearchAlbum(lhs, queryNorm: queryNorm, allowDerivative: queryWantsDerivative, noiseKeywords: derivativeNoiseKeywords)
+            let rs = scoreSearchAlbum(rhs, queryNorm: queryNorm, allowDerivative: queryWantsDerivative, noiseKeywords: derivativeNoiseKeywords)
+            if ls != rs { return ls > rs }
+            return lhs.trackCount > rhs.trackCount
+        }
 
-        // Deduplicate, filter derivative noise, and rank artists cleanly (fixes e.g. 9 "周杰伦" results).
-        let queryNorm = toSimplifiedLower(trimmed)
-        let queryWantsDerivative = ["粉丝", "教室", "吉他", "钢琴", "伴奏", "翻唱", "dj", "合集", "群星", "电台"].contains { queryNorm.contains($0) }
-        let derivativeNoiseKeywords = ["粉丝团", "音乐教室", "伴奏", "翻唱", "吉他教学", "钢琴版", "dj ", "合集", "群星", "官方歌单", "音乐电台", "karaoke", "ktv", "tribute", "cover"]
-
+        // Deduplicate, filter derivative noise & unrelated artist bleed, and rank artists cleanly.
         var artistsByKey: [String: AggregatedArtist] = [:]
         for artist in neArtists {
             let norm = ArtistNormalizer.normalizeSingle(artist.name)
@@ -130,7 +145,15 @@ enum AggregatedSearchService {
             }
         }
 
-        let mergedArtists = artistsByKey.values.sorted { lhs, rhs in
+        // Filter out unrelated "related artists" when at least one real name match exists.
+        let allArtistCandidates = Array(artistsByKey.values)
+        let matchedArtists = allArtistCandidates.filter { artist in
+            let k = toSimplifiedLower(artist.name)
+            return k == queryNorm || k.hasPrefix(queryNorm) || k.contains(queryNorm) || queryNorm.contains(k)
+        }
+        let artistPool = matchedArtists.isEmpty ? allArtistCandidates : matchedArtists
+
+        let mergedArtists = artistPool.sorted { lhs, rhs in
             let lKey = toSimplifiedLower(lhs.name)
             let rKey = toSimplifiedLower(rhs.name)
             let lExact = lKey == queryNorm
@@ -139,68 +162,130 @@ enum AggregatedSearchService {
             let lPrefix = lKey.hasPrefix(queryNorm)
             let rPrefix = rKey.hasPrefix(queryNorm)
             if lPrefix != rPrefix { return lPrefix }
+            let lContains = lKey.contains(queryNorm)
+            let rContains = rKey.contains(queryNorm)
+            if lContains != rContains { return lContains }
             return (lhs.trackCount ?? 0) > (rhs.trackCount ?? 0)
         }.prefix(8)
+
+        // Deduplicate and rank playlists by relevance.
+        var seenPlaylists = Set<String>()
+        var mergedPlaylists: [AggregatedPlaylist] = []
+        for pl in nePlaylists {
+            let key = "\(toSimplifiedLower(pl.name))||\(toSimplifiedLower(pl.creator))"
+            if seenPlaylists.insert(key).inserted {
+                mergedPlaylists.append(pl)
+            }
+        }
+        mergedPlaylists.sort { lhs, rhs in
+            let lName = toSimplifiedLower(lhs.name)
+            let rName = toSimplifiedLower(rhs.name)
+            let lScore = (lName == queryNorm ? 100 : (lName.hasPrefix(queryNorm) ? 60 : (lName.contains(queryNorm) ? 30 : 0)))
+            let rScore = (rName == queryNorm ? 100 : (rName.hasPrefix(queryNorm) ? 60 : (rName.contains(queryNorm) ? 30 : 0)))
+            if lScore != rScore { return lScore > rScore }
+            return (lhs.trackCount ?? 0) > (rhs.trackCount ?? 0)
+        }
 
         return AggregatedSearchResult(
             tracks: mergedTracks,
             albums: mergedAlbums,
             artists: Array(mergedArtists),
-            playlists: nePlaylists
+            playlists: mergedPlaylists
         )
     }
 
     /// Builds a complete Apple Music-style Artist Profile (hero image, latest release, top songs,
     /// albums, singles & EPs, similar artists, bio) for any artist name.
-    /// Uses official iTunes Artist ID lookup (TW + CN catalogs) first so Mandopop artists whose
-    /// catalogs are restricted on NetEase or named in Traditional Chinese (e.g. 周杰倫) load 100% accurately.
+    /// Bridges official iTunes Artist ID lookup (TW/CN catalogs) with NetEase Artist ID endpoints
+    /// (`/api/artist/top/song` & `/api/artist/albums/<id>`) and cross-script alias matching so
+    /// Mandopop artists whose names differ between romanized iTunes metadata (e.g. "A Qiao") and
+    /// Chinese NetEase metadata (e.g. "阿悄") load their full discography accurately.
     static func fetchArtistProfile(name: String) async -> ArtistProfileData {
         let normalizedName = ArtistNormalizer.normalizeSingle(name)
         let targetSimplified = toSimplifiedLower(normalizedName)
 
-        async let neArtistsTask = searchNetEaseArtists(query: normalizedName, limit: 5)
+        async let neArtistsTask = searchNetEaseArtistItems(query: normalizedName, limit: 8)
         async let officialITunesTask = fetchOfficialITunesArtistCatalog(name: normalizedName)
         async let neTracksTask = searchNetEaseSongs(query: normalizedName, limit: 25, offset: 0)
-        async let neAlbumsTask = searchNetEaseAlbums(query: normalizedName, limit: 15)
+        async let neAlbumsTask = searchNetEaseAlbums(query: normalizedName, limit: 20)
 
-        let (artists, officialITunes, neT, neA) = await (neArtistsTask, officialITunesTask, neTracksTask, neAlbumsTask)
+        let (neArtistItems, officialITunes, neKeywordTracks, neKeywordAlbums) = await (
+            neArtistsTask, officialITunesTask, neTracksTask, neAlbumsTask
+        )
 
-        var itT = officialITunes.tracks
-        var itA = officialITunes.albums
-        if itT.isEmpty {
-            itT = await PublicMetadataService.searchTracks(query: normalizedName, limit: 35)
+        // Build accepted cross-source identity keys (handles "A Qiao" <-> "阿悄", "周杰倫" <-> "周杰伦", etc.)
+        var acceptedKeys: Set<String> = [targetSimplified]
+        if let officialName = officialITunes.canonicalName {
+            acceptedKeys.insert(toSimplifiedLower(ArtistNormalizer.normalizeSingle(officialName)))
         }
-        if itA.isEmpty {
-            itA = await PublicMetadataService.searchAlbums(query: normalizedName, limit: 25)
+
+        let matchedNEArtist = neArtistItems.first { item in
+            let names = ([item.name] + (item.alias ?? []) + [item.trans]).compactMap { $0 }
+            return names.contains { acceptedKeys.contains(toSimplifiedLower(ArtistNormalizer.normalizeSingle($0))) }
+        } ?? (isASCIIOnly(normalizedName) ? neArtistItems.first(where: { item in
+            guard let n = item.name, !n.isEmpty else { return false }
+            let joined = (item.alias ?? []).joined(separator: " ").lowercased()
+            return joined.contains(targetSimplified) || (item.trans?.lowercased().contains(targetSimplified) ?? false)
+        }) : nil)
+
+        if let neItem = matchedNEArtist {
+            if let n = neItem.name, !n.isEmpty {
+                acceptedKeys.insert(toSimplifiedLower(ArtistNormalizer.normalizeSingle(n)))
+            }
+            for alias in neItem.alias ?? [] where !alias.isEmpty {
+                acceptedKeys.insert(toSimplifiedLower(ArtistNormalizer.normalizeSingle(alias)))
+            }
+            if let trans = neItem.trans, !trans.isEmpty {
+                acceptedKeys.insert(toSimplifiedLower(ArtistNormalizer.normalizeSingle(trans)))
+            }
         }
 
-        // Traditional/Simplified-aware exact artist match prevents fake tribute accounts & compilation pollution
-        // while properly matching official Apple Music names like "周杰倫" == "周杰伦".
+        // Fetch authoritative NetEase artist catalog directly by Artist ID when available.
+        var neIDTracks: [Track] = []
+        var neIDAlbums: [PublicAlbum] = []
+        if let neID = matchedNEArtist?.id {
+            let direct = await fetchNetEaseArtistCatalog(artistID: neID)
+            neIDTracks = direct.tracks
+            neIDAlbums = direct.albums
+        }
+
+        var itIDTracks = officialITunes.tracks
+        var itIDAlbums = officialITunes.albums
+        var itFallbackTracks: [Track] = []
+        var itFallbackAlbums: [PublicAlbum] = []
+        if itIDTracks.isEmpty {
+            itFallbackTracks = await PublicMetadataService.searchTracks(query: normalizedName, limit: 35)
+        }
+        if itIDAlbums.isEmpty {
+            itFallbackAlbums = await PublicMetadataService.searchAlbums(query: normalizedName, limit: 25)
+        }
+
         let exactArtistMatch: (String) -> Bool = { rawArtist in
             let parts = ArtistNormalizer.splitArtists(rawArtist)
-            return parts.contains { toSimplifiedLower($0) == targetSimplified }
+            return parts.contains { acceptedKeys.contains(toSimplifiedLower($0)) }
         }
         let isPrimaryArtistMatch: (String) -> Bool = { rawArtist in
             let parts = ArtistNormalizer.splitArtists(rawArtist)
             guard let first = parts.first else { return false }
-            return toSimplifiedLower(first) == targetSimplified
+            return acceptedKeys.contains(toSimplifiedLower(first))
         }
-        let isStudioTrack: (Track) -> Bool = { track in
-            guard exactArtistMatch(track.artist) else { return false }
+        let junk = ["伴奏", "instrumental", "karaoke", "ktv", "live", "现场", "演唱會", "演唱会", "中国新歌声", "中国好声音", "声生不息", "翻唱", "铃声", "纯音乐", "對唱冠軍", "对唱冠军"]
+        let isCleanTrack: (Track) -> Bool = { track in
             let lowerTitle = track.title.lowercased()
             let lowerAlbum = track.album.lowercased()
-            let junk = ["伴奏", "instrumental", "karaoke", "ktv", "live", "现场", "演唱會", "演唱会", "中国新歌声", "中国好声音", "声生不息", "翻唱", "铃声", "纯音乐", "對唱冠軍", "对唱冠军"]
             return !junk.contains { lowerTitle.contains($0) || lowerAlbum.contains($0) }
         }
 
-        // Prioritize primary studio tracks from official iTunes Artist lookup first, then co-credited & NetEase tracks.
+        // Authoritative artist-ID tracks (iTunes lookup + NetEase /artist/top/song) need NO strict name filter.
         var seenTracks = Set<String>()
         var topTracks: [Track] = []
+        let authoritativeTracks = itIDTracks + neIDTracks
+        let keywordTracks = (itFallbackTracks + neKeywordTracks).filter(exactArtistMatch)
         let orderedCandidates =
-            itT.filter { isStudioTrack($0) && isPrimaryArtistMatch($0.artist) } +
-            itT.filter(isStudioTrack) +
-            neT.filter { isStudioTrack($0) && isPrimaryArtistMatch($0.artist) } +
-            neT.filter(isStudioTrack)
+            authoritativeTracks.filter { isCleanTrack($0) && isPrimaryArtistMatch($0.artist) } +
+            authoritativeTracks.filter(isCleanTrack) +
+            keywordTracks.filter { isCleanTrack($0) && isPrimaryArtistMatch($0.artist) } +
+            keywordTracks.filter(isCleanTrack)
         for t in orderedCandidates {
             let key = toSimplifiedLower(ArtistNormalizer.cleanTitleForSearch(t.title))
             if seenTracks.insert(key).inserted {
@@ -208,7 +293,7 @@ enum AggregatedSearchService {
             }
         }
         if topTracks.count < 8 {
-            for t in (itT + neT).filter({ exactArtistMatch($0.artist) }) {
+            for t in (authoritativeTracks + keywordTracks) {
                 let key = toSimplifiedLower(ArtistNormalizer.cleanTitleForSearch(t.title))
                 if seenTracks.insert(key).inserted {
                     topTracks.append(t)
@@ -216,15 +301,17 @@ enum AggregatedSearchService {
             }
         }
         if topTracks.isEmpty {
-            topTracks = Array(itT.prefix(20))
+            topTracks = Array((itFallbackTracks + neKeywordTracks).prefix(20))
         }
 
-        // Prioritize Apple Music / iTunes official albums first, strictly matching artist name and filtering compilation/live junk.
+        // Authoritative artist-ID albums (iTunes /lookup?entity=album + NetEase /artist/albums/<id>)
+        // already belong to this artist — never drop them on a romanization/Chinese name mismatch!
         var seenAlbums = Set<String>()
         var allAlbums: [PublicAlbum] = []
         let albumJunk = ["伴奏", "instrumental", "中国新歌声", "中国好声音", "声生不息", "对唱冠军", "對唱冠軍", "新歌 + 精選", "新歌+精选"]
-        for a in (itA + neA) {
-            guard exactArtistMatch(a.artist) else { continue }
+        let authoritativeAlbums = itIDAlbums + neIDAlbums
+        let keywordAlbums = (itFallbackAlbums + neKeywordAlbums).filter(exactArtistMatch)
+        for a in (authoritativeAlbums + keywordAlbums) {
             let lowerTitle = a.name.lowercased()
             if albumJunk.contains(where: { lowerTitle.contains($0) }) { continue }
             let key = toSimplifiedLower(a.name)
@@ -241,12 +328,24 @@ enum AggregatedSearchService {
             .sorted { ($0.releaseYear ?? "") > ($1.releaseYear ?? "") }
         let latest = fullAlbums.first ?? singles.first
 
-        // Hero artwork: prefer exact-matched NetEase artist portrait, fallback to Apple Music latest album / top track cover.
-        let exactNEArtist = artists.first { toSimplifiedLower($0.name) == targetSimplified }
-        let heroArtwork = exactNEArtist?.artworkURL ?? latest?.artworkURL ?? topTracks.first?.artworkURL
+        // Prefer authoritative NetEase portrait -> official iTunes album -> top track cover.
+        let nePortraitURL: URL? = matchedNEArtist.flatMap { item in
+            (item.img1v1Url ?? item.picUrl)?
+                .replacingOccurrences(of: "http://", with: "https://")
+                .appending("?param=600y600")
+        }.flatMap { URL(string: $0) }
+        let heroArtwork = nePortraitURL ?? latest?.artworkURL ?? topTracks.first?.artworkURL
+
+        // Prefer Chinese canonical display name when caller passed an ASCII/pinyin name (e.g. "A Qiao" -> "阿悄").
+        let displayName: String = {
+            if isASCIIOnly(normalizedName), let neName = matchedNEArtist?.name, !neName.isEmpty, !isASCIIOnly(neName) {
+                return ArtistNormalizer.normalizeSingle(neName)
+            }
+            return normalizedName
+        }()
 
         // Similar artists derived cleanly from real collaborators on studio tracks (never self or compilation labels).
-        var simSeen: Set<String> = [targetSimplified, "群星", "various artists", "未知艺人"]
+        var simSeen: Set<String> = acceptedKeys.union(["群星", "various artists", "未知艺人"])
         var similar: [AggregatedArtist] = []
         for t in topTracks {
             for co in t.artistList where simSeen.insert(toSimplifiedLower(co)).inserted {
@@ -262,7 +361,7 @@ enum AggregatedSearchService {
         }
 
         return ArtistProfileData(
-            name: normalizedName,
+            name: displayName,
             artworkURL: heroArtwork,
             bio: nil,
             latestRelease: latest,
@@ -271,6 +370,44 @@ enum AggregatedSearchService {
             singlesAndEPs: Array(singles.prefix(12)),
             similarArtists: Array(similar.prefix(10))
         )
+    }
+
+    private static func isASCIIOnly(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { $0.isASCII }
+    }
+
+    private static func scoreSearchTrack(_ track: Track, queryNorm: String, allowDerivative: Bool, noiseKeywords: [String]) -> Int {
+        let title = toSimplifiedLower(ArtistNormalizer.cleanTitleForSearch(track.title))
+        let artist = toSimplifiedLower(track.artist)
+        let primary = toSimplifiedLower(ArtistNormalizer.primaryArtist(from: track.artist))
+        var score = 0
+        if title == queryNorm || primary == queryNorm { score += 100 }
+        else if title.hasPrefix(queryNorm) || primary.hasPrefix(queryNorm) { score += 65 }
+        else if title.contains(queryNorm) || artist.contains(queryNorm) { score += 35 }
+        if !allowDerivative {
+            let lowerTitle = track.title.lowercased()
+            let lowerAlbum = track.album.lowercased()
+            if noiseKeywords.contains(where: { lowerTitle.contains($0) || lowerAlbum.contains($0) }) {
+                score -= 55
+            }
+        }
+        return score
+    }
+
+    private static func scoreSearchAlbum(_ album: PublicAlbum, queryNorm: String, allowDerivative: Bool, noiseKeywords: [String]) -> Int {
+        let name = toSimplifiedLower(album.name)
+        let artist = toSimplifiedLower(album.artist)
+        var score = 0
+        if name == queryNorm || artist == queryNorm { score += 100 }
+        else if name.hasPrefix(queryNorm) || artist.hasPrefix(queryNorm) { score += 65 }
+        else if name.contains(queryNorm) || artist.contains(queryNorm) { score += 35 }
+        if !allowDerivative {
+            let lowerName = album.name.lowercased()
+            if noiseKeywords.contains(where: { lowerName.contains($0) }) {
+                score -= 55
+            }
+        }
+        return score
     }
 
     private static func toSimplifiedLower(_ text: String) -> String {
@@ -351,12 +488,13 @@ enum AggregatedSearchService {
     private static func fetchOfficialITunesArtistCatalog(
         name: String,
         preferredCountries: [String] = ["tw", "cn", "us"]
-    ) async -> (tracks: [Track], albums: [PublicAlbum]) {
+    ) async -> (canonicalName: String?, tracks: [Track], albums: [PublicAlbum]) {
         guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            return ([], [])
+            return (nil, [], [])
         }
         let targetSimplified = toSimplifiedLower(name)
         var resolvedArtistID: Int?
+        var resolvedCanonicalName: String?
         var resolvedCountry = preferredCountries.first ?? "us"
 
         for country in preferredCountries {
@@ -371,13 +509,14 @@ enum AggregatedSearchService {
                     return toSimplifiedLower(ArtistNormalizer.normalizeSingle(artistName)) == targetSimplified
                 }), let aid = exact.artistId {
                     resolvedArtistID = aid
+                    resolvedCanonicalName = exact.artistName
                     resolvedCountry = country
                     break
                 }
             }
         }
 
-        guard let artistID = resolvedArtistID else { return ([], []) }
+        guard let artistID = resolvedArtistID else { return (nil, [], []) }
         let countryCode = resolvedCountry
 
         async let songsTask: [Track] = {
@@ -416,6 +555,60 @@ enum AggregatedSearchService {
                     artist: ArtistNormalizer.normalize(item.artistName ?? name),
                     artworkURL: art.flatMap { URL(string: $0) },
                     trackCount: item.trackCount ?? 0,
+                    releaseYear: year
+                )
+            }
+        }()
+
+        let (songs, albums) = await (songsTask, albumsTask)
+        return (resolvedCanonicalName, songs, albums)
+    }
+
+    /// Authoritative NetEase Artist ID catalog lookup (`/api/artist/top/song` & `/api/artist/albums/<id>`).
+    private static func fetchNetEaseArtistCatalog(artistID: Int) async -> (tracks: [Track], albums: [PublicAlbum]) {
+        async let songsTask: [Track] = {
+            guard let url = URL(string: "https://music.163.com/api/artist/top/song?id=\(artistID)") else { return [] }
+            var req = AudioService.request(url: url, timeout: 8)
+            req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let resp = try? JSONDecoder().decode(NEArtistTopSongsResp.self, from: data) else { return [] }
+            return (resp.songs ?? []).compactMap { s -> Track? in
+                guard let id = s.id, let name = s.name, !name.isEmpty else { return nil }
+                let artist = ArtistNormalizer.normalize((s.ar ?? []).compactMap(\.name).joined(separator: " / "))
+                let art = s.al?.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+                return Track(
+                    id: "ne:\(id)",
+                    title: name,
+                    artist: artist,
+                    album: s.al?.name ?? "",
+                    duration: s.dt.map { TimeInterval($0) / 1000.0 },
+                    artworkURL: art
+                )
+            }
+        }()
+
+        async let albumsTask: [PublicAlbum] = {
+            guard let url = URL(string: "https://music.163.com/api/artist/albums/\(artistID)?limit=30&offset=0") else { return [] }
+            var req = AudioService.request(url: url, timeout: 8)
+            req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let resp = try? JSONDecoder().decode(NEArtistAlbumsResp.self, from: data) else { return [] }
+            return (resp.hotAlbums ?? []).compactMap { a -> PublicAlbum? in
+                guard let id = a.id, let name = a.name, !name.isEmpty else { return nil }
+                let art = a.picUrl.flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://") + "?param=600y600") }
+                let year: String? = a.publishTime.map { ms in
+                    let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
+                    let cal = Calendar(identifier: .gregorian)
+                    return String(cal.component(.year, from: date))
+                }
+                return PublicAlbum(
+                    id: -id,
+                    title: name,
+                    artist: ArtistNormalizer.normalize(a.artist?.name ?? ""),
+                    artworkURL: art,
+                    trackCount: a.size ?? 0,
                     releaseYear: year
                 )
             }
@@ -486,7 +679,7 @@ enum AggregatedSearchService {
         }
     }
 
-    private static func searchNetEaseArtists(query: String, limit: Int) async -> [AggregatedArtist] {
+    private static func searchNetEaseArtistItems(query: String, limit: Int) async -> [NECloudArtistSearchResp.ArtistItem] {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=100&limit=\(limit)&offset=0") else {
             return []
@@ -498,7 +691,12 @@ enum AggregatedSearchService {
               let resp = try? JSONDecoder().decode(NECloudArtistSearchResp.self, from: data) else {
             return []
         }
-        return (resp.result?.artists ?? []).compactMap { a in
+        return resp.result?.artists ?? []
+    }
+
+    private static func searchNetEaseArtists(query: String, limit: Int) async -> [AggregatedArtist] {
+        let items = await searchNetEaseArtistItems(query: query, limit: limit)
+        return items.compactMap { a in
             guard let id = a.id, let name = a.name, !name.isEmpty else { return nil }
             let picStr = (a.img1v1Url ?? a.picUrl)?.replacingOccurrences(of: "http://", with: "https://")
             let art = picStr.flatMap { URL(string: $0 + "?param=600y600") }
@@ -628,9 +826,25 @@ private struct NECloudArtistSearchResp: Decodable {
         var img1v1Url: String?
         var albumSize: Int?
         var musicSize: Int?
+        var alias: [String]?
+        var trans: String?
     }
     struct ResultObj: Decodable { var artists: [ArtistItem]? }
     var result: ResultObj?
+}
+private struct NEArtistTopSongsResp: Decodable {
+    var songs: [NESongItem]?
+}
+private struct NEArtistAlbumsResp: Decodable {
+    struct AlbumItem: Decodable {
+        var id: Int?
+        var name: String?
+        var picUrl: String?
+        var size: Int?
+        var publishTime: Int64?
+        var artist: NEArtistStub?
+    }
+    var hotAlbums: [AlbumItem]?
 }
 private struct NECloudAlbumSearchResp: Decodable {
     struct AlbumItem: Decodable {

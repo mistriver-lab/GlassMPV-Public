@@ -36,7 +36,7 @@ enum PublicMetadataService {
         }
     }
 
-    static func searchAlbums(query: String, limit: Int = 15) async -> [PublicAlbum] {
+    static func searchAlbums(query: String, limit: Int = 15, country: String = "cn") async -> [PublicAlbum] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         var components = URLComponents(string: "https://itunes.apple.com/search")
@@ -45,14 +45,18 @@ enum PublicMetadataService {
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: "album"),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "country", value: "cn"),
+            URLQueryItem(name: "country", value: country),
             URLQueryItem(name: "lang", value: "zh_cn"),
         ]
         guard let url = components?.url else { return [] }
         do {
             let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
             let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
-            return (decoded.results ?? []).compactMap { $0.asAlbum() }
+            let albums = (decoded.results ?? []).compactMap { $0.asAlbum() }
+            if albums.isEmpty && country == "cn" {
+                return await searchAlbums(query: query, limit: limit, country: "us")
+            }
+            return albums
         } catch {
             return []
         }

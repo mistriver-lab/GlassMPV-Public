@@ -26,6 +26,13 @@ struct ArtistDetailView: View {
         TextDisplayConverter.display(ArtistNormalizer.normalizeSingle(artistName))
     }
 
+    private var displayName: String {
+        if let resolved = profile?.name, !resolved.isEmpty {
+            return TextDisplayConverter.display(resolved)
+        }
+        return normalizedName
+    }
+
     var body: some View {
         ScrollViewReader { scrollProxy in
         ScrollView {
@@ -130,6 +137,10 @@ struct ArtistDetailView: View {
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
         }
+        .refreshable {
+            await loadProfile()
+        }
+        .animation(.easeInOut(duration: 0.25), value: isLoading)
         .task(id: normalizedName) {
             await loadProfile()
         }
@@ -174,11 +185,12 @@ struct ArtistDetailView: View {
     private var heroHeader: some View {
         GeometryReader { geo in
             let minY = geo.frame(in: .global).minY
-            let height = max(320, 320 + max(0, minY))
+            let baseHeight: CGFloat = 360
+            let height = max(baseHeight, baseHeight + max(0, minY))
             ZStack(alignment: .bottomLeading) {
                 if let url = profile?.artworkURL {
                     ArtworkView(url: url, size: max(geo.size.width, height), cornerRadius: 0)
-                        .frame(width: geo.size.width, height: height)
+                        .frame(width: geo.size.width, height: height, alignment: .top)
                         .clipped()
                 } else {
                     LinearGradient(
@@ -190,7 +202,7 @@ struct ArtistDetailView: View {
                 }
 
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.22), Color.black.opacity(0.84)],
+                    colors: [Color.black.opacity(0.28), .clear, Color.black.opacity(0.22), Color.black.opacity(0.86)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -198,7 +210,7 @@ struct ArtistDetailView: View {
 
                 HStack(alignment: .bottom, spacing: 14) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(normalizedName)
+                        Text(displayName)
                             .font(.system(size: 34, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
@@ -251,7 +263,7 @@ struct ArtistDetailView: View {
             }
             .offset(y: minY > 0 ? -minY : 0)
         }
-        .frame(height: 320)
+        .frame(height: 360)
     }
 
     // MARK: - Latest Release

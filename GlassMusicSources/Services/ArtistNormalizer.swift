@@ -119,6 +119,16 @@ enum ArtistNormalizer {
         "shan yichun": "单依纯",
         "yu jia": "郁可唯",
         "feng timo": "冯提莫",
+        "a qiao": "阿悄",
+        "aqiao": "阿悄",
+        "ben xi": "本兮",
+        "benxi": "本兮",
+        "xu liang": "徐良",
+        "xuliang": "徐良",
+        "ada zhuang": "庄心妍",
+        "zhuang xinyan": "庄心妍",
+        "wang lin": "王麟",
+        "xiaofengfeng": "小峰峰",
     ]
 
     /// Splits a raw multi-artist string into normalized, deduplicated individual artist names.
