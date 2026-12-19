@@ -165,16 +165,24 @@ enum BilibiliAudioResolver {
                 if let dur {
                     if let expected = track.duration, expected >= 60 {
                         let diff = abs(dur - expected)
-                        if diff > 25 {
+                        if diff <= 3 && !nonOrig {
+                            conf += 0.10
+                        } else if diff > 25 {
                             conf -= 0.35
                         } else if diff > 15 {
-                            conf -= 0.18
+                            conf -= 0.22
+                        } else if diff > 10 {
+                            conf -= 0.12
                         }
                     } else if dur >= 105 && dur <= 450 {
                         conf += nonOrig ? 0.0 : 0.08
                     } else if dur < 50 || dur > 720 {
                         conf -= 0.28
                     }
+                }
+                // Hard-cap non-original/stem/surround uploads so Hi-Res/FLAC tags can never inflate them to 100%.
+                if nonOrig {
+                    conf = min(conf, 0.45)
                 }
                 conf = min(1.0, max(0.0, conf))
                 guard conf >= 0.15 else { continue }

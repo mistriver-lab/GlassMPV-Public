@@ -2548,7 +2548,8 @@ private final class SpotifyMsgBridge: NSObject, WKScriptMessageHandler {
 //       匹配不确定的歌曲不写入，避免污染 Spotify 资料库。取消点赞默认不跨端传播。
 extension SpotifyService {
     private static let pushedLikeKeysKey = "GlassMusic.spotify.pushedLikeKeys"
-    private static let unmatchedLikeKeysKey = "GlassMusic.spotify.unmatchedLikeKeys"
+    private static let unmatchedLikeKeysKey = "GlassMusic.spotify.unmatchedLikeKeys.v2"
+    private static let unmatchedRetryTTL: TimeInterval = 24 * 60 * 60
 
     private struct LikeSearchResponse: Decodable {
         struct Tracks: Decodable { let items: [Item]? }
@@ -2563,12 +2564,13 @@ extension SpotifyService {
     }
 
     private func likeKey(_ s: String) -> String {
-        s.lowercased().filter { $0.isLetter || $0.isNumber }
+        ArtistNormalizer.toSimplifiedChinese(s).lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    private func authorizedWrite(method: String, path: String, jsonBody: [String: Any]) async -> Bool {
-        guard !isWebAPIRateLimited, let token = await validAccessToken(),
-              let url = URL(string: "https://api.spotify.com/v1\(path)") else { return false }
+    private func authorizedWrite(method: String, path: String, jsonBody: [String: Any]) async -> (ok: Bool, statusCode: Int) {
+        if isWebAPIRateLimited { return (false, 429) }
+        guard let token = await validAccessToken(),
+              let url = URL(string: "https://api.spotify.com/v1\(path)") else { return (false, 401) }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 12
@@ -2583,27 +2585,43 @@ extension SpotifyService {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
         guard let (_, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse else { return false }
+              let http = response as? HTTPURLResponse else { return (false, -1) }
         if http.statusCode == 429 {
             webAPIRateLimitedUntil = Date().addingTimeInterval(60)
         }
         if !(200..<300).contains(http.statusCode) {
             await AppLogger.shared.log(.spotify, "\(method) \(path) failed: HTTP \(http.statusCode)")
         }
-        return (200..<300).contains(http.statusCode)
+        return ((200..<300).contains(http.statusCode), http.statusCode)
+    }
+
+    static func extractSpotifyTrackID(from rawID: String) -> String? {
+        var cleaned = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("sp:spotify:track:") {
+            cleaned = String(cleaned.dropFirst("sp:spotify:track:".count))
+        } else if cleaned.hasPrefix("sp:track:") {
+            cleaned = String(cleaned.dropFirst("sp:track:".count))
+        } else if cleaned.hasPrefix("spotify:track:") {
+            cleaned = String(cleaned.dropFirst("spotify:track:".count))
+        } else if cleaned.hasPrefix("sp:") {
+            cleaned = String(cleaned.dropFirst(3))
+        }
+        guard cleaned.count >= 15, !cleaned.hasPrefix("embed_") else { return nil }
+        let alnum = cleaned.allSatisfy { $0.isLetter || $0.isNumber }
+        return alnum ? cleaned : nil
     }
 
     /// 严格匹配本地歌曲对应的 Spotify 曲目 ID；无法确定时返回 nil。
     private func matchSpotifyTrackID(for track: Track) async -> String? {
-        if track.id.hasPrefix("sp:") {
-            let raw = String(track.id.dropFirst(3))
-            return (raw.count >= 15 && !raw.hasPrefix("embed_")) ? raw : nil
+        if let extracted = Self.extractSpotifyTrackID(from: track.id) {
+            return extracted
         }
+        if isWebAPIRateLimited { return nil }
         let title = ArtistNormalizer.cleanTitleForSearch(track.displayTitle)
         let artist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
         guard !title.isEmpty,
               let q = "\(title) \(artist)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
-        let resp: LikeSearchResponse? = try? await authorizedGET("/search?q=\(q)&type=track&limit=5")
+        let resp: LikeSearchResponse? = try? await authorizedGET("/search?q=\(q)&type=track&limit=6")
         let wantTitle = likeKey(title)
         let wantArtist = likeKey(artist)
         for item in resp?.tracks?.items ?? [] {
@@ -2613,49 +2631,64 @@ extension SpotifyService {
                 return !k.isEmpty && (k.contains(wantArtist) || wantArtist.contains(k))
             }
             guard artistOK else { continue }
-            if let d = track.duration, d > 0, let ms = item.duration_ms, abs(Double(ms) / 1000.0 - d) > 4 { continue }
+            if let d = track.duration, d > 0, let ms = item.duration_ms, abs(Double(ms) / 1000.0 - d) > 5 { continue }
             return id
         }
         return nil
     }
 
-    /// 把一批本地红心写入 Spotify「已点赞」。返回 (成功推送数, 未能确认匹配而跳过数)。
+    /// 把一批本地红心写入 Spotify「已点赞」。返回 (成功推送数, 未能确认匹配而跳过数, 失败原因)。
     @discardableResult
-    func pushLikedTracksToSpotify(_ tracks: [Track], maxCount: Int = 150) async -> (pushed: Int, skipped: Int) {
-        guard isLoggedIn || accessToken != nil else { return (0, 0) }
+    func pushLikedTracksToSpotify(_ tracks: [Track], maxCount: Int = 150) async -> (pushed: Int, skipped: Int, lastError: String?) {
+        guard isLoggedIn || accessToken != nil else { return (0, 0, "未登录 Spotify") }
+        let now = Date().timeIntervalSince1970
         var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
-        var unmatched = Set(UserDefaults.standard.stringArray(forKey: Self.unmatchedLikeKeysKey) ?? [])
+        var unmatchedMap = (UserDefaults.standard.dictionary(forKey: Self.unmatchedLikeKeysKey) as? [String: TimeInterval] ?? [:])
+            .filter { now - $0.value < Self.unmatchedRetryTTL }
         var ids: [String] = []
         var keys: [String] = []
         var skipped = 0
-        for t in tracks where !pushedKeys.contains(t.id) && !unmatched.contains(t.id) {
+        for t in tracks where !pushedKeys.contains(t.id) && unmatchedMap[t.id] == nil {
             if ids.count >= maxCount { break }
+            if isWebAPIRateLimited { break }
             if let sid = await matchSpotifyTrackID(for: t) {
                 ids.append(sid)
                 keys.append(t.id)
-            } else {
-                unmatched.insert(t.id)
+            } else if !isWebAPIRateLimited {
+                // Use 24h TTL instead of permanent blacklist so transient search misses retry automatically.
+                unmatchedMap[t.id] = now
                 skipped += 1
             }
         }
         var pushed = 0
+        var lastError: String?
         var offset = 0
         while offset < ids.count {
-            let end = min(offset + 50, ids.count)
+            let end = min(offset + 20, ids.count)
             let chunkIDs = Array(ids[offset..<end])
             let chunkKeys = Array(keys[offset..<end])
-            if await authorizedWrite(method: "PUT", path: "/me/tracks", jsonBody: ["ids": chunkIDs]) {
+            let res = await authorizedWrite(method: "PUT", path: "/me/tracks", jsonBody: ["ids": chunkIDs])
+            if res.ok {
                 pushed += chunkIDs.count
                 pushedKeys.formUnion(chunkKeys)
+            } else {
+                lastError = res.statusCode == 429 ? "Spotify 接口限流 (HTTP 429)" : (res.statusCode == 403 ? "Spotify 拒绝写入 (HTTP 403)" : "写入失败 (HTTP \(res.statusCode))")
+                if res.statusCode == 429 || res.statusCode == 403 || res.statusCode == 401 {
+                    break
+                }
             }
             offset = end
         }
         UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
-        UserDefaults.standard.set(Array(unmatched.suffix(2000)), forKey: Self.unmatchedLikeKeysKey)
-        if pushed > 0 || skipped > 0 {
-            await AppLogger.shared.log(.spotify, "Liked push: +\(pushed) written, \(skipped) unmatched/skipped")
+        if unmatchedMap.count > 2000 {
+            let trimmed = unmatchedMap.sorted { $0.value > $1.value }.prefix(2000)
+            unmatchedMap = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.key, $0.value) })
         }
-        return (pushed, skipped)
+        UserDefaults.standard.set(unmatchedMap, forKey: Self.unmatchedLikeKeysKey)
+        if pushed > 0 || skipped > 0 || lastError != nil {
+            await AppLogger.shared.log(.spotify, "Liked push: +\(pushed) written, \(skipped) unmatched/skipped, err=\(lastError ?? "none")")
+        }
+        return (pushed, skipped, lastError)
     }
 
     /// 双向同步：先拉取 Spotify 已点赞并入本地红心，再把本地新增红心推送回 Spotify。
@@ -2672,7 +2705,10 @@ extension SpotifyService {
             UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
         }
         let result = await pushLikedTracksToSpotify(library.likedTracks)
-        let msg = "Spotify 点赞同步：拉取 \(remote.count) 首（新增 \(added)），推送 \(result.pushed) 首，\(result.skipped) 首无法确认匹配已跳过"
+        var msg = "Spotify 点赞同步：拉取 \(remote.count) 首（新增 \(added)），推送 \(result.pushed) 首，\(result.skipped) 首无法确认匹配已跳过"
+        if let err = result.lastError {
+            msg += "；\(err)"
+        }
         await AppLogger.shared.log(.spotify, msg)
         return msg
     }

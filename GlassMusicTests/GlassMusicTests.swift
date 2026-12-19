@@ -949,4 +949,13 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertFalse(LyricSyncDetector.isValidSyncedLines(badYRC, expectedDuration: 180))
         XCTAssertTrue(LyricSyncDetector.isValidSyncedLines(sample, expectedDuration: 190))
     }
+
+    func testSpotifyTrackIDExtractionHandlesAllPrefixes() {
+        XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "sp:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "sp:track:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "sp:spotify:track:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "spotify:track:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertNil(SpotifyService.extractSpotifyTrackID(from: "sp:embed_0_123456789012345"))
+        XCTAssertNil(SpotifyService.extractSpotifyTrackID(from: "itunes:123456789"))
+    }
 }
