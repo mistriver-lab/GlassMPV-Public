@@ -367,11 +367,9 @@ final class SpotifyService: ObservableObject {
             let matched = artists.first { $0.name.lowercased() == lowerTarget } ?? artists[0]
             guard !matched.id.isEmpty else { return nil }
 
-            async let topTask: SpotifyTopTracksResp? = try? authorizedGET("/artists/\(matched.id)/top-tracks?market=US")
-            async let albumsTask: SpotifyPaging<SpotifyArtistAlbumItem>? = try? authorizedGET("/artists/\(matched.id)/albums?include_groups=album,single&market=US&limit=30")
-            async let relatedTask: SpotifyRelatedArtistsResp? = try? authorizedGET("/artists/\(matched.id)/related-artists")
-
-            let (topResp, albumsPage, relatedResp) = await (topTask, albumsTask, relatedTask)
+            let topResp: SpotifyTopTracksResp? = try? await authorizedGET("/artists/\(matched.id)/top-tracks?market=US")
+            let albumsPage: SpotifyPaging<SpotifyArtistAlbumItem>? = try? await authorizedGET("/artists/\(matched.id)/albums?include_groups=album,single&market=US&limit=30")
+            let relatedResp: SpotifyRelatedArtistsResp? = try? await authorizedGET("/artists/\(matched.id)/related-artists")
             let topTracks = (topResp?.tracks ?? []).map { $0.asTrack() }
 
             var seenNames = Set<String>()
