@@ -324,11 +324,11 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 56)
             } else {
-                // 1. Native Spotify 2x3 Quick Access Grid (Liked Songs + Top Playlists)
+                // 1. Native Spotify 2x4 Quick Access Grid (Pathfinder Shortcuts + Liked Songs + Top Playlists)
                 spotifyNativeQuickGrid
 
-                // 2. Authentic Spotify Pathfinder Home Sections (identical to Spotube)
-                ForEach(spotifyHome.sections) { section in
+                // 2. Authentic Spotify Pathfinder Home Sections (identical to Spotify / Spotube)
+                ForEach(spotifyHome.sections.filter { !$0.isShortcut }) { section in
                     spotifyPathfinderSectionView(section)
                 }
 
@@ -372,27 +372,44 @@ struct HomeView: View {
 
     @ViewBuilder
     private var spotifyNativeQuickGrid: some View {
-        let quickPlaylists: [SpotifyPlaylist] = {
+        let shortcutPlaylists: [SpotifyPlaylist] = {
             var list: [SpotifyPlaylist] = []
             var seen = Set<String>()
+            // 1) Prioritize real Spotify Pathfinder HomeShortsSectionData (up to 8 shortcuts)
+            for sec in spotifyHome.sections where sec.isShortcut {
+                for item in sec.items where item.kind == .playlist {
+                    if seen.insert(item.spotifyID).inserted {
+                        list.append(SpotifyPlaylist(
+                            id: item.spotifyID,
+                            name: item.title,
+                            description: item.subtitle.isEmpty ? nil : item.subtitle,
+                            images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                        ))
+                    }
+                }
+            }
+            // 2) Fill remaining slots from Made For You + User Playlists
             for pl in spotifyHome.madeForYou + spotifyHome.playlists {
                 if seen.insert(pl.id).inserted {
                     list.append(pl)
-                    if list.count >= 5 { break }
                 }
             }
-            return list
+            return Array(list.prefix(8))
         }()
 
         let showLikedCard = !spotifyHome.likedTracks.isEmpty || !library.likedTracks.isEmpty
-        if showLikedCard || !quickPlaylists.isEmpty {
+        if showLikedCard || !shortcutPlaylists.isEmpty {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 if showLikedCard {
                     let likedPool = spotifyHome.likedTracks.isEmpty ? library.likedTracks : spotifyHome.likedTracks
-                    Button {
-                        if let first = likedPool.first {
-                            Task { await player.play(track: first, in: likedPool) }
-                        }
+                    NavigationLink {
+                        AppleMusicPlaylistDetailView(
+                            playlistID: nil,
+                            title: "已点赞的歌曲",
+                            subtitle: "Spotify 喜爱曲库",
+                            artworkURL: likedPool.first?.artworkURL,
+                            initialTracks: likedPool
+                        )
                     } label: {
                         HStack(spacing: 10) {
                             ZStack {
@@ -421,9 +438,9 @@ struct HomeView: View {
                     .buttonStyle(ScalePressButtonStyle())
                 }
 
-                ForEach(quickPlaylists.prefix(showLikedCard ? 5 : 6)) { pl in
-                    Button {
-                        Task { await openPlaylist(pl) }
+                ForEach(shortcutPlaylists.prefix(showLikedCard ? 7 : 8)) { pl in
+                    NavigationLink {
+                        SpotifyPlaylistDetailView(playlist: pl)
                     } label: {
                         HStack(spacing: 10) {
                             ArtworkView(url: pl.artworkURL, size: 56, cornerRadius: 0)
@@ -513,13 +530,16 @@ struct HomeView: View {
             .buttonStyle(ScalePressButtonStyle())
 
         case .playlist, .track:
-            Button {
-                let pl = SpotifyPlaylist(
-                    id: item.spotifyID,
-                    name: item.title,
-                    images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+            NavigationLink {
+                SpotifyPlaylistDetailView(
+                    playlist: SpotifyPlaylist(
+                        id: item.spotifyID,
+                        name: item.title,
+                        description: item.subtitle.isEmpty ? nil : item.subtitle,
+                        images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                    ),
+                    subtitleHint: item.subtitle
                 )
-                Task { await openPlaylist(pl) }
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
@@ -549,8 +569,8 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(playlists) { pl in
-                        Button {
-                            Task { await openPlaylist(pl) }
+                        NavigationLink {
+                            SpotifyPlaylistDetailView(playlist: pl)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ArtworkView(url: pl.artworkURL, size: 152, cornerRadius: 10)
@@ -1177,6 +1197,14 @@ struct HomeView: View {
     }
 
     private func hydrateFromCache(for source: HomeRecommendationSource) {
+        if source == .spotify {
+            if spotifyHome.isEmpty, let cached = SpotifyService.loadCachedHomeFeed(), !cached.isEmpty {
+                spotifyHome = cached
+                madeForYou = cached.madeForYou
+                liked = cached.likedTracks
+            }
+            return
+        }
         if let data = UserDefaults.standard.data(forKey: cacheKey(for: source)),
            let cached = try? JSONDecoder().decode([Track].self, from: data),
            !cached.isEmpty {

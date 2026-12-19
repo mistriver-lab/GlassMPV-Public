@@ -400,8 +400,9 @@ final class SpotifyService: ObservableObject {
         // Tier 2: Spotify Embed JSON (fast HTTP GET; handles algorithmic 37i9dQZF1E... playlists)
         let embedTracks = await Self.fetchEmbedPlaylistTracks(playlistID: cleanID, cookieHeader: cookieHeader)
         if !embedTracks.isEmpty {
-            await AppLogger.shared.log(.metadata, "Spotify Embed loaded \(embedTracks.count) tracks for playlist \(cleanID)")
-            return embedTracks
+            let enriched = await enrichPlaylistTrackArtworks(embedTracks)
+            await AppLogger.shared.log(.metadata, "Spotify Embed loaded \(enriched.count) tracks for playlist \(cleanID)")
+            return enriched
         }
 
         // Tier 3: Pathfinder WKWebView interceptor (personalized Daily Mix / Discover Weekly)
@@ -411,9 +412,137 @@ final class SpotifyService: ObservableObject {
             timeoutSeconds: 14.0
         )
         if !pathfinderTracks.isEmpty {
-            await AppLogger.shared.log(.metadata, "Spotify Pathfinder loaded \(pathfinderTracks.count) tracks for playlist \(cleanID)")
+            let enriched = await enrichPlaylistTrackArtworks(pathfinderTracks)
+            await AppLogger.shared.log(.metadata, "Spotify Pathfinder loaded \(enriched.count) tracks for playlist \(cleanID)")
+            return enriched
         }
         return pathfinderTracks
+    }
+
+    /// Backfills per-track album artwork when Spotify Embed returns all tracks with the same playlist cover.
+    /// Pass 1: Batch Web API `GET /v1/tracks?ids=...` (up to 50 IDs per request, ~200ms).
+    /// Pass 2: Public Spotify oEmbed (`open.spotify.com/oembed`) for any remaining tracks without unique artwork.
+    func enrichPlaylistTrackArtworks(_ tracks: [Track]) async -> [Track] {
+        guard !tracks.isEmpty else { return tracks }
+        let uniqueArts = Set(tracks.compactMap { $0.artworkURL?.absoluteString })
+        let hasSharedPlaceholder = tracks.count >= 2 && uniqueArts.count <= 1
+        let sharedPlaceholderURL = hasSharedPlaceholder ? uniqueArts.first : nil
+        let needsAny = hasSharedPlaceholder || tracks.contains { $0.artworkURL == nil }
+        guard needsAny else { return tracks }
+
+        var updated = tracks
+        var artBySpotifyID: [String: (url: URL, album: String?)] = [:]
+
+        // Extract valid Spotify track IDs
+        let spotifyIDs: [String] = updated.compactMap { track in
+            guard track.id.hasPrefix("sp:") else { return nil }
+            let raw = String(track.id.dropFirst(3))
+            guard raw.count >= 15, !raw.hasPrefix("embed_") else { return nil }
+            return raw
+        }
+
+        // Pass 1: Fast batch Web API `/tracks?ids=...` (50 tracks per HTTP request)
+        if !spotifyIDs.isEmpty, await validAccessToken() != nil {
+            var offset = 0
+            while offset < spotifyIDs.count {
+                let end = min(offset + 50, spotifyIDs.count)
+                let chunk = Array(spotifyIDs[offset..<end])
+                offset = end
+                let idsParam = chunk.joined(separator: ",")
+                if let resp: SpotifyTracksBatchResponse = try? await authorizedGET("/tracks?ids=\(idsParam)") {
+                    for item in resp.tracks ?? [] {
+                        guard let st = item, !st.id.isEmpty, let art = st.artworkURL else { continue }
+                        artBySpotifyID[st.id] = (art, st.album?.name)
+                    }
+                }
+            }
+        }
+
+        // Apply Pass 1 results
+        for idx in updated.indices {
+            guard updated[idx].id.hasPrefix("sp:") else { continue }
+            let spID = String(updated[idx].id.dropFirst(3))
+            if let hit = artBySpotifyID[spID] {
+                updated[idx].artworkURL = hit.url
+                if let albumName = hit.album, !albumName.isEmpty {
+                    updated[idx].album = albumName
+                }
+            }
+        }
+
+        // Pass 2: Public Spotify oEmbed fallback for tracks still stuck on the shared playlist cover or nil
+        let stillNeedingIndices: [Int] = updated.indices.filter { idx in
+            guard updated[idx].id.hasPrefix("sp:") else { return false }
+            let raw = String(updated[idx].id.dropFirst(3))
+            guard raw.count >= 15, !raw.hasPrefix("embed_") else { return false }
+            let cur = updated[idx].artworkURL?.absoluteString
+            return cur == nil || (sharedPlaceholderURL != nil && cur == sharedPlaceholderURL)
+        }
+
+        if !stillNeedingIndices.isEmpty {
+            let capped = Array(stillNeedingIndices.prefix(40))
+            let oembedResults: [(Int, URL)] = await withTaskGroup(of: (Int, URL?).self) { group in
+                var results: [(Int, URL)] = []
+                var nextPos = 0
+                let maxConcurrent = 6
+
+                while nextPos < min(maxConcurrent, capped.count) {
+                    let rowIdx = capped[nextPos]
+                    let spID = String(updated[rowIdx].id.dropFirst(3))
+                    group.addTask {
+                        let url = await Self.fetchOEmbedTrackArtwork(spotifyTrackID: spID)
+                        return (rowIdx, url)
+                    }
+                    nextPos += 1
+                }
+
+                for await (rowIdx, url) in group {
+                    if let url {
+                        results.append((rowIdx, url))
+                    }
+                    if nextPos < capped.count {
+                        let nextRowIdx = capped[nextPos]
+                        let spID = String(updated[nextRowIdx].id.dropFirst(3))
+                        nextPos += 1
+                        group.addTask {
+                            let u = await Self.fetchOEmbedTrackArtwork(spotifyTrackID: spID)
+                            return (nextRowIdx, u)
+                        }
+                    }
+                }
+                return results
+            }
+
+            for (rowIdx, url) in oembedResults {
+                updated[rowIdx].artworkURL = url
+            }
+        }
+
+        return updated
+    }
+
+    /// Zero-auth public Spotify oEmbed endpoint returning the official per-track album cover thumbnail.
+    nonisolated static func fetchOEmbedTrackArtwork(spotifyTrackID: String) async -> URL? {
+        guard !spotifyTrackID.isEmpty,
+              let url = URL(string: "https://open.spotify.com/oembed?url=https://open.spotify.com/track/\(spotifyTrackID)") else {
+            return nil
+        }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return nil
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let thumb = json["thumbnail_url"] as? String,
+                  !thumb.isEmpty else {
+                return nil
+            }
+            return URL(string: thumb)
+        } catch {
+            return nil
+        }
     }
 
     /// Fetches tracks from `https://open.spotify.com/embed/playlist/{id}` via `__NEXT_DATA__` JSON.
@@ -564,17 +693,16 @@ final class SpotifyService: ObservableObject {
             ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
             : nil
 
-        // Ensure we have a fresh Bearer token once before fanning out Web API calls.
-        if (accessToken ?? "").isEmpty || (tokenExpiry ?? .distantPast) < Date() {
-            if cookieHeader != nil {
-                _ = await refreshFromWebCookieIfAvailable()
-            }
-        }
+        let hasValidToken = isLoggedIn
+            && !(accessToken ?? "").isEmpty
+            && (tokenExpiry ?? .distantPast) > Date()
 
-        // Run Pathfinder native home fetch and Web API shelves concurrently so UI never stalls serially.
-        async let pathfinderTask = SpotifyWebTokenBridge.shared.fetchNativeHomeSections(
+        // Single-pass optimization: launch Pathfinder WKWebView immediately (with non-essential resources blocked).
+        // It captures BOTH the native Spotify home sections AND a fresh Bearer/client token in one boot,
+        // eliminating the previous serial double-WKWebView startup penalty.
+        async let pathfinderTask = SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
             usingCookieHeader: cookieHeader,
-            timeoutSeconds: 14.0
+            timeoutSeconds: 12.0
         )
 
         var allPlaylists: [SpotifyPlaylist] = []
@@ -585,7 +713,7 @@ final class SpotifyService: ObservableObject {
         var savedAlbums: [SpotifyAlbum] = []
         var newReleases: [SpotifyAlbum] = []
 
-        if isLoggedIn, let token = accessToken, !token.isEmpty {
+        if hasValidToken {
             async let playlistsTask = fetchPlaylists()
             async let likedTask = fetchLikedTracks()
             async let recentTask = fetchRecentlyPlayed()
@@ -603,7 +731,32 @@ final class SpotifyService: ObservableObject {
             newReleases = await newReleasesTask
         }
 
-        let pathfinderSections = await pathfinderTask
+        let homeCapture = await pathfinderTask
+        let pathfinderSections = homeCapture.sections
+
+        // Apply freshly captured token from the single Pathfinder pass, then fetch Web API shelves if we hadn't yet.
+        if let freshToken = homeCapture.token, !freshToken.isEmpty {
+            applyWebSession(accessToken: freshToken, clientToken: homeCapture.clientToken, cookieHeader: cookieHeader)
+        }
+
+        if !hasValidToken, isLoggedIn, let token = accessToken, !token.isEmpty {
+            async let playlistsTask = fetchPlaylists()
+            async let likedTask = fetchLikedTracks()
+            async let recentTask = fetchRecentlyPlayed()
+            async let topArtistsTask = fetchTopArtists()
+            async let topTracksTask = fetchTopTracks()
+            async let savedAlbumsTask = fetchSavedAlbums()
+            async let newReleasesTask = fetchNewReleases()
+
+            allPlaylists = await playlistsTask
+            likedTracks = await likedTask
+            recentTracks = await recentTask
+            topArtists = await topArtistsTask
+            topTracks = await topTracksTask
+            savedAlbums = await savedAlbumsTask
+            newReleases = await newReleasesTask
+        }
+
         await AppLogger.shared.log(.spotify, "Native Home feed: pathfinder=\(pathfinderSections.count) sections, playlists=\(allPlaylists.count), liked=\(likedTracks.count), recent=\(recentTracks.count)")
 
         let mfyKeywords = ["Discover Weekly", "Daily Mix", "Release Radar", "Your Daily Mix", "On Repeat", "Repeat Rewind", "Daylist", "每日混音", "每周发现", "新歌雷达"]
@@ -611,7 +764,7 @@ final class SpotifyService: ObservableObject {
             mfyKeywords.contains { pl.name.localizedCaseInsensitiveContains($0) }
         }
 
-        return SpotifyNativeHomeFeed(
+        let feed = SpotifyNativeHomeFeed(
             sections: pathfinderSections,
             madeForYou: madeForYou,
             playlists: allPlaylists,
@@ -622,6 +775,29 @@ final class SpotifyService: ObservableObject {
             savedAlbums: savedAlbums,
             newReleases: newReleases
         )
+        if !feed.isEmpty {
+            Self.saveCachedHomeFeed(feed)
+        }
+        return feed
+    }
+
+    // MARK: - Instant Disk Cache for Spotify Native Home (0ms Cold Start)
+
+    private static let homeCacheKey = "GlassMusic.spotifyNativeHomeCache.v1"
+
+    nonisolated static func loadCachedHomeFeed() -> SpotifyNativeHomeFeed? {
+        guard let data = UserDefaults.standard.data(forKey: homeCacheKey),
+              let snap = try? JSONDecoder().decode(SpotifyNativeHomeCacheSnapshot.self, from: data) else {
+            return nil
+        }
+        return snap.asFeed()
+    }
+
+    nonisolated static func saveCachedHomeFeed(_ feed: SpotifyNativeHomeFeed) {
+        let snap = SpotifyNativeHomeCacheSnapshot(feed: feed)
+        if let data = try? JSONEncoder().encode(snap) {
+            UserDefaults.standard.set(data, forKey: homeCacheKey)
+        }
     }
 
     /// Syncs the signed-in user's Spotify playlists and Liked Songs directly into LibraryStore.
@@ -894,10 +1070,14 @@ private struct SpotifyNewReleasesResponse: Decodable {
     var albums: SpotifyPaging<SpotifyAlbum>?
 }
 
+private struct SpotifyTracksBatchResponse: Decodable {
+    var tracks: [SpotifyTrack?]?
+}
+
 // MARK: - Native Spotify Home Models (Spotube-style Pathfinder + Web API)
 
-struct SpotifyNativeHomeItem: Identifiable, Sendable {
-    enum Kind: String, Sendable {
+struct SpotifyNativeHomeItem: Identifiable, Sendable, Codable {
+    enum Kind: String, Sendable, Codable {
         case playlist
         case album
         case artist
@@ -912,10 +1092,108 @@ struct SpotifyNativeHomeItem: Identifiable, Sendable {
     let artworkURL: URL?
 }
 
-struct SpotifyNativeHomeSection: Identifiable, Sendable {
+struct SpotifyNativeHomeSection: Identifiable, Sendable, Codable {
     let id: String
     let title: String
     let items: [SpotifyNativeHomeItem]
+    var isShortcut: Bool = false
+}
+
+struct SpotifyNativeHomeCacheSnapshot: Codable {
+    struct CachedPlaylist: Codable {
+        let id: String
+        let name: String
+        let description: String?
+        let artworkURL: String?
+        let trackCount: Int?
+    }
+    struct CachedArtist: Codable {
+        let id: String
+        let name: String
+        let artworkURL: String?
+    }
+    struct CachedAlbum: Codable {
+        let id: String
+        let name: String
+        let artist: String
+        let artworkURL: String?
+    }
+
+    let sections: [SpotifyNativeHomeSection]
+    let madeForYou: [CachedPlaylist]
+    let playlists: [CachedPlaylist]
+    let likedTracks: [Track]
+    let recentTracks: [Track]
+    let topArtists: [CachedArtist]
+    let topTracks: [Track]
+    let savedAlbums: [CachedAlbum]
+    let newReleases: [CachedAlbum]
+
+    init(feed: SpotifyNativeHomeFeed) {
+        self.sections = feed.sections
+        self.madeForYou = feed.madeForYou.map {
+            CachedPlaylist(id: $0.id, name: $0.name, description: $0.description, artworkURL: $0.artworkURL?.absoluteString, trackCount: $0.trackCount)
+        }
+        self.playlists = feed.playlists.prefix(24).map {
+            CachedPlaylist(id: $0.id, name: $0.name, description: $0.description, artworkURL: $0.artworkURL?.absoluteString, trackCount: $0.trackCount)
+        }
+        self.likedTracks = Array(feed.likedTracks.prefix(30))
+        self.recentTracks = Array(feed.recentTracks.prefix(20))
+        self.topArtists = feed.topArtists.prefix(15).map {
+            CachedArtist(id: $0.id, name: $0.name, artworkURL: $0.artworkURL?.absoluteString)
+        }
+        self.topTracks = Array(feed.topTracks.prefix(20))
+        self.savedAlbums = feed.savedAlbums.prefix(15).map {
+            CachedAlbum(id: $0.id, name: $0.name, artist: $0.artistNames, artworkURL: $0.artworkURL?.absoluteString)
+        }
+        self.newReleases = feed.newReleases.prefix(15).map {
+            CachedAlbum(id: $0.id, name: $0.name, artist: $0.artistNames, artworkURL: $0.artworkURL?.absoluteString)
+        }
+    }
+
+    func asFeed() -> SpotifyNativeHomeFeed {
+        SpotifyNativeHomeFeed(
+            sections: sections,
+            madeForYou: madeForYou.map {
+                SpotifyPlaylist(id: $0.id, name: $0.name, description: $0.description, images: $0.artworkURL.map { [SpotifyImage(url: $0)] }, trackCount: $0.trackCount)
+            },
+            playlists: playlists.map {
+                SpotifyPlaylist(id: $0.id, name: $0.name, description: $0.description, images: $0.artworkURL.map { [SpotifyImage(url: $0)] }, trackCount: $0.trackCount)
+            },
+            likedTracks: likedTracks,
+            recentTracks: recentTracks,
+            topArtists: topArtists.compactMap { artist in
+                let payload: [String: Any] = [
+                    "id": artist.id,
+                    "name": artist.name,
+                    "images": artist.artworkURL.map { [["url": $0]] } ?? []
+                ]
+                guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+                return try? JSONDecoder().decode(SpotifyArtist.self, from: data)
+            },
+            topTracks: topTracks,
+            savedAlbums: savedAlbums.compactMap { album in
+                let payload: [String: Any] = [
+                    "id": album.id,
+                    "name": album.name,
+                    "images": album.artworkURL.map { [["url": $0]] } ?? [],
+                    "artists": [["id": "", "name": album.artist]]
+                ]
+                guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+                return try? JSONDecoder().decode(SpotifyAlbum.self, from: data)
+            },
+            newReleases: newReleases.compactMap { album in
+                let payload: [String: Any] = [
+                    "id": album.id,
+                    "name": album.name,
+                    "images": album.artworkURL.map { [["url": $0]] } ?? [],
+                    "artists": [["id": "", "name": album.artist]]
+                ]
+                guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+                return try? JSONDecoder().decode(SpotifyAlbum.self, from: data)
+            }
+        )
+    }
 }
 
 struct SpotifyNativeHomeFeed: Sendable {
@@ -953,6 +1231,47 @@ final class SpotifyWebTokenBridge: NSObject {
         let token: String?
         let clientToken: String?
         let playlists: [SpotifyPlaylist]
+    }
+
+    struct WebHomeCapture: Sendable {
+        let sections: [SpotifyNativeHomeSection]
+        let token: String?
+        let clientToken: String?
+    }
+
+    private var cachedBlockRuleList: WKContentRuleList?
+
+    /// Compiles and caches a WebKit content rule list blocking images, fonts, media, and stylesheets
+    /// in hidden Pathfinder WKWebViews so open.spotify.com boots 3x-5x faster with minimal memory.
+    private func attachNonEssentialResourceBlocker(to ucc: WKUserContentController, completion: @escaping @MainActor () -> Void) {
+        if let existing = cachedBlockRuleList {
+            ucc.add(existing)
+            completion()
+            return
+        }
+        let rules = """
+        [
+          {
+            "trigger": {
+              "url-filter": ".*",
+              "resource-type": ["image", "style-sheet", "font", "media", "svg-document"]
+            },
+            "action": { "type": "block" }
+          }
+        ]
+        """
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "GlassMusicSpotifyFastPathfinder",
+            encodedContentRuleList: rules
+        ) { [weak self] ruleList, _ in
+            Task { @MainActor in
+                if let ruleList {
+                    self?.cachedBlockRuleList = ruleList
+                    ucc.add(ruleList)
+                }
+                completion()
+            }
+        }
     }
 
     static let tokenHookScript = """
@@ -1137,7 +1456,7 @@ final class SpotifyWebTokenBridge: NSObject {
 
     private var homeWebView: WKWebView?
     private var homeBridge: SpotifyMsgBridge?
-    private var homeContinuation: CheckedContinuation<[SpotifyNativeHomeSection], Never>?
+    private var homeContinuation: CheckedContinuation<WebHomeCapture, Never>?
     private var homeTimeoutTask: Task<Void, Never>?
 
     private var libraryWebView: WKWebView?
@@ -1174,12 +1493,17 @@ final class SpotifyWebTokenBridge: NSObject {
             var sec = rawSections[i];
             if (!sec) continue;
             var secTitle = (sec.data && sec.data.title && (sec.data.title.transformedLabel || sec.data.title.text)) || '';
+            var secType = (sec.data && sec.data.__typename) || '';
             var rawItems = (sec.sectionItems && sec.sectionItems.items) || [];
             if (!Array.isArray(rawItems) || rawItems.length === 0) continue;
+            var isShortcut = (secType === 'HomeShortsSectionData') || (!secTitle && i === 0 && rawItems.length <= 8);
             var items = [];
             for (var j = 0; j < rawItems.length; j++) {
               var entry = rawItems[j];
               var content = entry && entry.content && entry.content.data;
+              if (content && content.data && !content.uri) {
+                content = content.data;
+              }
               if (!content) continue;
               var uri = content.uri || entry.uri || '';
               var parts = uri.split(':');
@@ -1199,6 +1523,7 @@ final class SpotifyWebTokenBridge: NSObject {
               var art = '';
               var imgSources = (content.images && content.images.items && content.images.items[0] && content.images.items[0].sources)
                 || (content.coverArt && content.coverArt.sources)
+                || (content.albumOfTrack && content.albumOfTrack.coverArt && content.albumOfTrack.coverArt.sources)
                 || (content.visuals && content.visuals.avatarImage && content.visuals.avatarImage.sources)
                 || [];
               if (Array.isArray(imgSources) && imgSources.length > 0) {
@@ -1209,7 +1534,7 @@ final class SpotifyWebTokenBridge: NSObject {
               }
             }
             if (items.length > 0) {
-              out.push({ id: sec.uri || ('sec_' + i), title: secTitle || 'Spotify 推荐', items: items });
+              out.push({ id: sec.uri || ('sec_' + i), title: secTitle || (isShortcut ? '快捷入口' : 'Spotify 推荐'), isShortcut: !!isShortcut, items: items });
             }
           }
           return out.length > 0 ? out : null;
@@ -1354,7 +1679,11 @@ final class SpotifyWebTokenBridge: NSObject {
     """
 
     func fetchNativeHomeSections(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 14.0) async -> [SpotifyNativeHomeSection] {
-        finishHome(with: [])
+        await fetchNativeHomeCapture(usingCookieHeader: cookieHeader, timeoutSeconds: timeoutSeconds).sections
+    }
+
+    func fetchNativeHomeCapture(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 12.0) async -> WebHomeCapture {
+        finishHome(with: WebHomeCapture(sections: [], token: nil, clientToken: nil))
 
         return await withCheckedContinuation { cont in
             self.homeContinuation = cont
@@ -1367,8 +1696,10 @@ final class SpotifyWebTokenBridge: NSObject {
             let msgBridge = SpotifyMsgBridge { [weak self] dict in
                 guard let self, let rawSections = dict["sections"] as? [[String: Any]] else { return }
                 let parsed = Self.parseHomeSections(rawSections)
+                let tok = (dict["accessToken"] as? String).flatMap { $0.count > 40 ? $0 : nil }
+                let ct = (dict["clientToken"] as? String).flatMap { $0.count > 10 ? $0 : nil }
                 if !parsed.isEmpty {
-                    self.finishHome(with: parsed)
+                    self.finishHome(with: WebHomeCapture(sections: parsed, token: tok, clientToken: ct))
                 }
             }
             self.homeBridge = msgBridge
@@ -1382,36 +1713,43 @@ final class SpotifyWebTokenBridge: NSObject {
             ))
             config.userContentController = ucc
 
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-            wv.alpha = 0.01
-            wv.isUserInteractionEnabled = false
-            wv.customUserAgent = BilibiliAudioResolver.desktopUA
-            Self.attachHiddenWebView(wv)
-            self.homeWebView = wv
+            let startWebView: @MainActor () -> Void = { [weak self] in
+                guard let self, self.homeContinuation != nil else { return }
+                let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+                wv.alpha = 0.01
+                wv.isUserInteractionEnabled = false
+                wv.customUserAgent = BilibiliAudioResolver.desktopUA
+                Self.attachHiddenWebView(wv)
+                self.homeWebView = wv
 
-            let loadHome: @MainActor () -> Void = { [weak wv] in
-                if let url = URL(string: "https://open.spotify.com/") {
-                    wv?.load(URLRequest(url: url))
+                let loadHome: @MainActor () -> Void = { [weak wv] in
+                    if let url = URL(string: "https://open.spotify.com/") {
+                        wv?.load(URLRequest(url: url))
+                    }
                 }
-            }
 
-            if let header = cookieHeader, !header.isEmpty {
-                let cookies = Self.makeHTTPCookies(from: header)
-                if !cookies.isEmpty {
-                    Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
-                        Task { @MainActor in loadHome() }
+                if let header = cookieHeader, !header.isEmpty {
+                    let cookies = Self.makeHTTPCookies(from: header)
+                    if !cookies.isEmpty {
+                        Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
+                            Task { @MainActor in loadHome() }
+                        }
+                    } else {
+                        loadHome()
                     }
                 } else {
                     loadHome()
                 }
-            } else {
-                loadHome()
+            }
+
+            self.attachNonEssentialResourceBlocker(to: ucc) {
+                startWebView()
             }
 
             homeTimeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
                 await MainActor.run {
-                    self?.finishHome(with: [])
+                    self?.finishHome(with: WebHomeCapture(sections: [], token: nil, clientToken: nil))
                 }
             }
         }
@@ -1502,7 +1840,7 @@ final class SpotifyWebTokenBridge: NSObject {
         }
     }
 
-    private func finishHome(with result: [SpotifyNativeHomeSection]) {
+    private func finishHome(with result: WebHomeCapture) {
         homeTimeoutTask?.cancel()
         homeTimeoutTask = nil
         if let wv = homeWebView {
@@ -1660,10 +1998,12 @@ final class SpotifyWebTokenBridge: NSObject {
                 )
             }
             if !items.isEmpty {
+                let isShortcut = (sec["isShortcut"] as? Bool) ?? false
                 result.append(SpotifyNativeHomeSection(
                     id: secID,
-                    title: title.isEmpty ? "为你推荐" : title,
-                    items: items
+                    title: title.isEmpty ? (isShortcut ? "快捷入口" : "为你推荐") : title,
+                    items: items,
+                    isShortcut: isShortcut
                 ))
             }
         }

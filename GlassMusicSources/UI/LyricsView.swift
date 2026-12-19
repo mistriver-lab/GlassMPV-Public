@@ -53,6 +53,7 @@ struct AppleMusicLyricsContent: View {
     @State private var scrollResumeTask: Task<Void, Never>?
     @State private var isDraggingProgress = false
     @State private var dragProgress: TimeInterval = 0
+    @State private var activeLineIndex: Int?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -251,128 +252,131 @@ struct AppleMusicLyricsContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - 1:1 Apple Music Depth-of-Field Lyrics Scroll
+    // MARK: - 120Hz Smooth Apple Music Synced Lyrics Scroll (Zero ScrollView TimelineView Rebuilds)
 
     private var lyricsScrollBody: some View {
-        TimelineView(.periodic(from: .now, by: 0.08)) { _ in
-            let now = player.currentTime() + player.lyricsOffset
-            let currentIndex = player.currentLineIndex()
-            let lines = player.lyricLines
+        let lines = player.lyricLines
 
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 26) {
-                        // Top breathing room so first line centers naturally
-                        Color.clear.frame(height: 54)
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 26) {
+                    // Top breathing room so first line centers naturally
+                    Color.clear.frame(height: 54)
 
-                        // Intro interlude dots before first lyric line
-                        if player.lyricsSynced, let first = lines.first, first.time >= 4.0, now < first.time {
-                            InterludeDotsView(
-                                progress: min(max(now / max(first.time, 0.1), 0), 1),
-                                isActive: true
-                            )
+                    // Intro interlude dots before first lyric line (scoped TimelineView only here)
+                    if player.lyricsSynced, let first = lines.first, first.time >= 4.0, activeLineIndex == nil {
+                        ScopedIntroInterludeView(firstLineTime: first.time, isPaused: !player.isPlaying || isUserScrolling)
                             .id("intro-dots")
+                    }
+
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
+                        let isCurrent = player.lyricsSynced && (line.index == activeLineIndex)
+                        let distance = activeLineIndex.map { abs(line.index - $0) } ?? 0
+                        let nextTime = (idx + 1 < lines.count) ? lines[idx + 1].time : max(player.duration, line.time + 5)
+
+                        AppleMusicLyricRow(
+                            line: line,
+                            nextLineTime: nextTime,
+                            isCurrent: isCurrent,
+                            isSynced: player.lyricsSynced,
+                            distance: distance,
+                            isUserScrolling: isUserScrolling,
+                            showTranslation: showTranslation,
+                            enableWordGlow: enableWordGlow,
+                            useLargeFont: useLargeFont
+                        )
+                        .equatable()
+                        .id(line.index)
+                        .onTapGesture {
+                            guard line.time >= 0 else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            isUserScrolling = false
+                            scrollResumeTask?.cancel()
+                            activeLineIndex = line.index
+                            player.seek(to: max(line.time - player.lyricsOffset, 0))
+                            withAnimation(.smooth(duration: 0.42)) {
+                                proxy.scrollTo(line.index, anchor: UnitPoint(x: 0.5, y: 0.34))
+                            }
                         }
 
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
-                            let isCurrent = player.lyricsSynced && (line.index == currentIndex)
-                            let distance = currentIndex.map { abs(line.index - $0) } ?? 0
-                            let nextTime = (idx + 1 < lines.count) ? lines[idx + 1].time : max(player.duration, line.time + 5)
-                            let lineDuration = max(nextTime - line.time, 0.4)
-                            let lineProgress = isCurrent
-                                ? min(max((now - line.time) / lineDuration, 0), 1)
-                                : (currentIndex.map { line.index < $0 ? 1.0 : 0.0 } ?? 0.0)
-
-                            AppleMusicLyricRow(
-                                line: line,
-                                isCurrent: isCurrent,
-                                isSynced: player.lyricsSynced,
-                                distance: distance,
-                                progress: lineProgress,
-                                currentTime: now,
-                                isUserScrolling: isUserScrolling,
-                                showTranslation: showTranslation,
-                                enableWordGlow: enableWordGlow,
-                                useLargeFont: useLargeFont
+                        // Instrumental gap dots between distant lines (>= 8s gap), scoped to active line only
+                        if isCurrent,
+                           idx + 1 < lines.count,
+                           (nextTime - line.time) >= 8.0 {
+                            ScopedGapInterludeView(
+                                lineTime: line.time,
+                                nextLineTime: nextTime,
+                                isPaused: !player.isPlaying || isUserScrolling
                             )
-                            .id(line.index)
-                            .onTapGesture {
-                                guard line.time >= 0 else { return }
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                isUserScrolling = false
-                                scrollResumeTask?.cancel()
-                                player.seek(to: max(line.time - player.lyricsOffset, 0))
-                                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                                    proxy.scrollTo(line.index, anchor: UnitPoint(x: 0.5, y: 0.34))
-                                }
-                            }
-
-                            // Instrumental gap dots between distant lines (>= 8s gap)
-                            if player.lyricsSynced,
-                               idx + 1 < lines.count,
-                               (nextTime - line.time) >= 8.0,
-                               isCurrent,
-                               now > line.time + 3.2,
-                               now < nextTime - 0.5 {
-                                let gapStart = line.time + 3.2
-                                let gapTotal = max(nextTime - gapStart, 0.5)
-                                InterludeDotsView(
-                                    progress: min(max((now - gapStart) / gapTotal, 0), 1),
-                                    isActive: true
-                                )
-                            }
                         }
+                    }
 
-                        // Bottom breathing room
-                        Color.clear.frame(height: 140)
-                    }
-                    .padding(.horizontal, 26)
+                    // Bottom breathing room
+                    Color.clear.frame(height: 140)
                 }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 6)
-                        .onChanged { _ in
-                            markUserScrolling()
-                        }
-                )
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.12),
-                            .init(color: .black, location: 0.80),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .onChange(of: currentIndex) { _, newValue in
-                    guard !isUserScrolling, let newValue else { return }
-                    withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) {
-                        proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.30))
+                .padding(.horizontal, 26)
+            }
+            .onScrollPhaseChange { _, newPhase in
+                switch newPhase {
+                case .interacting, .decelerating:
+                    scrollResumeTask?.cancel()
+                    if !isUserScrolling {
+                        isUserScrolling = true
                     }
+                case .idle:
+                    if isUserScrolling {
+                        scheduleScrollResume()
+                    }
+                default:
+                    break
                 }
-                .onAppear {
-                    if let currentIndex {
-                        proxy.scrollTo(currentIndex, anchor: UnitPoint(x: 0.5, y: 0.30))
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.10),
+                        .init(color: .black, location: 0.82),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .onChange(of: activeLineIndex) { _, newValue in
+                guard !isUserScrolling, let newValue else { return }
+                withAnimation(.smooth(duration: 0.48)) {
+                    proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: 0.30))
+                }
+            }
+            .onAppear {
+                let idx = player.currentLineIndex()
+                activeLineIndex = idx
+                if let idx {
+                    proxy.scrollTo(idx, anchor: UnitPoint(x: 0.5, y: 0.30))
+                }
+            }
+            .task(id: "\(player.currentTrack?.id ?? "")|\(player.lyricLines.count)|\(player.lyricsOffset)") {
+                activeLineIndex = player.currentLineIndex()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled else { break }
+                    let idx = player.currentLineIndex()
+                    if idx != activeLineIndex {
+                        activeLineIndex = idx
                     }
                 }
             }
         }
     }
 
-    private func markUserScrolling() {
-        if !isUserScrolling {
-            withAnimation(.easeOut(duration: 0.2)) {
-                isUserScrolling = true
-            }
-        }
+    private func scheduleScrollResume() {
         scrollResumeTask?.cancel()
         scrollResumeTask = Task {
-            try? await Task.sleep(for: .seconds(3.5))
+            try? await Task.sleep(for: .seconds(3.0))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.35)) {
+                withAnimation(.easeInOut(duration: 0.28)) {
                     isUserScrolling = false
                 }
             }
@@ -454,77 +458,109 @@ struct AppleMusicLyricsContent: View {
     }
 }
 
-// MARK: - Single Apple Music Lyric Line (Clean Typography + True Depth-of-Field Blur + Spring Elevation, Zero White-Box Artifact)
+// MARK: - Single Apple Music Lyric Line (Equatable Zero-Jitter + Scoped Active-Line Timeline)
 
-private struct AppleMusicLyricRow: View {
+private struct AppleMusicLyricRow: View, Equatable {
     let line: LyricLine
+    let nextLineTime: TimeInterval
     let isCurrent: Bool
     let isSynced: Bool
     let distance: Int
-    let progress: Double
-    let currentTime: TimeInterval
     let isUserScrolling: Bool
     let showTranslation: Bool
     let enableWordGlow: Bool
     let useLargeFont: Bool
 
+    static func == (lhs: AppleMusicLyricRow, rhs: AppleMusicLyricRow) -> Bool {
+        lhs.line.id == rhs.line.id
+            && lhs.isCurrent == rhs.isCurrent
+            && lhs.isSynced == rhs.isSynced
+            && min(lhs.distance, 3) == min(rhs.distance, 3)
+            && lhs.isUserScrolling == rhs.isUserScrolling
+            && lhs.showTranslation == rhs.showTranslation
+            && lhs.enableWordGlow == rhs.enableWordGlow
+            && lhs.useLargeFont == rhs.useLargeFont
+    }
+
     private var mainFontSize: CGFloat {
-        useLargeFont ? 35 : 30
+        useLargeFont ? 34 : 29
     }
 
     private var translationFontSize: CGFloat {
-        useLargeFont ? 21 : 18
-    }
-
-    private var targetBlur: CGFloat {
-        guard isSynced, !isUserScrolling, !isCurrent else { return 0 }
-        switch distance {
-        case 1: return 1.5
-        case 2: return 2.8
-        default: return 4.4
-        }
+        useLargeFont ? 20 : 17
     }
 
     private var targetOpacity: Double {
         guard isSynced else { return 0.92 }
-        if isUserScrolling { return isCurrent ? 1.0 : 0.78 }
+        if isUserScrolling { return isCurrent ? 1.0 : 0.72 }
         if isCurrent { return 1.0 }
         switch distance {
         case 1: return 0.44
-        case 2: return 0.30
-        default: return 0.20
+        case 2: return 0.28
+        default: return 0.18
         }
     }
 
-    private var cascadeDelay: Double {
-        guard !isUserScrolling else { return 0 }
-        return min(Double(distance) * 0.028, 0.14)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if isCurrent && isSynced && enableWordGlow {
+                ActiveLyricLineText(
+                    line: line,
+                    nextLineTime: nextLineTime,
+                    fontSize: mainFontSize,
+                    isUserScrolling: isUserScrolling
+                )
+            } else {
+                Text(line.text)
+                    .font(.system(size: mainFontSize, weight: .bold, design: .default))
+                    .foregroundStyle(Color.white)
+                    .lineSpacing(4)
+            }
+
+            if showTranslation, let trans = line.translation, !trans.isEmpty {
+                Text(trans)
+                    .font(.system(size: translationFontSize, weight: .semibold, design: .default))
+                    .lineSpacing(2)
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.60))
+            }
+        }
+        .scaleEffect(isCurrent ? 1.04 : 0.97, anchor: .leading)
+        .opacity(targetOpacity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .animation(.smooth(duration: 0.34), value: isCurrent)
+        .animation(.easeOut(duration: 0.18), value: isUserScrolling)
+    }
+}
+
+/// Scoped 30fps word-by-word highlight view mounted ONLY for the single currently singing lyric line.
+/// Avoids baselineOffset layout thrashing so vertical line heights remain rock-solid with zero stutter.
+private struct ActiveLyricLineText: View {
+    let line: LyricLine
+    let nextLineTime: TimeInterval
+    let fontSize: CGFloat
+    let isUserScrolling: Bool
+
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying || isUserScrolling)) { _ in
+            let now = player.currentTime() + player.lyricsOffset
+            Text(attributedText(at: now))
+                .font(.system(size: fontSize, weight: .bold, design: .default))
+                .lineSpacing(4)
+        }
     }
 
-    /// Apple Music Sing style word-by-word flowing highlight using AttributedString.
-    /// Uses true YRC / Enhanced LRC word timestamps when available, or smooth character interpolation otherwise.
-    private var renderedLyricText: AttributedString {
-        guard isCurrent, isSynced, enableWordGlow else {
-            var plain = AttributedString(line.text)
-            plain.foregroundColor = Color.white
-            return plain
-        }
-
+    private func attributedText(at now: TimeInterval) -> AttributedString {
         if !line.words.isEmpty {
             var result = AttributedString()
             for word in line.words {
-                let rawFrac = (currentTime - word.startTime) / max(word.duration, 0.06)
+                let rawFrac = (now - word.startTime) / max(word.duration, 0.06)
                 let clamped = min(max(rawFrac, 0), 1)
-                let alpha = 0.38 + 0.62 * clamped
-                // Apple Music Sing subtle vertical bounce as each word is sung.
-                let bounce = rawFrac >= 0 && rawFrac <= 1.25
-                    ? CGFloat(sin(min(rawFrac, 1.0) * .pi) * 2.8)
-                    : 0
+                let alpha = 0.42 + 0.58 * clamped
                 var segment = AttributedString(word.text)
                 segment.foregroundColor = Color.white.opacity(alpha)
-                if bounce > 0.05 {
-                    segment.baselineOffset = bounce
-                }
                 result.append(segment)
             }
             return result
@@ -532,57 +568,59 @@ private struct AppleMusicLyricRow: View {
 
         let chars = Array(line.text)
         guard !chars.isEmpty else { return AttributedString("") }
+        let lineDuration = max(nextLineTime - line.time, 0.4)
+        let progress = min(max((now - line.time) / lineDuration, 0), 1)
         let total = Double(chars.count)
         let cursor = progress * total
-        let softEdge = 2.4
+        let softEdge = 2.6
         var result = AttributedString()
         for (idx, ch) in chars.enumerated() {
-            let pos = Double(idx)
-            let local = min(max((cursor - pos + softEdge * 0.5) / softEdge, 0), 1)
-            let alpha = 0.40 + 0.60 * local
-            // Active singing wave lift across the current syllable cluster.
-            let waveDist = abs(cursor - pos)
-            let bounce: CGFloat = waveDist < 2.2 ? CGFloat(cos((waveDist / 2.2) * (.pi / 2.0)) * 2.6) : 0
+            let local = min(max((cursor - Double(idx) + softEdge * 0.5) / softEdge, 0), 1)
+            let alpha = 0.42 + 0.58 * local
             var segment = AttributedString(String(ch))
             segment.foregroundColor = Color.white.opacity(alpha)
-            if bounce > 0.05 {
-                segment.baselineOffset = bounce
-            }
             result.append(segment)
         }
         return result
     }
+}
+
+private struct ScopedIntroInterludeView: View {
+    let firstLineTime: TimeInterval
+    let isPaused: Bool
+    @EnvironmentObject private var player: AudioPlayerManager
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(renderedLyricText)
-                .font(.system(size: mainFontSize, weight: .bold, design: .default))
-                .lineSpacing(4)
-                .shadow(
-                    color: isCurrent && enableWordGlow ? Color.white.opacity(0.32) : .clear,
-                    radius: isCurrent ? 12 : 0,
-                    x: 0,
-                    y: 0
+        TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
+            let now = player.currentTime() + player.lyricsOffset
+            if now < firstLineTime {
+                InterludeDotsView(
+                    progress: min(max(now / max(firstLineTime, 0.1), 0), 1),
+                    isActive: true
                 )
-
-            if showTranslation, let trans = line.translation, !trans.isEmpty {
-                Text(trans)
-                    .font(.system(size: translationFontSize, weight: .semibold, design: .default))
-                    .lineSpacing(2)
-                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.62))
             }
         }
-        .scaleEffect(isCurrent ? 1.05 : 0.96, anchor: .leading)
-        .offset(y: isCurrent ? -4.0 : 0)
-        .opacity(targetOpacity)
-        .blur(radius: targetBlur)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .animation(
-            .spring(response: 0.42, dampingFraction: 0.68).delay(cascadeDelay),
-            value: isCurrent
-        )
-        .animation(.easeOut(duration: 0.16), value: isUserScrolling)
+    }
+}
+
+private struct ScopedGapInterludeView: View {
+    let lineTime: TimeInterval
+    let nextLineTime: TimeInterval
+    let isPaused: Bool
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
+            let now = player.currentTime() + player.lyricsOffset
+            let gapStart = lineTime + 3.2
+            if now > gapStart && now < nextLineTime - 0.5 {
+                let gapTotal = max(nextLineTime - gapStart, 0.5)
+                InterludeDotsView(
+                    progress: min(max((now - gapStart) / gapTotal, 0), 1),
+                    isActive: true
+                )
+            }
+        }
     }
 }
 

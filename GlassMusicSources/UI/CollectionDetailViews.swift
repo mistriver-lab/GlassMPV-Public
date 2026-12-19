@@ -1,4 +1,6 @@
+import CoreImage
 import SwiftUI
+import UIKit
 
 // MARK: - Shared Apple Music Interaction Styles & iOS 26 Liquid Glass Helpers
 
@@ -644,6 +646,351 @@ struct AppleMusicGenreDetailView: View {
         .task {
             isLoading = true
             result = await AggregatedSearchService.searchAll(query: category.searchQuery)
+            isLoading = false
+        }
+    }
+}
+
+// MARK: - Dominant Color Extractor for Full-Bleed Playlist Gradient Header
+
+enum ArtworkDominantColor {
+    static func extract(from url: URL?) async -> Color? {
+        guard let url, let uiImage = await ArtworkImageCache.shared.image(for: url),
+              let ciImage = CIImage(image: uiImage) else {
+            return nil
+        }
+        let extent = ciImage.extent
+        let filter = CIFilter(name: "CIAreaAverage", parameters: [
+            kCIInputImageKey: ciImage,
+            kCIInputExtentKey: CIVector(cgRect: extent)
+        ])
+        guard let output = filter?.outputImage else { return nil }
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        let ctx = CIContext(options: [.workingColorSpace: kCFNull as Any])
+        ctx.render(
+            output,
+            toBitmap: &bitmap,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+        let r = Double(bitmap[0]) / 255.0
+        let g = Double(bitmap[1]) / 255.0
+        let b = Double(bitmap[2]) / 255.0
+        // Slightly lift very dark colors so the header gradient stays rich and visible.
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let boost = lum < 0.22 ? 1.45 : (lum > 0.78 ? 0.76 : 1.0)
+        return Color(
+            red: min(max(r * boost, 0.10), 0.85),
+            green: min(max(g * boost, 0.12), 0.85),
+            blue: min(max(b * boost, 0.16), 0.88)
+        )
+    }
+}
+
+// MARK: - Spotify-Inspired Immersive Playlist Detail View (Full-Bleed Dynamic Gradient + Individual Track Artworks)
+
+struct SpotifyPlaylistDetailView: View {
+    let playlist: SpotifyPlaylist
+    var subtitleHint: String = ""
+
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
+
+    @State private var tracks: [Track] = []
+    @State private var isLoading = true
+    @State private var dominantColor: Color = Color(red: 0.24, green: 0.34, blue: 0.48)
+    @State private var addSheetTrack: Track?
+    @State private var isSavedToLibrary = false
+
+    private static let spotifyGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
+
+    private var heroArtworkURL: URL? {
+        playlist.artworkURL ?? tracks.first?.artworkURL
+    }
+
+    private var artistSummaryText: String {
+        let desc = (playlist.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !desc.isEmpty { return desc }
+        if !subtitleHint.isEmpty { return subtitleHint }
+        var seen = Set<String>()
+        var names: [String] = []
+        for t in tracks {
+            let primary = ArtistNormalizer.primaryArtist(from: t.displayArtist)
+            if !primary.isEmpty, primary != "未知艺人", seen.insert(primary).inserted {
+                names.append(primary)
+                if names.count >= 3 { break }
+            }
+        }
+        guard !names.isEmpty else { return "为你打造的精选歌单" }
+        return names.joined(separator: "、") + " 等更多曲风"
+    }
+
+    private var totalDurationText: String {
+        let totalSec = Int(tracks.compactMap { $0.duration }.reduce(0, +))
+        let countText = "\(tracks.count) 首歌曲"
+        guard totalSec > 60 else { return countText }
+        let hours = totalSec / 3600
+        let mins = (totalSec % 3600) / 60
+        if hours > 0 {
+            return "\(countText) · \(hours) 小时 \(mins) 分钟"
+        }
+        return "\(countText) · \(mins) 分钟"
+    }
+
+    private var isPlayingThisPlaylist: Bool {
+        guard let cur = player.currentTrack else { return false }
+        return tracks.contains(where: { $0.id == cur.id }) && player.isPlaying
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                // Full-bleed Spotify-style gradient header fading smoothly into system background
+                ZStack(alignment: .top) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: dominantColor.opacity(0.88), location: 0.0),
+                            .init(color: dominantColor.opacity(0.45), location: 0.55),
+                            .init(color: Color(.systemBackground), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .top)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Spacer()
+                            ArtworkView(url: heroArtworkURL, size: 228, cornerRadius: 10)
+                                .shadow(color: .black.opacity(0.42), radius: 22, y: 12)
+                            Spacer()
+                        }
+                        .padding(.top, 12)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(playlist.name)
+                                .font(.title2.bold())
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+
+                            Text(artistSummaryText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+
+                            HStack(spacing: 6) {
+                                Image(systemName: "waveform.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Self.spotifyGreen)
+                                Text("为你打造")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                if !tracks.isEmpty {
+                                    Text("·")
+                                        .foregroundStyle(.secondary)
+                                    Text(totalDurationText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+
+                        // Spotify-style Action Bar (Save / Refresh / Menu on left, Shuffle + Big Green Play on right)
+                        HStack(spacing: 18) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                guard !tracks.isEmpty else { return }
+                                library.upsertSyncedPlaylist(id: "sp:\(playlist.id)", name: playlist.name, tracks: tracks)
+                                isSavedToLibrary = true
+                                GlassToastCenter.shared.show(
+                                    icon: "checkmark.circle.fill",
+                                    title: "已保存到资料库歌单",
+                                    subtitle: playlist.name
+                                )
+                            } label: {
+                                Image(systemName: isSavedToLibrary ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.system(size: 24, weight: .regular))
+                                    .foregroundStyle(isSavedToLibrary ? Self.spotifyGreen : .secondary)
+                            }
+                            .disabled(tracks.isEmpty)
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task { await loadTracks(force: true) }
+                            } label: {
+                                Image(systemName: "arrow.clockwise.circle")
+                                    .font(.system(size: 24, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .disabled(isLoading)
+
+                            Menu {
+                                Button {
+                                    guard !tracks.isEmpty else { return }
+                                    library.upsertSyncedPlaylist(id: "sp:\(playlist.id)", name: playlist.name, tracks: tracks)
+                                    isSavedToLibrary = true
+                                } label: {
+                                    Label("保存到资料库歌单", systemImage: "plus.rectangle.on.folder")
+                                }
+                                Button {
+                                    Task { await loadTracks(force: true) }
+                                } label: {
+                                    Label("重新拉取曲目与封面", systemImage: "arrow.clockwise")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                guard !tracks.isEmpty else { return }
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                player.setShuffle(true)
+                                let spread = ShuffleEngine.spreadTracks(tracks)
+                                if let first = spread.first {
+                                    Task { await player.play(track: first, in: spread) }
+                                }
+                            } label: {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(player.shuffleEnabled ? Self.spotifyGreen : .secondary)
+                                    .frame(width: 36, height: 36)
+                            }
+                            .disabled(tracks.isEmpty)
+
+                            Button {
+                                guard let first = tracks.first else { return }
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                if isPlayingThisPlaylist {
+                                    player.playPause()
+                                } else {
+                                    player.setShuffle(false)
+                                    Task { await player.play(track: first, in: tracks) }
+                                }
+                            } label: {
+                                Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .frame(width: 52, height: 52)
+                                    .background(Self.spotifyGreen, in: Circle())
+                                    .shadow(color: Self.spotifyGreen.opacity(0.35), radius: 10, y: 4)
+                            }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.92))
+                            .disabled(tracks.isEmpty)
+                        }
+                        .padding(.top, 4)
+                        .padding(.bottom, 10)
+                    }
+                    .padding(.horizontal, 20)
+                }
+
+                // Track List
+                if isLoading && tracks.isEmpty {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在加载歌单曲目与高清封面…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 52)
+                } else if tracks.isEmpty {
+                    ContentUnavailableView(
+                        "暂未获取到歌单歌曲",
+                        systemImage: "music.note.list",
+                        description: Text("请确认网络可访问 Spotify 或下拉重试。")
+                    )
+                    .padding(.vertical, 40)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(tracks) { track in
+                            let isActive = player.currentTrack?.id == track.id
+                            HStack(spacing: 12) {
+                                Button {
+                                    Task { await player.play(track: track, in: tracks) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ArtworkView(url: track.artworkURL, size: 50, cornerRadius: 6)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(track.displayTitle)
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(isActive ? Self.spotifyGreen : .primary)
+                                                .lineLimit(1)
+                                            Text(track.displayArtist)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 6)
+                                        if let dur = track.duration, dur > 0 {
+                                            Text(dur.mmss)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Menu {
+                                    TrackMenuButtons(track: track) {
+                                        addSheetTrack = track
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 32, height: 32)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 7)
+                            .contextMenu {
+                                TrackMenuButtons(track: track) {
+                                    addSheetTrack = track
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.bottom, 120)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await loadTracks(force: true)
+        }
+        .sheet(item: $addSheetTrack) { track in
+            AddToPlaylistSheet(track: track)
+        }
+        .task(id: playlist.id) {
+            isSavedToLibrary = library.playlists.contains(where: { $0.id == "sp:\(playlist.id)" })
+            async let colorTask = ArtworkDominantColor.extract(from: playlist.artworkURL)
+            async let tracksTask: Void = loadTracks(force: false)
+            if let extracted = await colorTask {
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    dominantColor = extracted
+                }
+            }
+            await tracksTask
+        }
+    }
+
+    private func loadTracks(force: Bool) async {
+        if !force && !tracks.isEmpty { return }
+        isLoading = true
+        let fetched = await spotify.fetchPlaylistTracks(playlist.id)
+        if !Task.isCancelled {
+            tracks = fetched
             isLoading = false
         }
     }

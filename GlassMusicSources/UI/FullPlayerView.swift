@@ -230,9 +230,9 @@ struct FullPlayerView: View {
             )
             .sheet(isPresented: $showQueue) {
                 QueueSheet()
-                    .presentationDetents([.large])
+                    .presentationDetents([.fraction(0.68), .large])
                     .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(32)
+                    .presentationCornerRadius(34)
                     .presentationBackground(.ultraThinMaterial)
             }
             .sheet(isPresented: $showAddSheet) {
@@ -954,52 +954,45 @@ private struct QueueSheet: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var showHistory = false
+    @State private var isEditingQueue = false
     @State private var trackForPlaylist: Track?
+
+    private static let spotifyGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
 
     var body: some View {
         VStack(spacing: 0) {
-            // 1. Compact Now Playing Header (Apple Music Playing Next style)
-            nowPlayingHeader
+            // 1. Spotify iOS 26 Liquid Glass Queue Header ("队列" + "编辑" capsule)
+            queueTitleHeader
                 .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
+                .padding(.top, 16)
+                .padding(.bottom, 10)
 
-            // 2. Large 3-pill Transport Mode Row: Shuffle / Repeat / ∞ Autoplay
-            modeControlBar
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+            // 2. Currently Playing Row with Circular White Play/Pause Button
+            if let current = player.currentTrack {
+                nowPlayingRow(current)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
 
             // 3. Queue / History Content
             if showHistory {
                 historyListView
             } else {
                 upcomingQueueListView
+                    .environment(\.editMode, .constant(isEditingQueue ? .active : .inactive))
             }
+
+            // 4. Bottom Docked 3-Tile Liquid Glass Control Bar (Shuffle / Repeat / ∞ Autoplay)
+            bottomGlassControlBar
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Bounded ambient backdrop inside `.background` so `.scaledToFill()` never expands layout width!
-            GeometryReader { geo in
-                ZStack {
-                    if let artURL = player.currentTrack?.artworkURL {
-                        AsyncImage(url: artURL) { phase in
-                            if case .success(let image) = phase {
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .clipped()
-                                    .blur(radius: 65)
-                                    .opacity(0.34)
-                            }
-                        }
-                    }
-                    Color.black.opacity(0.46)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
-            }
-            .ignoresSafeArea()
+            // Subtle dark glass tint so the blurred FullPlayerView bleeds through like Spotify iOS 26
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
         }
         .preferredColorScheme(.dark)
         .sheet(item: $trackForPlaylist) { track in
@@ -1011,164 +1004,193 @@ private struct QueueSheet: View {
         }
     }
 
-    private var nowPlayingHeader: some View {
-        HStack(spacing: 12) {
-            if let current = player.currentTrack {
-                ArtworkView(url: current.artworkURL, size: 50, cornerRadius: 10)
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(current.displayTitle)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform")
-                            .font(.caption2.bold())
-                            .foregroundStyle(Color.appleMusicPink)
-                        Text(current.displayArtist)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(1)
-                    }
-                }
-            } else {
-                Text("待播清单")
+    private var queueTitleHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(showHistory ? "播放历史" : "队列")
                     .font(.title3.bold())
                     .foregroundStyle(.white)
+                if let current = player.currentTrack {
+                    Text("正在播放 \(current.album.isEmpty ? current.displayArtist : current.album)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                }
             }
             Spacer()
+
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
                     showHistory.toggle()
+                    if showHistory { isEditingQueue = false }
                 }
             } label: {
                 Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(showHistory ? Color.appleMusicPink : .white.opacity(0.92))
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(showHistory ? Self.spotifyGreen : .white.opacity(0.88))
+                    .frame(width: 34, height: 32)
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel(showHistory ? "返回待播清单" : "播放历史")
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .accessibilityLabel(showHistory ? "返回队列" : "播放历史")
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .frame(width: 34, height: 34)
+            if !showHistory {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        isEditingQueue.toggle()
+                    }
+                } label: {
+                    Text(isEditingQueue ? "完成" : "编辑")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isEditingQueue ? Self.spotifyGreen : .white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
         }
     }
 
-    private var modeControlBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                // Shuffle pill (tap toggles; long-press switches algorithm)
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    player.shuffleEnabled.toggle()
-                    GlassToastCenter.shared.show(
-                        icon: "shuffle",
-                        title: player.shuffleEnabled ? "已开启随机播放" : "已关闭随机播放",
-                        subtitle: player.shuffleEnabled ? player.shuffleAlgorithm.title : nil
-                    )
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 40)
-                    .background(
-                        player.shuffleEnabled ? Color.appleMusicPink : Color.clear,
-                        in: Capsule()
-                    )
-                    .foregroundStyle(.white)
+    private func nowPlayingRow(_ current: Track) -> some View {
+        HStack(spacing: 12) {
+            ArtworkView(url: current.artworkURL, size: 48, cornerRadius: 8)
+                .shadow(color: .black.opacity(0.32), radius: 6, y: 3)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform")
+                        .font(.caption2.bold())
+                        .foregroundStyle(Self.spotifyGreen)
+                    Text(current.displayTitle)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Self.spotifyGreen)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .contextMenu {
-                    Section("随机算法") {
-                        ForEach(ShuffleAlgorithm.allCases) { algo in
-                            Button {
-                                player.setShuffleAlgorithm(algo)
-                            } label: {
-                                Label(algo.title, systemImage: player.shuffleAlgorithm == algo ? "checkmark" : algo.iconName)
-                            }
-                        }
-                    }
-                    if player.shuffleEnabled {
-                        Button {
-                            player.reshuffleQueue()
-                        } label: {
-                            Label("立即重新洗牌", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                }
-
-                // Repeat pill
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    player.cycleRepeat()
-                    GlassToastCenter.shared.show(
-                        icon: player.repeatMode == .one ? "repeat.1" : "repeat",
-                        title: player.repeatMode == .off ? "已关闭循环" : "已切换：\(player.repeatMode.label)"
-                    )
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(player.repeatMode == .off ? "循环" : player.repeatMode.label)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 40)
-                    .background(
-                        player.repeatMode != .off ? Color.appleMusicPink : Color.clear,
-                        in: Capsule()
-                    )
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-
-                // ∞ Infinite Autoplay Radio pill
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    player.autoPlayEnabled.toggle()
-                    GlassToastCenter.shared.show(
-                        icon: "infinity",
-                        title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
-                        subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
-                    )
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "infinity")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("无限推荐")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 40)
-                    .background(
-                        player.autoPlayEnabled ? Color.appleMusicPink : Color.clear,
-                        in: Capsule()
-                    )
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                Text(current.displayArtist)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
             }
+            Spacer(minLength: 8)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.playPause()
+            } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 38, height: 38)
+                    .background(Color.white, in: Circle())
+                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+            }
+            .buttonStyle(ScalePressButtonStyle(scale: 0.90))
+        }
+    }
+
+    private var bottomGlassControlBar: some View {
+        HStack(spacing: 10) {
+            // Tile 1: Shuffle (tap toggles; long-press picks algorithm)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.shuffleEnabled.toggle()
+                GlassToastCenter.shared.show(
+                    icon: "shuffle",
+                    title: player.shuffleEnabled ? "已开启随机播放" : "已关闭随机播放",
+                    subtitle: player.shuffleEnabled ? player.shuffleAlgorithm.title : nil
+                )
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机播放")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(player.shuffleEnabled ? Self.spotifyGreen : .white.opacity(0.92))
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .background(
+                    player.shuffleEnabled ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+            .contextMenu {
+                Section("随机算法") {
+                    ForEach(ShuffleAlgorithm.allCases) { algo in
+                        Button {
+                            player.setShuffleAlgorithm(algo)
+                        } label: {
+                            Label(algo.title, systemImage: player.shuffleAlgorithm == algo ? "checkmark" : algo.iconName)
+                        }
+                    }
+                }
+                if player.shuffleEnabled {
+                    Button {
+                        player.reshuffleQueue()
+                    } label: {
+                        Label("立即重新洗牌", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+            }
+
+            // Tile 2: Repeat
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.cycleRepeat()
+                GlassToastCenter.shared.show(
+                    icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                    title: player.repeatMode == .off ? "已关闭循环" : "已切换：\(player.repeatMode.label)"
+                )
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text(player.repeatMode == .off ? "循环播放" : player.repeatMode.label)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(player.repeatMode != .off ? Self.spotifyGreen : .white.opacity(0.92))
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .background(
+                    player.repeatMode != .off ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+
+            // Tile 3: ∞ Infinite Autoplay
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.autoPlayEnabled.toggle()
+                GlassToastCenter.shared.show(
+                    icon: "infinity",
+                    title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
+                    subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
+                )
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "infinity")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("无限推荐")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(player.autoPlayEnabled ? Self.spotifyGreen : .white.opacity(0.92))
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .background(
+                    player.autoPlayEnabled ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
         }
     }
 
