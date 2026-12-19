@@ -69,9 +69,7 @@ struct ArtistDetailView: View {
                         similarArtistsSection(profile.similarArtists)
                     }
 
-                    if let bio = profile.bio, !bio.isEmpty {
-                        artistBioSection(TextDisplayConverter.display(bio))
-                    }
+                    artistAboutCardSection(profile)
 
                     if profile.topTracks.isEmpty && profile.albums.isEmpty {
                         ContentUnavailableView(
@@ -317,24 +315,28 @@ struct ArtistDetailView: View {
             .padding(.horizontal, 20)
 
             LazyVStack(spacing: 0) {
-                ForEach(visible) { track in
+                ForEach(Array(visible.enumerated()), id: \.element.id) { idx, track in
                     let isActive = player.currentTrack?.id == track.id
                     HStack(spacing: 12) {
                         Button {
                             Task { await player.play(track: track, in: tracks) }
                         } label: {
                             HStack(spacing: 12) {
-                                ArtworkView(url: track.artworkURL, size: 48, cornerRadius: 8)
+                                if isActive {
+                                    NowPlayingBars(isPlaying: player.isPlaying)
+                                        .frame(width: 22)
+                                } else {
+                                    Text("\(idx + 1)")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 22, alignment: .center)
+                                }
+                                ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 7)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 5) {
-                                        if isActive {
-                                            NowPlayingBars(isPlaying: player.isPlaying)
-                                        }
-                                        Text(track.displayTitle)
-                                            .font(.body.weight(isActive ? .semibold : .medium))
-                                            .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
-                                            .lineLimit(1)
-                                    }
+                                    Text(track.displayTitle)
+                                        .font(.body.weight(isActive ? .semibold : .medium))
+                                        .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
+                                        .lineLimit(1)
                                     Text(track.album.isEmpty ? track.displayArtist : TextDisplayConverter.display(track.album))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -359,14 +361,13 @@ struct ArtistDetailView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 7)
-                    .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                    .background(isActive ? Color.white.opacity(0.08) : Color.clear)
                     .id(track.id)
                     .contextMenu {
                         TrackMenuButtons(track: track) {
                             addSheetTrack = track
                         }
                     }
-                    Divider().padding(.leading, 80)
                 }
             }
         }
@@ -453,26 +454,68 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func artistBioSection(_ bio: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("艺人简介")
+    private func artistAboutCardSection(_ profile: ArtistProfileData) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("关于")
                 .font(.title3.bold())
-            Text(bio)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(bioExpanded ? nil : 4)
-            Button(bioExpanded ? "收起简介" : "展开全部简介") {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    bioExpanded.toggle()
+                .padding(.horizontal, 20)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .bottomLeading) {
+                    if let url = profile.artworkURL {
+                        ArtworkView(url: url, size: 220, cornerRadius: 0)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 220)
+                            .clipped()
+                    } else {
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14), Color(white: 0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 160)
+                    }
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.75)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(normalizedName)
+                            .font(.title2.bold())
+                            .foregroundStyle(.white)
+                        Text("\(profile.topTracks.count) 首热门曲目 · \(profile.albums.count + profile.singlesAndEPs.count) 张专辑与单曲")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .padding(16)
+                }
+
+                if let bio = profile.bio, !bio.isEmpty {
+                    let displayBio = TextDisplayConverter.display(bio)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(displayBio)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(bioExpanded ? nil : 3)
+                        if displayBio.count > 60 {
+                            Button(bioExpanded ? "收起" : "展开全部") {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    bioExpanded.toggle()
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(16)
                 }
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.appleMusicPink)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 20)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.horizontal, 20)
     }
 }
 

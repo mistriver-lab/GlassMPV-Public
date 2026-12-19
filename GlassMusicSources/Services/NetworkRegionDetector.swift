@@ -1,0 +1,237 @@
+import Foundation
+import Network
+
+// MARK: - Region / Proxy Detector (Auto-adapts Spotify / YouTube / Overseas Lyrics & Audio Sources)
+//
+// Detects whether the user's current network / proxy egress is overseas or HK/MO/TW:
+// - When overseas or HK/MO/TW (proxy active, or YouTube reachable via split-tunnel):
+//   shows Spotify & YouTube home tabs, enables Spotify/YouTube search, audio, and LRCLIB.
+// - When Mainland China direct (no proxy):
+//   gracefully hides overseas-only tabs and skips unreachable overseas APIs so playback,
+//   search, and lyrics stay fast without stalling on timeouts.
+
+enum RegionOverrideMode: String, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case mainlandOnly = "mainland"
+    case overseasEnabled = "overseas"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "自动检测（推荐）"
+        case .mainlandOnly: return "仅国内源（免翻墙）"
+        case .overseasEnabled: return "强制开启海外源（Spotify / YouTube）"
+        }
+    }
+}
+
+enum NetworkRegionDetector {
+    static let overrideKey = "GlassMusic.region.overrideMode"
+    static let cachedOverseasKey = "GlassMusic.region.cachedOverseas"
+    static let cachedCountryKey = "GlassMusic.region.cachedCountryCode"
+
+    /// Synchronous read safe for Swift 6 concurrency across services.
+    /// Defaults to `true` before the first probe finishes so existing overseas users never flash-hide tabs.
+    nonisolated static var canUseOverseas: Bool {
+        let modeRaw = UserDefaults.standard.string(forKey: overrideKey) ?? RegionOverrideMode.auto.rawValue
+        let mode = RegionOverrideMode(rawValue: modeRaw) ?? .auto
+        switch mode {
+        case .mainlandOnly:
+            return false
+        case .overseasEnabled:
+            return true
+        case .auto:
+            if UserDefaults.standard.object(forKey: cachedOverseasKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: cachedOverseasKey)
+        }
+    }
+
+    nonisolated static var currentMode: RegionOverrideMode {
+        let raw = UserDefaults.standard.string(forKey: overrideKey) ?? RegionOverrideMode.auto.rawValue
+        return RegionOverrideMode(rawValue: raw) ?? .auto
+    }
+
+    nonisolated static func isOverseasCountryCode(_ code: String?) -> Bool {
+        guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !code.isEmpty else {
+            return false
+        }
+        // Any country/region other than Mainland China (CN) — including HK, MO, TW, US, JP, SG, etc.
+        return code != "CN"
+    }
+
+    /// Parses `loc=XX` from Cloudflare `cdn-cgi/trace` response text.
+    nonisolated static func parseCloudflareCountryCode(from traceText: String) -> String? {
+        for line in traceText.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("loc=") {
+                let code = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces).uppercased()
+                if code.count == 2 { return code }
+            }
+        }
+        return nil
+    }
+
+    /// Runs a lightweight reachability + geo probe (handles both full proxy and split-tunnel rules like Loon/Surge).
+    static func probe() async -> (isOverseas: Bool, countryCode: String?, detail: String) {
+        // 1. Fast Cloudflare geo check (honors system HTTP proxy).
+        let traceCountry = await fetchCloudflareCountry()
+        if let code = traceCountry, isOverseasCountryCode(code) {
+            return (true, code, "出口地区：\(code)（支持海外源）")
+        }
+
+        // 2. Even if Cloudflare resolved as CN (split-tunnel proxy rules), probe YouTube directly.
+        let youtubeReachable = await probeYouTube204()
+        if youtubeReachable {
+            let label = traceCountry ?? "分流代理"
+            return (true, label, "检测到分流代理可直连 YouTube（\(label)）")
+        }
+
+        // 3. Fallback: probe Spotify API edge.
+        let spotifyReachable = await probeSpotifyEdge()
+        if spotifyReachable {
+            let label = traceCountry ?? "分流代理"
+            return (true, label, "检测到分流代理可直连 Spotify（\(label)）")
+        }
+
+        if let code = traceCountry {
+            return (false, code, "当前网络为中国大陆直连（\(code)），已自动切换国内源")
+        }
+        return (false, nil, "暂未检测到海外代理连通性，已自动优先国内源")
+    }
+
+    private static func fetchCloudflareCountry() async -> String? {
+        guard let url = URL(string: "https://www.cloudflare.com/cdn-cgi/trace") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.8
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return parseCloudflareCountryCode(from: text)
+    }
+
+    private static func probeYouTube204() async -> Bool {
+        guard let url = URL(string: "https://www.youtube.com/generate_204") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 2.5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return false
+        }
+        return http.statusCode == 204 || (200..<400).contains(http.statusCode)
+    }
+
+    private static func probeSpotifyEdge() async -> Bool {
+        guard let url = URL(string: "https://open.spotify.com/robots.txt") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 2.5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return false
+        }
+        return (200..<400).contains(http.statusCode)
+    }
+}
+
+@MainActor
+final class NetworkRegionStore: ObservableObject {
+    static let shared = NetworkRegionStore()
+
+    @Published var overrideMode: RegionOverrideMode {
+        didSet {
+            UserDefaults.standard.set(overrideMode.rawValue, forKey: NetworkRegionDetector.overrideKey)
+            recomputeEffectiveState()
+            if overrideMode == .auto {
+                Task { await refresh() }
+            }
+        }
+    }
+
+    @Published private(set) var detectedOverseas: Bool
+    @Published private(set) var detectedCountryCode: String?
+    @Published private(set) var isOverseasAvailable: Bool
+    @Published private(set) var statusDescription: String = "正在检测网络地区…"
+    @Published private(set) var isChecking: Bool = false
+
+    private let monitor = NWPathMonitor()
+    private var lastRefreshTime: Date = .distantPast
+
+    private init() {
+        let modeRaw = UserDefaults.standard.string(forKey: NetworkRegionDetector.overrideKey) ?? RegionOverrideMode.auto.rawValue
+        let mode = RegionOverrideMode(rawValue: modeRaw) ?? .auto
+        let cached = UserDefaults.standard.object(forKey: NetworkRegionDetector.cachedOverseasKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: NetworkRegionDetector.cachedOverseasKey)
+        let country = UserDefaults.standard.string(forKey: NetworkRegionDetector.cachedCountryKey)
+
+        self.overrideMode = mode
+        self.detectedOverseas = cached
+        self.detectedCountryCode = country
+        switch mode {
+        case .mainlandOnly:
+            self.isOverseasAvailable = false
+            self.statusDescription = "已手动设为仅国内源"
+        case .overseasEnabled:
+            self.isOverseasAvailable = true
+            self.statusDescription = "已手动强制开启海外源"
+        case .auto:
+            self.isOverseasAvailable = cached
+            if let country {
+                self.statusDescription = cached ? "出口地区：\(country)（支持海外源）" : "当前网络为中国大陆（\(country)）"
+            }
+        }
+
+        startPathMonitoring()
+        Task { await refresh(force: false) }
+    }
+
+    func refresh(force: Bool = true) async {
+        guard !isChecking else { return }
+        if !force, Date().timeIntervalSince(lastRefreshTime) < 15 { return }
+        isChecking = true
+        let result = await NetworkRegionDetector.probe()
+        lastRefreshTime = Date()
+        detectedOverseas = result.isOverseas
+        detectedCountryCode = result.countryCode
+        UserDefaults.standard.set(result.isOverseas, forKey: NetworkRegionDetector.cachedOverseasKey)
+        if let code = result.countryCode {
+            UserDefaults.standard.set(code, forKey: NetworkRegionDetector.cachedCountryKey)
+        }
+        statusDescription = result.detail
+        recomputeEffectiveState()
+        isChecking = false
+        await AppLogger.shared.log(.audio, "Region detect: overseas=\(result.isOverseas) code=\(result.countryCode ?? "nil") mode=\(overrideMode.rawValue)")
+    }
+
+    private func recomputeEffectiveState() {
+        switch overrideMode {
+        case .mainlandOnly:
+            isOverseasAvailable = false
+        case .overseasEnabled:
+            isOverseasAvailable = true
+        case .auto:
+            isOverseasAvailable = detectedOverseas
+        }
+    }
+
+    private func startPathMonitoring() {
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.overrideMode == .auto else { return }
+                await self.refresh(force: false)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.glassmusic.region-monitor", qos: .utility))
+    }
+}

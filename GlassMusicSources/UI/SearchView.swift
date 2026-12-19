@@ -530,7 +530,7 @@ struct SearchView: View {
         async let aggregated = AggregatedSearchService.searchAll(query: trimmed, offset: currentOffset)
         var spTracks: [Track] = []
         var spPlaylists: [SpotifyPlaylist] = []
-        if reset && spotify.isLoggedIn {
+        if reset && spotify.isLoggedIn && NetworkRegionDetector.canUseOverseas {
             let sp = await spotify.searchAll(trimmed)
             spTracks = sp.tracks
             spPlaylists = sp.playlists

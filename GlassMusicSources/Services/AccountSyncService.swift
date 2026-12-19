@@ -34,10 +34,12 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Uses desktop browser mode for platforms with mobile "Download App" landing walls or QR flows.
+    /// Qishui (Douyin) uses mobile mode so users get phone + SMS code login instead of desktop QR
+    /// (Douyin officially blocks same-device photo-album QR scanning).
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili, .qqMusic, .qishui: return true
-        case .spotify, .netease: return false
+        case .bilibili, .qqMusic: return true
+        case .spotify, .netease, .qishui: return false
         }
     }
 
@@ -52,7 +54,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .qqMusic:
             return "推荐使用「扫码登录」避开密码风控；也可点右侧「QQ号同步」免密拉取公开歌单"
         case .qishui:
-            return "已启用桌面登录页，可直接使用抖音扫码或手机号验证码登录，完成后自动保存凭证"
+            return "抖音官方禁止本机相册扫二维码；请使用「手机号 + 验证码」登录，或点右侧「手动导入」粘贴 Cookie"
         }
     }
 

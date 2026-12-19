@@ -106,8 +106,10 @@ enum AudioService {
             resolvedVideoID = nil
         }
 
+        let allowOverseas = NetworkRegionDetector.canUseOverseas
         for source in AudioSourcePriorityStore.currentOrder() {
             if excludingSources.contains(source) { continue }
+            if !allowOverseas && (source == .youtube || source == .piped) { continue }
             switch source {
             case .custom:
                 guard CustomResolverConfig.isConfigured else { continue }

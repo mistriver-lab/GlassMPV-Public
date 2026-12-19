@@ -11,8 +11,8 @@ import UIKit
 extension Color {
     // 统一黑白单色高级美学：保留符号兼容避免全项目漏改
     static let appleMusicPink = Color.white
-    // 「正在播放」高亮色：在黑白主题下提供清晰可辨的强调（避免白底白字、选中不明显）。
-    static let nowPlayingAccent = Color(red: 0.12, green: 0.84, blue: 0.40)
+    // 「正在播放」高亮色：统一采用纯净白色高亮，与全局黑白液态玻璃视觉体系一致（不再混用 Spotify 霓虹绿）。
+    static let nowPlayingAccent = Color.white
 }
 
 /// 动态均衡器图标：播放时跳动，暂停时静止。
@@ -27,7 +27,7 @@ struct NowPlayingBars: View {
     }
 }
 
-/// 一键滚动定位到正在播放的歌曲（仅当该曲目在当前列表内时显示）。
+/// 一键滚动定位到正在播放的歌曲（紧凑液态玻璃圆钮，仅当该曲目在当前列表内时显示）。
 struct LocateNowPlayingButton: View {
     let tracks: [Track]
     let proxy: ScrollViewProxy
@@ -42,15 +42,16 @@ struct LocateNowPlayingButton: View {
                 }
             } label: {
                 Image(systemName: "dot.scope")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(Color.black)
-                    .frame(width: 46, height: 46)
-                    .background(Color.nowPlayingAccent, in: Circle())
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
             }
-            .buttonStyle(.plain)
-            .padding(.trailing, 18)
-            .padding(.bottom, 96)
+            .buttonStyle(ScalePressButtonStyle(scale: 0.92))
+            .padding(.trailing, 14)
+            .padding(.bottom, 98)
             .accessibilityLabel("定位到正在播放")
         }
     }

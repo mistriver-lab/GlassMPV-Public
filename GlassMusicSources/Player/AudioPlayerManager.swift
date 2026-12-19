@@ -597,6 +597,29 @@ final class AudioPlayerManager: ObservableObject {
         currentSourceCandidateID = candidate.id
         currentSourceTitle = candidate.title
         currentSourceArtist = candidate.artist
+        // When switching sources, re-fetch lyrics if none are loaded (e.g. noisy Bilibili/YouTube title missed earlier).
+        if lyricLines.isEmpty {
+            lyricsTask?.cancel()
+            let cleanTrack = Track(
+                id: track.id,
+                title: ArtistNormalizer.cleanTitleForSearch(track.title),
+                artist: ArtistNormalizer.primaryArtist(from: track.artist),
+                album: track.album,
+                duration: candidate.duration ?? track.duration,
+                artworkURL: track.artworkURL
+            )
+            lyricsTask = Task { [weak self] in
+                let lyrics = await LyricsService.fetch(for: cleanTrack)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id else { return }
+                    self.lyricLines = lyrics.lines
+                    self.lyricsSynced = lyrics.isSynced
+                    self.lyricsSourceName = lyrics.sourceName
+                    self.lyricsHasTranslation = lyrics.hasTranslation
+                }
+            }
+        }
         attachAndPlay(
             resolved: resolved,
             generation: generation,

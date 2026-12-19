@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Multi-source Lyrics (LRCLIB + NetEase bilingual LRC + manual search)
+// MARK: - Multi-source Lyrics (NetEase bilingual YRC/LRC + LRCLIB + scored matching + T2S)
 
 struct LyricsSearchOption: Identifiable, Hashable, Sendable {
     let id: String
@@ -10,6 +10,7 @@ struct LyricsSearchOption: Identifiable, Hashable, Sendable {
     let lines: [LyricLine]
     let isSynced: Bool
     let hasTranslation: Bool
+    var duration: TimeInterval? = nil
 }
 
 enum LyricsService {
@@ -21,29 +22,46 @@ enum LyricsService {
     }
 
     static func fetch(for track: Track) async -> Result {
-        // 1. Try LRCLIB first for clean synced LRC
-        if let lrc = await fetchFromLRCLIB(track: track), lrc.isSynced {
-            await AppLogger.shared.log(.lyrics, "LRCLIB synced hit for '\(track.title)' (\(lrc.lines.count) lines)")
-            // Enrich with NetEase translation if available (for non-Chinese tracks)
-            if let netease = await fetchFromNetEase(title: track.title, artist: track.artist), netease.hasTranslation {
-                let merged = mergeTranslations(into: lrc.lines, from: netease.lines)
-                return Result(lines: merged, isSynced: true, sourceName: "LRCLIB + 网易云翻译", hasTranslation: true)
+        let cleanTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(track.title))
+        let primaryArtist = ArtistNormalizer.primaryArtist(from: track.artist)
+        let isCJK = containsCJK(cleanTitle) || containsCJK(primaryArtist)
+        let allowOverseas = NetworkRegionDetector.canUseOverseas
+
+        if isCJK || !allowOverseas {
+            // Chinese / domestic-only mode: NetEase FIRST (accurate timing, YRC word-by-word, bilingual)
+            if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
+               !netease.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
+                return convertForDisplay(netease)
             }
-            return lrc
+            if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
+               !lrc.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "LRCLIB fallback hit for '\(cleanTitle)' (\(lrc.lines.count) lines)")
+                return convertForDisplay(lrc)
+            }
+        } else {
+            // Overseas non-CJK: LRCLIB first for clean synced LRC, enrich with NetEase bilingual translation
+            if let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist), lrc.isSynced {
+                await AppLogger.shared.log(.lyrics, "LRCLIB synced hit for '\(cleanTitle)' (\(lrc.lines.count) lines)")
+                if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
+                   netease.hasTranslation {
+                    let merged = mergeTranslations(into: lrc.lines, from: netease.lines)
+                    return convertForDisplay(Result(lines: merged, isSynced: true, sourceName: "LRCLIB + 网易云翻译", hasTranslation: true))
+                }
+                return convertForDisplay(lrc)
+            }
+            if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
+               !netease.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
+                return convertForDisplay(netease)
+            }
+            if let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
+               !lrc.lines.isEmpty {
+                return convertForDisplay(lrc)
+            }
         }
 
-        // 2. Try NetEase Cloud Music (great for CJK + bilingual translations)
-        if let netease = await fetchFromNetEase(title: track.title, artist: track.artist), !netease.lines.isEmpty {
-            await AppLogger.shared.log(.lyrics, "NetEase hit for '\(track.title)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
-            return netease
-        }
-
-        // 3. Fallback to LRCLIB plain lyrics if any
-        if let lrc = await fetchFromLRCLIB(track: track), !lrc.lines.isEmpty {
-            return lrc
-        }
-
-        await AppLogger.shared.log(.lyrics, "No lyrics found for '\(track.title)'")
+        await AppLogger.shared.log(.lyrics, "No lyrics found for '\(cleanTitle)'")
         return Result(lines: [], isSynced: false, sourceName: "无", hasTranslation: false)
     }
 
@@ -51,18 +69,149 @@ enum LyricsService {
     static func searchOptions(query: String) async -> [LyricsSearchOption] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        async let lrcOptions = searchLRCLIB(query: trimmed)
-        async let neOptions = searchNetEaseOptions(query: trimmed)
-        return await lrcOptions + neOptions
+        let allowOverseas = NetworkRegionDetector.canUseOverseas
+        if allowOverseas {
+            async let neOptions = searchNetEaseOptions(query: trimmed)
+            async let lrcOptions = searchLRCLIB(query: trimmed)
+            let (ne, lrc) = await (neOptions, lrcOptions)
+            return (ne + lrc).map(convertOptionForDisplay)
+        } else {
+            let ne = await searchNetEaseOptions(query: trimmed)
+            return ne.map(convertOptionForDisplay)
+        }
+    }
+
+    // MARK: - Candidate Matching Score
+
+    static func scoreCandidate(
+        candidateTitle: String,
+        candidateArtist: String,
+        candidateDuration: TimeInterval?,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDuration: TimeInterval?,
+        isSynced: Bool
+    ) -> Double {
+        let cTitle = normalizeForMatch(candidateTitle)
+        let eTitle = normalizeForMatch(expectedTitle)
+        let cArtist = normalizeForMatch(candidateArtist)
+        let eArtist = normalizeForMatch(expectedArtist)
+
+        guard !cTitle.isEmpty, !eTitle.isEmpty else { return 0 }
+
+        var score = 0.0
+
+        // 1. Title match
+        if cTitle == eTitle {
+            score += 0.45
+        } else if cTitle.contains(eTitle) || (eTitle.count >= 3 && eTitle.contains(cTitle)) {
+            score += 0.30
+        } else {
+            return 0 // Reject unrelated titles immediately
+        }
+
+        // 2. Artist match
+        if !eArtist.isEmpty {
+            if cArtist == eArtist || cArtist.contains(eArtist) || (cArtist.count >= 2 && eArtist.contains(cArtist)) {
+                score += 0.30
+            } else {
+                score -= 0.20
+            }
+        }
+
+        // 3. Duration match (critical to avoid lyric drift/delay!)
+        if let cd = candidateDuration, let ed = expectedDuration, ed > 20, cd > 20 {
+            let diff = abs(cd - ed)
+            if diff <= 3 {
+                score += 0.25
+            } else if diff <= 8 {
+                score += 0.15
+            } else if diff <= 15 {
+                score += 0.04
+            } else if diff > 25 {
+                score -= 0.30
+            }
+        }
+
+        // 4. Penalize unwanted Live/Cover/Remix/Karaoke when expected title doesn't request them
+        let junkKeywords = ["伴奏", "instrumental", "karaoke", "ktv", "live", "现场", "翻唱", "dj", "remix", "慢摇", "纯音乐"]
+        let lowerCand = candidateTitle.lowercased()
+        let lowerExp = expectedTitle.lowercased()
+        for kw in junkKeywords where lowerCand.contains(kw) && !lowerExp.contains(kw) {
+            score -= 0.40
+            break
+        }
+
+        // 5. Prefer synced lyrics over plain text
+        if isSynced {
+            score += 0.08
+        }
+
+        return score
+    }
+
+    private static func normalizeForMatch(_ text: String) -> String {
+        let simplified = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(text)).lowercased()
+        let kept = simplified.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(kept))
+    }
+
+    private static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3040...0x30FF).contains(scalar.value)
+                || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+    }
+
+    private static func convertForDisplay(_ result: Result) -> Result {
+        guard TextDisplayConverter.isEnabled else { return result }
+        let converted = result.lines.map { line in
+            LyricLine(
+                index: line.index,
+                time: line.time,
+                text: TextDisplayConverter.display(line.text),
+                translation: line.translation.map { TextDisplayConverter.display($0) },
+                words: line.words.map { w in
+                    LyricWord(startTime: w.startTime, duration: w.duration, text: TextDisplayConverter.display(w.text))
+                }
+            )
+        }
+        return Result(lines: converted, isSynced: result.isSynced, sourceName: result.sourceName, hasTranslation: result.hasTranslation)
+    }
+
+    private static func convertOptionForDisplay(_ option: LyricsSearchOption) -> LyricsSearchOption {
+        guard TextDisplayConverter.isEnabled else { return option }
+        let converted = option.lines.map { line in
+            LyricLine(
+                index: line.index,
+                time: line.time,
+                text: TextDisplayConverter.display(line.text),
+                translation: line.translation.map { TextDisplayConverter.display($0) },
+                words: line.words.map { w in
+                    LyricWord(startTime: w.startTime, duration: w.duration, text: TextDisplayConverter.display(w.text))
+                }
+            )
+        }
+        return LyricsSearchOption(
+            id: option.id,
+            title: TextDisplayConverter.display(option.title),
+            artist: TextDisplayConverter.display(option.artist),
+            sourceName: option.sourceName,
+            lines: converted,
+            isSynced: option.isSynced,
+            hasTranslation: option.hasTranslation,
+            duration: option.duration
+        )
     }
 
     // MARK: - LRCLIB
 
-    private static func fetchFromLRCLIB(track: Track) async -> Result? {
+    private static func fetchFromLRCLIB(track: Track, cleanTitle: String, cleanArtist: String) async -> Result? {
         var components = URLComponents(string: "https://lrclib.net/api/get")
         var items: [URLQueryItem] = [
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "track_name", value: track.title),
+            URLQueryItem(name: "artist_name", value: cleanArtist.isEmpty ? track.artist : cleanArtist),
+            URLQueryItem(name: "track_name", value: cleanTitle.isEmpty ? track.title : cleanTitle),
         ]
         if !track.album.isEmpty {
             items.append(URLQueryItem(name: "album_name", value: track.album))
@@ -73,7 +222,7 @@ enum LyricsService {
         components?.queryItems = items
         guard let url = components?.url else { return nil }
         do {
-            let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 8))
+            let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 6))
             if let http = response as? HTTPURLResponse, http.statusCode == 404 {
                 return nil
             }
@@ -97,7 +246,7 @@ enum LyricsService {
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = components?.url else { return [] }
         do {
-            let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 8))
+            let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 6))
             let items = try JSONDecoder().decode([LRCLIBSearchRecord].self, from: data)
             return items.prefix(6).compactMap { item in
                 let synced = LyricParser.parse(item.syncedLyrics)
@@ -110,7 +259,8 @@ enum LyricsService {
                     sourceName: synced.isEmpty ? "LRCLIB 纯文本" : "LRCLIB 同步",
                     lines: lines,
                     isSynced: !synced.isEmpty,
-                    hasTranslation: false
+                    hasTranslation: false,
+                    duration: item.duration
                 )
             }
         } catch {
@@ -120,20 +270,51 @@ enum LyricsService {
 
     // MARK: - NetEase Cloud Music Lyrics
 
-    private static func fetchFromNetEase(title: String, artist: String) async -> Result? {
+    private static func fetchBestFromNetEase(title: String, artist: String, expectedDuration: TimeInterval?) async -> Result? {
         let query = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return nil }
-        let options = await searchNetEaseOptions(query: query, limit: 1)
-        guard let first = options.first else { return nil }
-        return Result(
-            lines: first.lines,
-            isSynced: first.isSynced,
-            sourceName: first.sourceName,
-            hasTranslation: first.hasTranslation
-        )
+        let candidates = await searchNetEaseSongCandidates(query: query, limit: 6)
+        guard !candidates.isEmpty else { return nil }
+
+        let ranked = candidates
+            .map { song -> (NetEaseLyricsSong, Double) in
+                let sTitle = song.name ?? ""
+                let sArtist = song.artists?.map { $0.name ?? "" }.joined(separator: " ") ?? ""
+                let sDur = song.duration.map { TimeInterval($0) / 1000.0 }
+                let s = scoreCandidate(
+                    candidateTitle: sTitle,
+                    candidateArtist: sArtist,
+                    candidateDuration: sDur,
+                    expectedTitle: title,
+                    expectedArtist: artist,
+                    expectedDuration: expectedDuration,
+                    isSynced: true
+                )
+                return (song, s)
+            }
+            .filter { $0.1 >= 0.35 }
+            .sorted { $0.1 > $1.1 }
+
+        for (song, _) in ranked.prefix(3) {
+            guard let songID = song.id else { continue }
+            if let option = await fetchNetEaseSongLyric(
+                id: songID,
+                title: song.name ?? title,
+                artist: song.artists?.first?.name ?? artist,
+                duration: song.duration.map { TimeInterval($0) / 1000.0 }
+            ), !option.lines.isEmpty {
+                return Result(
+                    lines: option.lines,
+                    isSynced: option.isSynced,
+                    sourceName: option.sourceName,
+                    hasTranslation: option.hasTranslation
+                )
+            }
+        }
+        return nil
     }
 
-    private static func searchNetEaseOptions(query: String, limit: Int = 5) async -> [LyricsSearchOption] {
+    private static func searchNetEaseSongCandidates(query: String, limit: Int) async -> [NetEaseLyricsSong] {
         var components = URLComponents(string: "https://music.163.com/api/search/get/web")
         components?.queryItems = [
             URLQueryItem(name: "s", value: query),
@@ -141,32 +322,37 @@ enum LyricsService {
             URLQueryItem(name: "limit", value: String(limit)),
         ]
         guard let url = components?.url else { return [] }
-        var req = AudioService.request(url: url, timeout: 8)
+        var req = AudioService.request(url: url, timeout: 7)
         req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
             let search = try JSONDecoder().decode(NetEaseLyricsSearchResp.self, from: data)
-            let songs = search.result?.songs ?? []
-            var results: [LyricsSearchOption] = []
-            for song in songs.prefix(limit) {
-                guard let songID = song.id else { continue }
-                if let option = await fetchNetEaseSongLyric(
-                    id: songID,
-                    title: song.name ?? query,
-                    artist: song.artists?.first?.name ?? ""
-                ) {
-                    results.append(option)
-                }
-            }
-            return results
+            return search.result?.songs ?? []
         } catch {
             return []
         }
     }
 
-    private static func fetchNetEaseSongLyric(id: Int, title: String, artist: String) async -> LyricsSearchOption? {
+    private static func searchNetEaseOptions(query: String, limit: Int = 5) async -> [LyricsSearchOption] {
+        let songs = await searchNetEaseSongCandidates(query: query, limit: limit)
+        var results: [LyricsSearchOption] = []
+        for song in songs.prefix(limit) {
+            guard let songID = song.id else { continue }
+            if let option = await fetchNetEaseSongLyric(
+                id: songID,
+                title: song.name ?? query,
+                artist: song.artists?.first?.name ?? "",
+                duration: song.duration.map { TimeInterval($0) / 1000.0 }
+            ) {
+                results.append(option)
+            }
+        }
+        return results
+    }
+
+    private static func fetchNetEaseSongLyric(id: Int, title: String, artist: String, duration: TimeInterval?) async -> LyricsSearchOption? {
         guard let url = URL(string: "https://music.163.com/api/song/lyric?id=\(id)&lv=1&tv=1&yv=1") else { return nil }
-        var req = AudioService.request(url: url, timeout: 8)
+        var req = AudioService.request(url: url, timeout: 7)
         req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
@@ -191,7 +377,8 @@ enum LyricsService {
                     sourceName: sourceLabel,
                     lines: merged,
                     isSynced: true,
-                    hasTranslation: hasTrans
+                    hasTranslation: hasTrans,
+                    duration: duration
                 )
             }
             let plain = LyricParser.parsePlain(resp.lrc?.lyric)
@@ -203,7 +390,8 @@ enum LyricsService {
                 sourceName: "网易云 纯文本",
                 lines: plain,
                 isSynced: false,
-                hasTranslation: false
+                hasTranslation: false,
+                duration: duration
             )
         } catch {
             return nil
@@ -231,6 +419,7 @@ private struct LRCLIBSearchRecord: Decodable {
     var artistName: String?
     var syncedLyrics: String?
     var plainLyrics: String?
+    var duration: Double?
 }
 
 private struct NetEaseLyricsSearchResp: Decodable {
@@ -245,6 +434,7 @@ private struct NetEaseLyricsSong: Decodable {
     var id: Int?
     var name: String?
     var artists: [NetEaseLyricsArtist]?
+    var duration: Int?
 }
 
 private struct NetEaseLyricsArtist: Decodable {

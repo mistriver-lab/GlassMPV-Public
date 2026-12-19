@@ -180,12 +180,11 @@ struct SettingsView: View {
                     Toggle(isOn: $convertTraditionalToSimplified) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("繁体转简体显示")
-                            Text("仅优化 Spotify 等页面的显示文字，不影响搜索与音源匹配")
+                            Text("优化 Spotify、歌词与专辑页面的显示文字，不影响搜索匹配")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .tint(Color.nowPlayingAccent)
 
                     Button {
                         showHomeCustomize = true
@@ -204,6 +203,9 @@ struct SettingsView: View {
                     }
                 }
 
+                // 2.5 网络地区与代理适配（国内直连自动隐藏海外源，代理/港澳/海外自动开启）
+                RegionSettingsSection()
+
                 // 3. 播放与歌词
                 Section("播放与歌词") {
                     Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
@@ -212,7 +214,6 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
-                        .tint(Color.nowPlayingAccent)
 
                     HStack {
                         Text("当前曲目歌词偏移")
@@ -447,5 +448,43 @@ private struct LogViewerSheet: View {
     private func reload() async {
         entries = await AppLogger.shared.recentEntries()
         exportText = await AppLogger.shared.exportText()
+    }
+}
+
+struct RegionSettingsSection: View {
+    @ObservedObject private var region = NetworkRegionStore.shared
+
+    var body: some View {
+        Section {
+            Picker("音源与地区模式", selection: $region.overrideMode) {
+                ForEach(RegionOverrideMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: region.isOverseasAvailable ? "globe.americas.fill" : "location.fill")
+                    .foregroundStyle(.secondary)
+                Text(region.statusDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    Task { await region.refresh(force: true) }
+                } label: {
+                    if region.isChecking {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text("重检")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        } header: {
+            Text("网络地区与海外源")
+        } footer: {
+            Text("自动检测到国外或港澳台出口（或分流代理可连 YouTube/Spotify）时显示 Spotify、YouTube、LRCLIB 与海外音源；国内直连时自动切换国内源并避免超时。")
+        }
     }
 }

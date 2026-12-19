@@ -61,6 +61,7 @@ struct HomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var homeLayout: HomeLayoutStore
+    @ObservedObject private var region = NetworkRegionStore.shared
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
@@ -245,12 +246,19 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Intuitive Single-Tap Top Platform Switcher
+    // MARK: - Intuitive Single-Tap Top Platform Switcher (Region-Aware)
+
+    private var visibleHomeSources: [HomeRecommendationSource] {
+        if region.isOverseasAvailable {
+            return HomeRecommendationSource.allCases
+        }
+        return HomeRecommendationSource.allCases.filter { $0 != .spotify && $0 != .youtube }
+    }
 
     private var homeSourceSwitcherBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(HomeRecommendationSource.allCases) { source in
+                ForEach(visibleHomeSources) { source in
                     let isSel = activeSource == source
                     Button {
                         guard homeLayout.recommendationSource != source else { return }
@@ -270,6 +278,11 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 20)
+        }
+        .onAppear {
+            if !visibleHomeSources.contains(homeLayout.recommendationSource) {
+                homeLayout.recommendationSource = .netease
+            }
         }
     }
 
@@ -919,7 +932,7 @@ struct HomeView: View {
                             Button {
                                 Task { await player.play(track: first, in: platformHome.dailyTracks) }
                             } label: {
-                                Label("立即播放", systemImage: "play.fill")
+                                Label(activeSource == .qqMusic ? "每日30首" : "立即播放", systemImage: "play.fill")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.black)
                                     .frame(maxWidth: .infinity)
@@ -949,15 +962,22 @@ struct HomeView: View {
                 EmptyView()
             }
 
-            // 0. 顶部横滑排行榜卡片（封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带名次和升降）
+            // 0. 顶部横滑排行榜卡片（整张卡片可点，封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带名次和升降）
+            let rankingChartTitles = Set(platformRankingCharts.map {
+                $0.title.replacingOccurrences(of: activeSource.shortLabel, with: "")
+                    .trimmingCharacters(in: .whitespaces)
+            })
             if !platformRankingCharts.isEmpty {
                 RankingChartsShelfView(charts: platformRankingCharts)
             }
 
-            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (liquid glass)
-            if !platformHome.shortcuts.isEmpty && activeSource != .qishui {
+            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (deduplicated against RankingChartsShelfView)
+            let dedupedShortcuts = platformHome.shortcuts.filter { card in
+                !rankingChartTitles.contains(where: { !$0.isEmpty && card.title.contains($0) })
+            }
+            if !dedupedShortcuts.isEmpty && activeSource != .qishui && activeSource != .netease {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(platformHome.shortcuts.prefix(activeSource == .qqMusic ? 4 : 6)) { card in
+                    ForEach(dedupedShortcuts.prefix(activeSource == .qqMusic ? 4 : 6)) { card in
                         NavigationLink {
                             AppleMusicPlaylistDetailView(
                                 playlistID: nil,
@@ -987,15 +1007,19 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             }
 
-            // 2. Native Playlist Shelves
+            // 2. Native Playlist Shelves (filter out duplicate official chart cards already shown in 排行榜)
             ForEach(platformHome.shelves) { shelf in
+                let filteredCards = shelf.title.contains("官方榜") || shelf.title.contains("排行榜")
+                    ? shelf.cards.filter { card in !rankingChartTitles.contains(where: { !$0.isEmpty && card.title.contains($0) }) }
+                    : shelf.cards
+                if !filteredCards.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(shelf.title)
                         .font(.title3.bold())
                         .padding(.horizontal, 20)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 14) {
-                            ForEach(shelf.cards) { card in
+                            ForEach(filteredCards) { card in
                                 NavigationLink {
                                     AppleMusicPlaylistDetailView(
                                         playlistID: nil,
@@ -1025,6 +1049,7 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, 20)
                     }
+                }
                 }
             }
 
@@ -1925,8 +1950,10 @@ struct RankingChartsShelfView: View {
                             }
                             .padding(14)
                             .frame(width: 268, alignment: .leading)
+                            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .liquidGlassCard(cornerRadius: 16)
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .buttonStyle(ScalePressButtonStyle())
                     }
                 }

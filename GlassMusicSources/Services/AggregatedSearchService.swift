@@ -80,41 +80,72 @@ enum AggregatedSearchService {
             }
         }
 
-        // Deduplicate artists
-        var seenArtists = Set<String>()
-        var mergedArtists: [AggregatedArtist] = []
+        // Deduplicate, filter derivative noise, and rank artists cleanly (fixes e.g. 9 "周杰伦" results).
+        let queryNorm = toSimplifiedLower(trimmed)
+        let queryWantsDerivative = ["粉丝", "教室", "吉他", "钢琴", "伴奏", "翻唱", "dj", "合集", "群星", "电台"].contains { queryNorm.contains($0) }
+        let derivativeNoiseKeywords = ["粉丝团", "音乐教室", "伴奏", "翻唱", "吉他教学", "钢琴版", "dj ", "合集", "群星", "官方歌单", "音乐电台", "karaoke", "ktv", "tribute", "cover"]
+
+        var artistsByKey: [String: AggregatedArtist] = [:]
         for artist in neArtists {
             let norm = ArtistNormalizer.normalizeSingle(artist.name)
-            if seenArtists.insert(norm.lowercased()).inserted {
-                var copy = artist
-                copy.name = norm
-                mergedArtists.append(copy)
+            let key = toSimplifiedLower(norm)
+            guard !key.isEmpty else { continue }
+            if !queryWantsDerivative && key != queryNorm {
+                let lowerName = norm.lowercased()
+                if derivativeNoiseKeywords.contains(where: { lowerName.contains($0) }) {
+                    continue
+                }
+            }
+            var copy = artist
+            copy.name = norm
+            if let existing = artistsByKey[key] {
+                let existingScore = (existing.artworkURL != nil ? 1 : 0) + (existing.trackCount ?? 0)
+                let newScore = (copy.artworkURL != nil ? 1 : 0) + (copy.trackCount ?? 0)
+                if newScore > existingScore {
+                    artistsByKey[key] = copy
+                }
+            } else {
+                artistsByKey[key] = copy
             }
         }
-        // Derive additional artists from tracks if NetEase returned very few
-        if mergedArtists.count < 5 {
+
+        // Only derive artists from tracks when NetEase returned zero artist matches.
+        if artistsByKey.isEmpty {
             for track in mergedTracks {
                 for a in track.artistList {
-                    if seenArtists.insert(a.lowercased()).inserted {
-                        mergedArtists.append(AggregatedArtist(
-                            id: "derived:\(a)",
-                            name: a,
-                            artworkURL: track.artworkURL,
-                            albumCount: nil,
-                            trackCount: nil,
-                            sourceLabel: "聚合"
-                        ))
-                    }
-                    if mergedArtists.count >= 12 { break }
+                    let norm = ArtistNormalizer.normalizeSingle(a)
+                    let key = toSimplifiedLower(norm)
+                    guard !key.isEmpty, artistsByKey[key] == nil else { continue }
+                    artistsByKey[key] = AggregatedArtist(
+                        id: "derived:\(key)",
+                        name: norm,
+                        artworkURL: track.artworkURL,
+                        albumCount: nil,
+                        trackCount: nil,
+                        sourceLabel: "聚合"
+                    )
+                    if artistsByKey.count >= 6 { break }
                 }
-                if mergedArtists.count >= 12 { break }
+                if artistsByKey.count >= 6 { break }
             }
         }
+
+        let mergedArtists = artistsByKey.values.sorted { lhs, rhs in
+            let lKey = toSimplifiedLower(lhs.name)
+            let rKey = toSimplifiedLower(rhs.name)
+            let lExact = lKey == queryNorm
+            let rExact = rKey == queryNorm
+            if lExact != rExact { return lExact }
+            let lPrefix = lKey.hasPrefix(queryNorm)
+            let rPrefix = rKey.hasPrefix(queryNorm)
+            if lPrefix != rPrefix { return lPrefix }
+            return (lhs.trackCount ?? 0) > (rhs.trackCount ?? 0)
+        }.prefix(8)
 
         return AggregatedSearchResult(
             tracks: mergedTracks,
             albums: mergedAlbums,
-            artists: mergedArtists,
+            artists: Array(mergedArtists),
             playlists: nePlaylists
         )
     }

@@ -595,7 +595,8 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("y.qq.com"))
         XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
-        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
+        // Qishui uses mobile webview (phone + SMS) because Douyin blocks same-device album QR scanning.
+        XCTAssertFalse(LoginPlatform.qishui.prefersDesktopMode)
     }
 
     @MainActor
@@ -730,13 +731,47 @@ final class GlassMusicTests: XCTestCase {
     }
 
     func testLoginPlatformDesktopAndQRConfig() {
-        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
+        XCTAssertFalse(LoginPlatform.qishui.prefersDesktopMode)
         XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
         XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qqMusic))
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.netease))
         XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.qishui))
         XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.spotify))
+    }
+
+    func testNetworkRegionDetectorCountryAndTraceParsing() {
+        XCTAssertFalse(NetworkRegionDetector.isOverseasCountryCode("CN"))
+        XCTAssertFalse(NetworkRegionDetector.isOverseasCountryCode("cn"))
+        XCTAssertTrue(NetworkRegionDetector.isOverseasCountryCode("HK"))
+        XCTAssertTrue(NetworkRegionDetector.isOverseasCountryCode("MO"))
+        XCTAssertTrue(NetworkRegionDetector.isOverseasCountryCode("TW"))
+        XCTAssertTrue(NetworkRegionDetector.isOverseasCountryCode("US"))
+        let sampleTrace = "fl=123f45\nh=www.cloudflare.com\nloc=HK\ntls=TLSv1.3\n"
+        XCTAssertEqual(NetworkRegionDetector.parseCloudflareCountryCode(from: sampleTrace), "HK")
+    }
+
+    func testLyricsServiceScoreCandidatePrefersExactStudioMatch() {
+        let exact = LyricsService.scoreCandidate(
+            candidateTitle: "星辰大海",
+            candidateArtist: "黄霄雲",
+            candidateDuration: 209,
+            expectedTitle: "星辰大海",
+            expectedArtist: "黄霄云",
+            expectedDuration: 209,
+            isSynced: true
+        )
+        let liveWrongDuration = LyricsService.scoreCandidate(
+            candidateTitle: "星辰大海 (Live)",
+            candidateArtist: "黄霄云",
+            candidateDuration: 270,
+            expectedTitle: "星辰大海",
+            expectedArtist: "黄霄云",
+            expectedDuration: 209,
+            isSynced: true
+        )
+        XCTAssertGreaterThan(exact, 0.9)
+        XCTAssertGreaterThan(exact, liveWrongDuration)
     }
 
     func testDetectPlaceholderArtworkURLCatchesPartialDuplicates() {
