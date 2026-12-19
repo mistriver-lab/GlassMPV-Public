@@ -957,41 +957,49 @@ private struct QueueSheet: View {
     @State private var trackForPlaylist: Track?
 
     var body: some View {
-        ZStack {
-            // Subtle ambient backdrop derived from current track artwork
-            if let artURL = player.currentTrack?.artworkURL {
-                AsyncImage(url: artURL) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .blur(radius: 65)
-                            .opacity(0.32)
-                            .ignoresSafeArea()
+        VStack(spacing: 0) {
+            // 1. Compact Now Playing Header (Apple Music Playing Next style)
+            nowPlayingHeader
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
+
+            // 2. Large 3-pill Transport Mode Row: Shuffle / Repeat / ∞ Autoplay
+            modeControlBar
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+
+            // 3. Queue / History Content
+            if showHistory {
+                historyListView
+            } else {
+                upcomingQueueListView
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Bounded ambient backdrop inside `.background` so `.scaledToFill()` never expands layout width!
+            GeometryReader { geo in
+                ZStack {
+                    if let artURL = player.currentTrack?.artworkURL {
+                        AsyncImage(url: artURL) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .clipped()
+                                    .blur(radius: 65)
+                                    .opacity(0.34)
+                            }
+                        }
                     }
+                    Color.black.opacity(0.46)
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
-            Color.black.opacity(0.42).ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                // 1. Compact Now Playing Header (Apple Music Playing Next style)
-                nowPlayingHeader
-                    .padding(.horizontal, 20)
-                    .padding(.top, 18)
-                    .padding(.bottom, 14)
-
-                // 2. Large 3-pill Transport Mode Row: Shuffle / Repeat / ∞ Autoplay
-                modeControlBar
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-
-                // 3. Queue / History Content
-                if showHistory {
-                    historyListView
-                } else {
-                    upcomingQueueListView
-                }
-            }
+            .ignoresSafeArea()
         }
         .preferredColorScheme(.dark)
         .sheet(item: $trackForPlaylist) { track in
@@ -1037,11 +1045,11 @@ private struct QueueSheet: View {
             } label: {
                 Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(showHistory ? Color.appleMusicPink : .white.opacity(0.9))
+                    .foregroundStyle(showHistory ? Color.appleMusicPink : .white.opacity(0.92))
                     .frame(width: 34, height: 34)
-                    .background(.white.opacity(showHistory ? 0.22 : 0.12), in: Circle())
             }
             .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel(showHistory ? "返回待播清单" : "播放历史")
 
             Button {
@@ -1049,11 +1057,11 @@ private struct QueueSheet: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.white.opacity(0.88))
                     .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
         }
     }
 
@@ -1064,10 +1072,15 @@ private struct QueueSheet: View {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     player.shuffleEnabled.toggle()
+                    GlassToastCenter.shared.show(
+                        icon: "shuffle",
+                        title: player.shuffleEnabled ? "已开启随机播放" : "已关闭随机播放",
+                        subtitle: player.shuffleEnabled ? player.shuffleAlgorithm.title : nil
+                    )
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "shuffle")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                         Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -1075,12 +1088,13 @@ private struct QueueSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 40)
                     .background(
-                        player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        player.shuffleEnabled ? Color.appleMusicPink : Color.clear,
+                        in: Capsule()
                     )
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .contextMenu {
                     Section("随机算法") {
                         ForEach(ShuffleAlgorithm.allCases) { algo in
@@ -1104,10 +1118,14 @@ private struct QueueSheet: View {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     player.cycleRepeat()
+                    GlassToastCenter.shared.show(
+                        icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        title: player.repeatMode == .off ? "已关闭循环" : "已切换：\(player.repeatMode.label)"
+                    )
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                         Text(player.repeatMode == .off ? "循环" : player.repeatMode.label)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -1115,21 +1133,27 @@ private struct QueueSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 40)
                     .background(
-                        player.repeatMode != .off ? Color.appleMusicPink : Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        player.repeatMode != .off ? Color.appleMusicPink : Color.clear,
+                        in: Capsule()
                     )
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
 
                 // ∞ Infinite Autoplay Radio pill
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     player.autoPlayEnabled.toggle()
+                    GlassToastCenter.shared.show(
+                        icon: "infinity",
+                        title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
+                        subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
+                    )
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "infinity")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                         Text("无限推荐")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -1137,12 +1161,13 @@ private struct QueueSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 40)
                     .background(
-                        player.autoPlayEnabled ? Color.appleMusicPink : Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        player.autoPlayEnabled ? Color.appleMusicPink : Color.clear,
+                        in: Capsule()
                     )
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
             }
         }
     }
@@ -1174,6 +1199,9 @@ private struct QueueSheet: View {
                 } else {
                     ForEach(manualUpcoming, id: \.queueIndex) { entry in
                         queueTrackRow(entry: entry, isAutoRecommended: false)
+                    }
+                    .onMove { source, dest in
+                        player.moveUpcomingTrack(entries: manualUpcoming, fromOffsets: source, toOffset: dest)
                     }
                 }
             } header: {

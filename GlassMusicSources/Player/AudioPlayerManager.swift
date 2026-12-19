@@ -121,6 +121,7 @@ final class AudioPlayerManager: ObservableObject {
     private var sleepTimer: Timer?
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
+    private var activeExtendTask: Task<Int, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var posterTask: Task<Void, Never>?
@@ -259,53 +260,92 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     /// Extends the playback queue with similar recommended tracks when approaching the end (or when forced).
+    /// Coalesces concurrent calls by awaiting any in-flight extension task so end-of-track playback never races and pauses.
     @discardableResult
     func extendQueueIfNeeded(seed: Track? = nil, force: Bool = false) async -> Int {
         guard let seedTrack = seed ?? currentTrack else { return 0 }
         guard force || (autoPlayEnabled && repeatMode != .one && remainingUpcomingCount <= 2) else { return 0 }
-        guard !isExtendingQueue else { return 0 }
-
-        isExtendingQueue = true
-        defer { isExtendingQueue = false }
-
-        let existingIDs = Set(queue.map(\.id))
-        let existingKeys = Set(queue.map { AutoRecommendEngine.titleKey(for: $0) })
-
-        let fetched: [Track]
-        if let provider = relatedTracksProvider {
-            fetched = await provider(seedTrack, existingIDs, existingKeys)
-        } else {
-            fetched = await AutoRecommendEngine.fetchRelatedTracks(
-                seed: seedTrack,
-                excludingIDs: existingIDs,
-                excludingTitleKeys: existingKeys,
-                limit: 8
-            )
+        if let existingTask = activeExtendTask {
+            return await existingTask.value
         }
 
-        let currentIDs = Set(queue.map(\.id))
-        let filtered = fetched.filter { track in
-            guard !currentIDs.contains(track.id) else { return false }
-            if let blocked = isTrackBlocked, blocked(track) { return false }
-            return true
-        }
-        guard !filtered.isEmpty else { return 0 }
+        let task = Task<Int, Never> { @MainActor [weak self] in
+            guard let self else { return 0 }
+            self.isExtendingQueue = true
+            defer {
+                self.isExtendingQueue = false
+                self.activeExtendTask = nil
+            }
 
-        let startIdx = queue.count
-        queue.append(contentsOf: filtered)
-        for t in filtered {
-            autoPlayAddedIDs.insert(t.id)
-        }
-        if shuffleEnabled {
-            if shuffleOrder.count == startIdx {
-                let newIndices = Array(startIdx..<queue.count)
-                shuffleOrder.append(contentsOf: newIndices)
+            let existingIDs = Set(self.queue.map(\.id))
+            let existingKeys = Set(self.queue.map { AutoRecommendEngine.titleKey(for: $0) })
+
+            let fetched: [Track]
+            if let provider = self.relatedTracksProvider {
+                fetched = await provider(seedTrack, existingIDs, existingKeys)
             } else {
-                rebuildShuffleOrder(anchoring: currentIndex)
+                fetched = await AutoRecommendEngine.fetchRelatedTracks(
+                    seed: seedTrack,
+                    excludingIDs: existingIDs,
+                    excludingTitleKeys: existingKeys,
+                    limit: 8
+                )
+            }
+
+            let currentIDs = Set(self.queue.map(\.id))
+            let filtered = fetched.filter { track in
+                guard !currentIDs.contains(track.id) else { return false }
+                if let blocked = self.isTrackBlocked, blocked(track) { return false }
+                return true
+            }
+            guard !filtered.isEmpty else { return 0 }
+
+            let startIdx = self.queue.count
+            self.queue.append(contentsOf: filtered)
+            for t in filtered {
+                self.autoPlayAddedIDs.insert(t.id)
+            }
+            if self.shuffleEnabled {
+                if self.shuffleOrder.count == startIdx {
+                    let newIndices = Array(startIdx..<self.queue.count)
+                    self.shuffleOrder.append(contentsOf: newIndices)
+                } else {
+                    self.rebuildShuffleOrder(anchoring: self.currentIndex)
+                }
+            }
+            await AppLogger.shared.log(.player, "Autoplay extended queue by +\(filtered.count) tracks (seed: \(seedTrack.displayTitle))")
+            return filtered.count
+        }
+        activeExtendTask = task
+        return await task.value
+    }
+
+    /// Reorders manual upcoming tracks via drag-and-drop in QueueSheet (Apple Music Playing Next).
+    func moveUpcomingTrack(entries: [(queueIndex: Int, track: Track)], fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !entries.isEmpty else { return }
+        if shuffleEnabled, shuffleOrder.count == queue.count {
+            let startCursor = shuffleCursor + 1
+            guard startCursor < shuffleOrder.count else { return }
+            let targetOrderIndices = entries.compactMap { entry in
+                shuffleOrder[startCursor...].firstIndex(of: entry.queueIndex)
+            }
+            guard targetOrderIndices.count == entries.count else { return }
+            var reorderedQueueIndices = entries.map(\.queueIndex)
+            reorderedQueueIndices.move(fromOffsets: source, toOffset: destination)
+            for (slot, newQueueIdx) in zip(targetOrderIndices, reorderedQueueIndices) {
+                shuffleOrder[slot] = newQueueIdx
+            }
+        } else {
+            let slots = entries.map(\.queueIndex)
+            guard slots.allSatisfy({ queue.indices.contains($0) }) else { return }
+            var reorderedTracks = entries.map(\.track)
+            reorderedTracks.move(fromOffsets: source, toOffset: destination)
+            for (slot, track) in zip(slots, reorderedTracks) {
+                queue[slot] = track
             }
         }
-        await AppLogger.shared.log(.player, "Autoplay extended queue by +\(filtered.count) tracks (seed: \(seedTrack.displayTitle))")
-        return filtered.count
+        savePlaybackSession()
+        updateNowPlaying()
     }
 
     /// Clears all tracks after the currently playing song (Apple Music Playing Next "Clear" action).
@@ -1090,7 +1130,7 @@ final class AudioPlayerManager: ObservableObject {
                     next()
                 } else if autoPlayEnabled {
                     let added = await extendQueueIfNeeded(seed: currentTrack, force: true)
-                    if added > 0 {
+                    if added > 0 || remainingUpcomingCount > 0 {
                         advanceQueueIndex()
                         await startLoadCurrent()
                     } else {
@@ -1103,7 +1143,7 @@ final class AudioPlayerManager: ObservableObject {
                 next()
             } else if autoPlayEnabled {
                 let added = await extendQueueIfNeeded(seed: currentTrack, force: true)
-                if added > 0 {
+                if added > 0 || remainingUpcomingCount > 0 {
                     advanceQueueIndex()
                     await startLoadCurrent()
                 } else {

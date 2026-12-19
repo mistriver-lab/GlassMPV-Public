@@ -97,6 +97,10 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
+        .overlay(alignment: .top) {
+            GlassToastOverlay()
+                .zIndex(200)
+        }
     }
 }
 

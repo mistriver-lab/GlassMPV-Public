@@ -1114,6 +1114,7 @@ struct HomeView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
                         }
                     }
                     .padding(.horizontal)
@@ -1135,13 +1136,17 @@ struct HomeView: View {
                         .padding(.horizontal)
                 } else {
                     ForEach(liked.prefix(10)) { track in
-                        Button {
-                            Task { await player.play(track: track, in: liked) }
-                        } label: {
-                            TrackRow(track: track)
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await player.play(track: track, in: liked) }
+                            } label: {
+                                TrackRow(track: track)
+                            }
+                            .buttonStyle(.plain)
+                            TrackRowAccessoryMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
                         }
-                        .buttonStyle(.plain)
                         .padding(.horizontal)
+                        .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
                     }
                 }
             } else if library.likedTracks.isEmpty {
@@ -1151,13 +1156,17 @@ struct HomeView: View {
                     .padding(.horizontal)
             } else {
                 ForEach(library.likedTracks.prefix(10)) { track in
-                    Button {
-                        Task { await player.play(track: track, in: library.likedTracks) }
-                    } label: {
-                        TrackRow(track: track)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await player.play(track: track, in: library.likedTracks) }
+                        } label: {
+                            TrackRow(track: track)
+                        }
+                        .buttonStyle(.plain)
+                        TrackRowAccessoryMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
                     }
-                    .buttonStyle(.plain)
                     .padding(.horizontal)
+                    .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
                 }
             }
         }
@@ -1289,7 +1298,9 @@ private struct PlaylistSheet: View {
     let tracks: [Track]
     let isLoading: Bool
     @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    @State private var trackForPlaylist: Track?
 
     var body: some View {
         NavigationStack {
@@ -1297,17 +1308,99 @@ private struct PlaylistSheet: View {
                 if isLoading {
                     ProgressView("正在加载歌曲…")
                 } else if tracks.isEmpty {
-                    Text("这个播放列表里没有歌曲，或加载失败。")
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 10) {
+                        Image(systemName: "music.note.list")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("这个播放列表里没有歌曲，或加载失败。")
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
-                    List(tracks) { track in
-                        Button {
-                            Task {
-                                await player.play(track: track, in: tracks)
-                                dismiss()
+                    List {
+                        // Apple Music Play & Shuffle capsule header
+                        Section {
+                            HStack(spacing: 12) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    player.shuffleEnabled = false
+                                    if let first = tracks.first {
+                                        Task {
+                                            await player.play(track: first, in: tracks)
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    Label("播放", systemImage: "play.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 44)
+                                        .background(Color.appleMusicPink, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    player.shuffleEnabled = true
+                                    if let pick = tracks.randomElement() {
+                                        Task {
+                                            await player.play(track: pick, in: tracks)
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    Label("随机", systemImage: "shuffle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Color.appleMusicPink)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .glassEffect(.regular.interactive(), in: .capsule)
                             }
-                        } label: {
-                            TrackRow(track: track)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+
+                        ForEach(tracks) { track in
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task {
+                                        await player.play(track: track, in: tracks)
+                                        dismiss()
+                                    }
+                                } label: {
+                                    TrackRow(track: track)
+                                }
+                                .buttonStyle(.plain)
+                                TrackRowAccessoryMenu(track: track, onAddToPlaylist: { trackForPlaylist = track })
+                            }
+                            .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { trackForPlaylist = track })
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    player.playNext(track)
+                                    GlassToastCenter.shared.show(icon: "text.insert", title: "已设为下一首播放", subtitle: track.displayTitle)
+                                } label: {
+                                    Label("下一首", systemImage: "text.insert")
+                                }
+                                .tint(.indigo)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    let wasLiked = library.isLiked(track)
+                                    library.toggleLike(track)
+                                    GlassToastCenter.shared.show(
+                                        icon: wasLiked ? "heart.slash.fill" : "heart.fill",
+                                        title: wasLiked ? "已取消喜欢" : "已添加到喜欢",
+                                        subtitle: track.displayTitle
+                                    )
+                                } label: {
+                                    Label(library.isLiked(track) ? "取消喜欢" : "喜欢", systemImage: library.isLiked(track) ? "heart.slash" : "heart")
+                                }
+                                .tint(Color.appleMusicPink)
+                            }
                         }
                     }
                     .listStyle(.plain)
@@ -1319,6 +1412,13 @@ private struct PlaylistSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .sheet(item: $trackForPlaylist) { track in
+                AddToPlaylistSheet(track: track)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .presentationBackground(.ultraThinMaterial)
             }
         }
     }

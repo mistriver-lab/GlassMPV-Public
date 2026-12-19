@@ -146,9 +146,15 @@ struct AppleMusicLyricsContent: View {
             if let track = player.currentTrack {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let wasLiked = library.isLiked(track)
                     library.toggleLike(track)
+                    GlassToastCenter.shared.show(
+                        icon: wasLiked ? "heart.slash.fill" : "heart.fill",
+                        title: wasLiked ? "已取消喜欢" : "已添加到喜欢",
+                        subtitle: track.displayTitle
+                    )
                 } label: {
-                    Image(systemName: library.isLiked(track) ? "star.fill" : "star")
+                    Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.92))
                         .frame(width: 34, height: 34)

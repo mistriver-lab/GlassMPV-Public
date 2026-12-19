@@ -14,12 +14,18 @@ enum AutoRecommendEngine {
         let targetLimit = max(1, limit)
         var pool: [Track] = []
 
-        // Run NetEase collaborative-filtering similar songs and same-artist discovery concurrently.
+        // Run Spotify Seed-to-Playlist Radio (authentic Spotify algorithm), NetEase collaborative-filtering
+        // similar songs, and same-artist discovery concurrently.
+        async let spotifyTask = fetchSpotifyAlgorithmTracks(for: seed)
         async let simiTask = fetchNetEaseSimilarSongs(for: seed)
         async let artistTask = fetchArtistDiscovery(for: seed)
 
+        let spotifyTracks = await spotifyTask
         let simiTracks = await simiTask
         let artistTracks = await artistTask
+
+        // Prioritize Spotify algorithmic radio tracks first when available, then NetEase collaborative filtering.
+        pool.append(contentsOf: spotifyTracks)
         pool.append(contentsOf: simiTracks)
         // Cap same-artist songs to at most 2 so infinite radio feels exploratory rather than an artist loop.
         pool.append(contentsOf: artistTracks.shuffled().prefix(3))
@@ -86,6 +92,98 @@ enum AutoRecommendEngine {
             result.append(track)
         }
         return result
+    }
+
+    // MARK: - Spotify Seed-to-Playlist Radio Algorithm
+
+    /// Fetches Spotify's own algorithmic Track Radio (`inspiredby-mix/v2/seed_to_playlist`)
+    /// when a Spotify Bearer token is available, then loads its tracks via Spotify Embed.
+    static func fetchSpotifyAlgorithmTracks(for seed: Track) async -> [Track] {
+        guard let token = UserDefaults.standard.string(forKey: "GlassMusic.spotify.accessToken")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return []
+        }
+
+        var spTrackID: String?
+        if seed.id.hasPrefix("sp:") {
+            let raw = String(seed.id.dropFirst(3))
+            if !raw.isEmpty, !raw.hasPrefix("embed_") {
+                spTrackID = raw
+            }
+        }
+        if spTrackID == nil {
+            spTrackID = await lookupSpotifyTrackID(title: seed.displayTitle, artist: seed.displayArtist, token: token)
+        }
+        guard let spTrackID else { return [] }
+
+        guard let radioPlaylistID = await resolveSpotifyRadioPlaylistID(trackID: spTrackID, token: token) else {
+            return []
+        }
+
+        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cookieHeader: String? = (rawCookie?.isEmpty == false)
+            ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
+            : nil
+
+        return await SpotifyService.fetchEmbedPlaylistTracks(playlistID: radioPlaylistID, cookieHeader: cookieHeader)
+    }
+
+    private static func lookupSpotifyTrackID(title: String, artist: String, token: String) async -> String? {
+        let query = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://api.spotify.com/v1/search?q=\(encoded)&type=track&limit=1") else {
+            return nil
+        }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tracks = root["tracks"] as? [String: Any],
+                  let items = tracks["items"] as? [[String: Any]],
+                  let firstID = items.first?["id"] as? String, !firstID.isEmpty else {
+                return nil
+            }
+            return firstID
+        } catch {
+            return nil
+        }
+    }
+
+    /// Calls Spotify's `spclient` Seed-to-Playlist Radio endpoint to get the authentic
+    /// Spotify algorithmic Track Radio playlist ID (`37i9dQZF1E8...`) for a given track.
+    static func resolveSpotifyRadioPlaylistID(trackID: String, token: String) async -> String? {
+        guard let url = URL(string: "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/spotify:track:\(trackID)?response-format=json") else {
+            return nil
+        }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return parseSpotifyRadioPlaylistID(from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Pure deterministic parser for Spotify `seed_to_playlist` JSON response.
+    static func parseSpotifyRadioPlaylistID(from data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let mediaItems = root["mediaItems"] as? [[String: Any]],
+              let uri = mediaItems.first?["uri"] as? String,
+              uri.hasPrefix("spotify:playlist:") else {
+            return nil
+        }
+        let pid = String(uri.dropFirst("spotify:playlist:".count))
+        return pid.isEmpty ? nil : pid
     }
 
     private static func fetchNetEaseSimilarSongs(for seed: Track) async -> [Track] {

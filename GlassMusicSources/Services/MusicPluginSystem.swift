@@ -186,48 +186,155 @@ enum NetEaseSyncPlugin {
     }
 
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
+        let trimmedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpoints = [
-            "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=200",
+            "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=1000",
             "https://music.163.com/api/playlist/detail?id=\(playlistID)",
         ]
         for endpoint in endpoints {
             guard let url = URL(string: endpoint) else { continue }
             var req = AudioService.request(url: url, timeout: 14)
             req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-            if !cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                req.setValue(cookie.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Cookie")
+            if !trimmedCookie.isEmpty {
+                req.setValue(trimmedCookie, forHTTPHeaderField: "Cookie")
             }
             do {
                 let (data, _) = try await URLSession.shared.data(for: req)
                 let decoded = try JSONDecoder().decode(NEPlaylistDetailResp.self, from: data)
                 let playlistObj = decoded.playlist ?? decoded.result
                 guard let playlistObj else { continue }
-                let rawTracks = playlistObj.tracks ?? []
-                guard !rawTracks.isEmpty else { continue }
-                let tracks: [Track] = rawTracks.compactMap { item in
-                    guard let title = item.name, !title.isEmpty else { return nil }
-                    let artistList = (item.ar ?? item.artists ?? []).compactMap(\.name).joined(separator: " / ")
-                    let albumName = item.al?.name ?? item.album?.name ?? ""
-                    let pic = item.al?.picUrl ?? item.album?.picUrl
-                    let artURL = pic.flatMap { URL(string: $0) }.flatMap { ArtworkURLUpgrader.upgrade($0) }
-                    let durMs = item.dt ?? item.duration
-                    return Track(
-                        id: "ne:\(item.id ?? Int.random(in: 1...9999999))",
-                        title: title,
-                        artist: artistList.isEmpty ? "未知艺人" : artistList,
-                        album: albumName,
-                        duration: durMs.map { $0 / 1000.0 },
-                        artworkURL: artURL
-                    )
+
+                var trackByID: [Int: Track] = [:]
+                var fallbackOrdered: [Track] = []
+                for item in (playlistObj.tracks ?? []) {
+                    if let track = makeTrack(from: item) {
+                        fallbackOrdered.append(track)
+                        if let tid = item.id {
+                            trackByID[tid] = track
+                        }
+                    }
                 }
+
+                // NetEase server frequently truncates `playlist.tracks` (e.g. 10/20/200 songs) while
+                // `playlist.trackIds` always holds the complete ordered song ID list.
+                let orderedIDs = (playlistObj.trackIds ?? []).compactMap(\.id)
+                let finalTracks: [Track]
+                if !orderedIDs.isEmpty {
+                    let missingIDs = orderedIDs.filter { trackByID[$0] == nil }
+                    if !missingIDs.isEmpty {
+                        let fetchedByID = await fetchSongsByIDs(missingIDs, cookie: trimmedCookie)
+                        finalTracks = mergeOrderedTracks(
+                            orderedIDs: orderedIDs,
+                            initialByID: trackByID,
+                            fetchedByID: fetchedByID
+                        )
+                    } else {
+                        finalTracks = mergeOrderedTracks(
+                            orderedIDs: orderedIDs,
+                            initialByID: trackByID,
+                            fetchedByID: [:]
+                        )
+                    }
+                } else {
+                    finalTracks = fallbackOrdered
+                }
+
+                guard !finalTracks.isEmpty else { continue }
                 let name = playlistObj.name ?? "网易云歌单"
-                await AppLogger.shared.log(.metadata, "NetEase plugin synced '\(name)' (\(tracks.count) tracks)")
-                return (name, tracks)
+                await AppLogger.shared.log(
+                    .metadata,
+                    "NetEase plugin synced '\(name)' (\(finalTracks.count)/\(max(orderedIDs.count, playlistObj.trackCount ?? finalTracks.count)) tracks)"
+                )
+                return (name, finalTracks)
             } catch {
                 continue
             }
         }
         return nil
+    }
+
+    private static func makeTrack(from item: NETrackItem) -> Track? {
+        guard let title = item.name, !title.isEmpty else { return nil }
+        let artistList = (item.ar ?? item.artists ?? []).compactMap(\.name).joined(separator: " / ")
+        let albumName = item.al?.name ?? item.album?.name ?? ""
+        let pic = item.al?.picUrl ?? item.album?.picUrl
+        let artURL = pic.flatMap { URL(string: $0) }.flatMap { ArtworkURLUpgrader.upgrade($0) }
+        let durMs = item.dt ?? item.duration
+        return Track(
+            id: "ne:\(item.id ?? Int.random(in: 1...9999999))",
+            title: title,
+            artist: artistList.isEmpty ? "未知艺人" : artistList,
+            album: albumName,
+            duration: durMs.map { $0 / 1000.0 },
+            artworkURL: artURL
+        )
+    }
+
+    /// Splits a list of track IDs into fixed-size chunks for `/api/v3/song/detail` batch requests.
+    static func chunkIDs(_ ids: [Int], size: Int = 200) -> [[Int]] {
+        let step = max(1, size)
+        var chunks: [[Int]] = []
+        var idx = 0
+        while idx < ids.count {
+            let end = min(idx + step, ids.count)
+            chunks.append(Array(ids[idx..<end]))
+            idx = end
+        }
+        return chunks
+    }
+
+    /// Reconstructs the complete ordered playlist tracks from `trackIds` + initial & batch-fetched maps.
+    static func mergeOrderedTracks(
+        orderedIDs: [Int],
+        initialByID: [Int: Track],
+        fetchedByID: [Int: Track]
+    ) -> [Track] {
+        var seen = Set<Int>()
+        var result: [Track] = []
+        result.reserveCapacity(orderedIDs.count)
+        for id in orderedIDs {
+            guard seen.insert(id).inserted else { continue }
+            if let t = initialByID[id] ?? fetchedByID[id] {
+                result.append(t)
+            }
+        }
+        return result
+    }
+
+    /// Batch-fetches full NetEase song metadata for missing `trackIds` via `/api/v3/song/detail`.
+    private static func fetchSongsByIDs(_ ids: [Int], cookie: String) async -> [Int: Track] {
+        guard !ids.isEmpty, let url = URL(string: "https://music.163.com/api/v3/song/detail") else {
+            return [:]
+        }
+        var result: [Int: Track] = [:]
+        let chunks = chunkIDs(ids, size: 200)
+        for chunk in chunks {
+            let cPayload = "[" + chunk.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+            var comps = URLComponents()
+            comps.queryItems = [URLQueryItem(name: "c", value: cPayload)]
+            guard let bodyStr = comps.percentEncodedQuery, let bodyData = bodyStr.data(using: .utf8) else { continue }
+
+            var req = AudioService.request(url: url, timeout: 14)
+            req.httpMethod = "POST"
+            req.httpBody = bodyData
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let decoded = try JSONDecoder().decode(NESongDetailResp.self, from: data)
+                for item in (decoded.songs ?? []) {
+                    if let tid = item.id, let track = makeTrack(from: item) {
+                        result[tid] = track
+                    }
+                }
+            } catch {
+                continue
+            }
+        }
+        return result
     }
     /// Fetches NetEase Hot Songs chart (playlist 3778678) for multi-platform Home discovery.
     static func fetchHotChartTracks(limit: Int = 20) async -> [Track] {
@@ -778,7 +885,17 @@ private struct NEPlaylistDetailResp: Decodable {
 
 private struct NEPlaylistObject: Decodable {
     var name: String?
+    var trackCount: Int?
     var tracks: [NETrackItem]?
+    var trackIds: [NETrackIDItem]?
+}
+
+private struct NETrackIDItem: Decodable {
+    var id: Int?
+}
+
+private struct NESongDetailResp: Decodable {
+    var songs: [NETrackItem]?
 }
 
 private struct NETrackItem: Decodable {

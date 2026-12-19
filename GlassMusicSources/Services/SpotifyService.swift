@@ -370,13 +370,128 @@ final class SpotifyService: ObservableObject {
         }
     }
 
+    /// Fetches playlist tracks using a 3-tier resilient cascade:
+    /// 1. Standard Spotify Web API `/playlists/{id}/tracks` (fast for user-owned playlists)
+    /// 2. Spotify Embed page `open.spotify.com/embed/playlist/{id}` `__NEXT_DATA__` (works for Spotify-owned/algorithmic `37i9dQZF1E...` playlists where Web API returns 404)
+    /// 3. Hidden WKWebView Pathfinder `playlistV2` interceptor with `sp_dc` cookie (guaranteed for personalized Daily Mix / 每日推荐 playlists)
     func fetchPlaylistTracks(_ playlistID: String) async -> [Track] {
+        let cleanID = playlistID
+            .replacingOccurrences(of: "spotify:playlist:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return [] }
+
+        // Tier 1: Standard Web API
         do {
-            let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/playlists/\(playlistID)/tracks?limit=50")
-            return (page.items ?? []).compactMap { $0.track?.asTrack() }
+            let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/playlists/\(cleanID)/tracks?limit=100")
+            let tracks = (page.items ?? []).compactMap { $0.track?.asTrack() }
+            if !tracks.isEmpty {
+                return tracks
+            }
+        } catch {
+            await AppLogger.shared.log(.metadata, "Spotify Web API playlist \(cleanID) failed/empty, falling back to Embed/Pathfinder")
+        }
+
+        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cookieHeader: String? = (rawCookie?.isEmpty == false)
+            ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
+            : nil
+
+        // Tier 2: Spotify Embed JSON (fast HTTP GET; handles algorithmic 37i9dQZF1E... playlists)
+        let embedTracks = await Self.fetchEmbedPlaylistTracks(playlistID: cleanID, cookieHeader: cookieHeader)
+        if !embedTracks.isEmpty {
+            await AppLogger.shared.log(.metadata, "Spotify Embed loaded \(embedTracks.count) tracks for playlist \(cleanID)")
+            return embedTracks
+        }
+
+        // Tier 3: Pathfinder WKWebView interceptor (personalized Daily Mix / Discover Weekly)
+        let pathfinderTracks = await SpotifyWebTokenBridge.shared.fetchPlaylistTracks(
+            playlistID: cleanID,
+            usingCookieHeader: cookieHeader,
+            timeoutSeconds: 14.0
+        )
+        if !pathfinderTracks.isEmpty {
+            await AppLogger.shared.log(.metadata, "Spotify Pathfinder loaded \(pathfinderTracks.count) tracks for playlist \(cleanID)")
+        }
+        return pathfinderTracks
+    }
+
+    /// Fetches tracks from `https://open.spotify.com/embed/playlist/{id}` via `__NEXT_DATA__` JSON.
+    nonisolated static func fetchEmbedPlaylistTracks(playlistID: String, cookieHeader: String? = nil) async -> [Track] {
+        let cleanID = playlistID
+            .replacingOccurrences(of: "spotify:playlist:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty,
+              let url = URL(string: "https://open.spotify.com/embed/playlist/\(cleanID)") else {
+            return []
+        }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        if let cookieHeader, !cookieHeader.isEmpty {
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return []
+            }
+            guard let html = String(data: data, encoding: .utf8) else { return [] }
+            return parseEmbedPlaylistTracks(from: html)
         } catch {
             return []
         }
+    }
+
+    /// Pure deterministic parser for Spotify Embed `__NEXT_DATA__` JSON track lists.
+    nonisolated static func parseEmbedPlaylistTracks(from html: String) -> [Track] {
+        guard let markerRange = html.range(of: #"<script id="__NEXT_DATA__" type="application/json">"#) else {
+            return []
+        }
+        let afterMarker = html[markerRange.upperBound...]
+        guard let endRange = afterMarker.range(of: "</script>") else {
+            return []
+        }
+        let jsonString = String(afterMarker[..<endRange.lowerBound])
+        guard let jsonData = jsonString.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let props = root["props"] as? [String: Any],
+              let pageProps = props["pageProps"] as? [String: Any],
+              let state = pageProps["state"] as? [String: Any],
+              let data = state["data"] as? [String: Any],
+              let entity = data["entity"] as? [String: Any] else {
+            return []
+        }
+
+        // Playlist cover art fallback when individual embed items omit artwork
+        let coverSources = (entity["visualIdentity"] as? [String: Any])?["image"] as? [[String: Any]]
+            ?? ((entity["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+        let fallbackArtURL = (coverSources?.first?["url"] as? String).flatMap(URL.init(string:))
+
+        guard let trackList = entity["trackList"] as? [[String: Any]] else { return [] }
+        var result: [Track] = []
+        var seen = Set<String>()
+        for (idx, item) in trackList.enumerated() {
+            let title = (item["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            let subtitle = (item["subtitle"] as? String ?? "")
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let uri = item["uri"] as? String ?? ""
+            let spID = uri.split(separator: ":").last.map(String.init) ?? "embed_\(idx)_\(title.hashValue)"
+            let trackID = "sp:\(spID)"
+            guard seen.insert(trackID).inserted else { continue }
+            let durationMs = item["duration"] as? Double ?? (item["duration"] as? Int).map(Double.init)
+            result.append(Track(
+                id: trackID,
+                title: title,
+                artist: subtitle.isEmpty ? "未知艺人" : subtitle,
+                album: (entity["name"] as? String) ?? "",
+                duration: durationMs.map { $0 / 1000.0 },
+                artworkURL: fallbackArtURL
+            ))
+        }
+        return result
     }
 
     func fetchLikedTracks() async -> [Track] {
@@ -1032,6 +1147,11 @@ final class SpotifyWebTokenBridge: NSObject {
     private var latestLibToken: String?
     private var latestLibClientToken: String?
 
+    private var playlistWebView: WKWebView?
+    private var playlistBridge: SpotifyMsgBridge?
+    private var playlistContinuation: CheckedContinuation<[Track], Never>?
+    private var playlistTimeoutTask: Task<Void, Never>?
+
     /// Intercepts both Pathfinder v1 (GET) and Pathfinder v2 (POST JSON) responses for Home & LibraryV3.
     private static let pathfinderHookScript = """
     (function() {
@@ -1039,6 +1159,7 @@ final class SpotifyWebTokenBridge: NSObject {
       window.__gmSpotifyPathfinderHooked = true;
       var homeSent = false;
       var libSent = false;
+      var playlistSent = false;
       var lastToken = '';
       var lastClientToken = '';
 
@@ -1130,6 +1251,48 @@ final class SpotifyWebTokenBridge: NSObject {
         } catch (e) { return null; }
       }
 
+      function extractPlaylistTracks(json) {
+        try {
+          var pl = json && json.data && (json.data.playlistV2 || json.data.playlist);
+          var content = pl && pl.content;
+          var rawItems = (content && content.items) || [];
+          if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
+          var tracks = [];
+          var seen = {};
+          for (var i = 0; i < rawItems.length; i++) {
+            var entry = rawItems[i];
+            var td = entry && entry.itemV2 && entry.itemV2.data;
+            if (!td) continue;
+            var uri = td.uri || '';
+            if (uri.indexOf('spotify:track:') !== 0) continue;
+            var tid = uri.split(':')[2] || '';
+            var name = td.name || '';
+            if (!tid || !name || seen[tid]) continue;
+            seen[tid] = true;
+            var artists = (td.artists && Array.isArray(td.artists.items))
+              ? td.artists.items.map(function(a) { return (a.profile && a.profile.name) || a.name || ''; }).filter(Boolean).join(', ')
+              : '';
+            var albumObj = td.albumOfTrack || {};
+            var albumName = albumObj.name || '';
+            var art = '';
+            var sources = (albumObj.coverArt && albumObj.coverArt.sources) || [];
+            if (Array.isArray(sources) && sources.length > 0) {
+              art = sources[0].url || '';
+            }
+            var durMs = (td.trackDuration && td.trackDuration.totalMilliseconds) || (td.duration && td.duration.totalMilliseconds) || 0;
+            tracks.push({
+              id: tid,
+              title: name,
+              artist: artists,
+              album: albumName,
+              durationMs: durMs,
+              artworkURL: art
+            });
+          }
+          return tracks.length > 0 ? tracks : null;
+        } catch (e) { return null; }
+      }
+
       var origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = function(input, init) {
@@ -1168,6 +1331,15 @@ final class SpotifyWebTokenBridge: NSObject {
                         playlists: pls,
                         accessToken: lastToken,
                         clientToken: lastClientToken
+                      });
+                    }
+                  }
+                  if (!playlistSent && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.spPlaylist) {
+                    var trks = extractPlaylistTracks(data);
+                    if (trks && trks.length > 0) {
+                      playlistSent = true;
+                      window.webkit.messageHandlers.spPlaylist.postMessage({
+                        tracks: trks
                       });
                     }
                   }
@@ -1360,6 +1532,104 @@ final class SpotifyWebTokenBridge: NSObject {
         libraryBridge = nil
         if let cont = libraryContinuation {
             libraryContinuation = nil
+            cont.resume(returning: result)
+        }
+    }
+
+    /// Intercepts Spotify Pathfinder `playlistV2` response for algorithmic/personalized playlists
+    /// (Daily Mix / 每日推荐 / Discover Weekly) that return 404 on public Web API.
+    func fetchPlaylistTracks(playlistID: String, usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 14.0) async -> [Track] {
+        finishPlaylist(with: [])
+
+        return await withCheckedContinuation { cont in
+            self.playlistContinuation = cont
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .desktop
+            config.defaultWebpagePreferences = prefs
+
+            let msgBridge = SpotifyMsgBridge { [weak self] dict in
+                guard let self, let rawTracks = dict["tracks"] as? [[String: Any]] else { return }
+                let parsed: [Track] = rawTracks.compactMap { item in
+                    guard let tid = item["id"] as? String, !tid.isEmpty,
+                          let title = item["title"] as? String, !title.isEmpty else { return nil }
+                    let artist = (item["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let album = item["album"] as? String ?? ""
+                    let artStr = item["artworkURL"] as? String ?? ""
+                    let durMs = (item["durationMs"] as? NSNumber)?.doubleValue ?? 0
+                    return Track(
+                        id: "sp:\(tid)",
+                        title: title,
+                        artist: artist.isEmpty ? "未知艺人" : artist,
+                        album: album,
+                        duration: durMs > 0 ? durMs / 1000.0 : nil,
+                        artworkURL: artStr.isEmpty ? nil : URL(string: artStr)
+                    )
+                }
+                if !parsed.isEmpty {
+                    self.finishPlaylist(with: parsed)
+                }
+            }
+            self.playlistBridge = msgBridge
+
+            let ucc = WKUserContentController()
+            ucc.add(msgBridge, name: "spPlaylist")
+            ucc.addUserScript(WKUserScript(
+                source: Self.pathfinderHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
+            wv.customUserAgent = BilibiliAudioResolver.desktopUA
+            Self.attachHiddenWebView(wv)
+            self.playlistWebView = wv
+
+            let loadPlaylist: @MainActor () -> Void = { [weak wv] in
+                if let url = URL(string: "https://open.spotify.com/playlist/\(playlistID)") {
+                    wv?.load(URLRequest(url: url))
+                }
+            }
+
+            if let header = cookieHeader, !header.isEmpty {
+                let cookies = Self.makeHTTPCookies(from: header)
+                if !cookies.isEmpty {
+                    Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
+                        Task { @MainActor in loadPlaylist() }
+                    }
+                } else {
+                    loadPlaylist()
+                }
+            } else {
+                loadPlaylist()
+            }
+
+            playlistTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    self?.finishPlaylist(with: [])
+                }
+            }
+        }
+    }
+
+    private func finishPlaylist(with result: [Track]) {
+        playlistTimeoutTask?.cancel()
+        playlistTimeoutTask = nil
+        if let wv = playlistWebView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "spPlaylist")
+            wv.loadHTMLString("", baseURL: nil)
+            wv.removeFromSuperview()
+        }
+        playlistWebView = nil
+        playlistBridge = nil
+        if let cont = playlistContinuation {
+            playlistContinuation = nil
             cont.resume(returning: result)
         }
     }

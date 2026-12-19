@@ -622,4 +622,98 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(manager.queue.count, 1)
         XCTAssertTrue(manager.autoPlayAddedIDs.isEmpty)
     }
+
+    func testSpotifyEmbedPlaylistParserExtractsAlgorithmicDailyMixTracks() {
+        let html = """
+        <html><head></head><body>
+        <script id="__NEXT_DATA__" type="application/json">
+        {"props":{"pageProps":{"state":{"data":{"entity":{
+          "name":"每日推荐 1",
+          "coverArt":{"sources":[{"url":"https://i.scdn.co/image/daily-mix-1"}]},
+          "trackList":[
+            {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"晴天","subtitle":"周杰伦","duration":269000},
+            {"uri":"spotify:track:7ouMYWpwJ422jRcDASZB7P","title":"夜曲","subtitle":"周杰伦\u{00A0}·\u{00A0}十一月的萧邦","duration":226000},
+            {"uri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"晴天","subtitle":"周杰伦","duration":269000}
+          ]
+        }}}}}}
+        </script></body></html>
+        """
+        let tracks = SpotifyService.parseEmbedPlaylistTracks(from: html)
+        XCTAssertEqual(tracks.count, 2, "Should parse and deduplicate tracks from Spotify Embed __NEXT_DATA__")
+        XCTAssertEqual(tracks[0].id, "sp:4cOdK2wGLETKBW3PvgPWqT")
+        XCTAssertEqual(tracks[0].title, "晴天")
+        XCTAssertEqual(tracks[0].duration ?? 0, 269.0, accuracy: 0.1)
+        XCTAssertEqual(tracks[0].artworkURL?.absoluteString, "https://i.scdn.co/image/daily-mix-1")
+        XCTAssertEqual(tracks[1].id, "sp:7ouMYWpwJ422jRcDASZB7P")
+    }
+
+    func testSpotifyRadioSeedToPlaylistJSONParser() {
+        let json = """
+        {"mediaItems":[{"uri":"spotify:playlist:37i9dQZF1E8AbCdEfGhIjK"}]}
+        """.data(using: .utf8)!
+        XCTAssertEqual(
+            AutoRecommendEngine.parseSpotifyRadioPlaylistID(from: json),
+            "37i9dQZF1E8AbCdEfGhIjK"
+        )
+    }
+
+    func testNetEaseTrackIDsChunkingAndFullOrderPreservation() {
+        let orderedIDs = Array(1...450)
+        let chunks = NetEaseSyncPlugin.chunkIDs(orderedIDs, size: 200)
+        XCTAssertEqual(chunks.count, 3)
+        XCTAssertEqual(chunks[0].count, 200)
+        XCTAssertEqual(chunks[1].count, 200)
+        XCTAssertEqual(chunks[2].count, 50)
+
+        // Simulate server truncating initial `tracks` to first 20 while `trackIds` has 450
+        var initial: [Int: Track] = [:]
+        var fetched: [Int: Track] = [:]
+        for id in 1...20 {
+            initial[id] = Track(id: "ne:\(id)", title: "Song \(id)", artist: "Artist")
+        }
+        for id in 21...450 {
+            fetched[id] = Track(id: "ne:\(id)", title: "Song \(id)", artist: "Artist")
+        }
+
+        let merged = NetEaseSyncPlugin.mergeOrderedTracks(
+            orderedIDs: orderedIDs,
+            initialByID: initial,
+            fetchedByID: fetched
+        )
+        XCTAssertEqual(merged.count, 450, "Full NetEase playlist count must match trackIds rather than truncated tracks")
+        XCTAssertEqual(merged.first?.id, "ne:1")
+        XCTAssertEqual(merged[20].id, "ne:21")
+        XCTAssertEqual(merged.last?.id, "ne:450")
+    }
+
+    @MainActor
+    func testAutoplayCoalescesConcurrentExtensionAndSupportsQueueMove() async {
+        let manager = AudioPlayerManager()
+        let t1 = Track(id: "t1", title: "One", artist: "A")
+        let t2 = Track(id: "t2", title: "Two", artist: "B")
+        let t3 = Track(id: "t3", title: "Three", artist: "C")
+        let rec = Track(id: "rec1", title: "Recommended", artist: "D")
+
+        manager.autoPlayEnabled = true
+        manager.shuffleEnabled = false
+        manager.relatedTracksProvider = { _, _, _ in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            return [rec]
+        }
+
+        await manager.play(track: t1, in: [t1, t2, t3])
+        // Test drag-to-reorder upcoming tracks: move t3 before t2
+        let upcoming = manager.upcomingQueueEntries
+        XCTAssertEqual(upcoming.map(\.track.id), ["t2", "t3"])
+        manager.moveUpcomingTrack(entries: upcoming, fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        XCTAssertEqual(manager.upcomingQueueEntries.map(\.track.id), ["t3", "t2"])
+
+        // Test concurrent extendQueueIfNeeded coalescing (must await in-flight task, never return 0 prematurely)
+        async let first = manager.extendQueueIfNeeded(seed: t1, force: true)
+        async let second = manager.extendQueueIfNeeded(seed: t1, force: true)
+        let (r1, r2) = await (first, second)
+        XCTAssertEqual(r1, 1)
+        XCTAssertEqual(r2, 1)
+        XCTAssertTrue(manager.queue.contains(where: { $0.id == "rec1" }))
+    }
 }
