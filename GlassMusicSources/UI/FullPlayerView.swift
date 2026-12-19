@@ -137,6 +137,8 @@ struct FullPlayerView: View {
         GeometryReader { geo in
             let dragFraction = min(max(dismissDragOffset / max(geo.size.height, 1), 0), 1)
             let dynamicCornerRadius: CGFloat = isDismissDragging ? min(dismissDragOffset * 0.28, 38) : 0
+            let safeTop = geo.safeAreaInsets.top
+            let safeBottom = geo.safeAreaInsets.bottom
 
             ZStack {
                 AmbientArtworkBackground(
@@ -144,6 +146,7 @@ struct FullPlayerView: View {
                     isPlaying: player.isPlaying,
                     isPausedForGesture: isDismissDragging
                 )
+                .ignoresSafeArea()
 
                 if showLyrics {
                     AppleMusicLyricsContent(
@@ -168,13 +171,15 @@ struct FullPlayerView: View {
                             selectedArtistName = artistName
                         }
                     )
+                    .padding(.top, safeTop)
+                    .padding(.bottom, safeBottom)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
-                    VStack(spacing: 16) {
+                    VStack(spacing: 14) {
                         dragHandle
-                        Spacer(minLength: 8)
-                        artwork(width: min(geo.size.width - 48, geo.size.height * 0.43))
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 4)
+                        artwork(width: min(geo.size.width - 52, geo.size.height * 0.40))
+                        Spacer(minLength: 4)
                         titleRow
                         PlayerProgressTimelineSection(
                             qualityBadgeText: qualityBadgeText,
@@ -186,24 +191,26 @@ struct FullPlayerView: View {
                         bottomRow
                     }
                     .padding(.horizontal, 26)
-                    .padding(.top, 8)
-                    .padding(.bottom, 16)
-                    .frame(width: geo.size.width, height: geo.size.height)
+                    .padding(.top, safeTop + 6)
+                    .padding(.bottom, max(safeBottom, 14) + 8)
+                    .frame(width: geo.size.width, height: geo.size.height + safeTop + safeBottom)
                     .transition(.opacity)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height + safeTop + safeBottom)
             .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
             .scaleEffect(1.0 - dragFraction * 0.04, anchor: .top)
             .offset(y: max(dismissDragOffset, 0))
-            .gesture(
-                DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
                     .onChanged { value in
                         guard !showLyrics else { return }
                         let dy = value.translation.height
                         let dx = abs(value.translation.width)
                         if !isDismissDragging {
-                            guard dy > 8, dy > dx * 1.15 else { return }
+                            guard dy > 10, dy > dx * 1.15 else { return }
                             isDismissDragging = true
+                            artworkSwipeOffset = 0
                         }
                         dismissDragOffset = max(0, dy)
                     }
@@ -243,6 +250,7 @@ struct FullPlayerView: View {
                 }
             }
         }
+        .ignoresSafeArea()
     }
 
     private func finishDismissDrag(dy: CGFloat, predicted: CGFloat, screenHeight: CGFloat) {
@@ -292,11 +300,11 @@ struct FullPlayerView: View {
         .offset(x: artworkSwipeOffset)
         .shadow(color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3), radius: player.isPlaying ? 26 : 12, x: 0, y: 12)
         .animation(.spring(response: 0.48, dampingFraction: 0.74), value: player.isPlaying)
-        .highPriorityGesture(
+        .gesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { value in
                     guard !isDismissDragging,
-                          abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
+                          abs(value.translation.width) > abs(value.translation.height) * 1.35 else { return }
                     artworkSwipeOffset = value.translation.width * 0.35
                 }
                 .onEnded { value in
@@ -305,7 +313,8 @@ struct FullPlayerView: View {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                         artworkSwipeOffset = 0
                     }
-                    guard abs(dx) > abs(value.translation.height) * 1.2 else { return }
+                    guard !isDismissDragging,
+                          abs(dx) > abs(value.translation.height) * 1.3 else { return }
                     if dx < -65 || predicted < -160 {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         player.next()
@@ -371,12 +380,6 @@ struct FullPlayerView: View {
                     ) {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
-                    Menu(sleepTimerLabel) {
-                        Button("关闭") { player.setSleepTimer(minutes: nil) }
-                        ForEach([15, 30, 60], id: \.self) { minutes in
-                            Button("\(minutes) 分钟") { player.setSleepTimer(minutes: minutes) }
-                        }
-                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.title3)
@@ -401,9 +404,10 @@ struct FullPlayerView: View {
             case .local: return "离线无损"
             case .bilibili: return "Bilibili · HQ"
             case .netease: return "网易云 · HQ"
+            case .meting: return "Meting · HQ"
             case .custom: return "自建高码率"
             case .youtube: return "YouTube · AAC"
-            case .piped: return "Piped · Opus"
+            case .piped: return "Piped · AAC"
             case .demo: return "直连音频"
             }
         }
@@ -413,32 +417,47 @@ struct FullPlayerView: View {
     // MARK: Loading / error — 中文
 
     private var statusSection: some View {
-        Group {
+        ZStack {
             if player.isResolving {
-                ProgressView("正在加载音频…")
-                    .tint(Color.white)
-                    .foregroundStyle(Color.white.opacity(0.8))
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white)
+                    Text("正在匹配最优音源…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.12), in: Capsule())
             } else if let error = player.resolveError {
-                Text(error)
-                    .font(.footnote)
+                HStack(spacing: 8) {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineLimit(1)
+                    Button("换源") {
+                        showSourcesSheet = true
+                    }
+                    .font(.caption.bold())
                     .foregroundStyle(Color.appleMusicPink)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.32), in: Capsule())
             } else if let error = downloads.downloadError {
                 Text(error)
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(Color.appleMusicPink)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(1)
             } else if let notice = downloads.downloadNotice {
                 Text(notice)
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(Color.white.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
         }
-        .frame(minHeight: 20)
+        .frame(height: 28)
     }
 
     // MARK: Controls — 全白，随机 / 循环激活态为 Apple Music 粉
@@ -1013,6 +1032,23 @@ private struct AlternativeSourcesSheet: View {
     @State private var candidates: [AudioService.AudioCandidate] = []
     @State private var isLoading = true
 
+    private func isCurrentlyPlaying(_ item: AudioService.AudioCandidate) -> Bool {
+        guard player.currentTrack?.id == track.id else { return false }
+        if let detail = player.resolvedProviderDetail?.lowercased() {
+            if let bvid = item.bvid?.lowercased(), detail.contains(bvid) { return true }
+            if let sid = item.neteaseSongID, detail.contains("\(sid)") { return true }
+            if let vid = item.videoID?.lowercased(), detail.contains(vid) { return true }
+        }
+        if let pinned = PinnedSourceStore.pinned(for: track),
+           pinned.sourceRaw == item.source.rawValue,
+           player.resolvedSource == item.source {
+            if let b = item.bvid, b == pinned.bvid { return true }
+            if let s = item.neteaseSongID, s == pinned.neteaseSongID { return true }
+            if let v = item.videoID, v == pinned.videoID { return true }
+        }
+        return false
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -1029,14 +1065,28 @@ private struct AlternativeSourcesSheet: View {
                         .padding()
                 } else {
                     List {
-                        Section {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("音源平台说明")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.secondary)
-                                Text("• Bilibili（推荐）：DASH 纯音频直出，华语原唱主力\n• NetEase（推荐）：网易云官方原唱，登录后解锁高音质\n• YouTube / Piped：欧美日韩曲库兜底\n点选后自动为本曲永久记住，下次直接播放。")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                        Section("当前正在播放的音源") {
+                            HStack(spacing: 12) {
+                                Image(systemName: "waveform.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(player.resolvedSource != nil ? Color.green : Color.secondary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(player.resolvedSource?.label ?? (player.isResolving ? "正在自动匹配最优音源…" : "尚未解析"))
+                                        .font(.subheadline.bold())
+                                    Text(player.resolvedProviderDetail ?? "默认优先 Bilibili DASH，失败时自动切换网易云 / Meting / YouTube")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if PinnedSourceStore.pinned(for: track) != nil {
+                                    Text("已锁定")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.appleMusicPink.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(Color.appleMusicPink)
+                                }
                             }
                             .padding(.vertical, 2)
                         }
@@ -1052,23 +1102,37 @@ private struct AlternativeSourcesSheet: View {
                         }
                         let bestOriginalID = candidates.first(where: { !$0.isLikelyNonOriginal })?.id
                         ForEach(candidates) { item in
+                            let active = isCurrentlyPlaying(item)
                             Button {
                                 player.startSwitchSource(to: item)
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title)
-                                            .font(.subheadline.bold())
-                                            .foregroundStyle(Color.primary)
-                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            if active {
+                                                Image(systemName: "waveform")
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(Color.appleMusicPink)
+                                            }
+                                            Text(item.title)
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(active ? Color.appleMusicPink : Color.primary)
+                                                .lineLimit(1)
+                                        }
                                         HStack(spacing: 6) {
                                             Text(item.source.label)
                                                 .font(.caption2.bold())
                                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                                 .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
                                                 .foregroundStyle(Color.appleMusicPink)
-                                            if item.id == bestOriginalID {
+                                            if active {
+                                                Text("正在播放")
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                                    .background(Color.green.opacity(0.22), in: Capsule())
+                                                    .foregroundStyle(Color.green)
+                                            } else if item.id == bestOriginalID {
                                                 Text("✨ 推荐原唱")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -1101,6 +1165,7 @@ private struct AlternativeSourcesSheet: View {
                                     }
                                 }
                             }
+                            .listRowBackground(active ? Color.appleMusicPink.opacity(0.08) : Color.clear)
                         }
                     }
                     .listStyle(.plain)

@@ -127,20 +127,23 @@ actor ArtworkImageCache {
         return result
     }
 
-    /// Looks up a crisp 1200x1200 square album cover via iTunes Search for tracks
-    /// whose artwork is missing or only a blurry 16:9 YouTube/Bilibili thumbnail.
+    /// Looks up a crisp 1200x1200 square album cover via Apple Music / iTunes Search (primary official artwork source)
+    /// for tracks whose artwork is missing or only a blurry 16:9 YouTube/Bilibili thumbnail.
     func backfillArtworkURL(title: String, artist: String) async -> URL? {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = ArtistNormalizer.cleanTitleForSearch(title)
         guard !cleanTitle.isEmpty else { return nil }
-        let key = "\(cleanTitle.lowercased())|\(artist.lowercased())"
+        let primaryArtist = ArtistNormalizer.primaryArtist(from: artist)
+        let key = "\(cleanTitle.lowercased())|\(primaryArtist.lowercased())"
         if let hit = backfillCache[key] {
             return hit
         }
-        let query = artist.isEmpty || artist == "SoundHelix" || artist == "未知艺人"
+        let query = primaryArtist.isEmpty || primaryArtist == "SoundHelix" || primaryArtist == "未知艺人"
             ? cleanTitle
-            : "\(cleanTitle) \(artist)"
-        let results = await PublicMetadataService.searchTracks(query: query, limit: 3)
-        if let art = results.first?.artworkURL {
+            : "\(cleanTitle) \(primaryArtist)"
+        let results = await PublicMetadataService.searchTracks(query: query, limit: 6)
+        let best = results.first { !AudioService.isLikelyNonOriginal(candidateTitle: $0.title, expectedTitle: cleanTitle) }
+            ?? results.first
+        if let art = best?.artworkURL {
             let upgraded = ArtworkURLUpgrader.upgrade(art) ?? art
             backfillCache[key] = upgraded
             return upgraded

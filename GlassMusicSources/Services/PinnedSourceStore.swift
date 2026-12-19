@@ -71,6 +71,7 @@ enum AudioSourcePriorityStore {
         .custom,
         .bilibili,
         .netease,
+        .meting,
         .youtube,
         .piped,
     ]

@@ -3,48 +3,60 @@ import Foundation
 // MARK: - Unified Account Login, Incremental Playlist Sync & WebDAV Cloud Sync
 
 enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
-    case netease = "netease"
+    case spotify = "spotify"
     case bilibili = "bilibili"
+    case netease = "netease"
+    case qishui = "qishui"
     case qq = "qq"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .netease: return "网易云音乐"
+        case .spotify: return "Spotify"
         case .bilibili: return "Bilibili"
+        case .netease: return "网易云音乐"
+        case .qishui: return "汽水音乐"
         case .qq: return "QQ 音乐"
         }
     }
 
     var loginURL: URL {
         switch self {
-        case .netease: return URL(string: "https://music.163.com/#/login")!
+        case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/h5-app/passport/login")!
+        case .netease: return URL(string: "https://music.163.com/#/login")!
+        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
         case .qq: return URL(string: "https://y.qq.com")!
         }
     }
 
     var keychainKey: String {
         switch self {
-        case .netease: return "GlassMusic.netease.cookie"
+        case .spotify: return "GlassMusic.spotify.cookie"
         case .bilibili: return BilibiliCookieStore.sessdataKeychainKey
+        case .netease: return "GlassMusic.netease.cookie"
+        case .qishui: return "GlassMusic.qishui.cookie"
         case .qq: return "GlassMusic.qq.cookie"
         }
     }
 
     var requiredCookieNames: [String] {
         switch self {
-        case .netease: return ["MUSIC_U"]
+        case .spotify: return ["sp_dc"]
         case .bilibili: return ["SESSDATA"]
+        case .netease: return ["MUSIC_U"]
+        case .qishui: return ["sessionid", "sessionid_ss", "sid_tt", "passport_csrf_token"]
         case .qq: return ["qqmusic_key", "qm_keyst", "p_skey"]
         }
     }
 
     var iconName: String {
         switch self {
-        case .netease: return "cloud.fill"
+        case .spotify: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"
+        case .netease: return "cloud.fill"
+        case .qishui: return "drop.fill"
         case .qq: return "music.quarternote.3"
         }
     }
@@ -54,11 +66,15 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
 final class AccountSyncManager: ObservableObject {
     static let shared = AccountSyncManager()
 
+    @Published var isSpotifySignedIn = false
     @Published var isNetEaseSignedIn = false
     @Published var isBilibiliSignedIn = false
+    @Published var isQishuiSignedIn = false
     @Published var isQQSignedIn = false
+    @Published var spotifyAccountName: String?
     @Published var neteaseAccountName: String?
     @Published var bilibiliAccountName: String?
+    @Published var qishuiAccountName: String?
     @Published var isSyncing = false
     @Published var syncStatusMessage: String?
     @Published var lastCloudSyncAt: Date?
@@ -82,6 +98,9 @@ final class AccountSyncManager: ObservableObject {
     }
 
     func refreshAuthStates() {
+        let sp = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)
+        isSpotifySignedIn = !(sp ?? "").isEmpty
+
         let ne = KeychainStore.readOrMigrate(
             keychainKey: LoginPlatform.netease.keychainKey,
             legacyDefaultsKey: "GlassMusic.plugin.netease.cookie"
@@ -90,6 +109,9 @@ final class AccountSyncManager: ObservableObject {
 
         let bili = KeychainStore.read(forKey: LoginPlatform.bilibili.keychainKey)
         isBilibiliSignedIn = !(bili ?? "").isEmpty
+
+        let qishui = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey)
+        isQishuiSignedIn = !(qishui ?? "").isEmpty
 
         let qq = KeychainStore.readOrMigrate(
             keychainKey: LoginPlatform.qq.keychainKey,
@@ -108,7 +130,9 @@ final class AccountSyncManager: ObservableObject {
 
     func signOut(_ platform: LoginPlatform) {
         KeychainStore.delete(forKey: platform.keychainKey)
+        if platform == .spotify { spotifyAccountName = nil }
         if platform == .netease { neteaseAccountName = nil }
+        if platform == .qishui { qishuiAccountName = nil }
         if platform == .bilibili {
             bilibiliAccountName = nil
             Task { await BilibiliCookieStore.shared.invalidate() }

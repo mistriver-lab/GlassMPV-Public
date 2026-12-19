@@ -121,55 +121,80 @@ enum AggregatedSearchService {
 
     /// Builds a complete Apple Music-style Artist Profile (hero image, latest release, top songs,
     /// albums, singles & EPs, similar artists, bio) for any artist name.
+    /// Strictly prioritizes Apple Music / iTunes studio catalog and filters out Live/Instrumental/fake tribute accounts.
     static func fetchArtistProfile(name: String) async -> ArtistProfileData {
         let normalizedName = ArtistNormalizer.normalizeSingle(name)
-        async let neArtists = searchNetEaseArtists(query: normalizedName, limit: 3)
-        async let itunesTracks = PublicMetadataService.searchTracks(query: normalizedName, limit: 35)
+        async let neArtists = searchNetEaseArtists(query: normalizedName, limit: 5)
+        async let itunesTracks = PublicMetadataService.searchTracks(query: normalizedName, limit: 40)
         async let neTracks = searchNetEaseSongs(query: normalizedName, limit: 30, offset: 0)
-        async let itunesAlbums = PublicMetadataService.searchAlbums(query: normalizedName, limit: 25)
+        async let itunesAlbums = PublicMetadataService.searchAlbums(query: normalizedName, limit: 30)
         async let neAlbums = searchNetEaseAlbums(query: normalizedName, limit: 20)
 
         let (artists, itT, neT, itA, neA) = await (neArtists, itunesTracks, neTracks, itunesAlbums, neAlbums)
 
         let targetLower = normalizedName.lowercased()
-        let filterTrack: (Track) -> Bool = { track in
-            track.artistList.contains { $0.lowercased() == targetLower || $0.lowercased().contains(targetLower) }
+        // Exact artist match prevents fake emoji/tribute accounts (e.g. "周杰伦🍬") from polluting the profile.
+        let exactArtistMatch: (String) -> Bool = { rawArtist in
+            let parts = ArtistNormalizer.splitArtists(rawArtist)
+            return parts.contains { $0.lowercased() == targetLower }
+        }
+        let isStudioTrack: (Track) -> Bool = { track in
+            guard exactArtistMatch(track.artist) else { return false }
+            let lowerTitle = track.title.lowercased()
+            let lowerAlbum = track.album.lowercased()
+            let junk = ["伴奏", "instrumental", "karaoke", "ktv", "live", "现场", "中国新歌声", "中国好声音", "声生不息", "翻唱", "铃声", "纯音乐"]
+            return !junk.contains { lowerTitle.contains($0) || lowerAlbum.contains($0) }
         }
 
+        // Prioritize iTunes official studio tracks first, then NetEase studio tracks; only fall back to Live if empty.
         var seenTracks = Set<String>()
         var topTracks: [Track] = []
-        for t in interleave(itT.filter(filterTrack), neT.filter(filterTrack)) {
+        for t in (itT.filter(isStudioTrack) + neT.filter(isStudioTrack)) {
             let key = ArtistNormalizer.cleanTitleForSearch(t.title).lowercased()
             if seenTracks.insert(key).inserted {
                 topTracks.append(t)
             }
         }
+        if topTracks.count < 8 {
+            for t in (itT + neT).filter({ exactArtistMatch($0.artist) }) {
+                let key = ArtistNormalizer.cleanTitleForSearch(t.title).lowercased()
+                if seenTracks.insert(key).inserted {
+                    topTracks.append(t)
+                }
+            }
+        }
         if topTracks.isEmpty {
-            topTracks = Array(interleave(itT, neT).prefix(20))
+            topTracks = Array(itT.prefix(20))
         }
 
+        // Prioritize Apple Music / iTunes official albums first, strictly matching artist name and filtering compilation junk.
         var seenAlbums = Set<String>()
         var allAlbums: [PublicAlbum] = []
-        for a in interleave(itA, neA) {
-            let artistMatches = ArtistNormalizer.splitArtists(a.artist).contains {
-                $0.lowercased() == targetLower || $0.lowercased().contains(targetLower)
-            }
-            guard artistMatches else { continue }
-            let key = a.name.lowercased()
+        let albumJunk = ["伴奏", "instrumental", "中国新歌声", "中国好声音", "声生不息", "对唱冠军"]
+        for a in (itA + neA) {
+            guard exactArtistMatch(a.artist) else { continue }
+            let lowerTitle = a.name.lowercased()
+            if albumJunk.contains(where: { lowerTitle.contains($0) }) { continue }
+            let key = lowerTitle
             if seenAlbums.insert(key).inserted {
                 allAlbums.append(a)
             }
         }
 
-        let fullAlbums = allAlbums.filter { $0.trackCount >= 5 || $0.trackCount == 0 }
-        let singles = allAlbums.filter { $0.trackCount > 0 && $0.trackCount < 5 }
-        let latest = allAlbums.first
+        let fullAlbums = allAlbums
+            .filter { $0.trackCount >= 5 }
+            .sorted { ($0.releaseYear ?? "") > ($1.releaseYear ?? "") }
+        let singles = allAlbums
+            .filter { $0.trackCount > 0 && $0.trackCount < 5 }
+            .sorted { ($0.releaseYear ?? "") > ($1.releaseYear ?? "") }
+        let latest = fullAlbums.first ?? singles.first
 
-        // Hero artwork: prefer NetEase artist portrait, fallback to latest album / top track cover.
-        let heroArtwork = artists.first?.artworkURL ?? latest?.artworkURL ?? topTracks.first?.artworkURL
+        // Hero artwork: prefer exact-matched NetEase artist portrait, fallback to Apple Music latest album / top track cover.
+        let exactNEArtist = artists.first { $0.name.lowercased() == targetLower }
+        let heroArtwork = exactNEArtist?.artworkURL ?? latest?.artworkURL ?? topTracks.first?.artworkURL
 
-        // Similar artists derived from collaborators and related NetEase/iTunes artists
-        var simSeen: Set<String> = [targetLower]
+        // Similar artists derived cleanly from real collaborators on studio tracks (never self or compilation labels).
+        var simSeen: Set<String> = [targetLower, "群星", "various artists", "未知艺人"]
         var similar: [AggregatedArtist] = []
         for t in topTracks {
             for co in t.artistList where simSeen.insert(co.lowercased()).inserted {
@@ -183,9 +208,6 @@ enum AggregatedSearchService {
                 ))
             }
         }
-        for other in artists.dropFirst() where simSeen.insert(other.name.lowercased()).inserted {
-            similar.append(other)
-        }
 
         return ArtistProfileData(
             name: normalizedName,
@@ -193,8 +215,8 @@ enum AggregatedSearchService {
             bio: nil,
             latestRelease: latest,
             topTracks: Array(topTracks.prefix(30)),
-            albums: Array(fullAlbums.prefix(15)),
-            singlesAndEPs: Array(singles.prefix(15)),
+            albums: Array(fullAlbums.prefix(18)),
+            singlesAndEPs: Array(singles.prefix(12)),
             similarArtists: Array(similar.prefix(10))
         )
     }

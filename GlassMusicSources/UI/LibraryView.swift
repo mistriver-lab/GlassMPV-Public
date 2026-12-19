@@ -71,15 +71,6 @@ struct LibraryView: View {
                             .foregroundStyle(Color.appleMusicPink)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        PluginsCenterView()
-                    } label: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                }
             }
             .alert("新建歌单", isPresented: $showNewPlaylistAlert) {
                 TextField("歌单名称", text: $newPlaylistName)

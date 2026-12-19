@@ -53,7 +53,7 @@ struct ContentView: View {
             Tab("搜索", systemImage: "magnifyingglass", value: 3) {
                 SearchView()
             }
-            Tab("插件与设置", systemImage: "puzzlepiece.extension.fill", value: 4) {
+            Tab("设置", systemImage: "gearshape.fill", value: 4) {
                 SettingsView()
             }
         }
@@ -112,62 +112,23 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("插件中心与账号同步") {
+                Section("账号、音源与同步中心") {
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "puzzlepiece.extension.fill")
+                            Image(systemName: "person.crop.circle.badge.checkmark")
                                 .font(.title3)
                                 .foregroundStyle(Color.white)
                                 .frame(width: 34, height: 34)
                                 .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("插件中心（网易云 / Spotify / M3U8）")
+                                Text("账号登录与播放音源管理")
                                     .font(.headline)
-                                Text("登录账号或绑定 UID 一键同步歌单与高清封面")
+                                Text("Spotify / 汽水音乐 / B站 / 网易云 / QQ 登录、音源排序与云同步")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                        }
-                    }
-                }
-                Section("Spotify") {
-                    if SpotifyConfig.isConfigured {
-                        if spotify.isLoggedIn {
-                            HStack {
-                                Text("已登录")
-                                Spacer()
-                                Text(spotify.userProfile?.displayName ?? spotify.userProfile?.id ?? "")
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("退出登录", role: .destructive) {
-                                spotify.signOut()
-                            }
-                        } else {
-                            Text("连接 Spotify 后可以看到你的歌单、喜欢的歌曲和为你推荐（每日推荐 / 每日混音）。不需要 Premium，音频仍来自免费音源。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Button("连接 Spotify") {
-                                if let url = spotify.authorizationURL() {
-                                    openURL(url)
-                                }
-                            }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("现在还登不上 Spotify，需要先填 Client ID，三步：")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Text("1. 打开 Spotify for Developers，创建一个 App")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Text("2. 把回调地址填成 glassmusic://spotify-callback")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Text("3. 把 Client ID 填进 SpotifyService.swift 的 SpotifyConfig.clientID，重新编译安装")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -180,21 +141,14 @@ struct SettingsView: View {
                     Text(player.shuffleAlgorithm.subtitle)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Picker("首页推荐风格", selection: $homeLayout.recommendationSource) {
-                        ForEach(HomeRecommendationSource.allCases) { source in
-                            Text(source.title).tag(source)
-                        }
-                    }
-                    Text(homeLayout.recommendationSource.subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
-                Section("音源") {
+                Section("播放音源状态") {
                     HStack {
-                        Text("播放顺序")
+                        Text("当前优先级")
                         Spacer()
-                        Text("自建解析器 → Bilibili → NetEase → YouTube → Piped")
+                        Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     HStack {
                         Text("当前这首在用")
@@ -203,7 +157,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    Text("已下载曲目优先离线播放；在线播放按顺序自动故障转移，流加载失败时会自动切下一档音源。")
+                    Text("首页推荐平台与播放音源完全解耦：无论首页切到 Spotify 还是其他平台，播放始终优先使用最优可用音源（默认 B站优先）。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

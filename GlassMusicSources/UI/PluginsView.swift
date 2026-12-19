@@ -139,30 +139,6 @@ struct PluginsCenterView: View {
                 Text("目录发现与音频播放完全解耦：可上下拖动调整匹配顺序，系统自动过滤伴奏与试听片段，手动换源后自动为该曲永久记忆。")
             }
 
-            // MARK: 随机算法偏好
-            Section("随机播放算法") {
-                ForEach(ShuffleAlgorithm.allCases) { algo in
-                    Button {
-                        player.setShuffleAlgorithm(algo)
-                    } label: {
-                        HStack {
-                            Image(systemName: algo.iconName)
-                                .foregroundStyle(Color.appleMusicPink)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(algo.title).foregroundStyle(.primary)
-                                Text(algo.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if player.shuffleAlgorithm == algo {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(Color.appleMusicPink)
-                            }
-                        }
-                    }
-                }
-            }
-
             // MARK: WebDAV 跨设备云同步
             Section {
                 TextField("WebDAV 目录地址（如坚果云 / Alist）", text: $accounts.webdavURL)
@@ -272,18 +248,26 @@ struct PluginsCenterView: View {
 
     private func isSignedIn(_ platform: LoginPlatform) -> Bool {
         switch platform {
+        case .spotify: return accounts.isSpotifySignedIn || spotify.isLoggedIn
         case .netease: return accounts.isNetEaseSignedIn
         case .bilibili: return accounts.isBilibiliSignedIn
+        case .qishui: return accounts.isQishuiSignedIn
         case .qq: return accounts.isQQSignedIn
         }
     }
 
     private func accountSubtitle(_ platform: LoginPlatform) -> String {
         switch platform {
+        case .spotify:
+            return (accounts.isSpotifySignedIn || spotify.isLoggedIn)
+                ? (spotify.userProfile?.displayName ?? accounts.spotifyAccountName ?? "已安全登录 Spotify 网页会话")
+                : "网页一键登录（无需 Client ID），同步首页口味与歌单"
         case .netease:
             return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
         case .bilibili:
-            return accounts.isBilibiliSignedIn ? (accounts.bilibiliAccountName ?? "已安全登录 · 解锁高码率 DASH 音频") : "登录后同步收藏夹并解锁高码率音频"
+            return accounts.isBilibiliSignedIn ? (accounts.bilibiliAccountName ?? "已安全登录 · 解锁高码率 DASH 音频") : "主力免费音源 · 登录后解锁高码率音频与收藏夹"
+        case .qishui:
+            return accounts.isQishuiSignedIn ? (accounts.qishuiAccountName ?? "已安全登录汽水音乐") : "支持抖音/汽水音乐网页一键登录保存会话"
         case .qq:
             return accounts.isQQSignedIn ? "已保存网页授权凭证" : "支持网页登录或直接用公开歌单链接导入"
         }
@@ -291,17 +275,20 @@ struct PluginsCenterView: View {
 
     private func platformColor(_ platform: LoginPlatform) -> Color {
         switch platform {
+        case .spotify: return Color(red: 0.11, green: 0.72, blue: 0.33)
         case .netease: return Color(red: 0.86, green: 0.16, blue: 0.20)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
+        case .qishui: return Color(red: 0.08, green: 0.68, blue: 0.88)
         case .qq: return Color(red: 0.12, green: 0.72, blue: 0.42)
         }
     }
 
     private func sourceDescription(_ source: AudioService.ResolvedSource) -> String {
         switch source {
-        case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快"
-        case .netease: return "网易云音乐 · 官方原唱纯度高，登录后解锁更高音质"
-        case .youtube: return "YouTube InnerTube · 欧美/日韩与国际冷门曲库最全"
+        case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快，已自动过滤翻唱/伴奏/付费视频"
+        case .netease: return "网易云音乐 · 官方 320k 原唱流，登录后解锁更高音质"
+        case .meting: return "Meting 公共聚合节点 · 免费多平台原唱音频补充兜底"
+        case .youtube: return "YouTube InnerTube · 欧美/日韩与国际曲库（需网络支持）"
         case .piped: return "Piped 镜像 · YouTube 隐私代理兜底节点"
         case .custom: return "自建解析器 · 用户自搭私有无损后端（已配置时生效）"
         default: return source.label

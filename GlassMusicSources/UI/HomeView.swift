@@ -74,12 +74,10 @@ struct HomeView: View {
 
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
-    @State private var recommendedTracks: [Track] = []
-    @State private var topCharts: [Track] = []
-    @State private var selectedChannel: DiscoveryChannel = .spotify
-    @State private var channelTracks: [DiscoveryChannel: [Track]] = [:]
-    @State private var isLoadingChannel = false
+    @State private var platformTracks: [Track] = []
+    @State private var platformSecondaryTracks: [Track] = []
     @State private var isLoading = false
+    @State private var networkWarning: String?
     @State private var expandedPlaylist: SpotifyPlaylist?
     @State private var expandedTracks: [Track] = []
     @State private var isLoadingPlaylist = false
@@ -87,15 +85,35 @@ struct HomeView: View {
     @State private var addSheetTrack: Track?
     @State private var showCustomizeSheet = false
 
-    private var visibleChannels: [DiscoveryChannel] {
-        let enabled = DiscoveryChannel.allCases.filter { homeLayout.isChannelEnabled($0.rawValue) }
-        return enabled.isEmpty ? DiscoveryChannel.allCases : enabled
+    private var activeSource: HomeRecommendationSource {
+        homeLayout.recommendationSource
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    platformSwitcherBar
+
+                    if let warning = networkWarning, platformTracks.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .foregroundStyle(Color.appleMusicPink)
+                            Text(warning)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("重试") {
+                                Task { await load(forceRefresh: true) }
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                        }
+                        .padding(12)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal)
+                    }
+
                     if homeLayout.visibleSections.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "slider.horizontal.3")
@@ -118,7 +136,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(.top, 6)
-                .padding(.bottom, 32)
+                .padding(.bottom, 110)
             }
             .navigationTitle("首页")
             .toolbar {
@@ -142,20 +160,14 @@ struct HomeView: View {
                 }
             }
             .task {
-                syncSelectedChannelWithSource()
-                await load()
+                hydrateFromCache(for: activeSource)
+                await load(forceRefresh: false)
             }
-            .onChange(of: homeLayout.recommendationSource) { _, _ in
-                syncSelectedChannelWithSource()
-                Task { await load() }
+            .onChange(of: homeLayout.recommendationSource) { _, newSource in
+                hydrateFromCache(for: newSource)
+                Task { await load(forceRefresh: true) }
             }
-            .onChange(of: homeLayout.enabledChartChannels) { _, _ in
-                if !visibleChannels.contains(selectedChannel), let first = visibleChannels.first {
-                    selectedChannel = first
-                    Task { await loadChannelIfNeeded(first) }
-                }
-            }
-            .refreshable { await load() }
+            .refreshable { await load(forceRefresh: true) }
             .sheet(isPresented: $showCustomizeSheet) {
                 HomeCustomizationSheet()
             }
@@ -206,19 +218,30 @@ struct HomeView: View {
         }
     }
 
-    private func syncSelectedChannelWithSource() {
-        let preferred: DiscoveryChannel
-        switch homeLayout.recommendationSource {
-        case .spotify: preferred = .spotify
-        case .apple: preferred = .apple
-        case .netease: preferred = .netease
-        case .qqMusic: preferred = .qqMusic
-        case .youtube: preferred = .youtube
-        }
-        if visibleChannels.contains(preferred) {
-            selectedChannel = preferred
-        } else if let first = visibleChannels.first {
-            selectedChannel = first
+    // MARK: - Unified Single-Platform Switcher (Switches Entire Home Feed Purely)
+
+    private var platformSwitcherBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(HomeRecommendationSource.allCases) { source in
+                    let isSelected = homeLayout.recommendationSource == source
+                    Button {
+                        guard homeLayout.recommendationSource != source else { return }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                            homeLayout.recommendationSource = source
+                        }
+                    } label: {
+                        Text(source.shortLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .liquidGlassCapsule(selected: isSelected)
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                }
+            }
+            .padding(.horizontal)
         }
     }
 
@@ -238,7 +261,7 @@ struct HomeView: View {
     private var quickGridTracks: [Track] {
         var seen = Set<String>()
         var result: [Track] = []
-        for t in library.recentTracks + library.likedTracks + topCharts + recommendedTracks {
+        for t in library.recentTracks + platformTracks + library.likedTracks {
             if seen.insert(t.id).inserted {
                 result.append(t)
                 if result.count >= 6 { break }
@@ -286,12 +309,13 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Apple Music "为你精选" Editorial Top Picks Hero Cards
+    // MARK: - 1:1 Apple Music Editorial "为你精选" Hero Cards (Pure Selected Platform)
 
     private var uniqueHeroTracks: [Track] {
         var seen = Set<String>()
         var result: [Track] = []
-        for t in topCharts + recommendedTracks + library.recentTracks {
+        let pool = platformTracks.isEmpty ? (library.recentTracks + library.likedTracks) : platformTracks
+        for t in pool {
             if seen.insert(t.id).inserted {
                 result.append(t)
                 if result.count >= 8 { break }
@@ -300,53 +324,90 @@ struct HomeView: View {
         return result
     }
 
+    private func heroKicker(for index: Int) -> String {
+        switch index {
+        case 0: return "\(activeSource.shortLabel) · 今日精选"
+        case 1: return "\(activeSource.shortLabel) · 为你推荐"
+        case 2: return "\(activeSource.shortLabel) · 人气热播"
+        default: return "\(activeSource.shortLabel) · 编辑精选"
+        }
+    }
+
     @ViewBuilder
     private var topPicksHeroSection: some View {
         let heroTracks = uniqueHeroTracks
         if !heroTracks.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("为你精选")
-                    .font(.title2.bold())
-                    .padding(.horizontal)
+                HStack {
+                    Text("为你精选")
+                        .font(.title2.bold())
+                    Spacer()
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .padding(.horizontal)
+
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 16) {
                         ForEach(Array(heroTracks.enumerated()), id: \.element.id) { idx, track in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(idx == 0 ? "今日热播精选" : (idx == 1 ? "为你打造" : "热门单曲"))
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(heroKicker(for: idx))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+
                                 Button {
                                     Task { await player.play(track: track, in: heroTracks) }
                                 } label: {
                                     ZStack(alignment: .bottomLeading) {
                                         CachedArtworkImage(url: track.artworkURL)
-                                            .frame(width: 240, height: 300)
+                                            .frame(width: 268, height: 332)
                                             .clipped()
 
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(track.displayTitle)
-                                                .font(.headline.bold())
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .clear, location: 0.42),
+                                                .init(color: .black.opacity(0.32), location: 0.68),
+                                                .init(color: .black.opacity(0.84), location: 1.0),
+                                            ],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+
+                                        HStack(alignment: .bottom, spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(track.displayTitle)
+                                                    .font(.title3.bold())
+                                                    .foregroundStyle(Color.white)
+                                                    .lineLimit(2)
+                                                    .multilineTextAlignment(.leading)
+                                                Text(track.displayArtist)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(Color.white.opacity(0.82))
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 14, weight: .bold))
                                                 .foregroundStyle(Color.white)
-                                                .lineLimit(1)
-                                            Text(track.displayArtist)
-                                                .font(.subheadline)
-                                                .foregroundStyle(Color.white.opacity(0.8))
-                                                .lineLimit(1)
+                                                .frame(width: 34, height: 34)
+                                                .background(.ultraThinMaterial, in: Circle())
                                         }
-                                        .padding(14)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(.ultraThinMaterial)
+                                        .padding(16)
                                     }
-                                    .frame(width: 240, height: 300)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .frame(width: 268, height: 332)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
                                     )
-                                    .shadow(color: Color.black.opacity(0.4), radius: 14, x: 0, y: 8)
+                                    .shadow(color: Color.black.opacity(0.35), radius: 14, x: 0, y: 8)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(ScalePressButtonStyle())
+                                .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
                             }
+                            .frame(width: 268)
                         }
                     }
                     .padding(.horizontal)
@@ -356,15 +417,17 @@ struct HomeView: View {
     }
 
     private var dailyMixPlaylists: [LocalPlaylist] {
-        guard !recommendedTracks.isEmpty else { return [] }
-        let firstHalf = Array(recommendedTracks.prefix(12))
-        let secondHalf = Array(recommendedTracks.dropFirst(12).prefix(12))
-        var mixes = [LocalPlaylist(id: "mix:daily1", name: "每日混音 1 · 个性推荐", tracks: firstHalf)]
+        let base = platformTracks
+        guard !base.isEmpty else { return [] }
+        let label = activeSource.shortLabel
+        let firstHalf = Array(base.prefix(12))
+        let secondHalf = Array(base.dropFirst(12).prefix(12))
+        var mixes = [LocalPlaylist(id: "mix:\(activeSource.rawValue):1", name: "\(label) · 每日混音 1", tracks: firstHalf)]
         if !secondHalf.isEmpty {
-            mixes.append(LocalPlaylist(id: "mix:daily2", name: "每日混音 2 · 相似曲风", tracks: secondHalf))
+            mixes.append(LocalPlaylist(id: "mix:\(activeSource.rawValue):2", name: "\(label) · 每日混音 2", tracks: secondHalf))
         }
-        if !topCharts.isEmpty {
-            mixes.append(LocalPlaylist(id: "mix:charts", name: "今日热歌速递", tracks: Array(topCharts.prefix(15))))
+        if !platformSecondaryTracks.isEmpty {
+            mixes.append(LocalPlaylist(id: "mix:\(activeSource.rawValue):3", name: "\(label) · 新歌速递", tracks: Array(platformSecondaryTracks.prefix(15))))
         }
         return mixes
     }
@@ -372,9 +435,11 @@ struct HomeView: View {
     private var similarArtistGroups: [(artist: String, artwork: URL?, tracks: [Track])] {
         var order: [String] = []
         var map: [String: [Track]] = [:]
-        for track in recommendedTracks where !track.artist.isEmpty && track.artist != "SoundHelix" {
-            if map[track.artist] == nil { order.append(track.artist) }
-            map[track.artist, default: []].append(track)
+        for track in platformTracks where !track.artist.isEmpty && track.artist != "SoundHelix" {
+            let primary = ArtistNormalizer.primaryArtist(from: track.artist)
+            guard !primary.isEmpty else { continue }
+            if map[primary] == nil { order.append(primary) }
+            map[primary, default: []].append(track)
         }
         return order.prefix(8).compactMap { artist in
             guard let list = map[artist], !list.isEmpty else { return nil }
@@ -393,15 +458,17 @@ struct HomeView: View {
             .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    ForEach(madeForYou, id: \.id) { playlist in
-                        Button { Task { await openPlaylist(playlist) } } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ArtworkView(url: playlist.artworkURL, size: 156, cornerRadius: 14)
-                                Text(playlist.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
-                                Text("Spotify 专属推荐").font(.caption).foregroundStyle(Color.appleMusicPink)
+                    if activeSource == .spotify {
+                        ForEach(madeForYou, id: \.id) { playlist in
+                            Button { Task { await openPlaylist(playlist) } } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ArtworkView(url: playlist.artworkURL, size: 156, cornerRadius: 14)
+                                    Text(playlist.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
+                                    Text("Spotify 专属推荐").font(.caption).foregroundStyle(Color.appleMusicPink)
+                                }
                             }
+                            .buttonStyle(ScalePressButtonStyle())
                         }
-                        .buttonStyle(ScalePressButtonStyle())
                     }
                     ForEach(dailyMixPlaylists) { mix in
                         NavigationLink {
@@ -462,29 +529,29 @@ struct HomeView: View {
 
     private var guessYouLikeSection: some View {
         Group {
-            if !recommendedTracks.isEmpty {
+            if !platformTracks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("猜你喜欢")
                                 .font(.title3.bold())
-                            Text("推荐源：\(homeLayout.recommendationSource.shortLabel) · 均衡打散")
+                            Text("\(activeSource.shortLabel) 推荐流 · 均衡打散 · 自动优选播放音源")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("播放全部") {
-                            if let first = recommendedTracks.first {
-                                Task { await player.play(track: first, in: recommendedTracks) }
+                            if let first = platformTracks.first {
+                                Task { await player.play(track: first, in: platformTracks) }
                             }
                         }
                         .font(.subheadline)
                         .foregroundStyle(Color.appleMusicPink)
                     }
                     .padding(.horizontal)
-                    ForEach(recommendedTracks.prefix(6)) { track in
+                    ForEach(platformTracks.prefix(6)) { track in
                         Button {
-                            Task { await player.play(track: track, in: recommendedTracks) }
+                            Task { await player.play(track: track, in: platformTracks) }
                         } label: {
                             TrackRow(track: track)
                         }
@@ -497,27 +564,17 @@ struct HomeView: View {
         }
     }
 
-    private var activeChannelTracks: [Track] {
-        switch selectedChannel {
-        case .apple: return topCharts
-        case .spotify:
-            let merged = liked + recommendedTracks
-            return merged.isEmpty ? topCharts : merged
-        default:
-            return channelTracks[selectedChannel] ?? []
-        }
-    }
-
     private var topChartsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let displayTracks = platformSecondaryTracks.isEmpty ? platformTracks : platformSecondaryTracks
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("多平台热门发现")
+                Text("\(activeSource.shortLabel) 热门榜单")
                     .font(.title3.bold())
                 Spacer()
-                if !activeChannelTracks.isEmpty {
+                if !displayTracks.isEmpty {
                     Button("播放全部") {
-                        if let first = activeChannelTracks.first {
-                            Task { await player.play(track: first, in: activeChannelTracks) }
+                        if let first = displayTracks.first {
+                            Task { await player.play(track: first, in: displayTracks) }
                         }
                     }
                     .font(.subheadline)
@@ -526,43 +583,17 @@ struct HomeView: View {
             }
             .padding(.horizontal)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(visibleChannels) { channel in
-                        let selected = selectedChannel == channel
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                selectedChannel = channel
-                            }
-                            Task { await loadChannelIfNeeded(channel) }
-                        } label: {
-                            Text(channel.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 7)
-                                .background(
-                                    selected ? Color.appleMusicPink : Color.white.opacity(0.10),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(Color.white)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-            }
-
-            if isLoadingChannel && activeChannelTracks.isEmpty {
+            if isLoading && displayTracks.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在拉取 \(selectedChannel.rawValue) 热门榜单…")
+                    Text("正在拉取 \(activeSource.shortLabel) 热门榜单…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 16)
-            } else if activeChannelTracks.isEmpty {
-                Text("暂未拉取到 \(selectedChannel.rawValue) 榜单（请检查网络或代理设置后下拉刷新）。")
+            } else if displayTracks.isEmpty {
+                Text("暂未拉取到 \(activeSource.shortLabel) 榜单，下拉刷新重试。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -570,9 +601,9 @@ struct HomeView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
-                        ForEach(Array(activeChannelTracks.prefix(14).enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(displayTracks.prefix(14).enumerated()), id: \.element.id) { idx, track in
                             Button {
-                                Task { await player.play(track: track, in: activeChannelTracks) }
+                                Task { await player.play(track: track, in: displayTracks) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack(alignment: .topLeading) {
@@ -595,27 +626,6 @@ struct HomeView: View {
                     .padding(.horizontal)
                 }
             }
-        }
-    }
-
-    private func loadChannelIfNeeded(_ channel: DiscoveryChannel) async {
-        guard channel != .apple, channel != .spotify else { return }
-        if let cached = channelTracks[channel], !cached.isEmpty { return }
-        isLoadingChannel = true
-        defer { isLoadingChannel = false }
-        let fetched: [Track]
-        switch channel {
-        case .netease:
-            fetched = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
-        case .qqMusic:
-            fetched = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
-        case .youtube:
-            fetched = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 14)
-        default:
-            fetched = []
-        }
-        if !fetched.isEmpty {
-            channelTracks[channel] = fetched
         }
     }
 
@@ -707,62 +717,107 @@ struct HomeView: View {
         }
     }
 
-    private func load() async {
-        guard !isLoading else { return }
+    private func cacheKey(for source: HomeRecommendationSource) -> String {
+        "GlassMusic.homePlatformCache.v1.\(source.rawValue)"
+    }
+
+    private func hydrateFromCache(for source: HomeRecommendationSource) {
+        if let data = UserDefaults.standard.data(forKey: cacheKey(for: source)),
+           let cached = try? JSONDecoder().decode([Track].self, from: data),
+           !cached.isEmpty {
+            platformTracks = cached
+            platformSecondaryTracks = Array(cached.dropFirst(min(6, cached.count)))
+        } else {
+            platformTracks = []
+            platformSecondaryTracks = []
+        }
+    }
+
+    private func saveCache(_ tracks: [Track], for source: HomeRecommendationSource) {
+        guard !tracks.isEmpty else { return }
+        if let data = try? JSONEncoder().encode(Array(tracks.prefix(30))) {
+            UserDefaults.standard.set(data, forKey: cacheKey(for: source))
+        }
+    }
+
+    private func load(forceRefresh: Bool) async {
+        let targetSource = activeSource
+        if isLoading && !forceRefresh { return }
         isLoading = true
+        networkWarning = nil
         defer { isLoading = false }
-        var spotifyRecTracks: [Track] = []
-        if spotify.isLoggedIn {
-            async let mfy = spotify.fetchMadeForYou()
-            async let lk = spotify.fetchLikedTracks()
-            madeForYou = await mfy
-            liked = await lk
-            if let first = madeForYou.first {
-                spotifyRecTracks = await spotify.fetchPlaylistTracks(first.id)
-            }
-        }
-        let region = plugins.appleMusicCountry
-        async let chartsTask = PublicMetadataService.fetchTopCharts(country: region, limit: 20)
-        async let baseRecTask = PublicMetadataService.buildRecommendations(
-            recent: library.recentTracks,
-            liked: spotify.isLoggedIn ? liked : library.likedTracks,
-            spotifyRecommendations: spotifyRecTracks
-        )
 
-        let sourceTracks: [Track]
-        switch homeLayout.recommendationSource {
+        var primary: [Track] = []
+        var secondary: [Track] = []
+
+        switch targetSource {
+        case .spotify:
+            var spotifyRecTracks: [Track] = []
+            if spotify.isLoggedIn {
+                async let mfy = spotify.fetchMadeForYou()
+                async let lk = spotify.fetchLikedTracks()
+                madeForYou = await mfy
+                liked = await lk
+                if let first = madeForYou.first {
+                    spotifyRecTracks = await spotify.fetchPlaylistTracks(first.id)
+                }
+            }
+            async let recTask = PublicMetadataService.buildRecommendations(
+                recent: library.recentTracks,
+                liked: spotify.isLoggedIn ? liked : library.likedTracks,
+                spotifyRecommendations: spotifyRecTracks
+            )
+            async let usTask = PublicMetadataService.fetchTopCharts(country: "us", limit: 20)
+            let (rec, usCharts) = await (recTask, usTask)
+            primary = ShuffleEngine.spreadTracks(rec)
+            secondary = usCharts
+
+        case .apple:
+            let region = plugins.appleMusicCountry
+            async let chartsTask = PublicMetadataService.fetchTopCharts(country: region, limit: 24)
+            async let recTask = PublicMetadataService.buildRecommendations(
+                recent: library.recentTracks,
+                liked: library.likedTracks,
+                spotifyRecommendations: []
+            )
+            let (charts, rec) = await (chartsTask, recTask)
+            primary = charts
+            secondary = rec
+
         case .netease:
-            let fetched = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
-            if !fetched.isEmpty { channelTracks[.netease] = fetched }
-            sourceTracks = fetched
+            async let hotTask = NetEaseSyncPlugin.fetchHotChartTracks(limit: 24)
+            async let newTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3779629")
+            let (hot, newPl) = await (hotTask, newTask)
+            primary = hot
+            secondary = Array((newPl?.tracks ?? []).prefix(20))
+
         case .qqMusic:
-            let fetched = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
-            if !fetched.isEmpty { channelTracks[.qqMusic] = fetched }
-            sourceTracks = fetched
+            let hot = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 24)
+            primary = hot
+            secondary = Array(hot.reversed().prefix(16))
+
         case .youtube:
-            let fetched = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 14)
-            if !fetched.isEmpty { channelTracks[.youtube] = fetched }
-            sourceTracks = fetched
-        case .spotify, .apple:
-            sourceTracks = []
+            let yt = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)
+            primary = yt
+            secondary = Array(yt.dropFirst(min(4, yt.count)))
         }
 
-        topCharts = await chartsTask
-        let baseRec = await baseRecTask
-        var merged: [Track] = []
-        var seen = Set<String>()
-        let priorityFeed: [Track] = homeLayout.recommendationSource == .spotify
-            ? (spotifyRecTracks + baseRec + topCharts)
-            : (sourceTracks + baseRec + topCharts)
-        for item in priorityFeed {
-            let key = "\(item.title.lowercased())|\(item.artist.lowercased())"
-            if seen.insert(key).inserted {
-                merged.append(item)
-            }
+        guard activeSource == targetSource else { return }
+
+        if primary.isEmpty && !secondary.isEmpty {
+            primary = secondary
         }
-        recommendedTracks = ShuffleEngine.spreadTracks(Array(merged.prefix(28)))
-        if selectedChannel != .apple && selectedChannel != .spotify {
-            await loadChannelIfNeeded(selectedChannel)
+
+        if !primary.isEmpty {
+            let spreadPrimary = targetSource == .spotify ? ShuffleEngine.spreadTracks(primary) : primary
+            withAnimation(.easeInOut(duration: 0.22)) {
+                platformTracks = spreadPrimary
+                platformSecondaryTracks = secondary.isEmpty ? spreadPrimary : secondary
+            }
+            saveCache(spreadPrimary, for: targetSource)
+            networkWarning = nil
+        } else if platformTracks.isEmpty {
+            networkWarning = "\(targetSource.shortLabel) 当前网络请求受限，请检查网络或代理后重试"
         }
     }
 
@@ -852,18 +907,7 @@ private struct HomeCustomizationSheet: View {
                 } header: {
                     Text("首页推荐主源与风格")
                 } footer: {
-                    Text("决定「为你精选」「每日混音」「猜你喜欢」优先拉取哪一平台的推荐与混音策略。")
-                }
-
-                Section("歌单随机播放算法") {
-                    Picker("随机算法", selection: $player.shuffleAlgorithm) {
-                        ForEach(ShuffleAlgorithm.allCases) { algo in
-                            Text(algo.title).tag(algo)
-                        }
-                    }
-                    Text(player.shuffleAlgorithm.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("决定整个首页的推荐内容与歌单风格（仅影响首页推荐目录，实际播放仍自动优选 B站等最佳音源）。")
                 }
 
                 Section {
@@ -895,17 +939,6 @@ private struct HomeCustomizationSheet: View {
                     }
                 } header: {
                     Text("首页展示模块（开关 & 右侧拖动排序）")
-                }
-
-                Section("「多平台热门发现」可见平台") {
-                    ForEach(HomeLayoutStore.allChannelRawValues, id: \.self) { channel in
-                        let enabled = homeLayout.isChannelEnabled(channel)
-                        Toggle(channel, isOn: Binding(
-                            get: { enabled },
-                            set: { _ in homeLayout.toggleChannel(channel) }
-                        ))
-                        .tint(Color.appleMusicPink)
-                    }
                 }
 
                 Section {

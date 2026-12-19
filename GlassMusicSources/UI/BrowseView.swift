@@ -8,7 +8,8 @@ struct BrowseView: View {
     @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var homeLayout: HomeLayoutStore
 
-    @State private var chartTracks: [Track] = []
+    @State private var newReleaseTracks: [Track] = []
+    @State private var globalChartCards: [(title: String, subtitle: String, tracks: [Track])] = []
     @State private var featuredPlaylists: [AggregatedPlaylist] = []
     @State private var isLoading = false
     @State private var addSheetTrack: Track?
@@ -19,67 +20,26 @@ struct BrowseView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    sourceSelectorStrip
                     heroBannerCarousel
-                    chartsSection
+                    newReleasesSection
                     categoriesSection
-                    artistsSection
+                    globalChartsGridSection
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 110)
             }
             .navigationTitle("新发现")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        PluginsCenterView()
-                    } label: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                }
-            }
             .refreshable {
                 await loadDiscovery(force: true)
             }
             .task {
-                if chartTracks.isEmpty {
+                if newReleaseTracks.isEmpty {
                     await loadDiscovery(force: false)
                 }
-            }
-            .onChange(of: homeLayout.recommendationSource) { _, _ in
-                Task { await loadDiscovery(force: true) }
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
             }
-        }
-    }
-
-    // MARK: - Unified Content Source Strip (Ends multi-platform confusion)
-
-    private var sourceSelectorStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(HomeRecommendationSource.allCases) { source in
-                    let isSelected = homeLayout.recommendationSource == source
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                            homeLayout.recommendationSource = source
-                        }
-                    } label: {
-                        Text(source.shortLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .liquidGlassCapsule(selected: isSelected)
-                    }
-                    .buttonStyle(ScalePressButtonStyle())
-                }
-            }
-            .padding(.horizontal, 16)
         }
     }
 
@@ -101,7 +61,7 @@ struct BrowseView: View {
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("编辑精选 · \(homeLayout.recommendationSource.shortLabel)")
+                                Text("编辑推荐歌单")
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                                 Text(pl.name)
@@ -174,19 +134,19 @@ struct BrowseView: View {
         }
     }
 
-    // MARK: - Top Charts (with full secondary menu & clickable artist)
+    // MARK: - New Releases (Distinct from Home personal feed)
 
-    private var chartsSection: some View {
+    private var newReleasesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("热门排行榜 · \(homeLayout.recommendationSource.shortLabel)")
+                Text("最新发行")
                     .font(.title3.bold())
                 Spacer()
                 if isLoading {
                     ProgressView().controlSize(.small)
-                } else if let first = chartTracks.first {
+                } else if let first = newReleaseTracks.first {
                     Button {
-                        Task { await player.play(track: first, in: chartTracks) }
+                        Task { await player.play(track: first, in: newReleaseTracks) }
                     } label: {
                         Label("全部播放", systemImage: "play.fill")
                             .font(.caption.bold())
@@ -196,65 +156,57 @@ struct BrowseView: View {
             }
             .padding(.horizontal, 16)
 
-            if chartTracks.isEmpty && !isLoading {
-                Text("下拉刷新以获取最新榜单")
+            if newReleaseTracks.isEmpty && !isLoading {
+                Text("下拉刷新获取最新发行单曲")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
             } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(chartTracks.prefix(15).enumerated()), id: \.element.id) { index, track in
-                        HStack(spacing: 12) {
-                            Button {
-                                Task { await player.play(track: track, in: chartTracks) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text("\(index + 1)")
-                                        .font(.subheadline.bold().monospacedDigit())
-                                        .foregroundStyle(index < 3 ? Color.appleMusicPink : .secondary)
-                                        .frame(width: 24, alignment: .trailing)
-                                    ArtworkView(url: track.artworkURL, size: 50, cornerRadius: 8)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(track.displayTitle)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
-                                            .lineLimit(1)
-                                        NavigationLink {
-                                            ArtistDetailView(artistName: ArtistNormalizer.primaryArtist(from: track.displayArtist))
-                                        } label: {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHGrid(rows: [GridItem(.fixed(64)), GridItem(.fixed(64)), GridItem(.fixed(64))], spacing: 12) {
+                        ForEach(newReleaseTracks.prefix(15)) { track in
+                            HStack(spacing: 12) {
+                                Button {
+                                    Task { await player.play(track: track, in: newReleaseTracks) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ArtworkView(url: track.artworkURL, size: 52, cornerRadius: 8)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(track.displayTitle)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                                .lineLimit(1)
                                             Text(track.displayArtist)
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
-                                        .buttonStyle(.plain)
+                                        Spacer(minLength: 4)
                                     }
-                                    Spacer()
+                                    .frame(width: 248, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                                .buttonStyle(.plain)
 
-                            Menu {
+                                Menu {
+                                    TrackMenuButtons(track: track) {
+                                        addSheetTrack = track
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28)
+                                }
+                            }
+                            .contextMenu {
                                 TrackMenuButtons(track: track) {
                                     addSheetTrack = track
                                 }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 32)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 7)
-                        .contextMenu {
-                            TrackMenuButtons(track: track) {
-                                addSheetTrack = track
-                            }
-                        }
-                        Divider().padding(.leading, 90)
                     }
+                    .padding(.horizontal, 16)
                 }
             }
         }
@@ -295,50 +247,57 @@ struct BrowseView: View {
         }
     }
 
-    // MARK: - Featured Artists (Direct NavigationLink to ArtistDetailView)
+    // MARK: - Global Multi-Region Charts Grid (Tap to open full playlist)
 
-    private var artistsSection: some View {
-        let artistSeed: [(String, URL?)] = {
-            var seen = Set<String>()
-            var out: [(String, URL?)] = []
-            for t in chartTracks {
-                let primary = ArtistNormalizer.primaryArtist(from: t.displayArtist)
-                guard !primary.isEmpty, primary != "未知艺人", seen.insert(primary.lowercased()).inserted else { continue }
-                out.append((primary, t.artworkURL))
-                if out.count >= 12 { break }
-            }
-            if out.isEmpty {
-                return ["周杰伦", "孙燕姿", "陈奕迅", "林俊杰", "邓紫棋", "告五人"].map { ($0, nil) }
-            }
-            return out
-        }()
+    private var globalChartsGridSection: some View {
+        Group {
+            if !globalChartCards.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("全球排行榜")
+                        .font(.title3.bold())
+                        .padding(.horizontal, 16)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("人气艺人")
-                .font(.title3.bold())
-                .padding(.horizontal, 16)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
-                    ForEach(artistSeed, id: \.0) { item in
-                        NavigationLink {
-                            ArtistDetailView(artistName: item.0)
-                        } label: {
-                            VStack(spacing: 8) {
-                                ArtworkView(url: item.1, size: 96, cornerRadius: 48)
-                                    .clipShape(Circle())
-                                    .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
-                                Text(item.0)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .frame(width: 96)
+                    LazyVGrid(columns: categoryColumns, spacing: 14) {
+                        ForEach(globalChartCards, id: \.title) { card in
+                            NavigationLink {
+                                AppleMusicPlaylistDetailView(
+                                    playlistID: nil,
+                                    title: card.title,
+                                    subtitle: card.subtitle,
+                                    artworkURL: card.tracks.first?.artworkURL,
+                                    initialTracks: card.tracks
+                                )
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .bottomLeading) {
+                                        ArtworkView(url: card.tracks.first?.artworkURL, size: 170, cornerRadius: 14)
+                                            .frame(maxWidth: .infinity)
+                                            .aspectRatio(1, contentMode: .fit)
+                                            .clipped()
+                                        LinearGradient(
+                                            colors: [.clear, .black.opacity(0.75)],
+                                            startPoint: .center,
+                                            endPoint: .bottom
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(card.title)
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text("\(card.tracks.count) 首曲目")
+                                                .font(.caption2)
+                                                .foregroundStyle(.white.opacity(0.8))
+                                        }
+                                        .padding(10)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
                             }
+                            .buttonStyle(ScalePressButtonStyle())
                         }
-                        .buttonStyle(ScalePressButtonStyle())
                     }
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 16)
             }
         }
     }
@@ -347,40 +306,26 @@ struct BrowseView: View {
         isLoading = true
         defer { isLoading = false }
 
-        let source = homeLayout.recommendationSource
-        async let loadedTracks: [Track] = {
-            switch source {
-            case .netease:
-                let list = await NetEaseSyncPlugin.fetchHotChartTracks(limit: 20)
-                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
-            case .qqMusic:
-                let list = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
-                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
-            case .spotify:
-                let list = await PublicMetadataService.fetchTopCharts(country: "us", limit: 20)
-                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
-            case .youtube:
-                let list = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)
-                return list.isEmpty ? await PublicMetadataService.fetchTopCharts(country: "cn", limit: 20) : list
-            case .apple:
-                return await PublicMetadataService.fetchTopCharts(country: plugins.appleMusicCountry, limit: 20)
-            }
-        }()
+        async let neNewPl = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3779629")
+        async let cnChart = PublicMetadataService.fetchTopCharts(country: "cn", limit: 20)
+        async let usChart = PublicMetadataService.fetchTopCharts(country: "us", limit: 20)
+        async let jpChart = PublicMetadataService.fetchTopCharts(country: "jp", limit: 20)
+        async let banners = AggregatedSearchService.searchAll(query: "精选 流行 编辑 歌单")
 
-        let bannerQuery: String = {
-            switch source {
-            case .spotify: return "Spotify 欧美 热门"
-            case .netease: return "华语 精选 热歌"
-            case .qqMusic: return "流行 金曲 榜单"
-            case .youtube: return "潮流 热门单曲"
-            case .apple: return "精选 歌单 流行"
-            }
-        }()
-        async let banners = AggregatedSearchService.searchAll(query: bannerQuery)
+        let (newPl, cn, us, jp, bannerRes) = await (neNewPl, cnChart, usChart, jpChart, banners)
+        let fresh = (newPl?.tracks ?? []).isEmpty ? cn : (newPl?.tracks ?? [])
 
-        let (tracks, bannerRes) = await (loadedTracks, banners)
+        var cards: [(title: String, subtitle: String, tracks: [Track])] = []
+        if !cn.isEmpty { cards.append(("中国大陆 Top 20", "Apple Music 实时热榜", cn)) }
+        if !us.isEmpty { cards.append(("欧美流行 Top 20", "Apple Music 美国热榜", us)) }
+        if !jp.isEmpty { cards.append(("日本流行 Top 20", "Apple Music 日本热榜", jp)) }
+        if let newTracks = newPl?.tracks, !newTracks.isEmpty {
+            cards.append(("华语新歌榜", "最新发行单曲", newTracks))
+        }
+
         withAnimation(.easeInOut(duration: 0.25)) {
-            chartTracks = tracks
+            newReleaseTracks = Array(fresh.prefix(18))
+            globalChartCards = cards
             featuredPlaylists = bannerRes.playlists
         }
     }
