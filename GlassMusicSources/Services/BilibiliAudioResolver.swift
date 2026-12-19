@@ -108,18 +108,18 @@ enum BilibiliAudioResolver {
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-search", reason: "HTTP \(http.statusCode)")
                 return []
             }
-            let decoded = try JSONDecoder().decode(BiliSearchResponse.self, from: data)
+            let decoded = parseSearchResponse(from: data)
             if let code = decoded.code, code != 0, allowRetry {
                 await BilibiliCookieStore.shared.invalidate()
                 return await fetchSearchBatch(track: track, query: query, pageSize: pageSize, allowRetry: false)
             }
-            let items = decoded.data?.result ?? []
+            let items = decoded.items
             var candidates: [AudioService.AudioCandidate] = []
             for item in items {
                 guard let bvid = item.bvid, !bvid.isEmpty else { continue }
                 let cleanTitle = stripHTMLTags(item.title ?? "")
                 let author = item.author ?? ""
-                let dur = parseDuration(item.duration)
+                let dur = parseDuration(item.duration?.stringValue)
                 // Filter out obviously unusable Bilibili videos (ultra-short clips, hour-long compilations/streams, paid/preview junk).
                 if let dur {
                     let expectedMax = max((track.duration ?? 360) + 120, 660)
@@ -127,7 +127,7 @@ enum BilibiliAudioResolver {
                         continue
                     }
                 }
-                if (item.is_pay ?? 0) == 1 || (item.is_charge_video?.boolValue ?? false) {
+                if (item.is_pay?.boolValue ?? false) || (item.is_charge_video?.boolValue ?? false) {
                     continue
                 }
                 let keywordNonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
@@ -234,21 +234,37 @@ enum BilibiliAudioResolver {
                 return nil
             }
 
-            // Step 2A: Prefer DASH pure audio stream (M4A/AAC, 30280=192kbps -> 30232=132kbps -> 30216=64kbps).
-            // Works on modern Bilibili videos that no longer serve legacy progressive `durl`.
+            // Step 2A: Prefer progressive HTML5 MP4 stream (`durl`) first — 100% native AVPlayer direct stream
+            // with zero proxy overhead and instant seek.
+            if let progressiveAudio = await fetchProgressiveAudio(bvid: bvid, cid: cid, cookie: cookie) {
+                return progressiveAudio
+            }
+
+            // Step 2B: Fallback to DASH pure audio stream (M4A/AAC, 30280=192kbps -> 30232=132kbps -> 30216=64kbps),
+            // played via `BilibiliDashAssetLoader` (`AVAssetResourceLoaderDelegate`) so AVPlayer accepts `.m4s` natively.
             if let dashAudio = await fetchDashAudio(bvid: bvid, cid: cid, cookie: cookie) {
                 return dashAudio
             }
 
-            // Step 2B: Fallback to progressive HTML5 MP4 stream (AVPlayer native)
-            guard let playURL = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1") else {
-                return nil
-            }
-            var playReq = AudioService.request(url: playURL, timeout: 8)
-            playReq.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
-            playReq.setValue(cookie, forHTTPHeaderField: "Cookie")
-            playReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-playurl", reason: "empty durl & dash for \(bvid)")
+            return nil
+        } catch {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili", reason: error.localizedDescription)
+            await AppLogger.shared.log(.audio, "Bilibili resolve \(bvid) failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
 
+    private static func fetchProgressiveAudio(bvid: String, cid: Int, cookie: String) async -> ResolvedAudio? {
+        guard let playURL = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1") else {
+            return nil
+        }
+        var playReq = AudioService.request(url: playURL, timeout: 8)
+        playReq.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
+        playReq.setValue(cookie, forHTTPHeaderField: "Cookie")
+        playReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+
+        do {
             let (playData, _) = try await URLSession.shared.data(for: playReq)
             let playResp = try JSONDecoder().decode(BiliPlayURLResponse.self, from: playData)
             if playResp.data?.is_preview == 1 {
@@ -256,16 +272,11 @@ enum BilibiliAudioResolver {
                 return nil
             }
             guard let streamStr = playResp.data?.durl?.first?.url,
-                  let streamURL = URL(string: streamStr)
-            else {
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-playurl", reason: "empty dash & durl for \(bvid)")
+                  let streamURL = URL(string: streamStr) else {
                 return nil
             }
-
             let detail = "bili:\(bvid)"
-            await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
-            await AppLogger.shared.log(.audio, "Bilibili resolved progressive \(detail)")
-            return ResolvedAudio(
+            let resolved = ResolvedAudio(
                 url: streamURL,
                 source: .bilibili,
                 format: .aacMP4,
@@ -275,11 +286,16 @@ enum BilibiliAudioResolver {
                     "User-Agent": userAgent,
                 ]
             )
+            let verdict = await AudioService.probePlayable(resolved, expectedDuration: nil)
+            if verdict.isValid {
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
+                await AppLogger.shared.log(.audio, "Bilibili resolved progressive \(detail)")
+                return resolved
+            }
         } catch {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili", reason: error.localizedDescription)
-            await AppLogger.shared.log(.audio, "Bilibili resolve \(bvid) failed: \(error.localizedDescription)")
-            return nil
+            await AppLogger.shared.log(.audio, "Bilibili progressive fetch \(bvid) failed: \(error.localizedDescription)")
         }
+        return nil
     }
 
     private static func fetchDashAudio(bvid: String, cid: Int, cookie: String) async -> ResolvedAudio? {
@@ -337,6 +353,38 @@ enum BilibiliAudioResolver {
         return nil
     }
 
+    private static func parseSearchResponse(from data: Data) -> (code: Int?, items: [BiliSearchItem]) {
+        if let decoded = try? JSONDecoder().decode(BiliSearchResponse.self, from: data) {
+            return (decoded.code, decoded.data?.result ?? [])
+        }
+        // Fault-tolerant fallback when Bilibili returns non-standard field types or `data: null / []` under risk control.
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, [])
+        }
+        let code = root["code"] as? Int
+        guard let dataDict = root["data"] as? [String: Any],
+              let rawResults = dataDict["result"] as? [[String: Any]] else {
+            return (code, [])
+        }
+        let items: [BiliSearchItem] = rawResults.compactMap { dict in
+            guard let bvid = dict["bvid"] as? String, !bvid.isEmpty else { return nil }
+            let title = dict["title"] as? String
+            let author = dict["author"] as? String
+            let durStr: String? = (dict["duration"] as? String) ?? (dict["duration"] as? Int).map { String($0) }
+            let payVal = (dict["is_pay"] as? Int) ?? ((dict["is_pay"] as? Bool) == true ? 1 : 0)
+            let chargeVal = (dict["is_charge_video"] as? Bool) ?? ((dict["is_charge_video"] as? Int) == 1)
+            return BiliSearchItem(
+                bvid: bvid,
+                title: title,
+                author: author,
+                duration: durStr.map { FlexibleString(stringValue: $0) },
+                is_pay: FlexibleBool(boolValue: payVal != 0),
+                is_charge_video: FlexibleBool(boolValue: chargeVal)
+            )
+        }
+        return (code, items)
+    }
+
     private static func stripHTMLTags(_ text: String) -> String {
         text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&amp;", with: "&")
@@ -373,6 +421,9 @@ private struct BiliSearchResponse: Decodable {
 
 private struct FlexibleBool: Decodable {
     let boolValue: Bool
+    init(boolValue: Bool) {
+        self.boolValue = boolValue
+    }
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let b = try? container.decode(Bool.self) {
@@ -387,12 +438,31 @@ private struct FlexibleBool: Decodable {
     }
 }
 
+private struct FlexibleString: Decodable {
+    let stringValue: String
+    init(stringValue: String) {
+        self.stringValue = stringValue
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let s = try? container.decode(String.self) {
+            self.stringValue = s
+        } else if let i = try? container.decode(Int.self) {
+            self.stringValue = String(i)
+        } else if let d = try? container.decode(Double.self) {
+            self.stringValue = String(Int(d))
+        } else {
+            self.stringValue = ""
+        }
+    }
+}
+
 private struct BiliSearchItem: Decodable {
     var bvid: String?
     var title: String?
     var author: String?
-    var duration: String?
-    var is_pay: Int?
+    var duration: FlexibleString?
+    var is_pay: FlexibleBool?
     var is_charge_video: FlexibleBool?
 }
 

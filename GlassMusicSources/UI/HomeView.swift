@@ -74,6 +74,7 @@ struct HomeView: View {
 
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
+    @State private var spotifyHome = SpotifyNativeHomeFeed()
     @State private var platformTracks: [Track] = []
     @State private var platformSecondaryTracks: [Track] = []
     @State private var isLoading = false
@@ -84,9 +85,16 @@ struct HomeView: View {
     @State private var openedLocalPlaylist: LocalPlaylist?
     @State private var addSheetTrack: Track?
     @State private var showCustomizeSheet = false
+    @State private var showSpotifyLogin = false
+    @State private var loadTask: Task<Void, Never>?
+    @State private var lastLoadedAt: [HomeRecommendationSource: Date] = [:]
 
     private var activeSource: HomeRecommendationSource {
         homeLayout.recommendationSource
+    }
+
+    private var activeAccent: Color {
+        activeSource.accentColor
     }
 
     private var effectiveSections: [HomeSectionID] {
@@ -97,28 +105,28 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    platformSwitcherBar
-
-                    if let warning = networkWarning, platformTracks.isEmpty {
+                    if let warning = networkWarning, platformTracks.isEmpty && spotifyHome.isEmpty {
                         HStack(spacing: 10) {
                             Image(systemName: "wifi.exclamationmark")
-                                .foregroundStyle(Color.appleMusicPink)
+                                .foregroundStyle(activeAccent)
                             Text(warning)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("重试") {
-                                Task { await load(forceRefresh: true) }
+                                scheduleLoad(forceRefresh: true)
                             }
                             .font(.caption.bold())
-                            .foregroundStyle(Color.appleMusicPink)
+                            .foregroundStyle(activeAccent)
                         }
                         .padding(12)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 20)
                     }
 
-                    if effectiveSections.isEmpty {
+                    if activeSource == .spotify {
+                        spotifyNativeHomeBody
+                    } else if effectiveSections.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 38))
@@ -129,7 +137,7 @@ struct HomeView: View {
                                 showCustomizeSheet = true
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(activeSource.accentColor)
+                            .tint(activeAccent)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 60)
@@ -139,41 +147,83 @@ struct HomeView: View {
                         }
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, 8)
                 .padding(.bottom, 110)
             }
-            .navigationTitle("首页")
+            .navigationTitle(activeSource == .spotify ? "Spotify" : "首页")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showCustomizeSheet = true
+                    Menu {
+                        ForEach(HomeRecommendationSource.allCases) { source in
+                            Button {
+                                guard homeLayout.recommendationSource != source else { return }
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    homeLayout.recommendationSource = source
+                                }
+                            } label: {
+                                Label(
+                                    source.shortLabel,
+                                    systemImage: homeLayout.recommendationSource == source ? "checkmark" : "music.note.list"
+                                )
+                            }
+                        }
+                        Divider()
+                        Button {
+                            showCustomizeSheet = true
+                        } label: {
+                            Label("自定义首页布局", systemImage: "slider.horizontal.3")
+                        }
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color.appleMusicPink)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(activeAccent)
+                                .frame(width: 7, height: 7)
+                            Text(activeSource.shortLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                     }
-                    .accessibilityLabel("自定义首页")
 
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(Color.appleMusicPink)
+                            .foregroundStyle(activeAccent)
                     }
                 }
             }
             .task {
                 hydrateFromCache(for: activeSource)
-                await load(forceRefresh: false)
+                scheduleLoad(forceRefresh: false)
             }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
                 hydrateFromCache(for: newSource)
-                Task { await load(forceRefresh: true) }
+                scheduleLoad(forceRefresh: false)
             }
-            .refreshable { await load(forceRefresh: true) }
+            .refreshable {
+                await performLoad(forceRefresh: true)
+            }
             .sheet(isPresented: $showCustomizeSheet) {
                 HomeCustomizationSheet()
+            }
+            .sheet(isPresented: $showSpotifyLogin) {
+                WebLoginSheet(platform: .spotify) { result in
+                    Task {
+                        _ = await spotify.applyWebSession(
+                            accessToken: result.spotifyAccessToken,
+                            expiresAtMs: result.spotifyExpiresAtMs,
+                            spDcCookie: result.cookie
+                        )
+                        scheduleLoad(forceRefresh: true)
+                    }
+                }
             }
             .sheet(item: $expandedPlaylist) { playlist in
                 PlaylistSheet(playlist: playlist, tracks: expandedTracks, isLoading: isLoadingPlaylist)
@@ -200,6 +250,13 @@ struct HomeView: View {
         }
     }
 
+    private func scheduleLoad(forceRefresh: Bool) {
+        loadTask?.cancel()
+        loadTask = Task {
+            await performLoad(forceRefresh: forceRefresh)
+        }
+    }
+
     @ViewBuilder
     private func sectionView(for section: HomeSectionID) -> some View {
         switch section {
@@ -222,33 +279,432 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Unified Single-Platform Switcher (Switches Entire Home Feed Purely)
+    // MARK: - Authentic Native Spotify Home (Spotube-style Pathfinder + Spotify Web API)
 
-    private var platformSwitcherBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(HomeRecommendationSource.allCases) { source in
-                    let isSelected = homeLayout.recommendationSource == source
+    @ViewBuilder
+    private var spotifyNativeHomeBody: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            if !spotify.isLoggedIn {
+                HStack(spacing: 12) {
+                    Image(systemName: "music.note.house.fill")
+                        .font(.title3)
+                        .foregroundStyle(HomeRecommendationSource.spotify.accentColor)
+                        .frame(width: 40, height: 40)
+                        .background(HomeRecommendationSource.spotify.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("登录 Spotify 获取专属原生首页")
+                            .font(.subheadline.weight(.semibold))
+                        Text("同步 Daily Mix、已点赞歌曲、最近播放与个人歌单")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button("登录") {
+                        showSpotifyLogin = true
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(HomeRecommendationSource.spotify.accentColor, in: Capsule())
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 20)
+            }
+
+            if isLoading && spotifyHome.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在直连 Spotify 原生首页…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 56)
+            } else {
+                // 1. Native Spotify 2x3 Quick Access Grid (Liked Songs + Top Playlists)
+                spotifyNativeQuickGrid
+
+                // 2. Authentic Spotify Pathfinder Home Sections (identical to Spotube)
+                ForEach(spotifyHome.sections) { section in
+                    spotifyPathfinderSectionView(section)
+                }
+
+                // 3. Made For You (Discover Weekly / Daily Mix / Release Radar)
+                if !spotifyHome.madeForYou.isEmpty {
+                    spotifyPlaylistShelf(title: "为你打造", playlists: spotifyHome.madeForYou)
+                }
+
+                // 4. Your Top Artists
+                if !spotifyHome.topArtists.isEmpty {
+                    spotifyTopArtistsShelf(spotifyHome.topArtists)
+                }
+
+                // 5. Recently Played on Spotify
+                if !spotifyHome.recentTracks.isEmpty {
+                    spotifyTrackShelf(title: "最近播放", tracks: spotifyHome.recentTracks)
+                }
+
+                // 6. New Releases / Saved Albums
+                let albumPool = spotifyHome.savedAlbums.isEmpty ? spotifyHome.newReleases : spotifyHome.savedAlbums
+                if !albumPool.isEmpty {
+                    spotifyAlbumShelf(title: spotifyHome.savedAlbums.isEmpty ? "最新发行" : "收藏的专辑", albums: albumPool)
+                }
+
+                // 7. Your Top Tracks
+                if !spotifyHome.topTracks.isEmpty {
+                    spotifyTrackListSection(title: "单曲循环", tracks: spotifyHome.topTracks)
+                }
+
+                if spotifyHome.isEmpty && !isLoading {
+                    ContentUnavailableView(
+                        "暂未拉取到 Spotify 原生首页",
+                        systemImage: "music.note.list",
+                        description: Text("请确认网络可访问 open.spotify.com，或登录 Spotify 账号后下拉刷新。")
+                    )
+                    .padding(.top, 24)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var spotifyNativeQuickGrid: some View {
+        let quickPlaylists: [SpotifyPlaylist] = {
+            var list: [SpotifyPlaylist] = []
+            var seen = Set<String>()
+            for pl in spotifyHome.madeForYou + spotifyHome.playlists {
+                if seen.insert(pl.id).inserted {
+                    list.append(pl)
+                    if list.count >= 5 { break }
+                }
+            }
+            return list
+        }()
+
+        let showLikedCard = !spotifyHome.likedTracks.isEmpty || !library.likedTracks.isEmpty
+        if showLikedCard || !quickPlaylists.isEmpty {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                if showLikedCard {
+                    let likedPool = spotifyHome.likedTracks.isEmpty ? library.likedTracks : spotifyHome.likedTracks
                     Button {
-                        guard homeLayout.recommendationSource != source else { return }
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
-                            homeLayout.recommendationSource = source
+                        if let first = likedPool.first {
+                            Task { await player.play(track: first, in: likedPool) }
                         }
                     } label: {
-                        Text(source.shortLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(
-                                isSelected ? source.accentColor : Color.white.opacity(0.10),
-                                in: Capsule()
-                            )
+                        HStack(spacing: 10) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [Color(red: 0.27, green: 0.16, blue: 0.90), Color(red: 0.56, green: 0.78, blue: 0.85)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 20, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 56, height: 56)
+
+                            Text("已点赞的歌曲")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.trailing, 8)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                }
+
+                ForEach(quickPlaylists.prefix(showLikedCard ? 5 : 6)) { pl in
+                    Button {
+                        Task { await openPlaylist(pl) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            ArtworkView(url: pl.artworkURL, size: 56, cornerRadius: 0)
+                            Text(pl.name)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.trailing, 8)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(ScalePressButtonStyle())
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private func spotifyPathfinderSectionView(_ section: SpotifyNativeHomeSection) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(section.title)
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(section.items) { item in
+                        spotifyNativeCard(item)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func spotifyNativeCard(_ item: SpotifyNativeHomeItem) -> some View {
+        switch item.kind {
+        case .artist:
+            NavigationLink {
+                ArtistDetailView(artistName: item.title)
+            } label: {
+                VStack(spacing: 8) {
+                    ArtworkView(url: item.artworkURL, size: 128, cornerRadius: 64)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .frame(width: 128)
+                }
+            }
+            .buttonStyle(ScalePressButtonStyle())
+
+        case .album:
+            NavigationLink {
+                AppleMusicAlbumDetailView(album: PublicAlbum(
+                    id: abs(item.spotifyID.hashValue),
+                    title: item.title,
+                    artist: item.subtitle,
+                    artworkURL: item.artworkURL,
+                    trackCount: 0,
+                    releaseYear: nil,
+                    spotifyAlbumID: item.spotifyID
+                ))
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(width: 152, alignment: .leading)
+            }
+            .buttonStyle(ScalePressButtonStyle())
+
+        case .playlist, .track:
+            Button {
+                let pl = SpotifyPlaylist(
+                    id: item.spotifyID,
+                    name: item.title,
+                    images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                )
+                Task { await openPlaylist(pl) }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(width: 152, alignment: .leading)
+            }
+            .buttonStyle(ScalePressButtonStyle())
+        }
+    }
+
+    private func spotifyPlaylistShelf(title: String, playlists: [SpotifyPlaylist]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(playlists) { pl in
+                        Button {
+                            Task { await openPlaylist(pl) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkView(url: pl.artworkURL, size: 152, cornerRadius: 10)
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                Text(pl.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(width: 152, alignment: .leading)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func spotifyTopArtistsShelf(_ artists: [SpotifyArtist]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("你的热门艺人")
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(artists) { artist in
+                        NavigationLink {
+                            ArtistDetailView(artistName: artist.name)
+                        } label: {
+                            VStack(spacing: 8) {
+                                ArtworkView(url: artist.artworkURL, size: 96, cornerRadius: 48)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                Text(artist.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .frame(width: 96)
+                            }
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func spotifyTrackShelf(title: String, tracks: [Track]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(tracks.prefix(14)) { track in
+                        Button {
+                            Task { await player.play(track: track, in: tracks) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkView(url: track.artworkURL, size: 132, cornerRadius: 10)
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                Text(track.displayTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(track.displayArtist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 132, alignment: .leading)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                        .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func spotifyAlbumShelf(title: String, albums: [SpotifyAlbum]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(albums) { album in
+                        NavigationLink {
+                            AppleMusicAlbumDetailView(album: PublicAlbum(
+                                id: abs(album.id.hashValue),
+                                title: album.name,
+                                artist: album.artistNames,
+                                artworkURL: album.artworkURL,
+                                trackCount: 0,
+                                releaseYear: nil,
+                                spotifyAlbumID: album.id
+                            ))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkView(url: album.artworkURL, size: 152, cornerRadius: 10)
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                Text(album.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(album.artistNames)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 152, alignment: .leading)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func spotifyTrackListSection(title: String, tracks: [Track]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.title3.bold())
+                Spacer()
+                Button("播放全部") {
+                    if let first = tracks.first {
+                        Task { await player.play(track: first, in: tracks) }
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(activeAccent)
+            }
+            .padding(.horizontal, 20)
+
+            LazyVStack(spacing: 0) {
+                ForEach(tracks.prefix(8)) { track in
+                    Button {
+                        Task { await player.play(track: track, in: tracks) }
+                    } label: {
+                        TrackRow(track: track)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                    Divider().padding(.leading, 80)
+                }
+            }
         }
     }
 
@@ -526,32 +982,31 @@ struct HomeView: View {
             if !platformTracks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("猜你喜欢")
-                                .font(.title3.bold())
-                            Text("\(activeSource.shortLabel) 推荐流 · 均衡打散 · 自动优选播放音源")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("猜你喜欢")
+                            .font(.title3.bold())
                         Spacer()
                         Button("播放全部") {
                             if let first = platformTracks.first {
                                 Task { await player.play(track: first, in: platformTracks) }
                             }
                         }
-                        .font(.subheadline)
-                        .foregroundStyle(Color.appleMusicPink)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(activeAccent)
                     }
-                    .padding(.horizontal)
-                    ForEach(platformTracks.prefix(6)) { track in
-                        Button {
-                            Task { await player.play(track: track, in: platformTracks) }
-                        } label: {
-                            TrackRow(track: track)
+                    .padding(.horizontal, 20)
+                    LazyVStack(spacing: 0) {
+                        ForEach(platformTracks.prefix(6)) { track in
+                            Button {
+                                Task { await player.play(track: track, in: platformTracks) }
+                            } label: {
+                                TrackRow(track: track)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
+                            Divider().padding(.leading, 80)
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
-                        .padding(.horizontal)
                     }
                 }
             }
@@ -571,11 +1026,11 @@ struct HomeView: View {
                             Task { await player.play(track: first, in: displayTracks) }
                         }
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(Color.appleMusicPink)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(activeAccent)
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 20)
 
             if isLoading && displayTracks.isEmpty {
                 HStack(spacing: 10) {
@@ -584,40 +1039,36 @@ struct HomeView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             } else if displayTracks.isEmpty {
                 Text("暂未拉取到 \(activeSource.shortLabel) 榜单，下拉刷新重试。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 10)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
-                        ForEach(Array(displayTracks.prefix(14).enumerated()), id: \.element.id) { idx, track in
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(displayTracks.prefix(14).enumerated()), id: \.element.id) { _, track in
                             Button {
                                 Task { await player.play(track: track, in: displayTracks) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    ZStack(alignment: .topLeading) {
-                                        ArtworkView(url: track.artworkURL, size: 136, cornerRadius: 12)
-                                        Text("#\(idx + 1)")
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 7).padding(.vertical, 3)
-                                            .background(.ultraThinMaterial, in: Capsule())
-                                            .foregroundStyle(Color.white)
-                                            .padding(6)
-                                    }
-                                    Text(track.displayTitle).font(.subheadline.bold()).lineLimit(1).frame(width: 136, alignment: .leading)
-                                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 136, alignment: .leading)
+                                    ArtworkView(url: track.artworkURL, size: 144, cornerRadius: 10)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+                                        )
+                                    Text(track.displayTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).frame(width: 144, alignment: .leading)
+                                    Text(track.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 144, alignment: .leading)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(ScalePressButtonStyle())
                             .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
                         }
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, 20)
                 }
             }
         }
@@ -734,40 +1185,41 @@ struct HomeView: View {
         }
     }
 
-    private func load(forceRefresh: Bool) async {
+    private func performLoad(forceRefresh: Bool) async {
         let targetSource = activeSource
-        if isLoading && !forceRefresh { return }
+        if !forceRefresh,
+           let last = lastLoadedAt[targetSource],
+           Date().timeIntervalSince(last) < 180,
+           (targetSource == .spotify ? !spotifyHome.isEmpty : !platformTracks.isEmpty) {
+            return
+        }
         isLoading = true
         networkWarning = nil
         defer { isLoading = false }
+
+        if targetSource == .spotify {
+            let feed = await spotify.fetchNativeHomeFeed()
+            guard !Task.isCancelled, activeSource == .spotify else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                spotifyHome = feed
+                madeForYou = feed.madeForYou
+                liked = feed.likedTracks
+            }
+            if !feed.isEmpty {
+                lastLoadedAt[.spotify] = Date()
+                networkWarning = nil
+            } else {
+                networkWarning = "未能拉取 Spotify 原生首页，请检查网络或代理后重试"
+            }
+            return
+        }
 
         var primary: [Track] = []
         var secondary: [Track] = []
 
         switch targetSource {
         case .spotify:
-            var spotifyRecTracks: [Track] = []
-            if !spotify.isLoggedIn {
-                _ = await spotify.refreshFromWebCookieIfAvailable()
-            }
-            if spotify.isLoggedIn {
-                async let mfy = spotify.fetchMadeForYou()
-                async let lk = spotify.fetchLikedTracks()
-                madeForYou = await mfy
-                liked = await lk
-                if let first = madeForYou.first {
-                    spotifyRecTracks = await spotify.fetchPlaylistTracks(first.id)
-                }
-            }
-            async let recTask = PublicMetadataService.buildRecommendations(
-                recent: library.recentTracks,
-                liked: spotify.isLoggedIn ? liked : library.likedTracks,
-                spotifyRecommendations: spotifyRecTracks
-            )
-            async let usTask = PublicMetadataService.fetchTopCharts(country: "us", limit: 20)
-            let (rec, usCharts) = await (recTask, usTask)
-            primary = ShuffleEngine.spreadTracks(rec)
-            secondary = usCharts
+            break
 
         case .apple:
             let region = plugins.appleMusicCountry
@@ -799,19 +1251,19 @@ struct HomeView: View {
             secondary = Array(yt.dropFirst(min(4, yt.count)))
         }
 
-        guard activeSource == targetSource else { return }
+        guard !Task.isCancelled, activeSource == targetSource else { return }
 
         if primary.isEmpty && !secondary.isEmpty {
             primary = secondary
         }
 
         if !primary.isEmpty {
-            let spreadPrimary = targetSource == .spotify ? ShuffleEngine.spreadTracks(primary) : primary
             withAnimation(.easeInOut(duration: 0.22)) {
-                platformTracks = spreadPrimary
-                platformSecondaryTracks = secondary.isEmpty ? spreadPrimary : secondary
+                platformTracks = primary
+                platformSecondaryTracks = secondary.isEmpty ? primary : secondary
             }
-            saveCache(spreadPrimary, for: targetSource)
+            saveCache(primary, for: targetSource)
+            lastLoadedAt[targetSource] = Date()
             networkWarning = nil
         } else if platformTracks.isEmpty {
             networkWarning = "\(targetSource.shortLabel) 当前网络请求受限，请检查网络或代理后重试"

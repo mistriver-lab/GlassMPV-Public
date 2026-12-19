@@ -348,6 +348,110 @@ final class SpotifyService: ObservableObject {
         }
     }
 
+    func fetchRecentlyPlayed() async -> [Track] {
+        do {
+            let resp: SpotifyRecentlyPlayedResponse = try await authorizedGET("/me/player/recently-played?limit=20")
+            var seen = Set<String>()
+            var result: [Track] = []
+            for item in (resp.items ?? []) {
+                if let track = item.track?.asTrack(), seen.insert(track.id).inserted {
+                    result.append(track)
+                }
+            }
+            return result
+        } catch {
+            return []
+        }
+    }
+
+    func fetchTopArtists() async -> [SpotifyArtist] {
+        do {
+            let page: SpotifyPaging<SpotifyArtist> = try await authorizedGET("/me/top/artists?time_range=short_term&limit=12")
+            return page.items ?? []
+        } catch {
+            return []
+        }
+    }
+
+    func fetchTopTracks() async -> [Track] {
+        do {
+            let page: SpotifyPaging<SpotifyTrack> = try await authorizedGET("/me/top/tracks?time_range=short_term&limit=20")
+            return (page.items ?? []).map { $0.asTrack() }
+        } catch {
+            return []
+        }
+    }
+
+    func fetchSavedAlbums() async -> [SpotifyAlbum] {
+        do {
+            let page: SpotifyPaging<SpotifySavedAlbumItem> = try await authorizedGET("/me/albums?limit=16")
+            return (page.items ?? []).compactMap { $0.album }
+        } catch {
+            return []
+        }
+    }
+
+    func fetchNewReleases() async -> [SpotifyAlbum] {
+        do {
+            let resp: SpotifyNewReleasesResponse = try await authorizedGET("/browse/new-releases?limit=16")
+            return resp.albums?.items ?? []
+        } catch {
+            return []
+        }
+    }
+
+    /// Fetches authentic Spotify native Home feed (Spotube-style Pathfinder home sections + real Spotify Web API),
+    /// without mixing Apple RSS / iTunes fallback data.
+    func fetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
+        if !isLoggedIn {
+            _ = await refreshFromWebCookieIfAvailable()
+        }
+        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cookieHeader: String? = (rawCookie?.isEmpty == false)
+            ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
+            : nil
+
+        // 1. Fetch authentic Spotify Pathfinder Home sections (works both logged-in and public anonymous, just like Spotube)
+        let pathfinderSections = await SpotifyWebTokenBridge.shared.fetchNativeHomeSections(usingCookieHeader: cookieHeader)
+
+        // 2. If signed in, also pull real Spotify Web API personal shelves
+        var allPlaylists: [SpotifyPlaylist] = []
+        var likedTracks: [Track] = []
+        var recentTracks: [Track] = []
+        var topArtists: [SpotifyArtist] = []
+        var topTracks: [Track] = []
+        var savedAlbums: [SpotifyAlbum] = []
+        var newReleases: [SpotifyAlbum] = []
+
+        if isLoggedIn {
+            allPlaylists = await fetchPlaylists()
+            likedTracks = await fetchLikedTracks()
+            recentTracks = await fetchRecentlyPlayed()
+            topArtists = await fetchTopArtists()
+            topTracks = await fetchTopTracks()
+            savedAlbums = await fetchSavedAlbums()
+            newReleases = await fetchNewReleases()
+        }
+
+        let mfyKeywords = ["Discover Weekly", "Daily Mix", "Release Radar", "Your Daily Mix", "On Repeat", "Repeat Rewind", "Daylist", "每日混音", "每周发现", "新歌雷达"]
+        let madeForYou = allPlaylists.filter { pl in
+            mfyKeywords.contains { pl.name.localizedCaseInsensitiveContains($0) }
+        }
+
+        return SpotifyNativeHomeFeed(
+            sections: pathfinderSections,
+            madeForYou: madeForYou,
+            playlists: allPlaylists,
+            likedTracks: likedTracks,
+            recentTracks: recentTracks,
+            topArtists: topArtists,
+            topTracks: topTracks,
+            savedAlbums: savedAlbums,
+            newReleases: newReleases
+        )
+    }
+
     /// Syncs the signed-in user's Spotify playlists and Liked Songs directly into LibraryStore.
     func syncPersonalPlaylists(into library: LibraryStore) async -> String {
         if !isLoggedIn {
@@ -565,6 +669,64 @@ private struct SpotifyArtistAlbumItem: Decodable {
     var images: [SpotifyImage]?
 }
 
+private struct SpotifyRecentlyPlayedResponse: Decodable {
+    struct Item: Decodable {
+        var track: SpotifyTrack?
+    }
+    var items: [Item]?
+}
+
+private struct SpotifySavedAlbumItem: Decodable {
+    var album: SpotifyAlbum?
+}
+
+private struct SpotifyNewReleasesResponse: Decodable {
+    var albums: SpotifyPaging<SpotifyAlbum>?
+}
+
+// MARK: - Native Spotify Home Models (Spotube-style Pathfinder + Web API)
+
+struct SpotifyNativeHomeItem: Identifiable, Sendable {
+    enum Kind: String, Sendable {
+        case playlist
+        case album
+        case artist
+        case track
+    }
+
+    let id: String
+    let spotifyID: String
+    let kind: Kind
+    let title: String
+    let subtitle: String
+    let artworkURL: URL?
+}
+
+struct SpotifyNativeHomeSection: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let items: [SpotifyNativeHomeItem]
+}
+
+struct SpotifyNativeHomeFeed: Sendable {
+    var sections: [SpotifyNativeHomeSection] = []
+    var madeForYou: [SpotifyPlaylist] = []
+    var playlists: [SpotifyPlaylist] = []
+    var likedTracks: [Track] = []
+    var recentTracks: [Track] = []
+    var topArtists: [SpotifyArtist] = []
+    var topTracks: [Track] = []
+    var savedAlbums: [SpotifyAlbum] = []
+    var newReleases: [SpotifyAlbum] = []
+
+    var isEmpty: Bool {
+        sections.isEmpty && madeForYou.isEmpty && playlists.isEmpty
+            && likedTracks.isEmpty && recentTracks.isEmpty
+            && topArtists.isEmpty && topTracks.isEmpty
+            && savedAlbums.isEmpty && newReleases.isEmpty
+    }
+}
+
 // MARK: - Silent WKWebView Bridge for Spotify Web Player Bearer Token (Zero-TOTP Maintenance)
 
 @MainActor
@@ -716,6 +878,216 @@ final class SpotifyWebTokenBridge: NSObject {
             continuation = nil
             cont.resume(returning: result)
         }
+    }
+
+    private var homeWebView: WKWebView?
+    private var homeBridge: SpotifyMsgBridge?
+    private var homeContinuation: CheckedContinuation<[SpotifyNativeHomeSection], Never>?
+    private var homeTimeoutTask: Task<Void, Never>?
+
+    private static let homeHookScript = """
+    (function() {
+      if (window.__gmSpotifyHomeHooked) return;
+      window.__gmSpotifyHomeHooked = true;
+      var sent = false;
+
+      function extractSections(json) {
+        try {
+          var home = (json && json.data && json.data.home) || (json && json.data && json.data.browseStart);
+          var container = home && (home.sectionContainer || home.sections);
+          var rawSections = (container && container.sections && container.sections.items) || (container && container.items) || [];
+          if (!Array.isArray(rawSections) || rawSections.length === 0) return null;
+          var out = [];
+          for (var i = 0; i < rawSections.length; i++) {
+            var sec = rawSections[i];
+            if (!sec) continue;
+            var secTitle = (sec.data && sec.data.title && (sec.data.title.transformedLabel || sec.data.title.text)) || '';
+            var rawItems = (sec.sectionItems && sec.sectionItems.items) || [];
+            if (!Array.isArray(rawItems) || rawItems.length === 0) continue;
+            var items = [];
+            for (var j = 0; j < rawItems.length; j++) {
+              var entry = rawItems[j];
+              var content = entry && entry.content && entry.content.data;
+              if (!content) continue;
+              var uri = content.uri || entry.uri || '';
+              var parts = uri.split(':');
+              var kind = parts.length >= 3 ? parts[1] : '';
+              var spId = parts.length >= 3 ? parts[2] : '';
+              if (!spId) continue;
+              var title = content.name || (content.profile && content.profile.name) || '';
+              if (!title) continue;
+              var subtitle = '';
+              if (content.description) {
+                subtitle = String(content.description).replace(/<[^>]+>/g, '');
+              } else if (content.artists && Array.isArray(content.artists.items)) {
+                subtitle = content.artists.items.map(function(a) { return (a.profile && a.profile.name) || a.name || ''; }).filter(Boolean).join(', ');
+              } else if (content.ownerV2 && content.ownerV2.data && content.ownerV2.data.name) {
+                subtitle = content.ownerV2.data.name;
+              }
+              var art = '';
+              var imgSources = (content.images && content.images.items && content.images.items[0] && content.images.items[0].sources)
+                || (content.coverArt && content.coverArt.sources)
+                || (content.visuals && content.visuals.avatarImage && content.visuals.avatarImage.sources)
+                || [];
+              if (Array.isArray(imgSources) && imgSources.length > 0) {
+                art = imgSources[0].url || '';
+              }
+              if (kind === 'playlist' || kind === 'album' || kind === 'artist' || kind === 'track') {
+                items.push({ id: uri, spotifyID: spId, kind: kind, title: title, subtitle: subtitle, artworkURL: art });
+              }
+            }
+            if (items.length > 0) {
+              out.push({ id: sec.uri || ('sec_' + i), title: secTitle || 'Spotify 推荐', items: items });
+            }
+          }
+          return out.length > 0 ? out : null;
+        } catch (e) { return null; }
+      }
+
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function(input, init) {
+          var p = origFetch.apply(this, arguments);
+          try {
+            var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+            if (!sent && u.indexOf('api-partner.spotify.com/pathfinder') !== -1 && (u.indexOf('operationName=home') !== -1 || u.indexOf('home') !== -1)) {
+              p.then(function(res) {
+                res.clone().json().then(function(data) {
+                  if (sent) return;
+                  var sections = extractSections(data);
+                  if (sections && sections.length > 0) {
+                    sent = true;
+                    window.webkit.messageHandlers.spHome.postMessage({ sections: sections });
+                  }
+                }).catch(function(){});
+              }).catch(function(){});
+            }
+          } catch (e) {}
+          return p;
+        };
+      }
+    })();
+    """
+
+    func fetchNativeHomeSections(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 9.0) async -> [SpotifyNativeHomeSection] {
+        finishHome(with: [])
+
+        return await withCheckedContinuation { cont in
+            self.homeContinuation = cont
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .desktop
+            config.defaultWebpagePreferences = prefs
+
+            let msgBridge = SpotifyMsgBridge { [weak self] dict in
+                guard let self, let rawSections = dict["sections"] as? [[String: Any]] else { return }
+                let parsed = Self.parseHomeSections(rawSections)
+                if !parsed.isEmpty {
+                    self.finishHome(with: parsed)
+                }
+            }
+            self.homeBridge = msgBridge
+
+            let ucc = WKUserContentController()
+            ucc.add(msgBridge, name: "spHome")
+            ucc.addUserScript(WKUserScript(
+                source: Self.homeHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+            wv.isHidden = true
+            wv.customUserAgent = BilibiliAudioResolver.desktopUA
+            self.homeWebView = wv
+
+            let loadHome: @MainActor () -> Void = { [weak wv] in
+                if let url = URL(string: "https://open.spotify.com/") {
+                    wv?.load(URLRequest(url: url))
+                }
+            }
+
+            if let header = cookieHeader, !header.isEmpty {
+                let spDcValue = Self.extractSpDc(from: header)
+                if !spDcValue.isEmpty,
+                   let cookie = HTTPCookie(properties: [
+                       .domain: ".spotify.com",
+                       .path: "/",
+                       .name: "sp_dc",
+                       .value: spDcValue,
+                       .secure: "TRUE",
+                   ]) {
+                    config.websiteDataStore.httpCookieStore.setCookie(cookie) {
+                        Task { @MainActor in loadHome() }
+                    }
+                } else {
+                    loadHome()
+                }
+            } else {
+                loadHome()
+            }
+
+            homeTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    self?.finishHome(with: [])
+                }
+            }
+        }
+    }
+
+    private func finishHome(with result: [SpotifyNativeHomeSection]) {
+        homeTimeoutTask?.cancel()
+        homeTimeoutTask = nil
+        if let wv = homeWebView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "spHome")
+            wv.loadHTMLString("", baseURL: nil)
+        }
+        homeWebView = nil
+        homeBridge = nil
+        if let cont = homeContinuation {
+            homeContinuation = nil
+            cont.resume(returning: result)
+        }
+    }
+
+    private static func parseHomeSections(_ raw: [[String: Any]]) -> [SpotifyNativeHomeSection] {
+        var result: [SpotifyNativeHomeSection] = []
+        for sec in raw {
+            let secID = sec["id"] as? String ?? UUID().uuidString
+            let title = (sec["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let rawItems = sec["items"] as? [[String: Any]] else { continue }
+            let items: [SpotifyNativeHomeItem] = rawItems.compactMap { dict in
+                guard let id = dict["id"] as? String,
+                      let spID = dict["spotifyID"] as? String,
+                      let kindRaw = dict["kind"] as? String,
+                      let kind = SpotifyNativeHomeItem.Kind(rawValue: kindRaw),
+                      let itemTitle = dict["title"] as? String, !itemTitle.isEmpty else {
+                    return nil
+                }
+                let subtitle = dict["subtitle"] as? String ?? ""
+                let artStr = dict["artworkURL"] as? String ?? ""
+                return SpotifyNativeHomeItem(
+                    id: id,
+                    spotifyID: spID,
+                    kind: kind,
+                    title: itemTitle,
+                    subtitle: subtitle,
+                    artworkURL: artStr.isEmpty ? nil : URL(string: artStr)
+                )
+            }
+            if !items.isEmpty {
+                result.append(SpotifyNativeHomeSection(
+                    id: secID,
+                    title: title.isEmpty ? "为你推荐" : title,
+                    items: items
+                ))
+            }
+        }
+        return result
     }
 
     private static func extractSpDc(from header: String) -> String {

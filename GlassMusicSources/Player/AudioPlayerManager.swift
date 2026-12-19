@@ -87,6 +87,7 @@ final class AudioPlayerManager: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
+    private var activeAssetLoader: BilibiliDashAssetLoader?
     private let sessionStorageKey = "GlassMusic.playbackSession.v1"
 
     private struct PlaybackSessionSnapshot: Codable {
@@ -190,6 +191,8 @@ final class AudioPlayerManager: ObservableObject {
         }
         player.pause()
         player.currentItem?.asset.cancelLoading()
+        activeAssetLoader?.cancelAll()
+        activeAssetLoader = nil
     }
 
     var duration: TimeInterval {
@@ -360,9 +363,17 @@ final class AudioPlayerManager: ObservableObject {
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers
         detachCurrentPlayerItem()
-        let asset = resolved.headers.isEmpty
-            ? AVURLAsset(url: resolved.url)
-            : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+        let asset: AVURLAsset
+        let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
+            || resolved.url.pathExtension.lowercased() == "m4s"
+        if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
+            activeAssetLoader = proxied.loader
+            asset = proxied.asset
+        } else {
+            asset = resolved.headers.isEmpty
+                ? AVURLAsset(url: resolved.url)
+                : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+        }
         let item = AVPlayerItem(asset: asset)
         pendingResumeAt = resumeAt
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
@@ -840,6 +851,7 @@ final class AudioPlayerManager: ObservableObject {
         if let track = currentTrack, PinnedSourceStore.pinned(for: track)?.sourceRaw == source.rawValue {
             PinnedSourceStore.unpin(for: track)
         }
+        await AppLogger.shared.log(.player, "Playback failed (\(source.label)): \(reason)")
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
         if allowAutoFallback && source != .local && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)

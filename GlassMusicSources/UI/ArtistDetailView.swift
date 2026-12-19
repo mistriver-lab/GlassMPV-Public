@@ -30,8 +30,6 @@ struct ArtistDetailView: View {
             VStack(alignment: .leading, spacing: 26) {
                 heroHeader
 
-                artistSourcePickerBar
-
                 if let notice = sourceNotice {
                     Text(notice)
                         .font(.caption)
@@ -84,7 +82,27 @@ struct ArtistDetailView: View {
         .ignoresSafeArea(edges: .top)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Picker("数据来源", selection: $homeLayout.artistProfileSource) {
+                        ForEach(ArtistProfileSource.allCases) { source in
+                            Text(source.shortLabel).tag(source)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(homeLayout.artistProfileSource.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                }
+
                 Menu {
                     if let tracks = profile?.topTracks, !tracks.isEmpty {
                         Button {
@@ -144,37 +162,35 @@ struct ArtistDetailView: View {
         case .appleMusicUS:
             profile = await AggregatedSearchService.fetchAppleMusicUSArtistProfile(name: normalizedName)
         case .aggregated:
-            profile = await AggregatedSearchService.fetchArtistProfile(name: normalizedName)
-        }
-        isLoading = false
-    }
-
-    private var artistSourcePickerBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(ArtistProfileSource.allCases) { source in
-                    let isSelected = homeLayout.artistProfileSource == source
-                    Button {
-                        guard homeLayout.artistProfileSource != source else { return }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            homeLayout.artistProfileSource = source
-                        }
-                    } label: {
-                        Text(source.shortLabel)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected ? Color.appleMusicPink : Color(.secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
+            async let aggTask = AggregatedSearchService.fetchArtistProfile(name: normalizedName)
+            let spProfile: ArtistProfileData? = spotify.isLoggedIn
+                ? await spotify.fetchArtistProfile(name: normalizedName)
+                : nil
+            var merged = await aggTask
+            if let sp = spProfile {
+                if merged.artworkURL == nil { merged.artworkURL = sp.artworkURL }
+                if (merged.bio ?? "").isEmpty { merged.bio = sp.bio }
+                var seenTrackKeys = Set(merged.topTracks.map { "\($0.title.lowercased())|\($0.artist.lowercased())" })
+                for t in sp.topTracks {
+                    let key = "\(t.title.lowercased())|\(t.artist.lowercased())"
+                    if seenTrackKeys.insert(key).inserted {
+                        merged.topTracks.append(t)
                     }
-                    .buttonStyle(.plain)
+                }
+                var seenAlbums = Set((merged.albums + merged.singlesAndEPs).map { $0.name.lowercased() })
+                for alb in sp.albums where seenAlbums.insert(alb.name.lowercased()).inserted {
+                    merged.albums.append(alb)
+                }
+                for single in sp.singlesAndEPs where seenAlbums.insert(single.name.lowercased()).inserted {
+                    merged.singlesAndEPs.append(single)
+                }
+                if merged.similarArtists.isEmpty {
+                    merged.similarArtists = sp.similarArtists
                 }
             }
-            .padding(.horizontal, 20)
+            profile = merged
         }
+        isLoading = false
     }
 
     // MARK: - Stretchy Apple Music Hero Header
@@ -205,31 +221,54 @@ struct ArtistDetailView: View {
                 .frame(width: geo.size.width, height: height)
 
                 HStack(alignment: .bottom, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(normalizedName)
                             .font(.system(size: 34, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
-                        if let count = profile?.topTracks.count, count > 0 {
-                            Text("\(count) 首热门曲目 · \((profile?.albums.count ?? 0) + (profile?.singlesAndEPs.count ?? 0)) 张专辑/单曲")
+                        if let bio = profile?.bio, !bio.isEmpty {
+                            Text(bio)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.82))
+                                .lineLimit(1)
+                        } else if let count = profile?.topTracks.count, count > 0 {
+                            Text("\(count) 首热门曲目 · \((profile?.albums.count ?? 0) + (profile?.singlesAndEPs.count ?? 0)) 张专辑与单曲")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.76))
                         }
                     }
                     Spacer()
                     if let tracks = profile?.topTracks, let first = tracks.first {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            Task { await player.play(track: first, in: tracks) }
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 48, height: 48)
-                                .background(Color.appleMusicPink, in: Circle())
-                                .shadow(color: Color.appleMusicPink.opacity(0.45), radius: 10, y: 4)
+                        HStack(spacing: 10) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                player.setShuffle(true)
+                                let shuffled = ShuffleEngine.spreadTracks(tracks)
+                                if let pick = shuffled.first {
+                                    Task { await player.play(track: pick, in: shuffled) }
+                                }
+                            } label: {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(ScalePressButtonStyle())
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                Task { await player.play(track: first, in: tracks) }
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.appleMusicPink, in: Circle())
+                                    .shadow(color: Color.appleMusicPink.opacity(0.45), radius: 10, y: 4)
+                            }
+                            .buttonStyle(ScalePressButtonStyle())
                         }
-                        .buttonStyle(ScalePressButtonStyle())
                     }
                 }
                 .padding(.horizontal, 20)

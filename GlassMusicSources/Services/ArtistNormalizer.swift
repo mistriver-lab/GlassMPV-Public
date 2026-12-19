@@ -8,6 +8,8 @@ enum ArtistNormalizer {
     private static let aliasMap: [String: String] = [
         "jay chou": "周杰伦",
         "stefanie sun": "孙燕姿",
+        "yanzi sun": "孙燕姿",
+        "sun yanzi": "孙燕姿",
         "eason chan": "陈奕迅",
         "g.e.m.": "邓紫棋",
         "g.e.m. tang": "邓紫棋",
@@ -160,6 +162,14 @@ enum ArtistNormalizer {
         return parts.joined(separator: " / ")
     }
 
+    /// Converts Traditional Chinese characters to Simplified Chinese using Foundation's native ICU transform.
+    static func toSimplifiedChinese(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, "Traditional-Simplified" as CFString, false)
+        return mutable as String
+    }
+
     /// Normalizes a single artist name: maps known English aliases to Chinese and trims redundant parenthetical English.
     static func normalizeSingle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,6 +192,9 @@ enum ArtistNormalizer {
 
         if let mapped = aliasMap[s.lowercased()] {
             return mapped
+        }
+        if containsChinese(s) {
+            s = toSimplifiedChinese(s)
         }
         return s
     }
@@ -208,7 +221,7 @@ enum ArtistNormalizer {
 
     /// Builds a clean, high-hit-rate search query for audio resolvers: "<cleanTitle> <primaryArtist>".
     static func audioSearchQuery(title: String, artist: String) -> String {
-        let cleanTitle = cleanTitleForSearch(title)
+        let cleanTitle = toSimplifiedChinese(cleanTitleForSearch(title))
         let primary = primaryArtist(from: artist)
         if primary.isEmpty || primary == "未知艺人" {
             return cleanTitle

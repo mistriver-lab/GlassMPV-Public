@@ -83,14 +83,20 @@ struct BrowseView: View {
                                             .foregroundStyle(.white.opacity(0.9))
                                             .lineLimit(1)
                                         Spacer()
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.title2)
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(.white)
+                                            .frame(width: 32, height: 32)
+                                            .background(.ultraThinMaterial, in: Circle())
                                     }
                                     .padding(14)
                                 }
                                 .frame(width: 310, height: 186)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+                                )
                                 .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
                             }
                             .frame(width: 310)
@@ -130,7 +136,7 @@ struct BrowseView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
         }
     }
 
@@ -243,7 +249,7 @@ struct BrowseView: View {
                     .buttonStyle(ScalePressButtonStyle())
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
         }
     }
 

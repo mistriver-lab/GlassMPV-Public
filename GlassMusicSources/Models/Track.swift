@@ -54,10 +54,16 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
 
 // MARK: - Spotify models (all decodeIfPresent, never force-unwrap)
 
-struct SpotifyImage: Decodable {
+struct SpotifyImage: Decodable, Sendable {
     var url: String?
     var height: Int?
     var width: Int?
+
+    init(url: String?, height: Int? = nil, width: Int? = nil) {
+        self.url = url
+        self.height = height
+        self.width = width
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -69,7 +75,7 @@ struct SpotifyImage: Decodable {
     enum CodingKeys: String, CodingKey { case url, height, width }
 }
 
-struct SpotifyBiography: Decodable {
+struct SpotifyBiography: Decodable, Sendable {
     /// Spotify may return `"text": null` for artists without a bio.
     /// This MUST stay Optional — it is the exact field that crashed Spotube.
     var text: String?
@@ -84,7 +90,7 @@ struct SpotifyBiography: Decodable {
     enum CodingKeys: String, CodingKey { case text, type }
 }
 
-struct SpotifyArtistProfile: Decodable {
+struct SpotifyArtistProfile: Decodable, Sendable {
     var biography: SpotifyBiography?
 
     init(from decoder: Decoder) throws {
@@ -95,7 +101,7 @@ struct SpotifyArtistProfile: Decodable {
     enum CodingKeys: String, CodingKey { case biography }
 }
 
-struct SpotifyArtist: Decodable {
+struct SpotifyArtist: Decodable, Sendable {
     var id: String
     var name: String
     var images: [SpotifyImage]?
@@ -112,7 +118,7 @@ struct SpotifyArtist: Decodable {
     }
 
     /// The artistUnion wrapper Spotify's internal GraphQL-ish payloads use.
-    struct Union: Decodable {
+    struct Union: Decodable, Sendable {
         var profile: SpotifyArtistProfile?
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -122,9 +128,18 @@ struct SpotifyArtist: Decodable {
     }
 
     enum CodingKeys: String, CodingKey { case id, name, images, profile, genres }
+
+    var artworkURL: URL? {
+        guard let images else { return nil }
+        let sorted = images.compactMap { img -> (Int, URL)? in
+            guard let s = img.url, let u = URL(string: s) else { return nil }
+            return (img.width ?? 0, u)
+        }.sorted { $0.0 > $1.0 }
+        return sorted.first?.1
+    }
 }
 
-struct SpotifyAlbum: Decodable {
+struct SpotifyAlbum: Decodable, Sendable {
     var id: String
     var name: String
     var images: [SpotifyImage]?
@@ -139,6 +154,11 @@ struct SpotifyAlbum: Decodable {
     }
 
     enum CodingKeys: String, CodingKey { case id, name, images, artists }
+
+    var artistNames: String {
+        guard let artists, !artists.isEmpty else { return "" }
+        return artists.map { $0.name }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 
     var artworkURL: URL? {
         guard let images else { return nil }
@@ -205,13 +225,29 @@ struct SpotifyTrack: Decodable {
     }
 }
 
-struct SpotifyPlaylist: Decodable {
+struct SpotifyPlaylist: Decodable, Sendable {
     var id: String
     var name: String
     var description: String?
     var images: [SpotifyImage]?
     var trackCount: Int?
     var ownerName: String?
+
+    init(
+        id: String,
+        name: String,
+        description: String? = nil,
+        images: [SpotifyImage]? = nil,
+        trackCount: Int? = nil,
+        ownerName: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.images = images
+        self.trackCount = trackCount
+        self.ownerName = ownerName
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
