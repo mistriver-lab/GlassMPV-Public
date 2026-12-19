@@ -219,7 +219,7 @@ struct HomeView: View {
                         _ = await spotify.applyWebSession(
                             accessToken: result.spotifyAccessToken,
                             expiresAtMs: result.spotifyExpiresAtMs,
-                            spDcCookie: result.cookie
+                            spDcCookie: result.cookieHeader
                         )
                         scheduleLoad(forceRefresh: true)
                     }
