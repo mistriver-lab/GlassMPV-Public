@@ -22,6 +22,54 @@ struct MusicPluginInfo: Identifiable, Hashable, Sendable {
     let capabilities: [PluginCapability]
 }
 
+// MARK: - Unified Native Platform Home Feed Models (NetEase / QQ Music / Qishui / Apple / YouTube)
+
+struct NativeHomePlaylistCard: Identifiable, Sendable, Codable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artworkURL: URL?
+    let tracks: [Track]
+    let remoteSource: String?
+    let remoteID: String?
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String,
+        artworkURL: URL?,
+        tracks: [Track],
+        remoteSource: String? = nil,
+        remoteID: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.artworkURL = artworkURL
+        self.tracks = tracks
+        self.remoteSource = remoteSource
+        self.remoteID = remoteID
+    }
+}
+
+struct NativeHomeShelf: Identifiable, Sendable, Codable {
+    let id: String
+    let title: String
+    let cards: [NativeHomePlaylistCard]
+}
+
+struct PlatformNativeHomeFeed: Sendable, Codable {
+    var shortcuts: [NativeHomePlaylistCard] = []
+    var shelves: [NativeHomeShelf] = []
+    var dailyTracks: [Track] = []
+    var secondaryTracks: [Track] = []
+    var topArtists: [String] = []
+
+    var isEmpty: Bool {
+        shortcuts.isEmpty && shelves.isEmpty && dailyTracks.isEmpty
+    }
+}
+
 // MARK: - NetEase Cloud Music Playlist & Account Sync Plugin
 
 enum NetEaseSyncPlugin {
@@ -341,6 +389,59 @@ enum NetEaseSyncPlugin {
         guard let detail = await fetchPlaylistTracks(playlistID: "3778678") else { return [] }
         return Array(detail.tracks.prefix(limit))
     }
+
+    /// Fetches a full native NetEase home feed: official charts (热歌/新歌/飙升/原创) + artist chips + tracks.
+    static func fetchNativeHomeFeed() async -> PlatformNativeHomeFeed {
+        async let hotTask = fetchPlaylistTracks(playlistID: "3778678")
+        async let newTask = fetchPlaylistTracks(playlistID: "3779629")
+        async let surgeTask = fetchPlaylistTracks(playlistID: "19723756")
+        async let origTask = fetchPlaylistTracks(playlistID: "2884035")
+
+        let (hot, newPl, surge, orig) = await (hotTask, newTask, surgeTask, origTask)
+        let chartEntries: [(id: String, name: String, desc: String, tracks: [Track])] = [
+            ("3778678", hot?.name ?? "热歌榜", "云音乐最受欢迎歌曲", hot?.tracks ?? []),
+            ("3779629", newPl?.name ?? "新歌榜", "每日更新热门新歌", newPl?.tracks ?? []),
+            ("19723756", surge?.name ?? "飙升榜", "热度涨幅最快单曲", surge?.tracks ?? []),
+            ("2884035", orig?.name ?? "原创榜", "独立原创音乐精选", orig?.tracks ?? [])
+        ]
+
+        let cards: [NativeHomePlaylistCard] = chartEntries.compactMap { entry in
+            guard !entry.tracks.isEmpty else { return nil }
+            return NativeHomePlaylistCard(
+                id: "ne:\(entry.id)",
+                title: entry.name,
+                subtitle: entry.desc,
+                artworkURL: entry.tracks.first?.artworkURL,
+                tracks: Array(entry.tracks.prefix(60)),
+                remoteSource: "netease",
+                remoteID: entry.id
+            )
+        }
+
+        let daily = Array((hot?.tracks ?? []).prefix(24))
+        let secondary = Array((newPl?.tracks ?? []).prefix(20))
+        var artists: [String] = []
+        var seen = Set<String>()
+        for t in daily + secondary {
+            let p = ArtistNormalizer.primaryArtist(from: t.displayArtist)
+            if !p.isEmpty, p != "未知艺人", seen.insert(p).inserted {
+                artists.append(p)
+                if artists.count >= 12 { break }
+            }
+        }
+
+        let shelves: [NativeHomeShelf] = cards.isEmpty ? [] : [
+            NativeHomeShelf(id: "ne:charts", title: "网易云官方榜单", cards: cards)
+        ]
+
+        return PlatformNativeHomeFeed(
+            shortcuts: Array(cards.prefix(6)),
+            shelves: shelves,
+            dailyTracks: daily,
+            secondaryTracks: secondary.isEmpty ? daily : secondary,
+            topArtists: artists
+        )
+    }
 }
 
 // MARK: - QQ Music Playlist & Chart Sync Plugin
@@ -506,6 +607,10 @@ enum QQMusicSyncPlugin {
 
     /// Fetches QQ Music Hot Songs Top List (topId = 26) for multi-platform Home discovery.
     static func fetchHotChartTracks(limit: Int = 20) async -> [Track] {
+        await fetchTopListTracks(topID: 26, limit: limit)
+    }
+
+    static func fetchTopListTracks(topID: Int, limit: Int = 30) async -> [Track] {
         guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else { return [] }
         var req = AudioService.request(url: url, timeout: 10)
         req.httpMethod = "POST"
@@ -515,7 +620,7 @@ enum QQMusicSyncPlugin {
             "detail": [
                 "module": "musicToplist.ToplistInfoServer",
                 "method": "GetDetail",
-                "param": ["topId": 26, "offset": 0, "num": limit]
+                "param": ["topId": topID, "offset": 0, "num": limit]
             ]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
@@ -546,6 +651,50 @@ enum QQMusicSyncPlugin {
         } catch {
             return []
         }
+    }
+
+    static func fetchNativeHomeFeed() async -> PlatformNativeHomeFeed {
+        async let hotTask = fetchTopListTracks(topID: 26, limit: 30)
+        async let newTask = fetchTopListTracks(topID: 27, limit: 25)
+        async let trendTask = fetchTopListTracks(topID: 4, limit: 25)
+        async let surgeTask = fetchTopListTracks(topID: 62, limit: 25)
+        let (hot, newSongs, trend, surge) = await (hotTask, newTask, trendTask, surgeTask)
+
+        let entries: [(id: String, title: String, subtitle: String, tracks: [Track])] = [
+            ("26", "巅峰榜·热歌", "QQ音乐全网热门", hot),
+            ("27", "巅峰榜·新歌", "每日发行精选新歌", newSongs),
+            ("4", "巅峰榜·流行指数", "热度趋势风向标", trend),
+            ("62", "巅峰榜·飙升", "人气暴涨单曲", surge)
+        ]
+
+        let cards: [NativeHomePlaylistCard] = entries.compactMap { entry in
+            guard !entry.tracks.isEmpty else { return nil }
+            return NativeHomePlaylistCard(
+                id: "qq:\(entry.id)",
+                title: entry.title,
+                subtitle: entry.subtitle,
+                artworkURL: entry.tracks.first?.artworkURL,
+                tracks: entry.tracks
+            )
+        }
+
+        var artists: [String] = []
+        var seen = Set<String>()
+        for t in hot + newSongs {
+            let p = ArtistNormalizer.primaryArtist(from: t.displayArtist)
+            if !p.isEmpty, p != "未知艺人", seen.insert(p).inserted {
+                artists.append(p)
+                if artists.count >= 12 { break }
+            }
+        }
+
+        return PlatformNativeHomeFeed(
+            shortcuts: Array(cards.prefix(6)),
+            shelves: cards.isEmpty ? [] : [NativeHomeShelf(id: "qq:charts", title: "QQ音乐巅峰榜单", cards: cards)],
+            dailyTracks: Array(hot.prefix(24)),
+            secondaryTracks: newSongs.isEmpty ? hot : Array(newSongs.prefix(20)),
+            topArtists: artists
+        )
     }
 }
 
@@ -680,6 +829,59 @@ enum QishuiSyncPlugin {
             return Array(chart.tracks.prefix(limit))
         }
         return await PublicMetadataService.searchTracks(query: "抖音 汽水 热门 流行", limit: limit, country: "cn")
+    }
+
+    static func fetchNativeHomeFeed() async -> PlatformNativeHomeFeed {
+        async let hotTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2250011882")
+        async let viralTask = PublicMetadataService.searchTracks(query: "抖音 热歌 2025", limit: 20, country: "cn")
+        async let chillTask = PublicMetadataService.searchTracks(query: "华语 流行 深夜", limit: 16, country: "cn")
+        let (hot, viral, chill) = await (hotTask, viralTask, chillTask)
+        let hotTracks = Array((hot?.tracks ?? []).prefix(30))
+        var cards: [NativeHomePlaylistCard] = []
+        if !hotTracks.isEmpty {
+            cards.append(NativeHomePlaylistCard(
+                id: "qishui:hot",
+                title: "汽水抖音热歌榜",
+                subtitle: "全网热播精选",
+                artworkURL: hotTracks.first?.artworkURL,
+                tracks: hotTracks
+            ))
+        }
+        if !viral.isEmpty {
+            cards.append(NativeHomePlaylistCard(
+                id: "qishui:viral",
+                title: "热播流行推荐",
+                subtitle: "抖音同款 BGM",
+                artworkURL: viral.first?.artworkURL,
+                tracks: viral
+            ))
+        }
+        if !chill.isEmpty {
+            cards.append(NativeHomePlaylistCard(
+                id: "qishui:chill",
+                title: "深夜氛围歌单",
+                subtitle: "放松聆听",
+                artworkURL: chill.first?.artworkURL,
+                tracks: chill
+            ))
+        }
+        let primary = hotTracks.isEmpty ? viral : hotTracks
+        var artists: [String] = []
+        var seen = Set<String>()
+        for t in primary + chill {
+            let p = ArtistNormalizer.primaryArtist(from: t.displayArtist)
+            if !p.isEmpty, p != "未知艺人", seen.insert(p).inserted {
+                artists.append(p)
+                if artists.count >= 12 { break }
+            }
+        }
+        return PlatformNativeHomeFeed(
+            shortcuts: Array(cards.prefix(6)),
+            shelves: cards.isEmpty ? [] : [NativeHomeShelf(id: "qishui:featured", title: "汽水音乐精选", cards: cards)],
+            dailyTracks: Array(primary.prefix(24)),
+            secondaryTracks: chill.isEmpty ? Array(primary.dropFirst(min(4, primary.count))) : chill,
+            topArtists: artists
+        )
     }
 
     private static func findFirstString(in node: Any, keys: [String]) -> String? {

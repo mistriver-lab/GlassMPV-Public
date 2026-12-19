@@ -44,16 +44,13 @@ struct ContentView: View {
             Tab("首页", systemImage: "house.fill", value: 0) {
                 HomeView()
             }
-            Tab("新发现", systemImage: "square.grid.2x2.fill", value: 1) {
-                BrowseView()
-            }
-            Tab("资料库", systemImage: "music.note.list", value: 2) {
+            Tab("资料库", systemImage: "music.note.list", value: 1) {
                 LibraryView()
             }
-            Tab("搜索", systemImage: "magnifyingglass", value: 3) {
+            Tab("搜索", systemImage: "magnifyingglass", value: 2) {
                 SearchView()
             }
-            Tab("设置", systemImage: "gearshape.fill", value: 4) {
+            Tab("设置", systemImage: "gearshape.fill", value: 3) {
                 SettingsView()
             }
         }

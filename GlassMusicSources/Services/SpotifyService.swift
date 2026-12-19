@@ -59,6 +59,8 @@ struct SpotifyTokenResponse: Decodable {
 final class SpotifyService: ObservableObject {
     @Published private(set) var isLoggedIn = false
     @Published private(set) var userProfile: SpotifyUserProfile?
+    @Published var isSyncingPlaylists = false
+    @Published var syncProgressMessage: String?
 
     private var accessToken: String?
     private var clientToken: String?
@@ -145,10 +147,12 @@ final class SpotifyService: ObservableObject {
         tokenExpiry = nil
         userProfile = nil
         isLoggedIn = false
+        syncProgressMessage = nil
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: clientTokenKey)
         UserDefaults.standard.removeObject(forKey: refreshKey)
         UserDefaults.standard.removeObject(forKey: expiryKey)
+        SpotifyWebTokenBridge.shared.clearPersistentDataStore()
     }
 
     // MARK: - Token plumbing
@@ -697,12 +701,12 @@ final class SpotifyService: ObservableObject {
             && !(accessToken ?? "").isEmpty
             && (tokenExpiry ?? .distantPast) > Date()
 
-        // Single-pass optimization: launch Pathfinder WKWebView immediately (with non-essential resources blocked).
+        // Single-pass optimization: launch Pathfinder WKWebView immediately (with media/font blocked).
         // It captures BOTH the native Spotify home sections AND a fresh Bearer/client token in one boot,
         // eliminating the previous serial double-WKWebView startup penalty.
         async let pathfinderTask = SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
             usingCookieHeader: cookieHeader,
-            timeoutSeconds: 12.0
+            timeoutSeconds: 20.0
         )
 
         var allPlaylists: [SpotifyPlaylist] = []
@@ -806,7 +810,13 @@ final class SpotifyService: ObservableObject {
     }
 
     /// Syncs the signed-in user's Spotify playlists and Liked Songs directly into LibraryStore.
-    func syncPersonalPlaylists(into library: LibraryStore) async -> String {
+    func syncPersonalPlaylists(into library: LibraryStore, fallbackFeed: SpotifyNativeHomeFeed? = nil) async -> String {
+        isSyncingPlaylists = true
+        syncProgressMessage = "正在连接 Spotify 同步歌单…"
+        defer {
+            isSyncingPlaylists = false
+        }
+
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cookieHeader: String? = (rawCookie?.isEmpty == false)
@@ -831,9 +841,10 @@ final class SpotifyService: ObservableObject {
         var playlists = await fetchPlaylists()
         // Spotube-style Pathfinder v2 libraryV3 fallback when api.spotify.com/v1/me/playlists is restricted or returns empty.
         if playlists.isEmpty, let cookieHeader {
+            syncProgressMessage = "正在通过 Spotify Web 通道读取歌单列表…"
             let webSession = await SpotifyWebTokenBridge.shared.fetchLibraryPlaylists(
                 usingCookieHeader: cookieHeader,
-                timeoutSeconds: 14.0
+                timeoutSeconds: 18.0
             )
             if let freshToken = webSession.token, !freshToken.isEmpty {
                 self.accessToken = freshToken
@@ -851,8 +862,37 @@ final class SpotifyService: ObservableObject {
                 playlists = await fetchPlaylists()
             }
         }
+        // Final fallback: harvest playlist IDs from current/cached Spotify Native Home feed so any visible playlist can be synced.
+        if playlists.isEmpty {
+            let feed = fallbackFeed ?? Self.loadCachedHomeFeed()
+            if let feed {
+                var seen = Set<String>()
+                var harvested: [SpotifyPlaylist] = []
+                for pl in feed.playlists + feed.madeForYou {
+                    if !pl.id.isEmpty, seen.insert(pl.id).inserted {
+                        harvested.append(pl)
+                    }
+                }
+                for sec in feed.sections {
+                    for item in sec.items where item.kind == .playlist && !item.spotifyID.isEmpty {
+                        if seen.insert(item.spotifyID).inserted {
+                            harvested.append(SpotifyPlaylist(
+                                id: item.spotifyID,
+                                name: item.title,
+                                description: item.subtitle.isEmpty ? nil : item.subtitle,
+                                images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                            ))
+                        }
+                    }
+                }
+                playlists = harvested
+            }
+        }
+
         await AppLogger.shared.log(.spotify, "syncPersonalPlaylists found \(playlists.count) playlists, \(liked.count) liked tracks")
-        for pl in playlists.prefix(15) {
+        let targets = Array(playlists.prefix(15))
+        for (idx, pl) in targets.enumerated() {
+            syncProgressMessage = "正在同步 Spotify 歌单 (\(idx + 1)/\(targets.count))：\(pl.name)"
             var tracks = await fetchPlaylistTracks(pl.id)
             if tracks.isEmpty, let publicFallback = await PublicMetadataService.fetchPublicSpotifyPlaylist(id: pl.id) {
                 tracks = publicFallback.tracks
@@ -864,9 +904,13 @@ final class SpotifyService: ObservableObject {
             }
         }
         if syncedCount > 0 {
-            return "已同步 \(syncedCount) 个 Spotify 歌单（共 \(totalTracks) 首）"
+            let msg = "已同步 \(syncedCount) 个 Spotify 歌单（共 \(totalTracks) 首）"
+            syncProgressMessage = msg
+            return msg
         }
-        return "未获取到 Spotify 歌单（请确认代理可访问 open.spotify.com，或重新登录 Spotify / 粘贴歌单链接导入）"
+        let err = "未获取到 Spotify 歌单（请确认代理可访问 open.spotify.com，或重新登录 Spotify / 粘贴歌单链接导入）"
+        syncProgressMessage = err
+        return err
     }
 
     func searchTracks(_ query: String) async -> [Track] {
@@ -1245,9 +1289,28 @@ final class SpotifyWebTokenBridge: NSObject {
     }
 
     private var cachedBlockRuleList: WKContentRuleList?
+    private static let persistentStoreID = UUID(uuidString: "9C1A7F3E-4B28-4D10-8A5C-7E6F0B2D3A41")!
 
-    /// Compiles and caches a WebKit content rule list blocking images, fonts, media, and stylesheets
-    /// in hidden Pathfinder WKWebViews so open.spotify.com boots 3x-5x faster with minimal memory.
+    func makeSpotifyDataStore() -> WKWebsiteDataStore {
+        if #available(iOS 17.0, *) {
+            return WKWebsiteDataStore(forIdentifier: Self.persistentStoreID)
+        }
+        return .default()
+    }
+
+    func clearPersistentDataStore() {
+        let store = makeSpotifyDataStore()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.fetchDataRecords(ofTypes: types) { records in
+            let spRecords = records.filter { $0.displayName.lowercased().contains("spotify") }
+            if !spRecords.isEmpty {
+                store.removeData(ofTypes: types, for: spRecords, completionHandler: {})
+            }
+        }
+    }
+
+    /// Compiles and caches a lightweight content rule list blocking only heavy media/fonts
+    /// so Spotify's React web player boots quickly and reliably triggers Pathfinder GraphQL calls.
     private func attachNonEssentialResourceBlocker(to ucc: WKUserContentController, completion: @escaping @MainActor () -> Void) {
         if let existing = cachedBlockRuleList {
             ucc.add(existing)
@@ -1259,14 +1322,14 @@ final class SpotifyWebTokenBridge: NSObject {
           {
             "trigger": {
               "url-filter": ".*",
-              "resource-type": ["image", "style-sheet", "font", "media", "svg-document"]
+              "resource-type": ["media", "font"]
             },
             "action": { "type": "block" }
           }
         ]
         """
         WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "GlassMusicSpotifyFastPathfinder",
+            forIdentifier: "GlassMusicSpotifyFastPathfinderV2",
             encodedContentRuleList: rules
         ) { [weak self] ruleList, _ in
             Task { @MainActor in
@@ -1388,7 +1451,7 @@ final class SpotifyWebTokenBridge: NSObject {
             self.continuation = cont
             self.bestCapture = nil
             let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
+            config.websiteDataStore = self.makeSpotifyDataStore()
             let prefs = WKWebpagePreferences()
             prefs.preferredContentMode = .desktop
             config.defaultWebpagePreferences = prefs
@@ -1693,7 +1756,7 @@ final class SpotifyWebTokenBridge: NSObject {
         return await withCheckedContinuation { cont in
             self.homeContinuation = cont
             let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
+            config.websiteDataStore = self.makeSpotifyDataStore()
             let prefs = WKWebpagePreferences()
             prefs.preferredContentMode = .desktop
             config.defaultWebpagePreferences = prefs
@@ -1724,6 +1787,7 @@ final class SpotifyWebTokenBridge: NSObject {
                 wv.alpha = 0.01
                 wv.isUserInteractionEnabled = false
                 wv.customUserAgent = BilibiliAudioResolver.desktopUA
+                wv.navigationDelegate = self
                 Self.attachHiddenWebView(wv)
                 self.homeWebView = wv
 
@@ -1775,7 +1839,7 @@ final class SpotifyWebTokenBridge: NSObject {
             self.latestLibToken = nil
             self.latestLibClientToken = nil
             let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
+            config.websiteDataStore = self.makeSpotifyDataStore()
             let prefs = WKWebpagePreferences()
             prefs.preferredContentMode = .desktop
             config.defaultWebpagePreferences = prefs
@@ -1820,6 +1884,7 @@ final class SpotifyWebTokenBridge: NSObject {
             wv.alpha = 0.01
             wv.isUserInteractionEnabled = false
             wv.customUserAgent = BilibiliAudioResolver.desktopUA
+            wv.navigationDelegate = self
             Self.attachHiddenWebView(wv)
             self.libraryWebView = wv
 
@@ -1850,6 +1915,7 @@ final class SpotifyWebTokenBridge: NSObject {
         homeTimeoutTask = nil
         if let wv = homeWebView {
             wv.stopLoading()
+            wv.navigationDelegate = nil
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "spHome")
             wv.loadHTMLString("", baseURL: nil)
             wv.removeFromSuperview()
@@ -1867,6 +1933,7 @@ final class SpotifyWebTokenBridge: NSObject {
         libraryTimeoutTask = nil
         if let wv = libraryWebView {
             wv.stopLoading()
+            wv.navigationDelegate = nil
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "spLibrary")
             wv.loadHTMLString("", baseURL: nil)
             wv.removeFromSuperview()
@@ -1887,7 +1954,7 @@ final class SpotifyWebTokenBridge: NSObject {
         return await withCheckedContinuation { cont in
             self.playlistContinuation = cont
             let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
+            config.websiteDataStore = self.makeSpotifyDataStore()
             let prefs = WKWebpagePreferences()
             prefs.preferredContentMode = .desktop
             config.defaultWebpagePreferences = prefs
@@ -2072,6 +2139,21 @@ final class SpotifyWebTokenBridge: NSObject {
         }
         group.notify(queue: .main) {
             completion()
+        }
+    }
+}
+
+extension SpotifyWebTokenBridge: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url else { return }
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+        if host.contains("accounts.spotify.com") && path.contains("login") {
+            if webView === homeWebView {
+                finishHome(with: WebHomeCapture(sections: [], token: nil, clientToken: nil))
+            } else if webView === libraryWebView {
+                finishLibrary(with: WebLibraryCapture(token: latestLibToken, clientToken: latestLibClientToken, playlists: []))
+            }
         }
     }
 }

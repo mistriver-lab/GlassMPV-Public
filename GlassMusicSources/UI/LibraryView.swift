@@ -24,6 +24,7 @@ struct LibraryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     syncStatusCapsule
+                    connectedAccountsSyncBar
                     categoryNavigationList
                     recentlyAddedSection
                 }
@@ -115,26 +116,32 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var syncStatusCapsule: some View {
-        if let msg = syncBanner {
+        if let msg = spotify.isSyncingPlaylists ? spotify.syncProgressMessage : syncBanner {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color.appleMusicPink)
+                if spotify.isSyncingPlaylists {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.appleMusicPink)
+                }
                 Text(msg)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button {
-                    withAnimation { syncBanner = nil }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.secondary)
+                if !spotify.isSyncingPlaylists {
+                    Button {
+                        withAnimation { syncBanner = nil }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .liquidGlassCapsule()
             .padding(.horizontal, 16)
-        } else if !accounts.isNetEaseSignedIn && !accounts.isBilibiliSignedIn && library.playlists.isEmpty {
+        } else if !accounts.isSpotifySignedIn && !spotify.isLoggedIn && !accounts.isNetEaseSignedIn && !accounts.isBilibiliSignedIn && library.playlists.isEmpty {
             NavigationLink {
                 PluginsCenterView()
             } label: {
@@ -165,6 +172,84 @@ struct LibraryView: View {
     }
 
     // MARK: - 1:1 Apple Music Top Category Navigation List
+
+    // MARK: - Compact Quick Sync Bar for Signed-In Accounts
+
+    @ViewBuilder
+    private var connectedAccountsSyncBar: some View {
+        let hasAny = accounts.isSpotifySignedIn || spotify.isLoggedIn || accounts.isNetEaseSignedIn || accounts.isQQMusicSignedIn || accounts.isQishuiSignedIn || accounts.isBilibiliSignedIn
+        if hasAny {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    if accounts.isSpotifySignedIn || spotify.isLoggedIn {
+                        Button {
+                            Task { syncBanner = await spotify.syncPersonalPlaylists(into: library) }
+                        } label: {
+                            Label(
+                                spotify.isSyncingPlaylists ? "Spotify 同步中…" : "同步 Spotify 歌单",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.11, green: 0.73, blue: 0.33))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(red: 0.11, green: 0.73, blue: 0.33).opacity(0.14), in: Capsule())
+                        }
+                        .disabled(spotify.isSyncingPlaylists)
+                    }
+                    if accounts.isNetEaseSignedIn {
+                        Button {
+                            Task { syncBanner = await accounts.syncNetEasePersonalPlaylists(into: library) }
+                        } label: {
+                            Label("同步网易云", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.red.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    if accounts.isQQMusicSignedIn {
+                        Button {
+                            Task { syncBanner = await accounts.syncQQMusicPersonalPlaylists(into: library) }
+                        } label: {
+                            Label("同步 QQ音乐", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    if accounts.isQishuiSignedIn {
+                        Button {
+                            Task { syncBanner = await accounts.syncQishuiPlaylists(into: library) }
+                        } label: {
+                            Label("同步汽水", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.cyan)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.cyan.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    if accounts.isBilibiliSignedIn {
+                        Button {
+                            Task { syncBanner = await accounts.syncBilibiliFavorites(into: library) }
+                        } label: {
+                            Label("同步 B站", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.appleMusicPink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.appleMusicPink.opacity(0.14), in: Capsule())
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
 
     private var categoryNavigationList: some View {
         VStack(spacing: 0) {

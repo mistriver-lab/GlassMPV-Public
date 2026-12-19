@@ -25,6 +25,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将登录二维码保存到相册，以便使用 QQ、网易云或抖音/汽水 App 扫一扫登录。</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

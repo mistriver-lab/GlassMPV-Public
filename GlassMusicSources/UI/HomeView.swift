@@ -76,13 +76,11 @@ struct HomeView: View {
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
     @State private var spotifyHome = SpotifyNativeHomeFeed()
+    @State private var platformHome = PlatformNativeHomeFeed()
     @State private var platformTracks: [Track] = []
     @State private var platformSecondaryTracks: [Track] = []
     @State private var isLoading = false
     @State private var networkWarning: String?
-    @State private var expandedPlaylist: SpotifyPlaylist?
-    @State private var expandedTracks: [Track] = []
-    @State private var isLoadingPlaylist = false
     @State private var openedLocalPlaylist: LocalPlaylist?
     @State private var addSheetTrack: Track?
     @State private var showCustomizeSheet = false
@@ -127,6 +125,8 @@ struct HomeView: View {
 
                     if activeSource == .spotify {
                         spotifyNativeHomeBody
+                    } else if !platformHome.shelves.isEmpty {
+                        nativePlatformHomeBody
                     } else if effectiveSections.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "slider.horizontal.3")
@@ -202,10 +202,12 @@ struct HomeView: View {
             }
             .task {
                 hydrateFromCache(for: activeSource)
+                hydratePlatformHomeCache(for: activeSource)
                 scheduleLoad(forceRefresh: false)
             }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
                 hydrateFromCache(for: newSource)
+                hydratePlatformHomeCache(for: newSource)
                 scheduleLoad(forceRefresh: false)
             }
             .refreshable {
@@ -219,6 +221,7 @@ struct HomeView: View {
                     Task {
                         _ = await spotify.applyWebSession(
                             accessToken: result.spotifyAccessToken,
+                            clientToken: result.spotifyClientToken,
                             expiresAtMs: result.spotifyExpiresAtMs,
                             spDcCookie: result.cookieHeader
                         )
@@ -226,24 +229,14 @@ struct HomeView: View {
                     }
                 }
             }
-            .sheet(item: $expandedPlaylist) { playlist in
-                PlaylistSheet(playlist: playlist, tracks: expandedTracks, isLoading: isLoadingPlaylist)
-            }
-            .sheet(item: $openedLocalPlaylist) { playlist in
-                NavigationStack {
-                    AppleMusicPlaylistDetailView(
-                        playlistID: playlist.id,
-                        title: playlist.name,
-                        subtitle: playlist.platform.rawValue,
-                        artworkURL: playlist.effectiveArtworkURL,
-                        initialTracks: playlist.tracks
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { openedLocalPlaylist = nil }
-                        }
-                    }
-                }
+            .navigationDestination(item: $openedLocalPlaylist) { playlist in
+                AppleMusicPlaylistDetailView(
+                    playlistID: playlist.id,
+                    title: playlist.name,
+                    subtitle: playlist.platform.rawValue,
+                    artworkURL: playlist.effectiveArtworkURL,
+                    initialTracks: playlist.tracks
+                )
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
@@ -311,6 +304,46 @@ struct HomeView: View {
                 }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 20)
+            } else {
+                // Explicit one-tap Spotify playlist sync bar
+                HStack(spacing: 10) {
+                    if spotify.isSyncingPlaylists {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .foregroundStyle(HomeRecommendationSource.spotify.accentColor)
+                            .font(.title3)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(spotify.isSyncingPlaylists ? "正在同步 Spotify 歌单…" : "Spotify 歌单同步")
+                            .font(.caption.weight(.semibold))
+                        Text(spotify.syncProgressMessage ?? "一键将你的 Spotify 歌单与已点赞歌曲同步到资料库")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Button(spotify.isSyncingPlaylists ? "同步中" : "同步到资料库") {
+                        Task {
+                            let result = await spotify.syncPersonalPlaylists(into: library, fallbackFeed: spotifyHome)
+                            GlassToastCenter.shared.show(
+                                icon: result.hasPrefix("已同步") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                                title: result,
+                                tint: HomeRecommendationSource.spotify.accentColor
+                            )
+                        }
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(HomeRecommendationSource.spotify.accentColor, in: Capsule())
+                    .disabled(spotify.isSyncingPlaylists)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal, 20)
             }
 
@@ -729,6 +762,175 @@ struct HomeView: View {
         }
     }
 
+    // MARK: - Unified Native Multi-Platform Home Body (NetEase / QQ / Qishui / Apple / YouTube)
+
+    @ViewBuilder
+    private var nativePlatformHomeBody: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            // 1. 2x3 Quick Access Shortcut Grid
+            if !platformHome.shortcuts.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(platformHome.shortcuts.prefix(6)) { card in
+                        NavigationLink {
+                            AppleMusicPlaylistDetailView(
+                                playlistID: nil,
+                                title: card.title,
+                                subtitle: card.subtitle,
+                                artworkURL: card.artworkURL,
+                                initialTracks: card.tracks,
+                                accentTint: activeAccent
+                            )
+                        } label: {
+                            HStack(spacing: 10) {
+                                ArtworkView(url: card.artworkURL, size: 56, cornerRadius: 0)
+                                Text(card.title)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.trailing, 8)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+
+            // 2. Native Playlist Shelves
+            ForEach(platformHome.shelves) { shelf in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(shelf.title)
+                        .font(.title3.bold())
+                        .padding(.horizontal, 20)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(shelf.cards) { card in
+                                NavigationLink {
+                                    AppleMusicPlaylistDetailView(
+                                        playlistID: nil,
+                                        title: card.title,
+                                        subtitle: card.subtitle,
+                                        artworkURL: card.artworkURL,
+                                        initialTracks: card.tracks,
+                                        accentTint: activeAccent
+                                    )
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ArtworkView(url: card.artworkURL, size: 152, cornerRadius: 12)
+                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                        Text(card.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text("\(card.tracks.count) 首歌曲 · \(card.subtitle)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 152, alignment: .leading)
+                                }
+                                .buttonStyle(ScalePressButtonStyle())
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                }
+            }
+
+            // 3. Hot Tracks 3-Row Horizontal Grid
+            if !platformHome.dailyTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("\(activeSource.shortLabel) 热门单曲")
+                            .font(.title3.bold())
+                        Spacer()
+                        if let first = platformHome.dailyTracks.first {
+                            Button {
+                                Task { await player.play(track: first, in: platformHome.dailyTracks) }
+                            } label: {
+                                Label("全部播放", systemImage: "play.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(activeAccent)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHGrid(rows: [GridItem(.fixed(64)), GridItem(.fixed(64)), GridItem(.fixed(64))], spacing: 12) {
+                            ForEach(platformHome.dailyTracks.prefix(15)) { track in
+                                HStack(spacing: 10) {
+                                    Button {
+                                        Task { await player.play(track: track, in: platformHome.dailyTracks) }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            ArtworkView(url: track.artworkURL, size: 52, cornerRadius: 8)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(track.displayTitle)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(player.currentTrack?.id == track.id ? activeAccent : .primary)
+                                                    .lineLimit(1)
+                                                Text(track.displayArtist)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                        }
+                                        .frame(width: 248, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    TrackRowAccessoryMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                                }
+                                .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                }
+            }
+
+            // 4. Featured Artists Shelf
+            if !platformHome.topArtists.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("热门艺人")
+                        .font(.title3.bold())
+                        .padding(.horizontal, 20)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(platformHome.topArtists, id: \.self) { artist in
+                                let art = (platformHome.dailyTracks + platformHome.secondaryTracks)
+                                    .first(where: { ArtistNormalizer.primaryArtist(from: $0.displayArtist) == artist })?
+                                    .artworkURL
+                                NavigationLink {
+                                    ArtistDetailView(artistName: artist)
+                                } label: {
+                                    VStack(spacing: 8) {
+                                        ArtworkView(url: art, size: 92, cornerRadius: 46)
+                                            .clipShape(Circle())
+                                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                        Text(artist)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .frame(width: 92)
+                                    }
+                                }
+                                .buttonStyle(ScalePressButtonStyle())
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Platform Quick Access 2x3 Grid (Purely follows active platform switcher)
 
     private var quickGridTracks: [Track] {
@@ -931,10 +1133,12 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     if activeSource == .spotify {
                         ForEach(madeForYou, id: \.id) { playlist in
-                            Button { Task { await openPlaylist(playlist) } } label: {
+                            NavigationLink {
+                                SpotifyPlaylistDetailView(playlist: playlist)
+                            } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ArtworkView(url: playlist.artworkURL, size: 156, cornerRadius: 14)
-                                    Text(playlist.name).font(.subheadline.bold()).lineLimit(1).frame(width: 156, alignment: .leading)
+                                    Text(playlist.name).font(.subheadline.bold()).foregroundStyle(.primary).lineLimit(1).frame(width: 156, alignment: .leading)
                                     Text("Spotify 专属推荐").font(.caption).foregroundStyle(Color.appleMusicPink)
                                 }
                             }
@@ -1223,12 +1427,33 @@ struct HomeView: View {
         }
     }
 
+    private func platformHomeCacheKey(for source: HomeRecommendationSource) -> String {
+        "GlassMusic.nativePlatformHome.\(source.rawValue)"
+    }
+
+    private func hydratePlatformHomeCache(for source: HomeRecommendationSource) {
+        guard source != .spotify else { return }
+        if let data = UserDefaults.standard.data(forKey: platformHomeCacheKey(for: source)),
+           let decoded = try? JSONDecoder().decode(PlatformNativeHomeFeed.self, from: data) {
+            platformHome = decoded
+        } else {
+            platformHome = PlatformNativeHomeFeed()
+        }
+    }
+
+    private func savePlatformHomeCache(_ feed: PlatformNativeHomeFeed, for source: HomeRecommendationSource) {
+        guard !feed.isEmpty, source != .spotify else { return }
+        if let data = try? JSONEncoder().encode(feed) {
+            UserDefaults.standard.set(data, forKey: platformHomeCacheKey(for: source))
+        }
+    }
+
     private func performLoad(forceRefresh: Bool) async {
         let targetSource = activeSource
         if !forceRefresh,
            let last = lastLoadedAt[targetSource],
            Date().timeIntervalSince(last) < 180,
-           (targetSource == .spotify ? !spotifyHome.isEmpty : !platformTracks.isEmpty) {
+           (targetSource == .spotify ? !spotifyHome.isEmpty : (!platformHome.isEmpty || !platformTracks.isEmpty)) {
             return
         }
         isLoading = true
@@ -1238,22 +1463,29 @@ struct HomeView: View {
         if targetSource == .spotify {
             let feed = await spotify.fetchNativeHomeFeed()
             guard !Task.isCancelled, activeSource == .spotify else { return }
-            withAnimation(.easeInOut(duration: 0.22)) {
-                spotifyHome = feed
-                madeForYou = feed.madeForYou
-                liked = feed.likedTracks
-            }
             if !feed.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    spotifyHome = feed
+                    madeForYou = feed.madeForYou
+                    liked = feed.likedTracks
+                }
                 lastLoadedAt[.spotify] = Date()
                 networkWarning = nil
-            } else {
+            } else if spotifyHome.isEmpty {
                 networkWarning = "未能拉取 Spotify 原生首页，请检查网络或代理后重试"
+            } else {
+                GlassToastCenter.shared.show(
+                    icon: "wifi.exclamationmark",
+                    title: "Spotify 刷新超时，已保留上次内容",
+                    tint: .orange
+                )
             }
             return
         }
 
         var primary: [Track] = []
         var secondary: [Track] = []
+        var nativeFeed = PlatformNativeHomeFeed()
 
         switch targetSource {
         case .spotify:
@@ -1272,21 +1504,19 @@ struct HomeView: View {
             secondary = rec
 
         case .netease:
-            async let hotTask = NetEaseSyncPlugin.fetchHotChartTracks(limit: 24)
-            async let newTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3779629")
-            let (hot, newPl) = await (hotTask, newTask)
-            primary = hot
-            secondary = Array((newPl?.tracks ?? []).prefix(20))
+            nativeFeed = await NetEaseSyncPlugin.fetchNativeHomeFeed()
+            primary = nativeFeed.dailyTracks
+            secondary = nativeFeed.secondaryTracks
 
         case .qqMusic:
-            let hot = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 24)
-            primary = hot
-            secondary = Array(hot.reversed().prefix(16))
+            nativeFeed = await QQMusicSyncPlugin.fetchNativeHomeFeed()
+            primary = nativeFeed.dailyTracks
+            secondary = nativeFeed.secondaryTracks
 
         case .qishui:
-            let hot = await QishuiSyncPlugin.fetchHotChartTracks(limit: 24)
-            primary = hot
-            secondary = Array(hot.dropFirst(min(4, hot.count)))
+            nativeFeed = await QishuiSyncPlugin.fetchNativeHomeFeed()
+            primary = nativeFeed.dailyTracks
+            secondary = nativeFeed.secondaryTracks
 
         case .youtube:
             let yt = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)
@@ -1300,6 +1530,13 @@ struct HomeView: View {
             primary = secondary
         }
 
+        if !nativeFeed.isEmpty {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                platformHome = nativeFeed
+            }
+            savePlatformHomeCache(nativeFeed, for: targetSource)
+        }
+
         if !primary.isEmpty {
             withAnimation(.easeInOut(duration: 0.22)) {
                 platformTracks = primary
@@ -1308,146 +1545,8 @@ struct HomeView: View {
             saveCache(primary, for: targetSource)
             lastLoadedAt[targetSource] = Date()
             networkWarning = nil
-        } else if platformTracks.isEmpty {
+        } else if platformTracks.isEmpty && platformHome.isEmpty {
             networkWarning = "\(targetSource.shortLabel) 当前网络请求受限，请检查网络或代理后重试"
-        }
-    }
-
-    private func openPlaylist(_ playlist: SpotifyPlaylist) async {
-        expandedPlaylist = playlist
-        isLoadingPlaylist = true
-        expandedTracks = await spotify.fetchPlaylistTracks(playlist.id)
-        isLoadingPlaylist = false
-    }
-}
-
-private struct PlaylistSheet: View {
-    let playlist: SpotifyPlaylist
-    let tracks: [Track]
-    let isLoading: Bool
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var library: LibraryStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var trackForPlaylist: Track?
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("正在加载歌曲…")
-                } else if tracks.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "music.note.list")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("这个播放列表里没有歌曲，或加载失败。")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    List {
-                        // Apple Music Play & Shuffle capsule header
-                        Section {
-                            HStack(spacing: 12) {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    player.shuffleEnabled = false
-                                    if let first = tracks.first {
-                                        Task {
-                                            await player.play(track: first, in: tracks)
-                                            dismiss()
-                                        }
-                                    }
-                                } label: {
-                                    Label("播放", systemImage: "play.fill")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 44)
-                                        .background(Color.appleMusicPink, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    player.shuffleEnabled = true
-                                    if let pick = tracks.randomElement() {
-                                        Task {
-                                            await player.play(track: pick, in: tracks)
-                                            dismiss()
-                                        }
-                                    }
-                                } label: {
-                                    Label("随机", systemImage: "shuffle")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Color.appleMusicPink)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 44)
-                                }
-                                .buttonStyle(.plain)
-                                .glassEffect(.regular.interactive(), in: .capsule)
-                            }
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                        }
-
-                        ForEach(tracks) { track in
-                            HStack(spacing: 8) {
-                                Button {
-                                    Task {
-                                        await player.play(track: track, in: tracks)
-                                        dismiss()
-                                    }
-                                } label: {
-                                    TrackRow(track: track)
-                                }
-                                .buttonStyle(.plain)
-                                TrackRowAccessoryMenu(track: track, onAddToPlaylist: { trackForPlaylist = track })
-                            }
-                            .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { trackForPlaylist = track })
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    player.playNext(track)
-                                    GlassToastCenter.shared.show(icon: "text.insert", title: "已设为下一首播放", subtitle: track.displayTitle)
-                                } label: {
-                                    Label("下一首", systemImage: "text.insert")
-                                }
-                                .tint(.indigo)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    let wasLiked = library.isLiked(track)
-                                    library.toggleLike(track)
-                                    GlassToastCenter.shared.show(
-                                        icon: wasLiked ? "heart.slash.fill" : "heart.fill",
-                                        title: wasLiked ? "已取消喜欢" : "已添加到喜欢",
-                                        subtitle: track.displayTitle
-                                    )
-                                } label: {
-                                    Label(library.isLiked(track) ? "取消喜欢" : "喜欢", systemImage: library.isLiked(track) ? "heart.slash" : "heart")
-                                }
-                                .tint(Color.appleMusicPink)
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                }
-            }
-            .navigationTitle(playlist.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .sheet(item: $trackForPlaylist) { track in
-                AddToPlaylistSheet(track: track)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-                    .presentationBackground(.ultraThinMaterial)
-            }
         }
     }
 }

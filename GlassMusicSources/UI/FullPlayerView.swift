@@ -1035,6 +1035,24 @@ private struct QueueSheet: View {
             .glassEffect(.regular.interactive(), in: .capsule)
             .accessibilityLabel(showHistory ? "返回队列" : "播放历史")
 
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.autoPlayEnabled.toggle()
+                GlassToastCenter.shared.show(
+                    icon: "infinity",
+                    title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
+                    subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
+                )
+            } label: {
+                Image(systemName: "infinity")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(player.autoPlayEnabled ? Self.spotifyGreen : .white.opacity(0.88))
+                    .frame(width: 34, height: 32)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .accessibilityLabel("无限续播")
+
             if !showHistory {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1164,28 +1182,39 @@ private struct QueueSheet: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
 
-            // Tile 3: ∞ Infinite Autoplay
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                player.autoPlayEnabled.toggle()
-                GlassToastCenter.shared.show(
-                    icon: "infinity",
-                    title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
-                    subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
-                )
+            // Tile 3: Sleep Timer (1:1 Spotify QueueSheet)
+            let remainingMins: Int? = player.sleepEndsAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
+            Menu {
+                ForEach([15, 30, 45, 60], id: \.self) { mins in
+                    Button {
+                        player.setSleepTimer(minutes: mins)
+                        GlassToastCenter.shared.show(icon: "timer", title: "已设置睡眠定时：\(mins) 分钟后暂停")
+                    } label: {
+                        Label("\(mins) 分钟", systemImage: "timer")
+                    }
+                }
+                if remainingMins != nil {
+                    Divider()
+                    Button(role: .destructive) {
+                        player.setSleepTimer(minutes: nil)
+                        GlassToastCenter.shared.show(icon: "timer.circle", title: "已关闭睡眠定时")
+                    } label: {
+                        Label("关闭定时器", systemImage: "xmark.circle")
+                    }
+                }
             } label: {
                 VStack(spacing: 6) {
-                    Image(systemName: "infinity")
+                    Image(systemName: remainingMins != nil ? "timer.circle.fill" : "timer")
                         .font(.system(size: 18, weight: .semibold))
-                    Text("无限推荐")
+                    Text(remainingMins.map { "\($0) 分钟" } ?? "定时器")
                         .font(.caption2.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(player.autoPlayEnabled ? Self.spotifyGreen : .white.opacity(0.92))
+                .foregroundStyle(remainingMins != nil ? Self.spotifyGreen : .white.opacity(0.92))
                 .frame(maxWidth: .infinity)
                 .frame(height: 58)
                 .background(
-                    player.autoPlayEnabled ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
+                    remainingMins != nil ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
             }

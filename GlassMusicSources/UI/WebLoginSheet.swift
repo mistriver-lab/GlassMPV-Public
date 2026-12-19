@@ -23,6 +23,12 @@ struct WebLoginResult: Sendable {
 }
 
 struct WebLoginSheet: View {
+    enum LoginMode: String, CaseIterable, Identifiable {
+        case qr = "扫码登录（推荐）"
+        case web = "网页登录"
+        var id: String { rawValue }
+    }
+
     let platform: LoginPlatform
     let onCaptured: (WebLoginResult) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -31,17 +37,28 @@ struct WebLoginSheet: View {
     @State private var manualCheckToken = 0
     @State private var showManualCookieInput = false
     @State private var manualCookieText = ""
+    @State private var loginMode: LoginMode
 
     init(platform: LoginPlatform, onCaptured: @escaping (WebLoginResult) -> Void) {
         self.platform = platform
         self.onCaptured = onCaptured
         self._statusTip = State(initialValue: platform.loginHint)
+        self._loginMode = State(initialValue: PlatformQRLoginService.supportsNativeQR(platform) ? .qr : .web)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if PlatformQRLoginService.supportsNativeQR(platform) {
+                        Picker("登录方式", selection: $loginMode) {
+                            ForEach(LoginMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
                     HStack(spacing: 8) {
                         Image(systemName: captured ? "checkmark.seal.fill" : "lock.shield.fill")
                             .foregroundStyle(captured ? .green : Color.appleMusicPink)
@@ -88,25 +105,49 @@ struct WebLoginSheet: View {
                 .padding(.vertical, 10)
                 .background(.ultraThinMaterial)
 
-                LoginWebViewContainer(
-                    platform: platform,
-                    manualCheckToken: manualCheckToken,
-                    onStatusUpdate: { tip in
-                        if !captured {
-                            statusTip = tip
+                if loginMode == .qr && PlatformQRLoginService.supportsNativeQR(platform) {
+                    NativeQRLoginPane(
+                        platform: platform,
+                        onStatusUpdate: { tip in
+                            if !captured { statusTip = tip }
+                        },
+                        onFallbackToWeb: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                loginMode = .web
+                            }
+                        },
+                        onConfirmed: { cookieHeader in
+                            guard !captured else { return }
+                            captured = true
+                            statusTip = "扫码登录成功，正在保存至 Keychain…"
+                            onCaptured(WebLoginResult(cookieHeader: cookieHeader))
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 450_000_000)
+                                dismiss()
+                            }
                         }
-                    },
-                    onResultCaptured: { result in
-                        guard !captured else { return }
-                        captured = true
-                        statusTip = "登录成功，正在保存至 Keychain…"
-                        onCaptured(result)
-                        Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 450_000_000)
-                            dismiss()
+                    )
+                } else {
+                    LoginWebViewContainer(
+                        platform: platform,
+                        manualCheckToken: manualCheckToken,
+                        onStatusUpdate: { tip in
+                            if !captured {
+                                statusTip = tip
+                            }
+                        },
+                        onResultCaptured: { result in
+                            guard !captured else { return }
+                            captured = true
+                            statusTip = "登录成功，正在保存至 Keychain…"
+                            onCaptured(result)
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 450_000_000)
+                                dismiss()
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
             .navigationTitle("登录 \(platform.title)")
             .navigationBarTitleDisplayMode(.inline)
@@ -114,12 +155,14 @@ struct WebLoginSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("检测凭证") {
-                        statusTip = "正在读取登录凭证…"
-                        manualCheckToken += 1
+                if loginMode == .web || !PlatformQRLoginService.supportsNativeQR(platform) {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("检测凭证") {
+                            statusTip = "正在读取登录凭证…"
+                            manualCheckToken += 1
+                        }
+                        .foregroundStyle(Color.appleMusicPink)
                     }
-                    .foregroundStyle(Color.appleMusicPink)
                 }
             }
         }
@@ -273,7 +316,11 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                 return .cancel
             }
             let host = (url.host ?? "").lowercased()
-            if host.contains("apps.apple.com") || host.contains("itunes.apple.com") || url.path.lowercased().contains("/download") {
+            let path = url.path.lowercased()
+            if host.contains("apps.apple.com") || host.contains("itunes.apple.com") || path.contains("/download") {
+                return .cancel
+            }
+            if platform == .qishui && host.contains("douyin.com") && path == "/download" {
                 return .cancel
             }
             return .allow
@@ -372,6 +419,253 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                     self.didCapture = true
                     let result = WebLoginResult(cookieHeader: header, spotifyAccessToken: nil, spotifyExpiresAtMs: nil)
                     self.onResultCaptured(result)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Native QR Code Login Pane (QQ Music / NetEase / Qishui)
+
+private struct NativeQRLoginPane: View {
+    let platform: LoginPlatform
+    let onStatusUpdate: (String) -> Void
+    let onFallbackToWeb: () -> Void
+    let onConfirmed: (String) -> Void
+
+    @Environment(\.openURL) private var openURL
+    @State private var challenge: QRCodeChallenge?
+    @State private var isLoading = true
+    @State private var stateText = "正在生成登录二维码…"
+    @State private var isExpiredOrFailed = false
+    @State private var isScanned = false
+    @State private var savedToPhotos = false
+    @State private var pollTask: Task<Void, Never>?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                Spacer(minLength: 12)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white)
+                        .frame(width: 248, height: 248)
+                        .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
+
+                    if isLoading {
+                        ProgressView()
+                            .tint(.black)
+                            .scaleEffect(1.2)
+                    } else if let data = challenge?.imageData, let uiImage = UIImage(data: data) {
+                        Image(uiImage: uiImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 212, height: 212)
+                            .opacity(isExpiredOrFailed ? 0.25 : 1.0)
+                    } else {
+                        VStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.title)
+                                .foregroundStyle(.orange)
+                            Text("暂未获取到二维码")
+                                .font(.caption)
+                                .foregroundStyle(.black.opacity(0.7))
+                        }
+                    }
+
+                    if isExpiredOrFailed && !isLoading {
+                        Button {
+                            Task { await loadAndStartPolling() }
+                        } label: {
+                            Label("刷新二维码", systemImage: "arrow.clockwise")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(Color.appleMusicPink, in: Capsule())
+                        }
+                    } else if isScanned {
+                        VStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 40))
+                                .foregroundStyle(.green)
+                            Text("已扫码")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(16)
+                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                }
+
+                // Live status capsule
+                HStack(spacing: 8) {
+                    if !isExpiredOrFailed && !isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(stateText)
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+
+                // Single-device workflow actions: Save QR -> Open target App
+                VStack(spacing: 10) {
+                    Button {
+                        guard let data = challenge?.imageData, let uiImage = UIImage(data: data) else { return }
+                        UIImageWriteToSavedPhotosAlbum(uiImage, nil, nil, nil)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        savedToPhotos = true
+                        GlassToastCenter.shared.show(
+                            icon: "photo.badge.checkmark.fill",
+                            title: "二维码已保存到相册",
+                            subtitle: "打开 \(appDisplayName) 扫一扫 -> 相册识别"
+                        )
+                    } label: {
+                        Label(
+                            savedToPhotos ? "已保存到相册（点此再存一次）" : "保存二维码到相册",
+                            systemImage: savedToPhotos ? "checkmark.circle.fill" : "square.and.arrow.down"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .disabled(challenge == nil || isLoading || isExpiredOrFailed)
+
+                    HStack(spacing: 10) {
+                        if let schemeURL = targetAppSchemeURL {
+                            Button {
+                                openURL(schemeURL)
+                            } label: {
+                                Label("打开 \(appDisplayName)", systemImage: "arrow.up.forward.app")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            Task { await loadAndStartPolling() }
+                        } label: {
+                            Label("刷新", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 84, height: 40)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button("扫码遇到风控？切换为网页登录") {
+                        onFallbackToWeb()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                }
+                .padding(.horizontal, 28)
+
+                Spacer(minLength: 20)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .task(id: platform) {
+            await loadAndStartPolling()
+        }
+        .onDisappear {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    private var appDisplayName: String {
+        switch platform {
+        case .qqMusic: return "QQ"
+        case .netease: return "网易云音乐"
+        case .qishui: return "抖音 / 汽水音乐"
+        default: return platform.title
+        }
+    }
+
+    private var targetAppSchemeURL: URL? {
+        switch platform {
+        case .qqMusic: return URL(string: "mqq://")
+        case .netease: return URL(string: "orpheus://")
+        case .qishui: return URL(string: "snssdk1128://")
+        default: return nil
+        }
+    }
+
+    private func loadAndStartPolling() async {
+        pollTask?.cancel()
+        isLoading = true
+        isExpiredOrFailed = false
+        isScanned = false
+        savedToPhotos = false
+        stateText = "正在获取 \(platform.title) 登录二维码…"
+        onStatusUpdate(stateText)
+
+        guard let newChallenge = await PlatformQRLoginService.fetchChallenge(for: platform) else {
+            isLoading = false
+            isExpiredOrFailed = true
+            stateText = "获取二维码失败，可点击刷新或切到「网页登录」"
+            onStatusUpdate(stateText)
+            return
+        }
+
+        challenge = newChallenge
+        isLoading = false
+        stateText = newChallenge.hint
+        onStatusUpdate(newChallenge.hint)
+
+        pollTask = Task {
+            for _ in 0..<90 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                let state = await PlatformQRLoginService.poll(challenge: newChallenge)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    switch state {
+                    case .waiting:
+                        break
+                    case .scannedNeedsConfirm(let msg):
+                        isScanned = true
+                        stateText = msg
+                        onStatusUpdate(msg)
+                    case .expired(let msg):
+                        isExpiredOrFailed = true
+                        stateText = msg
+                        onStatusUpdate(msg)
+                    case .failed(let msg):
+                        isExpiredOrFailed = true
+                        stateText = msg
+                        onStatusUpdate(msg)
+                    case .confirmed(let cookieHeader, let nickname):
+                        isScanned = true
+                        stateText = nickname.map { "欢迎 \($0)，正在保存凭证…" } ?? "登录成功，正在保存凭证…"
+                        onConfirmed(cookieHeader)
+                    }
+                }
+                switch state {
+                case .expired, .failed, .confirmed:
+                    return
+                default:
+                    continue
+                }
+            }
+            await MainActor.run {
+                if !isExpiredOrFailed {
+                    isExpiredOrFailed = true
+                    stateText = "二维码等待超时，请点击刷新"
+                    onStatusUpdate(stateText)
                 }
             }
         }

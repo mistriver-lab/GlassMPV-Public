@@ -718,4 +718,37 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(r2, 1)
         XCTAssertTrue(manager.queue.contains(where: { $0.id == "rec1" }))
     }
+
+    func testQQPTQRTokenHash33() {
+        let t1 = PlatformQRLoginService.ptqrToken(for: "abc123def456")
+        let t2 = PlatformQRLoginService.ptqrToken(for: "abc123def456")
+        let t3 = PlatformQRLoginService.ptqrToken(for: "different_qrsig")
+        XCTAssertEqual(t1, t2)
+        XCTAssertGreaterThanOrEqual(t1, 0)
+        XCTAssertLessThanOrEqual(t1, 2_147_483_647)
+        XCTAssertNotEqual(t1, t3)
+    }
+
+    func testLoginPlatformDesktopAndQRConfig() {
+        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
+        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("music.douyin.com/qishui"))
+        XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
+        XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qqMusic))
+        XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.netease))
+        XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qishui))
+        XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.spotify))
+    }
+
+    func testPlaylistTrackHelperFilterAndSort() {
+        let a = Track(id: "1", title: "Bravo", artist: "Zara", album: "Alpha", duration: 180)
+        let b = Track(id: "2", title: "Alpha", artist: "Mike", album: "Beta", duration: 240)
+        let c = Track(id: "3", title: "Charlie", artist: "Anna", album: "Gamma", duration: 120)
+        let list = [a, b, c]
+
+        XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "mike", sort: .defaultOrder).map(\.id), ["2"])
+        XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "char", sort: .defaultOrder).map(\.id), ["3"])
+        XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "", sort: .title).map(\.id), ["2", "1", "3"])
+        XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "", sort: .artist).map(\.id), ["3", "2", "1"])
+        XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "", sort: .duration).map(\.id), ["2", "1", "3"])
+    }
 }

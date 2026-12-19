@@ -26,16 +26,16 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
-        case .qqMusic: return URL(string: "https://ui.ptlogin2.qq.com/cgi-bin/login?style=9&appid=716027609&daid=383&pt_no_auth=1&s_url=https%3A%2F%2Fy.qq.com%2Fm%2Findex.html")!
-        case .qishui: return URL(string: "https://www.douyin.com/user/self")!
+        case .qqMusic: return URL(string: "https://y.qq.com/")!
+        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
         }
     }
 
-    /// Uses desktop browser mode only for platforms with mobile "Download App" landing walls.
+    /// Uses desktop browser mode for platforms with mobile "Download App" landing walls or QR flows.
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili: return true
-        case .spotify, .netease, .qqMusic, .qishui: return false
+        case .bilibili, .qqMusic, .qishui: return true
+        case .spotify, .netease: return false
         }
     }
 
@@ -46,11 +46,11 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .bilibili:
             return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
         case .netease:
-            return "完成登录后将自动安全保存凭证"
+            return "推荐使用「扫码登录」免密码；也可切到「网页登录」"
         case .qqMusic:
-            return "直接用 QQ 账号密码登录；也可点右侧「QQ号同步」免密拉取公开歌单"
+            return "推荐使用「扫码登录」避开密码风控；也可点右侧「QQ号同步」免密拉取公开歌单"
         case .qishui:
-            return "使用抖音手机号+验证码登录（与汽水音乐互通）；亦可点右侧手动导入"
+            return "推荐使用「扫码登录」（抖音/汽水互通）；网页模式已切换桌面端避开下载引导页"
         }
     }
 
