@@ -66,6 +66,7 @@ enum PinnedSourceStore {
 /// Configurable audio source resolution priority (Spotube-style decoupled Audio Source order).
 enum AudioSourcePriorityStore {
     private static let storageKey = "GlassMusic.audioSourcePriority.v1"
+    private static let disabledKey = "GlassMusic.audioSourceDisabled.v1"
 
     static let defaultOrder: [AudioService.ResolvedSource] = [
         .custom,
@@ -76,7 +77,8 @@ enum AudioSourcePriorityStore {
         .piped,
     ]
 
-    static func currentOrder() -> [AudioService.ResolvedSource] {
+    /// All configurable sources in user-defined order (for Settings UI).
+    static func allOrdered() -> [AudioService.ResolvedSource] {
         guard let raw = UserDefaults.standard.stringArray(forKey: storageKey) else {
             return defaultOrder
         }
@@ -86,6 +88,35 @@ enum AudioSourcePriorityStore {
             mapped.append(item)
         }
         return mapped
+    }
+
+    static func disabledSources() -> Set<AudioService.ResolvedSource> {
+        let raw = UserDefaults.standard.stringArray(forKey: disabledKey) ?? []
+        return Set(raw.compactMap { AudioService.ResolvedSource(rawValue: $0) })
+    }
+
+    static func isEnabled(_ source: AudioService.ResolvedSource) -> Bool {
+        !disabledSources().contains(source)
+    }
+
+    static func setEnabled(_ enabled: Bool, for source: AudioService.ResolvedSource) {
+        var set = disabledSources()
+        if enabled {
+            set.remove(source)
+        } else {
+            // Keep at least one built-in source enabled.
+            let enabledCount = allOrdered().filter { !set.contains($0) }.count
+            guard enabledCount > 1 else { return }
+            set.insert(source)
+        }
+        UserDefaults.standard.set(Array(set).map(\.rawValue), forKey: disabledKey)
+    }
+
+    /// Active (enabled) sources in priority order used by AudioService.resolve.
+    static func currentOrder() -> [AudioService.ResolvedSource] {
+        let disabled = disabledSources()
+        let active = allOrdered().filter { !disabled.contains($0) }
+        return active.isEmpty ? defaultOrder : active
     }
 
     static func saveOrder(_ order: [AudioService.ResolvedSource]) {

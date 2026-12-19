@@ -89,8 +89,11 @@ final class AudioPlayerManager: ObservableObject {
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
     private var playbackWatchdogTask: Task<Void, Never>?
+    private var autoSkipTask: Task<Void, Never>?
     private var pendingResumeAt: TimeInterval?
+    private var pendingPinCandidate: (candidate: AudioService.AudioCandidate, track: Track)?
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
+    private var consecutiveFailedTracks: Int = 0
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var nowPlayingAnimatedArtwork: Any?
     private var nowPlayingArtworkTrackID: String?
@@ -189,6 +192,8 @@ final class AudioPlayerManager: ObservableObject {
 
     func jumpToQueueIndex(_ targetIndex: Int) async {
         guard queue.indices.contains(targetIndex) else { return }
+        consecutiveFailedTracks = 0
+        autoSkipTask?.cancel()
         currentIndex = targetIndex
         if shuffleEnabled {
             if let pos = shuffleOrder.firstIndex(of: targetIndex) {
@@ -198,6 +203,15 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         await startLoadCurrent()
+    }
+
+    /// Re-resolves the currently loaded track immediately when the user changes audio source priority.
+    func reloadCurrentTrackWithNewPriority() {
+        guard let track = currentTrack else { return }
+        PinnedSourceStore.unpin(for: track)
+        consecutiveFailedTracks = 0
+        autoSkipTask?.cancel()
+        Task { await startLoadCurrent() }
     }
 
     /// Starts source switching on the manager's own lifecycle task so dismissing the sheet never cancels it.
@@ -223,6 +237,8 @@ final class AudioPlayerManager: ObservableObject {
     private func switchSource(to candidate: AudioService.AudioCandidate, generation: Int) async {
         guard let track = currentTrack else { return }
         let resumeAt = currentTime()
+        autoSkipTask?.cancel()
+        consecutiveFailedTracks = 0
         isResolving = true
         resolveError = nil
         statusObservation?.invalidate()
@@ -237,8 +253,8 @@ final class AudioPlayerManager: ObservableObject {
             resolveError = "切换至 \(candidate.source.label) 失败：\(result.failureReason ?? "请尝试其他候选音源")"
             return
         }
-        // Remember the user's verified manual choice (Spotube-style pinned source).
-        PinnedSourceStore.pin(candidate: candidate, for: track)
+        // Defer pinning until AVPlayer confirms readyToPlay so broken CDN nodes never get permanently pinned.
+        pendingPinCandidate = (candidate, track)
         attachAndPlay(
             resolved: resolved,
             generation: generation,
@@ -266,11 +282,18 @@ final class AudioPlayerManager: ObservableObject {
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .readyToPlay {
                 Task { @MainActor [weak self] in
-                    guard let self, self.loadGeneration == generation, let targetSeconds = self.pendingResumeAt else { return }
-                    self.pendingResumeAt = nil
-                    let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
-                    await self.player.seek(to: target)
-                    self.updateNowPlaying()
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.consecutiveFailedTracks = 0
+                    if let pending = self.pendingPinCandidate, pending.track.id == self.currentTrack?.id {
+                        PinnedSourceStore.pin(candidate: pending.candidate, for: pending.track)
+                        self.pendingPinCandidate = nil
+                    }
+                    if let targetSeconds = self.pendingResumeAt {
+                        self.pendingResumeAt = nil
+                        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+                        await self.player.seek(to: target)
+                        self.updateNowPlaying()
+                    }
                 }
             } else if observedItem.status == .failed {
                 let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
@@ -360,6 +383,14 @@ final class AudioPlayerManager: ObservableObject {
 
     func next() {
         guard !queue.isEmpty else { return }
+        consecutiveFailedTracks = 0
+        autoSkipTask?.cancel()
+        advanceQueueIndex()
+        Task { await startLoadCurrent() }
+    }
+
+    private func advanceQueueIndex() {
+        guard !queue.isEmpty else { return }
         if shuffleEnabled {
             if shuffleOrder.count != queue.count {
                 rebuildShuffleOrder(anchoring: currentIndex)
@@ -368,7 +399,6 @@ final class AudioPlayerManager: ObservableObject {
             var tried = 0
             while tried < shuffleOrder.count {
                 if candidateCursor >= shuffleOrder.count {
-                    // Reshuffle a fresh cycle while avoiding repeating the just-finished track immediately.
                     rebuildShuffleOrder(anchoring: currentIndex)
                     candidateCursor = shuffleOrder.count > 1 ? 1 : 0
                 }
@@ -385,7 +415,23 @@ final class AudioPlayerManager: ObservableObject {
         } else {
             currentIndex = nextPlayableIndex(after: currentIndex)
         }
-        Task { await startLoadCurrent() }
+    }
+
+    private func scheduleAutoSkipIfPossible(generation: Int, failedTitle: String) {
+        let maxAutoSkips = min(max(queue.count - 1, 0), 5)
+        guard maxAutoSkips > 0, consecutiveFailedTracks < maxAutoSkips else { return }
+        consecutiveFailedTracks += 1
+        resolveError = "「\(failedTitle)」暂无可用音源，自动跳至下一首…"
+        autoSkipTask?.cancel()
+        autoSkipTask = Task<Void, Never> { [weak self] in
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.loadGeneration == generation else { return }
+                self.advanceQueueIndex()
+                Task { await self.startLoadCurrent() }
+            }
+        }
     }
 
     /// 顺序播放时跳过黑名单里的歌（最多绕队列一圈，避免死循环）。
@@ -402,6 +448,8 @@ final class AudioPlayerManager: ObservableObject {
 
     func previous() {
         guard !queue.isEmpty else { return }
+        consecutiveFailedTracks = 0
+        autoSkipTask?.cancel()
         if shuffleEnabled, shuffleOrder.count == queue.count, shuffleCursor > 0 {
             shuffleCursor -= 1
             currentIndex = shuffleOrder[shuffleCursor]
@@ -628,13 +676,15 @@ final class AudioPlayerManager: ObservableObject {
         guard let resolved else {
             isResolving = false
             isPlaying = false
+            PinnedSourceStore.unpin(for: track)
             let snap = await AudioDiagnosticsStore.shared.snapshot()
             guard generation == loadGeneration else { return }
             if let detail = snap.lastResolveError, !detail.isEmpty {
                 resolveError = "无法播放“\(track.displayTitle)”：\(detail)"
             } else {
-                resolveError = "无法播放“\(track.displayTitle)”——所有音源都失败了，请在设置页配置自建解析器或检查代理后重试。"
+                resolveError = "无法播放“\(track.displayTitle)”——所有音源均不可用。"
             }
+            scheduleAutoSkipIfPossible(generation: generation, failedTitle: track.displayTitle)
             return
         }
         attachAndPlay(
@@ -653,6 +703,10 @@ final class AudioPlayerManager: ObservableObject {
     ) async {
         guard generation == loadGeneration else { return }
         playbackWatchdogTask?.cancel()
+        pendingPinCandidate = nil
+        if let track = currentTrack, PinnedSourceStore.pinned(for: track)?.sourceRaw == source.rawValue {
+            PinnedSourceStore.unpin(for: track)
+        }
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
         if allowAutoFallback && source != .local && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)
@@ -663,6 +717,9 @@ final class AudioPlayerManager: ObservableObject {
         isResolving = false
         resolveError = "播放失败（\(source.label)）：\(reason)"
         updateNowPlaying()
+        if allowAutoFallback, let track = currentTrack {
+            scheduleAutoSkipIfPossible(generation: generation, failedTitle: track.displayTitle)
+        }
     }
 
     private func setupAudioSessionObservers() {

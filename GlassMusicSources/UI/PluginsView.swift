@@ -12,7 +12,8 @@ struct PluginsCenterView: View {
 
     @State private var selectedPlugin: MusicPluginInfo?
     @State private var loginPlatform: LoginPlatform?
-    @State private var sourceOrder: [AudioService.ResolvedSource] = AudioSourcePriorityStore.currentOrder()
+    @State private var sourceOrder: [AudioService.ResolvedSource] = AudioSourcePriorityStore.allOrdered()
+    @State private var disabledSources: Set<AudioService.ResolvedSource> = AudioSourcePriorityStore.disabledSources()
     @State private var pinnedCount: Int = PinnedSourceStore.allPinned().count
     @State private var statusBanner: String?
 
@@ -92,12 +93,14 @@ struct PluginsCenterView: View {
 
             // MARK: Spotube 双层音源优先级与平台说明
             Section {
-                ForEach(sourceOrder, id: \.self) { src in
-                    HStack(spacing: 12) {
+                ForEach(Array(sourceOrder.enumerated()), id: \.element) { idx, src in
+                    let isOn = !disabledSources.contains(src)
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(src.label)
+                                Text("\(idx + 1). \(src.label)")
                                     .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(isOn ? Color.primary : Color.secondary)
                                 if src == .bilibili || src == .netease {
                                     Text("推荐")
                                         .font(.system(size: 10, weight: .bold))
@@ -112,13 +115,38 @@ struct PluginsCenterView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Image(systemName: "line.3.horizontal")
-                            .foregroundStyle(.tertiary)
+                        if idx > 0 {
+                            Button("置顶") {
+                                withAnimation {
+                                    sourceOrder.remove(at: idx)
+                                    sourceOrder.insert(src, at: 0)
+                                    AudioSourcePriorityStore.saveOrder(sourceOrder)
+                                    AudioSourcePriorityStore.setEnabled(true, for: src)
+                                    disabledSources = AudioSourcePriorityStore.disabledSources()
+                                }
+                                statusBanner = "已将「\(src.label)」设为首选音源并立即生效"
+                                player.reloadCurrentTrackWithNewPriority()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(Color.appleMusicPink)
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { isOn },
+                            set: { newVal in
+                                AudioSourcePriorityStore.setEnabled(newVal, for: src)
+                                disabledSources = AudioSourcePriorityStore.disabledSources()
+                                statusBanner = newVal ? "已启用 \(src.label) 音源" : "已停用 \(src.label) 音源"
+                            }
+                        ))
+                        .labelsHidden()
+                        .tint(Color.appleMusicPink)
                     }
                 }
                 .onMove { from, to in
                     sourceOrder.move(fromOffsets: from, toOffset: to)
                     AudioSourcePriorityStore.saveOrder(sourceOrder)
+                    player.reloadCurrentTrackWithNewPriority()
                 }
 
                 if pinnedCount > 0 {
