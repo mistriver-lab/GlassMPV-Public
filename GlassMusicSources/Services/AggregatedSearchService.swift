@@ -276,9 +276,10 @@ enum AggregatedSearchService {
         }
 
         guard let artistID = resolvedArtistID else { return ([], []) }
+        let countryCode = resolvedCountry
 
         async let songsTask: [Track] = {
-            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=song&country=\(resolvedCountry)&limit=50") else { return [] }
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=song&country=\(countryCode)&limit=50") else { return [] }
             guard let (data, _) = try? await URLSession.shared.data(for: AudioService.request(url: url, timeout: 7)),
                   let resp = try? JSONDecoder().decode(ITunesLookupResp.self, from: data) else { return [] }
             return (resp.results ?? []).compactMap { item -> Track? in
@@ -298,7 +299,7 @@ enum AggregatedSearchService {
         }()
 
         async let albumsTask: [PublicAlbum] = {
-            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=album&country=\(resolvedCountry)&limit=40") else { return [] }
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=album&country=\(countryCode)&limit=40") else { return [] }
             guard let (data, _) = try? await URLSession.shared.data(for: AudioService.request(url: url, timeout: 7)),
                   let resp = try? JSONDecoder().decode(ITunesLookupResp.self, from: data) else { return [] }
             return (resp.results ?? []).compactMap { item -> PublicAlbum? in
