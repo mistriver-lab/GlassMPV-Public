@@ -206,8 +206,8 @@ enum AggregatedSearchService {
 
         async let neArtistsTask = searchNetEaseArtistItems(query: normalizedName, limit: 8)
         async let officialITunesTask = fetchOfficialITunesArtistCatalog(name: normalizedName)
-        async let neTracksTask = searchNetEaseSongs(query: normalizedName, limit: 25, offset: 0)
-        async let neAlbumsTask = searchNetEaseAlbums(query: normalizedName, limit: 20)
+        async let neTracksTask = searchNetEaseSongs(query: normalizedName, limit: 50, offset: 0)
+        async let neAlbumsTask = searchNetEaseAlbums(query: normalizedName, limit: 40)
 
         let (neArtistItems, officialITunes, neKeywordTracks, neKeywordAlbums) = await (
             neArtistsTask, officialITunesTask, neTracksTask, neAlbumsTask
@@ -365,10 +365,10 @@ enum AggregatedSearchService {
             artworkURL: heroArtwork,
             bio: nil,
             latestRelease: latest,
-            topTracks: Array(topTracks.prefix(30)),
-            albums: Array(fullAlbums.prefix(18)),
-            singlesAndEPs: Array(singles.prefix(12)),
-            similarArtists: Array(similar.prefix(10))
+            topTracks: Array(topTracks.prefix(120)),
+            albums: Array(fullAlbums.prefix(50)),
+            singlesAndEPs: Array(singles.prefix(40)),
+            similarArtists: Array(similar.prefix(12))
         )
     }
 
@@ -589,7 +589,7 @@ enum AggregatedSearchService {
         }()
 
         async let albumsTask: [PublicAlbum] = {
-            guard let url = URL(string: "https://music.163.com/api/artist/albums/\(artistID)?limit=30&offset=0") else { return [] }
+            guard let url = URL(string: "https://music.163.com/api/artist/albums/\(artistID)?limit=60&offset=0") else { return [] }
             var req = AudioService.request(url: url, timeout: 8)
             req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
             req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")

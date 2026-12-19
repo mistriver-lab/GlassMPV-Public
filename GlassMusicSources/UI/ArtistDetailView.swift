@@ -149,32 +149,52 @@ struct ArtistDetailView: View {
     private func loadProfile() async {
         isLoading = true
         sourceNotice = nil
-        // Silently aggregate best available catalog (iTunes CN/US + NetEase; Spotify supplemented when logged in).
+        // Resolve cross-script canonical name & aggregate Spotify + NetEase + iTunes so tapping an artist
+        // from a track ("Fei Xu") lands on the exact same full profile as searching ("许飞").
         async let aggTask = AggregatedSearchService.fetchArtistProfile(name: normalizedName)
-        let spProfile: ArtistProfileData? = spotify.isLoggedIn
-            ? await spotify.fetchArtistProfile(name: normalizedName)
-            : nil
+        let spDirectTask: Task<ArtistProfileData?, Never> = Task {
+            guard spotify.isLoggedIn else { return nil }
+            return await spotify.fetchArtistProfile(name: normalizedName)
+        }
         var merged = await aggTask
+        var spProfile = await spDirectTask.value
+        if spProfile == nil, spotify.isLoggedIn, !merged.name.isEmpty, merged.name.lowercased() != normalizedName.lowercased() {
+            spProfile = await spotify.fetchArtistProfile(name: merged.name)
+        }
         if let sp = spProfile {
-            if merged.artworkURL == nil { merged.artworkURL = sp.artworkURL }
-            if (merged.bio ?? "").isEmpty { merged.bio = sp.bio }
-            var seenTrackKeys = Set(merged.topTracks.map { "\($0.title.lowercased())|\($0.artist.lowercased())" })
-            for t in sp.topTracks {
-                let key = "\(t.title.lowercased())|\(t.artist.lowercased())"
+            // Prefer Spotify portrait / bio / similar artists when available, while merging all unique tracks & albums
+            // so prolific artists are never artificially capped at 30 tracks.
+            if let spArt = sp.artworkURL { merged.artworkURL = spArt }
+            if let spBio = sp.bio, !spBio.isEmpty { merged.bio = spBio }
+            if !sp.similarArtists.isEmpty { merged.similarArtists = sp.similarArtists }
+
+            var seenTrackKeys = Set<String>()
+            var combinedTracks: [Track] = []
+            for t in sp.topTracks + merged.topTracks {
+                let key = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())|\(t.artist.lowercased())"
                 if seenTrackKeys.insert(key).inserted {
-                    merged.topTracks.append(t)
+                    combinedTracks.append(t)
                 }
             }
-            var seenAlbums = Set((merged.albums + merged.singlesAndEPs).map { $0.name.lowercased() })
-            for alb in sp.albums where seenAlbums.insert(alb.name.lowercased()).inserted {
-                merged.albums.append(alb)
+            merged.topTracks = combinedTracks
+
+            var seenAlbums = Set<String>()
+            var combinedAlbums: [PublicAlbum] = []
+            for alb in sp.albums + merged.albums {
+                if seenAlbums.insert(alb.name.lowercased()).inserted {
+                    combinedAlbums.append(alb)
+                }
             }
-            for single in sp.singlesAndEPs where seenAlbums.insert(single.name.lowercased()).inserted {
-                merged.singlesAndEPs.append(single)
+            merged.albums = combinedAlbums
+
+            var seenSingles = Set<String>()
+            var combinedSingles: [PublicAlbum] = []
+            for single in sp.singlesAndEPs + merged.singlesAndEPs {
+                if seenSingles.insert(single.name.lowercased()).inserted {
+                    combinedSingles.append(single)
+                }
             }
-            if merged.similarArtists.isEmpty {
-                merged.similarArtists = sp.similarArtists
-            }
+            merged.singlesAndEPs = combinedSingles
         }
         profile = merged
         isLoading = false

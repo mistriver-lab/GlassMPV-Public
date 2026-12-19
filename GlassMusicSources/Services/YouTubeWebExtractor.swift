@@ -27,7 +27,7 @@ final class YouTubeWebExtractor: NSObject {
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
 
-    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 11.0) async -> ResolvedAudio? {
+    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 14.0) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
         // Cancel any previous in-flight extraction cleanly
         finish(with: nil)
@@ -195,9 +195,10 @@ final class YouTubeWebExtractor: NSObject {
       if (typeof origFetch === 'function') {
         window.fetch = function(input, init) {
           var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
-          if (reqUrl.indexOf('googlevideo.com/videoplayback') !== -1 && reqUrl.indexOf('mime=audio%2Fmp4') !== -1) {
+          var lowerReq = reqUrl.toLowerCase();
+          if (lowerReq.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerReq.indexOf('mime=audio%2fmp4') !== -1 || lowerReq.indexOf('mime=audio/mp4') !== -1 || lowerReq.indexOf('itag=140') !== -1)) {
             emit(reqUrl, 'aacMP4', 'fetch-gv');
-          } else if (reqUrl.indexOf('manifest.googlevideo.com') !== -1 && reqUrl.indexOf('.m3u8') !== -1) {
+          } else if (lowerReq.indexOf('manifest.googlevideo.com') !== -1 || (lowerReq.indexOf('googlevideo.com') !== -1 && lowerReq.indexOf('.m3u8') !== -1)) {
             emit(reqUrl, 'hls', 'fetch-hls');
           }
           var p = origFetch.apply(this, arguments);
@@ -218,8 +219,11 @@ final class YouTubeWebExtractor: NSObject {
       var origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function(method, url) {
         this.__gmURL = (typeof url === 'string') ? url : '';
-        if (this.__gmURL.indexOf('googlevideo.com/videoplayback') !== -1 && this.__gmURL.indexOf('mime=audio%2Fmp4') !== -1) {
+        var lowerXHR = this.__gmURL.toLowerCase();
+        if (lowerXHR.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerXHR.indexOf('mime=audio%2fmp4') !== -1 || lowerXHR.indexOf('mime=audio/mp4') !== -1 || lowerXHR.indexOf('itag=140') !== -1)) {
           emit(this.__gmURL, 'aacMP4', 'xhr-gv');
+        } else if (lowerXHR.indexOf('manifest.googlevideo.com') !== -1 || (lowerXHR.indexOf('googlevideo.com') !== -1 && lowerXHR.indexOf('.m3u8') !== -1)) {
+          emit(this.__gmURL, 'hls', 'xhr-hls');
         }
         this.addEventListener('load', function() {
           if (this.__gmURL && this.__gmURL.indexOf('/youtubei/v1/player') !== -1) {
@@ -256,7 +260,7 @@ final class YouTubeWebExtractor: NSObject {
         if (sent) { clearInterval(timer); return; }
         scanDOM();
       }, 350);
-      setTimeout(function() { clearInterval(timer); }, 10500);
+      setTimeout(function() { clearInterval(timer); }, 13500);
     })();
     """
 }

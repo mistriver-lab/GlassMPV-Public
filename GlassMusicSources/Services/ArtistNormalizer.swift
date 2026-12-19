@@ -47,6 +47,8 @@ enum ArtistNormalizer {
         "no party for cao dong": "草东没有派对",
         "vae xu": "许嵩",
         "xu song": "许嵩",
+        "fei xu": "许飞",
+        "xu fei": "许飞",
         "silence wang": "汪苏泷",
         "wang sulong": "汪苏泷",
         "zhou shen": "周深",

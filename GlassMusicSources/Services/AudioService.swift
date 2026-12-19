@@ -157,7 +157,7 @@ enum AudioService {
                 }
 
             case .youtube:
-                if let ytAudio = await withTimeout(seconds: 12.5, operation: {
+                if let ytAudio = await withTimeout(seconds: 24.0, operation: {
                     await resolveViaInnerTube(
                         query: query,
                         expectedTitle: track.title,
@@ -662,44 +662,83 @@ enum AudioService {
         } else {
             cookie = baseCookie
         }
-        // Primary: verified v0 player/url endpoint with strict VIP trial detection (freeTrialInfo / jd-musicrep-ts / duration ratio).
-        if let url = URL(string: "https://music.163.com/api/song/enhance/player/url?ids=%5B\(id)%5D&br=320000") {
-            var req = request(url: url, timeout: 8)
+
+        // Helper to validate a NetEase player item against VIP free-trial heuristics.
+        let evaluateItem: (NetEasePlayerItem) -> ResolvedAudio? = { item in
+            guard let str = item.url, !str.isEmpty,
+                  let audioURL = URL(string: str.replacingOccurrences(of: "http://", with: "https://")) else {
+                return nil
+            }
+            let hasTrialMeta = item.isFreeTrial || str.lowercased().contains("jd-musicrep-ts")
+            let expectedMs = fullDurationMs ?? 0
+            let actualMs = item.time ?? 0
+            let isShortTrial: Bool = {
+                guard actualMs > 0 else { return false }
+                if expectedMs > 60_000 {
+                    return actualMs <= 55_000 || Double(actualMs) < Double(expectedMs) * 0.55
+                }
+                return actualMs <= 55_000
+            }()
+            guard !hasTrialMeta && !isShortTrial else { return nil }
+            return ResolvedAudio(
+                url: audioURL,
+                source: .netease,
+                format: .mp3,
+                providerDetail: "netease:\(id)",
+                headers: ["Referer": "https://music.163.com/"]
+            )
+        }
+
+        // Tier 1 & 2: v0 player/url with bitrate fallback (320k -> 128k).
+        // Many unauthenticated tracks return url=null at 320k but return a full playable MP3 at 128k.
+        let v0Endpoints = [
+            "https://music.163.com/api/song/enhance/player/url?ids=%5B\(id)%5D&br=320000",
+            "https://music.163.com/api/song/enhance/player/url?ids=%5B\(id)%5D&br=128000",
+            "https://music.163.com/api/song/enhance/player/url/v1?ids=%5B\(id)%5D&level=standard&encodeType=mp3",
+        ]
+        var sawTrial = false
+        for ep in v0Endpoints {
+            guard let url = URL(string: ep) else { continue }
+            var req = request(url: url, timeout: 6)
             req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
             req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-               data.first == UInt8(ascii: "{"),
-               let decoded = try? JSONDecoder().decode(NetEasePlayerResponse.self, from: data),
-               let item = decoded.data?.first,
-               let str = item.url, !str.isEmpty,
-               let audioURL = URL(string: str) {
-                // Hard reject VIP free-trial clips (30s / 45s excerpts)
-                let hasTrialMeta = item.isFreeTrial || str.lowercased().contains("jd-musicrep-ts")
-                let expectedMs = fullDurationMs ?? 0
-                let actualMs = item.time ?? 0
-                let isShortTrial: Bool = {
-                    guard actualMs > 0 else { return false }
-                    if expectedMs > 60_000 {
-                        return actualMs <= 55_000 || Double(actualMs) < Double(expectedMs) * 0.55
-                    }
-                    // When caller has no duration metadata, still guard against classic 30s/45s trial clips.
-                    return actualMs <= 55_000
-                }()
-                if !hasTrialMeta && !isShortTrial {
-                    await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(id)")
-                    return ResolvedAudio(
-                        url: audioURL,
-                        source: .netease,
-                        format: .mp3,
-                        providerDetail: "netease:\(id)",
-                        headers: ["Referer": "https://music.163.com/"]
-                    )
-                } else {
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "已过滤网易云 VIP 试听片段(\(id))")
-                }
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  data.first == UInt8(ascii: "{"),
+                  let decoded = try? JSONDecoder().decode(NetEasePlayerResponse.self, from: data),
+                  let item = decoded.data?.first else {
+                continue
             }
+            if item.isFreeTrial || (item.url?.lowercased().contains("jd-musicrep-ts") ?? false) {
+                sawTrial = true
+                continue
+            }
+            if let resolved = evaluateItem(item) {
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: resolved.providerDetail)
+                return resolved
+            }
+        }
+
+        // Tier 3: Public outer redirect URL (only when not explicitly flagged as VIP trial).
+        if !sawTrial, let outerURL = URL(string: "https://music.163.com/song/media/outer/url?id=\(id).mp3") {
+            let candidate = ResolvedAudio(
+                url: outerURL,
+                source: .netease,
+                format: .mp3,
+                providerDetail: "netease-outer:\(id)",
+                headers: ["Referer": "https://music.163.com/", "User-Agent": BilibiliAudioResolver.desktopUA]
+            )
+            let expectedSec = fullDurationMs.map { TimeInterval($0) / 1000.0 }
+            let verdict = await probePlayable(candidate, expectedDuration: expectedSec)
+            if verdict.isValid {
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: candidate.providerDetail)
+                return candidate
+            }
+        }
+
+        if sawTrial {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "已过滤网易云 VIP 试听片段(\(id))")
         }
         return nil
     }
@@ -808,6 +847,12 @@ enum AudioService {
             androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
         ),
         InnerTubeClientProfile(
+            name: "MWEB", clientID: "2", version: "2.20250201.00.00",
+            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+            deviceMake: "Apple", deviceModel: "iPhone", osName: "iOS", osVersion: "18.3",
+            androidSdkVersion: nil, embedURL: nil
+        ),
+        InnerTubeClientProfile(
             name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientID: "85", version: "2.0",
             userAgent: BilibiliAudioResolver.desktopUA,
             deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
@@ -835,21 +880,42 @@ enum AudioService {
             artist: expectedArtist,
             duration: expectedDuration
         )
-        let scored = await searchInnerTubeCandidates(track: targetTrack, query: query)
-            .filter { cand in
-                guard !cand.isLikelyNonOriginal else { return false }
-                guard cand.videoID != nil else { return false }
-                if !expectedTitle.isEmpty && cand.confidence < 0.48 { return false }
-                if let exp = expectedDuration, exp >= 40, let dur = cand.duration, abs(dur - exp) > 25 {
-                    return false
+        let expectedArtists = await expandedArtistAliases(for: expectedArtist)
+        var searchQueries = [query]
+        if !expectedTitle.isEmpty {
+            for alias in expectedArtists where alias.lowercased() != expectedArtist.lowercased() {
+                let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: alias)
+                if !alt.isEmpty && !searchQueries.contains(alt) {
+                    searchQueries.append(alt)
                 }
-                return RealAudioService.matchesExpectedArtist(
+            }
+        }
+        var scored: [AudioCandidate] = []
+        var seenVideoIDs = Set<String>()
+        for q in searchQueries {
+            let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
+            for cand in batch {
+                guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
+                guard !cand.isLikelyNonOriginal else { continue }
+                if !expectedTitle.isEmpty && cand.confidence < 0.40 { continue }
+                if let exp = expectedDuration, exp >= 40, let dur = cand.duration, abs(dur - exp) > 28 {
+                    continue
+                }
+                let artistOK = RealAudioService.matchesAnyExpectedArtist(
                     candidateTitle: cand.title,
                     uploader: cand.artist,
-                    expectedArtist: expectedArtist
+                    expectedArtists: expectedArtists
                 )
+                let strongTitleDurationMatch: Bool = {
+                    guard let exp = expectedDuration, exp >= 40, let dur = cand.duration else { return false }
+                    return abs(dur - exp) <= 6 && RealAudioService.normalised(cand.title).contains(RealAudioService.normalised(expectedTitle))
+                }()
+                guard artistOK || strongTitleDurationMatch else { continue }
+                scored.append(cand)
             }
-            .sorted { $0.confidence > $1.confidence }
+            if !scored.isEmpty { break }
+        }
+        scored.sort { $0.confidence > $1.confidence }
 
         let fallbackIDs: [String]
         if scored.isEmpty && expectedTitle.isEmpty {
@@ -969,7 +1035,7 @@ enum AudioService {
                 group.addTask {
                     var req = URLRequest(url: url)
                     req.httpMethod = "POST"
-                    req.timeoutInterval = 3.5
+                    req.timeoutInterval = 4.5
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                     req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -1031,7 +1097,7 @@ enum AudioService {
             return audio
         }
         // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
-        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 11.0) {
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 14.0) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
             return webAudio
         }
@@ -1098,7 +1164,61 @@ enum AudioService {
         }
     }
 
-    // MARK: - NetEase (scored + filters 30s previews)
+    // MARK: - Cross-script artist alias expansion (e.g. "Fei Xu" <-> "许飞", "A Qiao" <-> "阿悄")
+
+    private actor ArtistAliasCache {
+        private var cache: [String: [String]] = [:]
+        func get(_ key: String) -> [String]? { cache[key] }
+        func set(_ key: String, aliases: [String]) { cache[key] = aliases }
+    }
+
+    private static let artistAliasCache = ArtistAliasCache()
+
+    static func expandedArtistAliases(for rawArtist: String) async -> [String] {
+        let baseParts = ArtistNormalizer.splitArtists(rawArtist)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var aliases = baseParts
+        guard let primary = baseParts.first else { return aliases }
+        let isASCII = primary.unicodeScalars.allSatisfy { $0.isASCII }
+        guard isASCII, primary.count >= 2 else { return aliases }
+
+        let cacheKey = primary.lowercased()
+        if let cached = await artistAliasCache.get(cacheKey) {
+            return Array(Set(aliases + cached))
+        }
+
+        var discovered: [String] = []
+        if let encoded = primary.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let url = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=100&limit=5") {
+            var req = request(url: url, timeout: 4.0)
+            req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let result = json["result"] as? [String: Any],
+               let artists = result["artists"] as? [[String: Any]] {
+                let lowerTarget = primary.lowercased()
+                for item in artists {
+                    let name = (item["name"] as? String) ?? ""
+                    let aliasArr = (item["alias"] as? [String]) ?? []
+                    let trans = (item["trans"] as? String) ?? ""
+                    let matchText = ([name] + aliasArr + [trans]).joined(separator: " ").lowercased()
+                    if matchText.contains(lowerTarget) || artists.count == 1 {
+                        if !name.isEmpty { discovered.append(name) }
+                        discovered.append(contentsOf: aliasArr.filter { !$0.isEmpty })
+                        if !trans.isEmpty { discovered.append(trans) }
+                        break
+                    }
+                }
+            }
+        }
+        await artistAliasCache.set(cacheKey, aliases: discovered)
+        var seen = Set<String>()
+        return (aliases + discovered).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    // MARK: - NetEase (scored + filters 30s previews + cross-script artist aliases)
 
     static func resolveViaNetEase(track: Track, query: String) async -> ResolvedAudio? {
         // Fast exact path: if track already carries an official NetEase song ID (`ne:<id>`), try it directly first.
@@ -1108,64 +1228,120 @@ enum AudioService {
             if let directAudio = await resolveNetEaseSong(id: directID, fullDurationMs: expectedMs) {
                 return directAudio
             }
+            if let metingAudio = await resolveMetingNetEaseSong(id: directID, expectedDuration: track.duration) {
+                return metingAudio
+            }
         }
+
+        let expectedArtists = await expandedArtistAliases(for: track.artist)
         let effectiveQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
-        let q = effectiveQuery.isEmpty ? query : effectiveQuery
-        guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let searchURL = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=12") else { return nil }
+        var queries: [String] = []
+        let primaryQ = effectiveQuery.isEmpty ? query : effectiveQuery
+        if !primaryQ.isEmpty { queries.append(primaryQ) }
+        for alias in expectedArtists where alias.lowercased() != track.artist.lowercased() {
+            let alt = ArtistNormalizer.audioSearchQuery(title: track.title, artist: alias)
+            if !alt.isEmpty && !queries.contains(alt) { queries.append(alt) }
+        }
+        let titleOnly = ArtistNormalizer.cleanTitleForSearch(track.title)
+        if !titleOnly.isEmpty && !queries.contains(titleOnly) { queries.append(titleOnly) }
+
         let cookie = neteaseCookieHeader() ?? "os=pc; appver=2.9.7"
-        var request = URLRequest(url: searchURL)
-        request.timeoutInterval = 8
-        request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-        request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
-        request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  data.first == UInt8(ascii: "{") else {
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "搜索接口暂不可用")
-                return nil
-            }
-            guard let responseObj = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data) else {
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "搜索结果解析失败")
-                return nil
-            }
-            let ranked = (responseObj.result?.songs ?? []).compactMap { song -> (NetEaseSong, Double)? in
-                guard song.id != nil else { return nil }
-                let rawTitle = song.name ?? ""
-                if isLikelyNonOriginal(candidateTitle: rawTitle, expectedTitle: track.title) {
-                    return nil
+        var ranked: [(NetEaseSong, Double)] = []
+        var seenSongIDs = Set<Int>()
+        var anyNetworkOK = false
+        var lastErr: String?
+
+        for q in queries.prefix(3) {
+            guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let searchURL = URL(string: "https://music.163.com/api/search/get/web?s=\(encoded)&type=1&offset=0&limit=18") else { continue }
+            var req = URLRequest(url: searchURL)
+            req.timeoutInterval = 7
+            req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      data.first == UInt8(ascii: "{") else {
+                    lastErr = "搜索接口暂不可用"
+                    continue
                 }
-                let artistStr = ArtistNormalizer.normalize((song.artists ?? []).compactMap { $0.name }.joined(separator: " / "))
-                let durSec = song.duration.map { TimeInterval($0) / 1000.0 }
-                let conf = RealAudioService.score(
-                    candidateTitle: rawTitle,
-                    uploader: artistStr,
-                    duration: durSec,
-                    expectedTitle: track.title,
-                    expectedArtist: track.artist,
-                    expectedAlbum: track.album,
-                    expectedDuration: track.duration
-                )
-                let artistOK = RealAudioService.matchesExpectedArtist(
-                    candidateTitle: rawTitle,
-                    uploader: artistStr,
-                    expectedArtist: track.artist
-                )
-                return (conf >= 0.50 && artistOK) ? (song, conf) : nil
-            }.sorted { $0.1 > $1.1 }
-            for (song, _) in ranked.prefix(5) {
-                guard let songID = song.id else { continue }
-                if let resolved = await resolveNetEaseSong(id: songID, fullDurationMs: song.duration) {
-                    return resolved
+                anyNetworkOK = true
+                guard let responseObj = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data) else {
+                    lastErr = "搜索结果解析失败"
+                    continue
                 }
+                let batch = (responseObj.result?.songs ?? []).compactMap { song -> (NetEaseSong, Double)? in
+                    guard let sid = song.id, !seenSongIDs.contains(sid) else { return nil }
+                    let rawTitle = song.name ?? ""
+                    if isLikelyNonOriginal(candidateTitle: rawTitle, expectedTitle: track.title) {
+                        return nil
+                    }
+                    let artistStr = ArtistNormalizer.normalize((song.artists ?? []).compactMap { $0.name }.joined(separator: " / "))
+                    let durSec = song.duration.map { TimeInterval($0) / 1000.0 }
+                    // Score against the best matching alias so "Fei Xu" matches "许飞" cleanly.
+                    let conf = expectedArtists.map { candidateArtist in
+                        RealAudioService.score(
+                            candidateTitle: rawTitle,
+                            uploader: artistStr,
+                            duration: durSec,
+                            expectedTitle: track.title,
+                            expectedArtist: candidateArtist,
+                            expectedAlbum: track.album,
+                            expectedDuration: track.duration
+                        )
+                    }.max() ?? RealAudioService.score(
+                        candidateTitle: rawTitle,
+                        uploader: artistStr,
+                        duration: durSec,
+                        expectedTitle: track.title,
+                        expectedArtist: track.artist,
+                        expectedAlbum: track.album,
+                        expectedDuration: track.duration
+                    )
+                    let artistOK = RealAudioService.matchesAnyExpectedArtist(
+                        candidateTitle: rawTitle,
+                        uploader: artistStr,
+                        expectedArtists: expectedArtists
+                    )
+                    let strongTitleDurHit: Bool = {
+                        guard let exp = track.duration, exp >= 40, let dur = durSec else { return false }
+                        let titleNorm = RealAudioService.normalised(rawTitle)
+                        let expNorm = RealAudioService.normalised(ArtistNormalizer.cleanTitleForSearch(track.title))
+                        return !expNorm.isEmpty && titleNorm == expNorm && abs(dur - exp) <= 5
+                    }()
+                    guard (conf >= 0.48 && artistOK) || (strongTitleDurHit && conf >= 0.35) else { return nil }
+                    seenSongIDs.insert(sid)
+                    return (song, conf)
+                }
+                ranked.append(contentsOf: batch)
+                if !ranked.isEmpty { break }
+            } catch {
+                lastErr = error.localizedDescription
             }
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "无可用原唱完整播放地址（可能受版权/VIP限制）")
-            return nil
-        } catch {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: error.localizedDescription)
+        }
+
+        if !anyNetworkOK {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: lastErr ?? "搜索接口暂不可用")
             return nil
         }
+
+        ranked.sort { $0.1 > $1.1 }
+        for (song, _) in ranked.prefix(6) {
+            guard let songID = song.id else { continue }
+            if let resolved = await resolveNetEaseSong(id: songID, fullDurationMs: song.duration) {
+                return resolved
+            }
+        }
+        // Fallback: reuse top matched NetEase song IDs directly with Meting (avoids a duplicate search).
+        for (song, _) in ranked.prefix(3) {
+            guard let songID = song.id else { continue }
+            if let meting = await resolveMetingNetEaseSong(id: songID, expectedDuration: track.duration) {
+                return meting
+            }
+        }
+        await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "无可用原唱完整播放地址（可能受版权/VIP限制）")
+        return nil
     }
 }
 

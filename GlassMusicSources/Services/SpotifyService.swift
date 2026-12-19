@@ -1209,7 +1209,7 @@ final class SpotifyService: ObservableObject {
             guard !matched.id.isEmpty else { return nil }
 
             let topResp: SpotifyTopTracksResp? = try? await authorizedGET("/artists/\(matched.id)/top-tracks?market=US")
-            let albumsPage: SpotifyPaging<SpotifyArtistAlbumItem>? = try? await authorizedGET("/artists/\(matched.id)/albums?include_groups=album,single&market=US&limit=30")
+            let albumsPage: SpotifyPaging<SpotifyArtistAlbumItem>? = try? await authorizedGET("/artists/\(matched.id)/albums?include_groups=album,single&market=US&limit=50")
             let relatedResp: SpotifyRelatedArtistsResp? = try? await authorizedGET("/artists/\(matched.id)/related-artists")
             let topTracks = (topResp?.tracks ?? []).map { $0.asTrack() }
 

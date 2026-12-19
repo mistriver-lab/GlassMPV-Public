@@ -1072,4 +1072,22 @@ final class GlassMusicTests: XCTestCase {
         )
         XCTAssertGreaterThan(plainPrefersOriginal, plainPenalizesEnglish)
     }
+
+    func testMatchesAnyExpectedArtistHandlesCrossScriptAliases() {
+        XCTAssertEqual(ArtistNormalizer.normalizeSingle("Fei Xu"), "许飞")
+        XCTAssertTrue(
+            RealAudioService.matchesAnyExpectedArtist(
+                candidateTitle: "飞碟与大头",
+                uploader: "许飞",
+                expectedArtists: ["Fei Xu", "许飞"]
+            )
+        )
+        XCTAssertFalse(
+            RealAudioService.matchesAnyExpectedArtist(
+                candidateTitle: "飞碟与大头",
+                uploader: "路人翻唱",
+                expectedArtists: ["Fei Xu", "许飞"]
+            )
+        )
+    }
 }

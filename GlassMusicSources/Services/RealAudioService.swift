@@ -160,6 +160,15 @@ enum RealAudioService {
             .map { normalised($0) }
             .filter { !$0.isEmpty }
         guard !wantedArtists.isEmpty else { return true }
+        return matchesAnyExpectedArtist(candidateTitle: candidateTitle, uploader: uploader, expectedArtists: wantedArtists)
+    }
+
+    /// Cross-script aware variant: accepts an expanded list of artist aliases (e.g. ["Fei Xu", "许飞"]).
+    static func matchesAnyExpectedArtist(candidateTitle: String, uploader: String, expectedArtists: [String]) -> Bool {
+        let wantedArtists = expectedArtists
+            .map { normalised($0) }
+            .filter { !$0.isEmpty }
+        guard !wantedArtists.isEmpty else { return true }
         let titleNorm = normalised(candidateTitle)
         let uploaderNorm = normalised(uploader)
         for artistNorm in wantedArtists {
