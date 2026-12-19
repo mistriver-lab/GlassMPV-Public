@@ -1274,13 +1274,13 @@ final class SpotifyWebTokenBridge: NSObject {
                     self.latestLibClientToken = ct
                 }
                 guard let rawPls = dict["playlists"] as? [[String: Any]] else { return }
-                let parsed: [SpotifyPlaylist] = rawPls.compactMap { item in
+                let parsed: [SpotifyPlaylist] = rawPls.compactMap { item -> SpotifyPlaylist? in
                     guard let id = item["id"] as? String, !id.isEmpty,
                           let name = item["name"] as? String, !name.isEmpty else { return nil }
                     let desc = item["description"] as? String
                     let art = item["artworkURL"] as? String
                     let imgs: [SpotifyImage]? = (art?.isEmpty == false) ? [SpotifyImage(url: art!)] : nil
-                    return SpotifyPlaylist(id: id, name: name, description: desc, images: imgs, tracks: nil)
+                    return SpotifyPlaylist(id: id, name: name, description: desc, images: imgs, trackCount: nil)
                 }
                 if !parsed.isEmpty {
                     self.finishLibrary(with: WebLibraryCapture(
