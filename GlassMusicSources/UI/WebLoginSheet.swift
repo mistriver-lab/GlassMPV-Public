@@ -1,11 +1,17 @@
 import SwiftUI
 import WebKit
 
-// MARK: - In-App WKWebView Login Sheet (Auto-Captures Auth Cookies into Keychain)
+// MARK: - In-App WKWebView Login Sheet (Auto-Captures Auth Cookies & Spotify Web Token into Keychain)
+
+struct WebLoginResult: Sendable {
+    let cookieHeader: String
+    let spotifyAccessToken: String?
+    let spotifyExpiresAtMs: Int64?
+}
 
 struct WebLoginSheet: View {
     let platform: LoginPlatform
-    let onCaptured: (String) -> Void
+    let onCaptured: (WebLoginResult) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var captured = false
     @State private var statusTip: String
@@ -13,7 +19,7 @@ struct WebLoginSheet: View {
     @State private var showManualCookieInput = false
     @State private var manualCookieText = ""
 
-    init(platform: LoginPlatform, onCaptured: @escaping (String) -> Void) {
+    init(platform: LoginPlatform, onCaptured: @escaping (WebLoginResult) -> Void) {
         self.platform = platform
         self.onCaptured = onCaptured
         self._statusTip = State(initialValue: platform.loginHint)
@@ -30,7 +36,7 @@ struct WebLoginSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if platform == .spotify || platform == .qishui {
+                        if platform == .spotify {
                             Button(showManualCookieInput ? "收起" : "手动导入") {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     showManualCookieInput.toggle()
@@ -43,7 +49,7 @@ struct WebLoginSheet: View {
                     if showManualCookieInput {
                         HStack(spacing: 8) {
                             TextField(
-                                platform == .spotify ? "粘贴 sp_dc Cookie 值（Google 账号专用）" : "粘贴完整 Cookie 字符串",
+                                "粘贴 sp_dc Cookie 值（备选方案）",
                                 text: $manualCookieText
                             )
                             .textFieldStyle(.roundedBorder)
@@ -53,15 +59,10 @@ struct WebLoginSheet: View {
                             Button("保存") {
                                 let raw = manualCookieText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !raw.isEmpty else { return }
-                                let formatted: String
-                                if platform == .spotify && !raw.contains("sp_dc=") {
-                                    formatted = "sp_dc=\(raw)"
-                                } else {
-                                    formatted = raw
-                                }
+                                let formatted = raw.contains("sp_dc=") ? raw : "sp_dc=\(raw)"
                                 captured = true
                                 statusTip = "凭证已保存至 Keychain"
-                                onCaptured(formatted)
+                                onCaptured(WebLoginResult(cookieHeader: formatted, spotifyAccessToken: nil, spotifyExpiresAtMs: nil))
                                 dismiss()
                             }
                             .buttonStyle(.borderedProminent)
@@ -74,16 +75,25 @@ struct WebLoginSheet: View {
                 .padding(.vertical, 10)
                 .background(.ultraThinMaterial)
 
-                LoginWebViewContainer(platform: platform, manualCheckToken: manualCheckToken) { cookieHeader in
-                    guard !captured else { return }
-                    captured = true
-                    statusTip = "登录成功，正在保存至 Keychain…"
-                    onCaptured(cookieHeader)
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 500_000_000)
-                        dismiss()
+                LoginWebViewContainer(
+                    platform: platform,
+                    manualCheckToken: manualCheckToken,
+                    onStatusUpdate: { tip in
+                        if !captured {
+                            statusTip = tip
+                        }
+                    },
+                    onResultCaptured: { result in
+                        guard !captured else { return }
+                        captured = true
+                        statusTip = "登录成功，正在保存至 Keychain…"
+                        onCaptured(result)
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 450_000_000)
+                            dismiss()
+                        }
                     }
-                }
+                )
             }
             .navigationTitle("登录 \(platform.title)")
             .navigationBarTitleDisplayMode(.inline)
@@ -106,10 +116,14 @@ struct WebLoginSheet: View {
 private struct LoginWebViewContainer: UIViewRepresentable {
     let platform: LoginPlatform
     let manualCheckToken: Int
-    let onCookieCaptured: (String) -> Void
+    let onStatusUpdate: (String) -> Void
+    let onResultCaptured: (WebLoginResult) -> Void
+
+    static let mobileSafariUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(platform: platform, onCookieCaptured: onCookieCaptured)
+        Coordinator(platform: platform, onStatusUpdate: onStatusUpdate, onResultCaptured: onResultCaptured)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -120,11 +134,25 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         let prefs = WKWebpagePreferences()
         prefs.preferredContentMode = platform.prefersDesktopMode ? .desktop : .mobile
         config.defaultWebpagePreferences = prefs
+
+        if platform == .spotify {
+            let ucc = WKUserContentController()
+            ucc.add(context.coordinator, name: "spAuth")
+            ucc.addUserScript(WKUserScript(
+                source: SpotifyWebTokenBridge.tokenHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+        }
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.customUserAgent = platform.prefersDesktopMode
             ? BilibiliAudioResolver.desktopUA
-            : BilibiliAudioResolver.userAgent
+            : Self.mobileSafariUA
+        context.coordinator.webView = webView
         webView.load(URLRequest(url: platform.loginURL))
         return webView
     }
@@ -132,25 +160,65 @@ private struct LoginWebViewContainer: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         if context.coordinator.lastCheckToken != manualCheckToken {
             context.coordinator.lastCheckToken = manualCheckToken
-            context.coordinator.inspectCookies(in: uiView)
+            context.coordinator.inspectCookies(in: uiView, forceComplete: true)
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "spAuth")
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        coordinator.cancelPendingFallback()
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let platform: LoginPlatform
-        let onCookieCaptured: (String) -> Void
+        let onStatusUpdate: (String) -> Void
+        let onResultCaptured: (WebLoginResult) -> Void
+        weak var webView: WKWebView?
         private var didCapture = false
+        private var capturedSpotifyCookie: String?
+        private var capturedSpotifyToken: String?
+        private var capturedSpotifyExpiryMs: Int64?
+        private var didKickOpenSpotify = false
+        private var spotifyFallbackTask: Task<Void, Never>?
         var lastCheckToken = 0
 
-        init(platform: LoginPlatform, onCookieCaptured: @escaping (String) -> Void) {
+        init(
+            platform: LoginPlatform,
+            onStatusUpdate: @escaping (String) -> Void,
+            onResultCaptured: @escaping (WebLoginResult) -> Void
+        ) {
             self.platform = platform
-            self.onCookieCaptured = onCookieCaptured
+            self.onStatusUpdate = onStatusUpdate
+            self.onResultCaptured = onResultCaptured
+        }
+
+        func cancelPendingFallback() {
+            spotifyFallbackTask?.cancel()
+            spotifyFallbackTask = nil
+        }
+
+        // Handle target="_blank" / popup login windows inside the same WKWebView instead of silently dropping them.
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                let scheme = (url.scheme ?? "").lowercased()
+                if scheme == "http" || scheme == "https" {
+                    webView.load(navigationAction.request)
+                }
+            }
+            return nil
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .allow }
             let scheme = (url.scheme ?? "").lowercased()
-            // Block deep-link app launches & App Store download redirects (bilibili://, qqmusic://, itms-apps://, etc.)
+            // Block deep-link app launches & App Store download redirects (bilibili://, spotify://, itms-apps://, etc.)
             if scheme != "http" && scheme != "https" && scheme != "about" {
                 return .cancel
             }
@@ -162,36 +230,94 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            inspectCookies(in: webView)
+            inspectCookies(in: webView, forceComplete: false)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            inspectCookies(in: webView)
+            inspectCookies(in: webView, forceComplete: false)
             return .allow
         }
 
-        func inspectCookies(in webView: WKWebView) {
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard platform == .spotify, !didCapture,
+                  let dict = message.body as? [String: Any],
+                  let token = dict["accessToken"] as? String,
+                  token.count > 40 else { return }
+            capturedSpotifyToken = token
+            if let exp = dict["expiresAtMs"] as? Int64 {
+                capturedSpotifyExpiryMs = exp
+            } else if let expNum = dict["expiresAtMs"] as? NSNumber {
+                capturedSpotifyExpiryMs = expNum.int64Value
+            }
+            if let cookie = capturedSpotifyCookie {
+                completeSpotify(cookie: cookie)
+            } else if let webView {
+                inspectCookies(in: webView, forceComplete: false)
+            }
+        }
+
+        private func completeSpotify(cookie: String) {
+            guard !didCapture else { return }
+            didCapture = true
+            spotifyFallbackTask?.cancel()
+            spotifyFallbackTask = nil
+            let result = WebLoginResult(
+                cookieHeader: cookie,
+                spotifyAccessToken: capturedSpotifyToken,
+                spotifyExpiresAtMs: capturedSpotifyExpiryMs
+            )
+            let callback = onResultCaptured
+            Task { @MainActor in
+                callback(result)
+            }
+        }
+
+        func inspectCookies(in webView: WKWebView, forceComplete: Bool) {
             guard !didCapture else { return }
             let required = platform.requiredCookieNames
             let allowedDomains = platform.cookieDomains
-            let callback = onCookieCaptured
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                guard let self, !self.didCapture else { return }
-                let platformCookies = cookies.filter { cookie in
-                    guard !cookie.value.isEmpty else { return false }
+                let matchedPairs: [(String, String)] = cookies.compactMap { cookie in
+                    guard !cookie.value.isEmpty else { return nil }
                     let domain = cookie.domain.lowercased()
-                    return allowedDomains.contains { domain.contains($0) }
+                    guard allowedDomains.contains(where: { domain.contains($0) }) else { return nil }
+                    return (cookie.name, cookie.value)
                 }
-                let matched = platformCookies.contains { cookie in
-                    required.contains(cookie.name) && !cookie.value.isEmpty
-                }
-                guard matched else { return }
-                let header = platformCookies
-                    .map { "\($0.name)=\($0.value)" }
-                    .joined(separator: "; ")
-                self.didCapture = true
-                Task { @MainActor in
-                    callback(header)
+                let hasRequired = matchedPairs.contains { required.contains($0.0) }
+                guard hasRequired else { return }
+                let header = matchedPairs.map { "\($0.0)=\($0.1)" }.joined(separator: "; ")
+
+                Task { @MainActor [weak self, weak webView] in
+                    guard let self, !self.didCapture else { return }
+                    if self.platform == .spotify {
+                        self.capturedSpotifyCookie = header
+                        if self.capturedSpotifyToken != nil || forceComplete {
+                            self.completeSpotify(cookie: header)
+                            return
+                        }
+                        // Cookie captured! Now wait briefly on open.spotify.com so Spotify's own JS generates a real Bearer token.
+                        self.onStatusUpdate("已获取 Spotify 会话，正在自动同步访问令牌…")
+                        if !self.didKickOpenSpotify {
+                            self.didKickOpenSpotify = true
+                            let currentHost = (webView?.url?.host ?? "").lowercased()
+                            if !currentHost.contains("open.spotify.com"),
+                               let openURL = URL(string: "https://open.spotify.com/") {
+                                webView?.load(URLRequest(url: openURL))
+                            }
+                            self.spotifyFallbackTask = Task { [weak self] in
+                                try? await Task.sleep(nanoseconds: 5_500_000_000)
+                                await MainActor.run {
+                                    guard let self, !self.didCapture, let c = self.capturedSpotifyCookie else { return }
+                                    self.completeSpotify(cookie: c)
+                                }
+                            }
+                        }
+                        return
+                    }
+
+                    self.didCapture = true
+                    let result = WebLoginResult(cookieHeader: header, spotifyAccessToken: nil, spotifyExpiresAtMs: nil)
+                    self.onResultCaptured(result)
                 }
             }
         }

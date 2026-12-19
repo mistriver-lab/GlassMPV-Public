@@ -65,16 +65,14 @@ enum PinnedSourceStore {
 
 /// Configurable audio source resolution priority (Spotube-style decoupled Audio Source order).
 enum AudioSourcePriorityStore {
-    private static let storageKey = "GlassMusic.audioSourcePriority.v1"
-    private static let disabledKey = "GlassMusic.audioSourceDisabled.v1"
+    private static let storageKey = "GlassMusic.audioSourcePriority.v2"
+    private static let disabledKey = "GlassMusic.audioSourceDisabled.v2"
 
+    /// Streamlined 3-core audio engines: Bilibili (Chinese originals), YouTube (global), NetEase (official full tracks).
     static let defaultOrder: [AudioService.ResolvedSource] = [
-        .custom,
         .bilibili,
-        .netease,
-        .meting,
         .youtube,
-        .piped,
+        .netease,
     ]
 
     /// All configurable sources in user-defined order (for Settings UI).

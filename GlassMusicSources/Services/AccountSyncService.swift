@@ -6,8 +6,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     case spotify = "spotify"
     case bilibili = "bilibili"
     case netease = "netease"
-    case qishui = "qishui"
-    case qq = "qq"
 
     var id: String { rawValue }
 
@@ -16,8 +14,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "Spotify"
         case .bilibili: return "Bilibili"
         case .netease: return "网易云音乐"
-        case .qishui: return "汽水音乐"
-        case .qq: return "QQ 音乐"
         }
     }
 
@@ -26,29 +22,23 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
-        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
-        case .qq: return URL(string: "https://y.qq.com/n/ryqq/profile")!
         }
     }
 
-    /// Uses desktop browser mode + desktop UA to bypass mobile "Download App" landing walls.
+    /// Uses desktop browser mode only for platforms with mobile "Download App" landing walls.
     var prefersDesktopMode: Bool {
         switch self {
-        case .netease: return false
-        case .spotify, .bilibili, .qishui, .qq: return true
+        case .bilibili: return true
+        case .spotify, .netease: return false
         }
     }
 
     var loginHint: String {
         switch self {
         case .spotify:
-            return "Google 禁止在内置浏览器授权，请使用 Spotify 邮箱/密码登录，或点击下方手动导入 sp_dc"
+            return "请使用 Spotify 邮箱/密码或验证码登录（登录成功后自动捕获会话与 Token）"
         case .bilibili:
             return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
-        case .qq:
-            return "已启用桌面登录页，请点击页面右上角登录按钮完成 QQ/微信登录"
-        case .qishui:
-            return "完成网页登录后点击「检测凭证」保存（若页面提示下载 App 可手动导入 Cookie）"
         case .netease:
             return "完成登录后将自动安全保存凭证"
         }
@@ -59,8 +49,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "GlassMusic.spotify.cookie"
         case .bilibili: return BilibiliCookieStore.sessdataKeychainKey
         case .netease: return "GlassMusic.netease.cookie"
-        case .qishui: return "GlassMusic.qishui.cookie"
-        case .qq: return "GlassMusic.qq.cookie"
         }
     }
 
@@ -69,8 +57,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return ["sp_dc"]
         case .bilibili: return ["SESSDATA"]
         case .netease: return ["MUSIC_U"]
-        case .qishui: return ["sessionid", "sessionid_ss", "sid_tt", "passport_csrf_token"]
-        case .qq: return ["qqmusic_key", "qm_keyst", "p_skey"]
         }
     }
 
@@ -79,8 +65,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return ["spotify.com"]
         case .bilibili: return ["bilibili.com"]
         case .netease: return ["163.com"]
-        case .qishui: return ["douyin.com", "qishui.com", "bytedance.com"]
-        case .qq: return ["qq.com"]
         }
     }
 
@@ -89,8 +73,6 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"
         case .netease: return "cloud.fill"
-        case .qishui: return "drop.fill"
-        case .qq: return "music.quarternote.3"
         }
     }
 }
@@ -102,12 +84,9 @@ final class AccountSyncManager: ObservableObject {
     @Published var isSpotifySignedIn = false
     @Published var isNetEaseSignedIn = false
     @Published var isBilibiliSignedIn = false
-    @Published var isQishuiSignedIn = false
-    @Published var isQQSignedIn = false
     @Published var spotifyAccountName: String?
     @Published var neteaseAccountName: String?
     @Published var bilibiliAccountName: String?
-    @Published var qishuiAccountName: String?
     @Published var isSyncing = false
     @Published var syncStatusMessage: String?
     @Published var lastCloudSyncAt: Date?
@@ -142,15 +121,6 @@ final class AccountSyncManager: ObservableObject {
 
         let bili = KeychainStore.read(forKey: LoginPlatform.bilibili.keychainKey)
         isBilibiliSignedIn = !(bili ?? "").isEmpty
-
-        let qishui = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey)
-        isQishuiSignedIn = !(qishui ?? "").isEmpty
-
-        let qq = KeychainStore.readOrMigrate(
-            keychainKey: LoginPlatform.qq.keychainKey,
-            legacyDefaultsKey: "GlassMusic.plugin.qq.cookie"
-        )
-        isQQSignedIn = !(qq ?? "").isEmpty
     }
 
     func saveCookie(_ cookie: String, for platform: LoginPlatform) {
@@ -199,7 +169,6 @@ final class AccountSyncManager: ObservableObject {
         KeychainStore.delete(forKey: platform.keychainKey)
         if platform == .spotify { spotifyAccountName = nil }
         if platform == .netease { neteaseAccountName = nil }
-        if platform == .qishui { qishuiAccountName = nil }
         if platform == .bilibili {
             bilibiliAccountName = nil
             Task { await BilibiliCookieStore.shared.invalidate() }

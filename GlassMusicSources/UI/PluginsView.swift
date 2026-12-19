@@ -54,22 +54,26 @@ struct PluginsCenterView: View {
                         }
                         Spacer()
                         if signedIn {
-                            if platform == .netease || platform == .bilibili {
-                                Button("同步歌单") {
-                                    Task {
-                                        if platform == .netease {
-                                            statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
-                                        } else {
-                                            statusBanner = await accounts.syncBilibiliFavorites(into: library)
-                                        }
+                            Button("同步歌单") {
+                                Task {
+                                    switch platform {
+                                    case .netease:
+                                        statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
+                                    case .bilibili:
+                                        statusBanner = await accounts.syncBilibiliFavorites(into: library)
+                                    case .spotify:
+                                        statusBanner = await spotify.syncPersonalPlaylists(into: library)
                                     }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .tint(Color.appleMusicPink)
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(Color.appleMusicPink)
                             Button("退出", role: .destructive) {
                                 accounts.signOut(platform)
+                                if platform == .spotify {
+                                    spotify.signOut()
+                                }
                                 statusBanner = "已退出 \(platform.title)"
                             }
                             .buttonStyle(.borderless)
@@ -101,8 +105,8 @@ struct PluginsCenterView: View {
                                 Text("\(idx + 1). \(src.label)")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(isOn ? Color.primary : Color.secondary)
-                                if src == .bilibili || src == .netease {
-                                    Text("推荐")
+                                if src == .bilibili || src == .youtube {
+                                    Text("主力")
                                         .font(.system(size: 10, weight: .bold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 6)
@@ -263,9 +267,26 @@ struct PluginsCenterView: View {
             PluginConfigSheet(plugin: plugin)
         }
         .sheet(item: $loginPlatform) { platform in
-            WebLoginSheet(platform: platform) { cookie in
-                accounts.saveCookie(cookie, for: platform)
-                statusBanner = "\(platform.title) 登录成功，凭证已安全保存至 Keychain"
+            WebLoginSheet(platform: platform) { result in
+                accounts.saveCookie(result.cookieHeader, for: platform)
+                if platform == .spotify {
+                    statusBanner = "正在验证 Spotify 会话并同步账号信息…"
+                    Task {
+                        let ok = await spotify.applyWebSession(
+                            accessToken: result.spotifyAccessToken,
+                            expiresAtMs: result.spotifyExpiresAtMs,
+                            spDcCookie: result.cookieHeader
+                        )
+                        if ok {
+                            accounts.spotifyAccountName = spotify.userProfile?.displayName ?? spotify.userProfile?.id
+                            statusBanner = "Spotify 登录成功：\(accounts.spotifyAccountName ?? "已连接")"
+                        } else {
+                            statusBanner = "已保存 Spotify 会话，正在后台重试令牌同步"
+                        }
+                    }
+                } else {
+                    statusBanner = "\(platform.title) 登录成功，凭证已安全保存至 Keychain"
+                }
             }
         }
         .onAppear {
@@ -279,8 +300,6 @@ struct PluginsCenterView: View {
         case .spotify: return accounts.isSpotifySignedIn || spotify.isLoggedIn
         case .netease: return accounts.isNetEaseSignedIn
         case .bilibili: return accounts.isBilibiliSignedIn
-        case .qishui: return accounts.isQishuiSignedIn
-        case .qq: return accounts.isQQSignedIn
         }
     }
 
@@ -294,10 +313,6 @@ struct PluginsCenterView: View {
             return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
         case .bilibili:
             return accounts.isBilibiliSignedIn ? (accounts.bilibiliAccountName ?? "已安全登录 · 解锁高码率 DASH 音频") : "主力免费音源 · 登录后解锁高码率音频与收藏夹"
-        case .qishui:
-            return accounts.isQishuiSignedIn ? (accounts.qishuiAccountName ?? "已安全登录汽水音乐") : "支持抖音/汽水音乐网页一键登录保存会话"
-        case .qq:
-            return accounts.isQQSignedIn ? "已保存网页授权凭证" : "支持网页登录或直接用公开歌单链接导入"
         }
     }
 
@@ -306,19 +321,14 @@ struct PluginsCenterView: View {
         case .spotify: return Color(red: 0.11, green: 0.72, blue: 0.33)
         case .netease: return Color(red: 0.86, green: 0.16, blue: 0.20)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
-        case .qishui: return Color(red: 0.08, green: 0.68, blue: 0.88)
-        case .qq: return Color(red: 0.12, green: 0.72, blue: 0.42)
         }
     }
 
     private func sourceDescription(_ source: AudioService.ResolvedSource) -> String {
         switch source {
         case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快，已自动过滤翻唱/伴奏/付费视频"
-        case .netease: return "网易云音乐 · 官方 320k 原唱流，登录后解锁更高音质"
-        case .meting: return "Meting 公共聚合节点 · 免费多平台原唱音频补充兜底"
-        case .youtube: return "YouTube InnerTube · 欧美/日韩与国际曲库（需网络支持）"
-        case .piped: return "Piped 镜像 · YouTube 隐私代理兜底节点"
-        case .custom: return "自建解析器 · 用户自搭私有无损后端（已配置时生效）"
+        case .youtube: return "YouTube 双引擎直连 · 欧美/日韩与国际曲库，自动突破风控提取可播音频流"
+        case .netease: return "网易云音乐 · 官方完整原唱流，已强拦截 30s/45s VIP 试听片段"
         default: return source.label
         }
     }

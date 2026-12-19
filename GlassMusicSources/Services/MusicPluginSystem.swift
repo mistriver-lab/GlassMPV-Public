@@ -487,18 +487,10 @@ final class PluginManager: ObservableObject {
             capabilities: [.playlistSync, .audioSource, .lyrics]
         ),
         MusicPluginInfo(
-            id: "qqmusic-sync",
-            name: "QQ 音乐歌单与榜单插件",
-            subtitle: "粘贴 QQ 音乐歌单链接/ID 一键同步个人歌单，主页畅听 QQ 热歌榜",
-            version: "1.0.0",
-            systemIcon: "music.quarternote.3",
-            capabilities: [.metadata, .playlistSync]
-        ),
-        MusicPluginInfo(
             id: "spotify-sync",
             name: "Spotify 账号与歌单插件",
-            subtitle: "支持 App 内直填 Client ID OAuth 登录，或免登录链接同步公开歌单",
-            version: "1.1.0",
+            subtitle: "支持 App 内网页一键登录同步个人歌单，或免登录导入公开歌单",
+            version: "1.2.0",
             systemIcon: "dot.radiowaves.left.and.right",
             capabilities: [.metadata, .playlistSync]
         ),
@@ -506,17 +498,9 @@ final class PluginManager: ObservableObject {
             id: "youtube-sync",
             name: "YouTube / YTM 歌单插件",
             subtitle: "粘贴 YouTube / YouTube Music 播放列表链接一键同步，并聚合热门音乐",
-            version: "1.0.0",
+            version: "1.1.0",
             systemIcon: "play.rectangle.fill",
             capabilities: [.metadata, .playlistSync, .audioSource]
-        ),
-        MusicPluginInfo(
-            id: "custom-audio-plugin",
-            name: "自建解析器 & M3U8 插件",
-            subtitle: "接入自定义高码率音频后端，支持 Spotube 标准 M3U8 歌单导入导出",
-            version: "1.0.0",
-            systemIcon: "puzzlepiece.extension.fill",
-            capabilities: [.audioSource, .playlistSync]
         ),
     ]
 

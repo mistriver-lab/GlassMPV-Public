@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SwiftUI
+import WebKit
 
 // MARK: - Spotify Web API client
 //
@@ -170,8 +171,36 @@ final class SpotifyService: ObservableObject {
         return accessToken
     }
 
-    /// Bridges WebLogin `sp_dc` cookie from Keychain into a Spotify Web Player Bearer token
-    /// so users who sign in via WebLoginSheet immediately unlock personalized Made For You & Liked Songs on Home.
+    /// Applies a session captured directly from `WebLoginSheet` (real Bearer token + `sp_dc` cookie).
+    func applyWebSession(accessToken capturedToken: String?, expiresAtMs: Int64?, spDcCookie: String) async -> Bool {
+        let trimmedCookie = spDcCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCookie.isEmpty {
+            KeychainStore.save(trimmedCookie, forKey: LoginPlatform.spotify.keychainKey)
+        }
+        if let token = capturedToken, !token.isEmpty {
+            self.accessToken = token
+            if let expMs = expiresAtMs, expMs > 0 {
+                self.tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
+            } else {
+                self.tokenExpiry = Date().addingTimeInterval(3000)
+            }
+            UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+            if let expiry = self.tokenExpiry {
+                UserDefaults.standard.set(expiry, forKey: expiryKey)
+            }
+            self.isLoggedIn = true
+            await fetchProfile()
+            return true
+        }
+        if await refreshFromWebCookieIfAvailable() {
+            await fetchProfile()
+            return true
+        }
+        return false
+    }
+
+    /// Bridges WebLogin `sp_dc` cookie from Keychain into a Spotify Web Player Bearer token.
+    /// Uses silent WKWebView bridge when Spotify's direct endpoint enforces TOTP.
     @discardableResult
     func refreshFromWebCookieIfAvailable() async -> Bool {
         guard let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
@@ -180,39 +209,49 @@ final class SpotifyService: ObservableObject {
             return false
         }
         let cookieHeader = rawCookie.contains("sp_dc=") ? rawCookie : "sp_dc=\(rawCookie)"
-        guard let url = URL(string: "https://open.spotify.com/get_access_token?reason=transport&productType=web_player") else {
-            return false
+        // Fast path: direct endpoint (succeeds when TOTP is not enforced)
+        if let url = URL(string: "https://open.spotify.com/get_access_token?reason=transport&productType=web_player") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+            req.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                struct WebTokenResp: Decodable {
+                    var accessToken: String?
+                    var accessTokenExpirationTimestampMs: Int64?
+                    var isAnonymous: Bool?
+                }
+                if let decoded = try? JSONDecoder().decode(WebTokenResp.self, from: data),
+                   let token = decoded.accessToken, !token.isEmpty, decoded.isAnonymous != true {
+                    self.accessToken = token
+                    if let expMs = decoded.accessTokenExpirationTimestampMs {
+                        self.tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
+                    } else {
+                        self.tokenExpiry = Date().addingTimeInterval(3000)
+                    }
+                    UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+                    if let expiry = self.tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
+                    self.isLoggedIn = true
+                    return true
+                }
+            }
         }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 8
-        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
-        req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        req.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return false
-            }
-            struct WebTokenResp: Decodable {
-                var accessToken: String?
-                var accessTokenExpirationTimestampMs: Int64?
-                var isAnonymous: Bool?
-            }
-            let decoded = try JSONDecoder().decode(WebTokenResp.self, from: data)
-            guard let token = decoded.accessToken, !token.isEmpty, decoded.isAnonymous != true else {
-                return false
-            }
-            accessToken = token
-            if let expMs = decoded.accessTokenExpirationTimestampMs {
-                tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
+        // Reliable path: silent WKWebView loads open.spotify.com with sp_dc so Spotify's own JS computes TOTP & Bearer token.
+        if let refreshed = await SpotifyWebTokenBridge.shared.refreshAccessToken(usingCookieHeader: cookieHeader) {
+            self.accessToken = refreshed.token
+            if let expMs = refreshed.expiresAtMs, expMs > 0 {
+                self.tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
             } else {
-                tokenExpiry = Date().addingTimeInterval(3000)
+                self.tokenExpiry = Date().addingTimeInterval(3000)
             }
-            isLoggedIn = true
+            UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+            if let expiry = self.tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
+            self.isLoggedIn = true
             return true
-        } catch {
-            return false
         }
+        return false
     }
 
     private func refreshAccessToken() async -> Bool {
@@ -249,8 +288,8 @@ final class SpotifyService: ObservableObject {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-            _ = await refreshAccessToken()
-            guard let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
+            let refreshed = await refreshAccessToken() || await refreshFromWebCookieIfAvailable()
+            guard refreshed, let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
             request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
             let (retryData, _) = try await URLSession.shared.data(for: request)
             return try JSONDecoder().decode(T.self, from: retryData)
@@ -304,6 +343,32 @@ final class SpotifyService: ObservableObject {
         } catch {
             return []
         }
+    }
+
+    /// Syncs the signed-in user's Spotify playlists and Liked Songs directly into LibraryStore.
+    func syncPersonalPlaylists(into library: LibraryStore) async -> String {
+        if !isLoggedIn {
+            _ = await refreshFromWebCookieIfAvailable()
+        }
+        guard isLoggedIn else {
+            return "Spotify 登录态已失效，请重新登录"
+        }
+        await fetchProfile()
+        var syncedCount = 0
+        let liked = await fetchLikedTracks()
+        if !liked.isEmpty {
+            library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "Spotify · 已点赞的歌曲", tracks: liked)
+            syncedCount += 1
+        }
+        let playlists = await fetchPlaylists()
+        for pl in playlists.prefix(12) {
+            let tracks = await fetchPlaylistTracks(pl.id)
+            if !tracks.isEmpty {
+                library.upsertSyncedPlaylist(id: "plugin:spotify:\(pl.id)", name: pl.name, tracks: tracks)
+                syncedCount += 1
+            }
+        }
+        return syncedCount > 0 ? "已同步 \(syncedCount) 个 Spotify 歌单" : "未获取到可同步的 Spotify 歌单"
     }
 
     func searchTracks(_ query: String) async -> [Track] {
@@ -495,4 +560,181 @@ private struct SpotifyArtistAlbumItem: Decodable {
     var total_tracks: Int?
     var release_date: String?
     var images: [SpotifyImage]?
+}
+
+// MARK: - Silent WKWebView Bridge for Spotify Web Player Bearer Token (Zero-TOTP Maintenance)
+
+@MainActor
+final class SpotifyWebTokenBridge: NSObject {
+    static let shared = SpotifyWebTokenBridge()
+
+    static let tokenHookScript = """
+    (function() {
+      if (window.__gmSpotifyHooked) return;
+      window.__gmSpotifyHooked = true;
+      var sent = false;
+      function emit(token, expiresAtMs) {
+        if (sent || !token || typeof token !== 'string' || token.length < 40) return;
+        sent = true;
+        try {
+          window.webkit.messageHandlers.spAuth.postMessage({
+            accessToken: token,
+            expiresAtMs: expiresAtMs || (Date.now() + 3300000)
+          });
+        } catch (e) {}
+      }
+
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function(input, init) {
+          try {
+            var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+            var headers = (init && init.headers) || (input && input.headers);
+            if (headers && (reqUrl.indexOf('api.spotify.com') !== -1 || reqUrl.indexOf('api-partner.spotify.com') !== -1)) {
+              var auth = null;
+              if (typeof headers.get === 'function') {
+                auth = headers.get('Authorization') || headers.get('authorization');
+              } else {
+                auth = headers['Authorization'] || headers['authorization'];
+              }
+              if (auth && auth.indexOf('Bearer ') === 0) {
+                emit(auth.slice(7).trim(), Date.now() + 3000000);
+              }
+            }
+          } catch (e) {}
+          var p = origFetch.apply(this, arguments);
+          try {
+            var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+            if (u.indexOf('get_access_token') !== -1 || u.indexOf('/api/token') !== -1) {
+              p.then(function(res) {
+                res.clone().json().then(function(data) {
+                  if (data && data.accessToken && data.isAnonymous !== true) {
+                    emit(data.accessToken, data.accessTokenExpirationTimestampMs);
+                  }
+                }).catch(function(){});
+              }).catch(function(){});
+            }
+          } catch (e) {}
+          return p;
+        };
+      }
+
+      var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+      XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+        try {
+          if (name && name.toLowerCase() === 'authorization' && typeof value === 'string' && value.indexOf('Bearer ') === 0) {
+            emit(value.slice(7).trim(), Date.now() + 3000000);
+          }
+        } catch (e) {}
+        return origSetHeader.apply(this, arguments);
+      };
+    })();
+    """
+
+    private var webView: WKWebView?
+    private var bridge: SpotifyMsgBridge?
+    private var continuation: CheckedContinuation<(token: String, expiresAtMs: Int64?)?, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func refreshAccessToken(usingCookieHeader cookieHeader: String, timeoutSeconds: TimeInterval = 10.0) async -> (token: String, expiresAtMs: Int64?)? {
+        finish(with: nil)
+
+        let spDcValue = Self.extractSpDc(from: cookieHeader)
+        guard !spDcValue.isEmpty else { return nil }
+
+        return await withCheckedContinuation { cont in
+            self.continuation = cont
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .mobile
+            config.defaultWebpagePreferences = prefs
+
+            let msgBridge = SpotifyMsgBridge { [weak self] dict in
+                guard let self, let token = dict["accessToken"] as? String, token.count > 40 else { return }
+                let expMs = (dict["expiresAtMs"] as? NSNumber)?.int64Value
+                self.finish(with: (token, expMs))
+            }
+            self.bridge = msgBridge
+
+            let ucc = WKUserContentController()
+            ucc.add(msgBridge, name: "spAuth")
+            ucc.addUserScript(WKUserScript(
+                source: Self.tokenHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: config)
+            wv.isHidden = true
+            wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+            self.webView = wv
+
+            if let cookie = HTTPCookie(properties: [
+                .domain: ".spotify.com",
+                .path: "/",
+                .name: "sp_dc",
+                .value: spDcValue,
+                .secure: "TRUE",
+            ]) {
+                config.websiteDataStore.httpCookieStore.setCookie(cookie) {
+                    Task { @MainActor [weak wv] in
+                        if let url = URL(string: "https://open.spotify.com/") {
+                            wv?.load(URLRequest(url: url))
+                        }
+                    }
+                }
+            } else {
+                finish(with: nil)
+                return
+            }
+
+            timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    self?.finish(with: nil)
+                }
+            }
+        }
+    }
+
+    private func finish(with result: (token: String, expiresAtMs: Int64?)?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        if let wv = webView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "spAuth")
+            wv.loadHTMLString("", baseURL: nil)
+        }
+        webView = nil
+        bridge = nil
+        if let cont = continuation {
+            continuation = nil
+            cont.resume(returning: result)
+        }
+    }
+
+    private static func extractSpDc(from header: String) -> String {
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("sp_dc=") {
+                return String(trimmed.dropFirst("sp_dc=".count))
+            }
+        }
+        return header.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+@MainActor
+private final class SpotifyMsgBridge: NSObject, WKScriptMessageHandler {
+    let onMessage: @MainActor ([String: Any]) -> Void
+    init(onMessage: @escaping @MainActor ([String: Any]) -> Void) {
+        self.onMessage = onMessage
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let dict = message.body as? [String: Any] {
+            onMessage(dict)
+        }
+    }
 }

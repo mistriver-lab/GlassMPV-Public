@@ -153,7 +153,7 @@ enum AudioService {
                 }
 
             case .youtube:
-                if let ytAudio = await withTimeout(seconds: 7.0, operation: {
+                if let ytAudio = await withTimeout(seconds: 12.5, operation: {
                     await resolveViaInnerTube(query: query, expectedTitle: track.title, knownVideoID: resolvedVideoID)
                 }) ?? nil {
                     let verdict = await probePlayable(ytAudio, expectedDuration: track.duration)
@@ -301,9 +301,11 @@ enum AudioService {
                 return .invalid("空音频流")
             }
             let totalBytes = parseTotalLength(from: http)
-            let isLongSong = (expectedDuration ?? 180) >= 75
-            // 30s MP3 @ 128kbps ≈ 480KB; reject tiny clipped/VIP preview files (< 620KB) for normal full-length songs.
-            if isLongSong, let totalBytes, totalBytes > 0, totalBytes < 620_000 {
+            let expectedSec = expectedDuration ?? 180
+            let isLongSong = expectedSec >= 75
+            // 30s~45s VIP preview MP3 @ 128kbps is ~480KB~720KB; require at least ~84kbps * expectedDuration (min 850KB) for full songs.
+            let minFullBytes = max(Int64(850_000), Int64(expectedSec * 10_500))
+            if isLongSong, let totalBytes, totalBytes > 0, totalBytes < minFullBytes {
                 return .invalid("疑似 VIP 试听片段（仅 \(totalBytes / 1024) KB）")
             }
             return .valid(contentLength: totalBytes)
@@ -473,18 +475,9 @@ enum AudioService {
             } ?? nil
         case .youtube:
             guard let vid = candidate.videoID else { return (nil, "缺少 YouTube 视频 ID") }
-            let yt = await withTimeout(seconds: 7.0) {
+            resolved = await withTimeout(seconds: 12.5) {
                 await innerTubeAudio(videoID: vid)
             } ?? nil
-            if let yt {
-                resolved = yt
-            } else {
-                // Fast fallback to Piped if InnerTube fails on this video
-                let dummy = Track(id: candidate.id, title: candidate.title, artist: candidate.artist, youtubeVideoID: vid)
-                resolved = await withTimeout(seconds: 5.0) {
-                    await RealAudioService.resolveReal(track: dummy, overrideVideoID: vid)
-                } ?? nil
-            }
         case .piped:
             guard let vid = candidate.videoID else { return (nil, "缺少 Piped 视频 ID") }
             let dummy = Track(id: candidate.id, title: candidate.title, artist: candidate.artist, youtubeVideoID: vid)
@@ -618,8 +611,14 @@ enum AudioService {
     }
 
     private static func resolveNetEaseSong(id: Int, fullDurationMs: Int?) async -> ResolvedAudio? {
-        let cookie = neteaseCookieHeader() ?? "os=pc; appver=2.9.7"
-        // Primary: verified v0 player/url endpoint with percent-encoded brackets (avoids v1 concatenated 400 JSON bug).
+        let baseCookie = "os=pc; appver=2.9.7"
+        let cookie: String
+        if let userCookie = neteaseCookieHeader() {
+            cookie = "\(baseCookie); \(userCookie)"
+        } else {
+            cookie = baseCookie
+        }
+        // Primary: verified v0 player/url endpoint with strict VIP trial detection (freeTrialInfo / jd-musicrep-ts / duration ratio).
         if let url = URL(string: "https://music.163.com/api/song/enhance/player/url?ids=%5B\(id)%5D&br=320000") {
             var req = request(url: url, timeout: 8)
             req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
@@ -632,8 +631,12 @@ enum AudioService {
                let item = decoded.data?.first,
                let str = item.url, !str.isEmpty,
                let audioURL = URL(string: str) {
-                let isShortTrial = (fullDurationMs ?? 0) > 60_000 && (item.time ?? 0) > 0 && (item.time ?? 0) <= 35_000
-                if !isShortTrial {
+                // Hard reject VIP free-trial clips (30s / 45s excerpts)
+                let hasTrialMeta = item.isFreeTrial || str.lowercased().contains("jd-musicrep-ts")
+                let expectedMs = fullDurationMs ?? 0
+                let actualMs = item.time ?? 0
+                let isShortTrial = expectedMs > 60_000 && actualMs > 0 && (actualMs <= 55_000 || Double(actualMs) < Double(expectedMs) * 0.55)
+                if !hasTrialMeta && !isShortTrial {
                     await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(id)")
                     return ResolvedAudio(
                         url: audioURL,
@@ -642,22 +645,9 @@ enum AudioService {
                         providerDetail: "netease:\(id)",
                         headers: ["Referer": "https://music.163.com/"]
                     )
+                } else {
+                    await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "已过滤网易云 VIP 试听片段(\(id))")
                 }
-            }
-        }
-        // Fallback: NetEase public outer redirect URL (validated downstream by probePlayable to filter 404/30s trials).
-        if let outerURL = URL(string: "https://music.163.com/song/media/outer/url?id=\(id).mp3") {
-            let candidate = ResolvedAudio(
-                url: outerURL,
-                source: .netease,
-                format: .mp3,
-                providerDetail: "netease-outer:\(id)",
-                headers: ["Referer": "https://music.163.com/", "User-Agent": BilibiliAudioResolver.desktopUA]
-            )
-            let verdict = await probePlayable(candidate, expectedDuration: fullDurationMs.map { TimeInterval($0) / 1000.0 })
-            if verdict.isValid {
-                await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease-outer:\(id)")
-                return candidate
             }
         }
         return nil
@@ -730,6 +720,7 @@ enum AudioService {
 
     private struct InnerTubeClientProfile: Sendable {
         let name: String
+        let clientID: String
         let version: String
         let userAgent: String
         let deviceMake: String?
@@ -742,26 +733,20 @@ enum AudioService {
 
     private static let innerTubeClients: [InnerTubeClientProfile] = [
         InnerTubeClientProfile(
-            name: "ANDROID_VR", version: "1.62.27",
+            name: "ANDROID_VR", clientID: "28", version: "1.62.27",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: "12L",
             androidSdkVersion: 32, embedURL: nil
         ),
         InnerTubeClientProfile(
-            name: "IOS_MUSIC", version: "8.05.51",
-            userAgent: "com.google.ios.youtubemusic/8.05.51 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            name: "IOS", clientID: "5", version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
             androidSdkVersion: nil, embedURL: nil
         ),
         InnerTubeClientProfile(
-            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", version: "2.0",
-            userAgent: "Mozilla/5.0 (PlayStation; PlayStation 5/2.26) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0 Safari/605.1.15",
-            deviceMake: nil, deviceModel: nil, osName: nil, osVersion: nil,
-            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
-        ),
-        InnerTubeClientProfile(
-            name: "IOS", version: "20.10.4",
-            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            name: "IOS_MUSIC", clientID: "26", version: "8.05.51",
+            userAgent: "com.google.ios.youtubemusic/8.05.51 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
             androidSdkVersion: nil, embedURL: nil
         ),
@@ -882,9 +867,11 @@ enum AudioService {
                 group.addTask {
                     var req = URLRequest(url: url)
                     req.httpMethod = "POST"
-                    req.timeoutInterval = 5.5
+                    req.timeoutInterval = 3.5
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+                    req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
                     var clientDict: [String: Any] = [
                         "clientName": profile.name, "clientVersion": profile.version, "hl": "zh-CN", "gl": "US",
                     ]
@@ -941,8 +928,13 @@ enum AudioService {
             await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(audio.providerDetail)")
             return audio
         }
+        // Fallback: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 8.5) {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
+            return webAudio
+        }
         await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: outcome.reason)
-        await AppLogger.shared.log(.audio, "YouTube InnerTube failed \(videoID): \(outcome.reason)")
+        await AppLogger.shared.log(.audio, "YouTube InnerTube + WebKit failed \(videoID): \(outcome.reason)")
         return nil
     }
 
@@ -1135,11 +1127,22 @@ struct NetEaseSearchResponse: Decodable {
     enum CodingKeys: String, CodingKey { case result }
 }
 
+struct NetEaseFreeTrialInfo: Decodable {
+    var start: Int?
+    var end: Int?
+}
+
 struct NetEasePlayerItem: Decodable {
     var id: Int?
     var url: String?
     var br: Int?
     var time: Int?
+    var size: Int?
+    var freeTrialInfo: NetEaseFreeTrialInfo?
+
+    var isFreeTrial: Bool {
+        freeTrialInfo != nil
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1147,9 +1150,11 @@ struct NetEasePlayerItem: Decodable {
         url = try c.decodeIfPresent(String.self, forKey: .url)
         br = try c.decodeIfPresent(Int.self, forKey: .br)
         time = try c.decodeIfPresent(Int.self, forKey: .time)
+        size = try c.decodeIfPresent(Int.self, forKey: .size)
+        freeTrialInfo = try c.decodeIfPresent(NetEaseFreeTrialInfo.self, forKey: .freeTrialInfo)
     }
 
-    enum CodingKeys: String, CodingKey { case id, url, br, time }
+    enum CodingKeys: String, CodingKey { case id, url, br, time, size, freeTrialInfo }
 }
 
 struct NetEasePlayerResponse: Decodable {

@@ -420,12 +420,12 @@ final class AudioPlayerManager: ObservableObject {
                     guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
                     self.assetDuration = assetSeconds
                     self.updateNowPlaying()
-                    // Reject 30s/40s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
+                    // Reject 30s/45s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
                     if allowAutoFallback,
                        resolved.source != .local && resolved.source != .demo,
                        let expected = self.currentTrack?.duration,
                        expected >= 75,
-                       assetSeconds <= 42 {
+                       (assetSeconds <= 55 || assetSeconds < expected * 0.55) {
                         Task {
                             await self.handleItemFailed(
                                 generation: generation,

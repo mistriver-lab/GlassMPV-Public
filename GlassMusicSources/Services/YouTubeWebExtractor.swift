@@ -1,0 +1,278 @@
+import Foundation
+import WebKit
+
+// MARK: - iOS Native Silent WKWebView YouTube Audio Extractor
+//
+// Why this works when pure URLSession InnerTube fails behind shared/proxy IPs:
+//  * YouTube enforces BotGuard / PoToken / SABR checks on anonymous InnerTube API calls,
+//    returning `LOGIN_REQUIRED: Sign in to confirm you're not a bot`.
+//  * Loading `https://m.youtube.com/watch?v=<id>` inside a real iOS WKWebView runs YouTube's
+//    official mobile web JS (BotGuard + signature deciphering) and generates iOS Safari-compatible
+//    HLS (`.m3u8`) or `audio/mp4` / progressive MP4 streams (`googlevideo.com/videoplayback`).
+//  * We hook `window.fetch`, `XMLHttpRequest`, `ytInitialPlayerResponse`, and `<video>.currentSrc`
+//    via a lightweight WKUserScript and immediately hand the real stream URL + matching headers
+//    to AVPlayer for native lock-screen / background playback.
+
+@MainActor
+final class YouTubeWebExtractor: NSObject {
+    static let shared = YouTubeWebExtractor()
+
+    private static let mobileSafariUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+
+    private var activeWebView: WKWebView?
+    private var activeHandler: MessageBridge?
+    private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
+    private var activeVideoID: String = ""
+    private var timeoutTask: Task<Void, Never>?
+
+    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 8.5) async -> ResolvedAudio? {
+        guard !videoID.isEmpty else { return nil }
+        // Cancel any previous in-flight extraction cleanly
+        finish(with: nil)
+
+        return await withCheckedContinuation { continuation in
+            self.activeContinuation = continuation
+            self.activeVideoID = videoID
+
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .default()
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .mobile
+            config.defaultWebpagePreferences = prefs
+
+            let bridge = MessageBridge { [weak self] payload in
+                self?.handleCapturedPayload(payload)
+            }
+            self.activeHandler = bridge
+
+            let ucc = WKUserContentController()
+            ucc.add(bridge, name: "ytAudio")
+            ucc.addUserScript(WKUserScript(
+                source: Self.hookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
+            webView.isHidden = true
+            webView.customUserAgent = Self.mobileSafariUA
+            webView.navigationDelegate = self
+            self.activeWebView = webView
+
+            if let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en") {
+                var req = URLRequest(url: watchURL)
+                req.timeoutInterval = timeoutSeconds
+                webView.load(req)
+            } else {
+                finish(with: nil)
+                return
+            }
+
+            timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    self?.finish(with: nil)
+                }
+            }
+        }
+    }
+
+    private func handleCapturedPayload(_ payload: [String: Any]) {
+        guard activeContinuation != nil else { return }
+        guard let urlStr = payload["url"] as? String,
+              let streamURL = URL(string: urlStr),
+              urlStr.hasPrefix("https://") else { return }
+
+        let rawFmt = (payload["format"] as? String ?? "").lowercased()
+        let format: AudioStreamFormat = (rawFmt == "hls" || urlStr.contains(".m3u8") || urlStr.contains("manifest.googlevideo.com"))
+            ? .hls
+            : .aacMP4
+        let kind = payload["kind"] as? String ?? "web"
+        let vid = activeVideoID
+
+        let headers: [String: String] = [
+            "User-Agent": Self.mobileSafariUA,
+            "Origin": "https://m.youtube.com",
+            "Referer": "https://m.youtube.com/",
+        ]
+        let resolved = ResolvedAudio(
+            url: streamURL,
+            source: .youtube,
+            format: format,
+            providerDetail: "yt-webkit:\(kind)(\(format.rawValue))",
+            headers: headers
+        )
+        Task {
+            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue))")
+        }
+        finish(with: resolved)
+    }
+
+    private func finish(with result: ResolvedAudio?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        if let webView = activeWebView {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "ytAudio")
+            webView.loadHTMLString("", baseURL: nil)
+        }
+        activeWebView = nil
+        activeHandler = nil
+        if let cont = activeContinuation {
+            activeContinuation = nil
+            cont.resume(returning: result)
+        }
+    }
+
+    private static let hookScript = """
+    (function() {
+      if (window.__gmYTHooked) return;
+      window.__gmYTHooked = true;
+      var sent = false;
+      function emit(url, format, kind) {
+        if (sent || !url || typeof url !== 'string') return;
+        if (!url.startsWith('https://')) return;
+        if (url.indexOf('googlevideo.com') === -1 && url.indexOf('.m3u8') === -1) return;
+        sent = true;
+        try {
+          window.webkit.messageHandlers.ytAudio.postMessage({ url: url, format: format, kind: kind });
+        } catch (e) {}
+      }
+
+      function pickFromStreamingData(sd, kind) {
+        if (!sd || sent) return;
+        // 1. Prefer direct audio/mp4 (itag 140)
+        if (Array.isArray(sd.adaptiveFormats)) {
+          var mp4Audios = sd.adaptiveFormats.filter(function(f) {
+            return f && f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('audio/mp4') !== -1;
+          });
+          mp4Audios.sort(function(a, b) {
+            if (a.itag === 140 && b.itag !== 140) return -1;
+            if (b.itag === 140 && a.itag !== 140) return 1;
+            return (b.bitrate || 0) - (a.bitrate || 0);
+          });
+          if (mp4Audios.length > 0) {
+            emit(mp4Audios[0].url, 'aacMP4', kind + '-af');
+            return;
+          }
+        }
+        // 2. Native iOS HLS manifest (AVPlayer plays this natively with full seek & background audio)
+        if (sd.hlsManifestUrl) {
+          emit(sd.hlsManifestUrl, 'hls', kind + '-hls');
+          return;
+        }
+        // 3. Progressive MP4 (itag 18 etc.)
+        if (Array.isArray(sd.formats)) {
+          var muxed = sd.formats.filter(function(f) {
+            return f && f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('mp4') !== -1;
+          });
+          if (muxed.length > 0) {
+            emit(muxed[0].url, 'aacMP4', kind + '-fmt');
+            return;
+          }
+        }
+      }
+
+      // Hook fetch to intercept /youtubei/v1/player responses and direct videoplayback requests
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function(input, init) {
+          var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+          if (reqUrl.indexOf('googlevideo.com/videoplayback') !== -1 && reqUrl.indexOf('mime=audio%2Fmp4') !== -1) {
+            emit(reqUrl, 'aacMP4', 'fetch-gv');
+          } else if (reqUrl.indexOf('manifest.googlevideo.com') !== -1 && reqUrl.indexOf('.m3u8') !== -1) {
+            emit(reqUrl, 'hls', 'fetch-hls');
+          }
+          var p = origFetch.apply(this, arguments);
+          if (reqUrl.indexOf('/youtubei/v1/player') !== -1) {
+            p.then(function(res) {
+              try {
+                res.clone().json().then(function(data) {
+                  if (data && data.streamingData) pickFromStreamingData(data.streamingData, 'fetch-player');
+                }).catch(function(){});
+              } catch (e) {}
+            }).catch(function(){});
+          }
+          return p;
+        };
+      }
+
+      // Hook XHR as well
+      var origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__gmURL = (typeof url === 'string') ? url : '';
+        if (this.__gmURL.indexOf('googlevideo.com/videoplayback') !== -1 && this.__gmURL.indexOf('mime=audio%2Fmp4') !== -1) {
+          emit(this.__gmURL, 'aacMP4', 'xhr-gv');
+        }
+        this.addEventListener('load', function() {
+          if (this.__gmURL && this.__gmURL.indexOf('/youtubei/v1/player') !== -1) {
+            try {
+              var data = JSON.parse(this.responseText);
+              if (data && data.streamingData) pickFromStreamingData(data.streamingData, 'xhr-player');
+            } catch (e) {}
+          }
+        });
+        return origOpen.apply(this, arguments);
+      };
+
+      // Poll ytInitialPlayerResponse and <video> element once DOM is ready
+      function scanDOM() {
+        if (sent) return;
+        try {
+          if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
+            pickFromStreamingData(window.ytInitialPlayerResponse.streamingData, 'initial');
+          }
+          var v = document.querySelector('video');
+          if (v) {
+            v.muted = true;
+            var src = v.currentSrc || v.src || '';
+            if (src && src.startsWith('https://')) {
+              var isHls = src.indexOf('.m3u8') !== -1 || src.indexOf('manifest.googlevideo.com') !== -1;
+              emit(src, isHls ? 'hls' : 'aacMP4', 'video-src');
+            } else if (v.paused) {
+              try { v.play().catch(function(){}); } catch(e) {}
+            }
+          }
+        } catch (e) {}
+      }
+      var timer = setInterval(function() {
+        if (sent) { clearInterval(timer); return; }
+        scanDOM();
+      }, 350);
+      setTimeout(function() { clearInterval(timer); }, 8000);
+    })();
+    """
+}
+
+extension YouTubeWebExtractor: WKNavigationDelegate {
+    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in
+            _ = try? await webView.evaluateJavaScript("""
+            (function(){
+              var v = document.querySelector('video');
+              if (v) { v.muted = true; try { v.play().catch(function(){}); } catch(e){} }
+              var btn = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], .player-controls-content button');
+              if (btn) { try { btn.click(); } catch(e){} }
+            })();
+            """)
+        }
+    }
+}
+
+@MainActor
+private final class MessageBridge: NSObject, WKScriptMessageHandler {
+    let onMessage: @MainActor ([String: Any]) -> Void
+    init(onMessage: @escaping @MainActor ([String: Any]) -> Void) {
+        self.onMessage = onMessage
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let dict = message.body as? [String: Any] {
+            onMessage(dict)
+        }
+    }
+}
