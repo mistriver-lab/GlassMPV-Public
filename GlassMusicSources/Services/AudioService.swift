@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 // MARK: - Audio resolution: Piped first, YouTube InnerTube second, NetEase last
 //
@@ -232,7 +232,7 @@ enum AudioService {
     ]
 
     private static let originalBonusKeywords: [String] = [
-        "官方", "official", "原版", "原唱", "mv", "hi-res", "hires", "flac", "无损", "动态歌词", "歌词版", "audio"
+        "官方", "official", "mv", "hi-res", "hires", "flac", "无损", "动态歌词", "歌词版", "audio"
     ]
 
     /// Detects covers, instrumentals, tutorials, reactions, and sped-up edits unless the expected title itself asks for them.
@@ -942,7 +942,7 @@ enum AudioService {
             return audio
         }
         // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
-        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 8.5) {
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 11.0) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
             return webAudio
         }

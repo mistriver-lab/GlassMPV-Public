@@ -329,7 +329,7 @@ struct SearchView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(track.displayTitle)
                                         .font(.body.weight(.medium))
-                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
                                         .lineLimit(1)
                                     HStack(spacing: 4) {
                                         Text(track.displayArtist)

@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 import WebKit
 
 // MARK: - In-App WKWebView Login Sheet (Auto-Captures Auth Cookies & Spotify Web Token into Keychain)
@@ -95,7 +95,7 @@ struct WebLoginSheet: View {
                                 onCaptured(WebLoginResult(cookieHeader: formatted))
                                 dismiss()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(WhitePillButtonStyle())
                             .tint(Color.appleMusicPink)
                             .controlSize(.small)
                         }

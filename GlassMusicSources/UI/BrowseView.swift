@@ -180,7 +180,7 @@ struct BrowseView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(track.displayTitle)
                                                 .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                                .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
                                                 .lineLimit(1)
                                             Text(track.displayArtist)
                                                 .font(.caption)

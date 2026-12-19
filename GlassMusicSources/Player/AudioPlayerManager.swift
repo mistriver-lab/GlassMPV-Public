@@ -92,6 +92,8 @@ final class AudioPlayerManager: ObservableObject {
                 Task { [weak self] in
                     _ = await self?.extendQueueIfNeeded(seed: seed)
                 }
+            } else if !autoPlayEnabled {
+                discardAutoPlayTracks()
             }
         }
     }
@@ -134,6 +136,16 @@ final class AudioPlayerManager: ObservableObject {
     private var pendingResumeAt: TimeInterval?
     private var userDidSeekNearEnd = false
     private var pendingPinCandidate: (candidate: AudioService.AudioCandidate, track: Track)?
+    private struct SourceSnapshot {
+        let audio: ResolvedAudio
+        let candidateID: String?
+        let title: String?
+        let artist: String?
+        let resumeAt: TimeInterval?
+    }
+    private var currentResolvedAudio: ResolvedAudio?
+    private var rollbackSnapshot: SourceSnapshot?
+    private static let lyricsOffsetStoreKey = "GlassMusic.lyricsOffsetByTrack"
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
     private var consecutiveFailedTracks: Int = 0
     private var nowPlayingArtwork: MPMediaItemArtwork?
@@ -251,7 +263,60 @@ final class AudioPlayerManager: ObservableObject {
         if shuffleEnabled {
             rebuildShuffleOrder(anchoring: index)
         }
+        healQueueArtwork()
         await startLoadCurrent()
+    }
+
+    /// 关闭无限续播时移除队列中已追加的自动推荐曲目（不影响当前播放与用户手动队列）。
+    func discardAutoPlayTracks() {
+        guard !autoPlayAddedIDs.isEmpty else { return }
+        var indicesToRemove = IndexSet()
+        for (idx, t) in queue.enumerated() where idx != currentIndex && autoPlayAddedIDs.contains(t.id) {
+            indicesToRemove.insert(idx)
+        }
+        if !indicesToRemove.isEmpty { removeFromQueue(at: indicesToRemove) }
+        autoPlayAddedIDs = []
+    }
+
+    private var artworkHealTask: Task<Void, Never>?
+
+    /// 队列封面预取与修复：预热即将播放的封面，并为缺失/被清空占位封面的曲目按「歌名+歌手」回填正确专辑封面。
+    func healQueueArtwork(maxCount: Int = 40) {
+        let upcomingURLs = queue.dropFirst(max(0, currentIndex)).prefix(24).compactMap(\.artworkURL)
+        ArtworkImageCache.shared.prefetch(Array(upcomingURLs))
+        let targets: [(String, String, String)] = queue
+            .filter { $0.artworkURL == nil }
+            .prefix(maxCount)
+            .map { ($0.id, $0.displayTitle, $0.displayArtist) }
+        guard !targets.isEmpty else { return }
+        artworkHealTask?.cancel()
+        artworkHealTask = Task { [weak self] in
+            await withTaskGroup(of: (String, URL?).self) { group in
+                var iterator = targets.makeIterator()
+                var active = 0
+                while active < 4, let t = iterator.next() {
+                    group.addTask { (t.0, await ArtworkImageCache.shared.backfillArtworkURL(title: t.1, artist: t.2)) }
+                    active += 1
+                }
+                for await (id, url) in group {
+                    if Task.isCancelled { break }
+                    if let url { self?.applyArtwork(url, toTrackID: id) }
+                    if let t = iterator.next() {
+                        group.addTask { (t.0, await ArtworkImageCache.shared.backfillArtworkURL(title: t.1, artist: t.2)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyArtwork(_ url: URL, toTrackID id: String) {
+        ArtworkImageCache.shared.prefetch([url])
+        for i in queue.indices where queue[i].id == id && queue[i].artworkURL == nil {
+            queue[i].artworkURL = url
+        }
+        if currentTrack?.id == id, currentTrack?.artworkURL == nil {
+            currentTrack?.artworkURL = url
+        }
     }
 
     var remainingUpcomingCount: Int {
@@ -267,7 +332,8 @@ final class AudioPlayerManager: ObservableObject {
     @discardableResult
     func extendQueueIfNeeded(seed: Track? = nil, force: Bool = false) async -> Int {
         guard let seedTrack = seed ?? currentTrack else { return 0 }
-        guard force || (autoPlayEnabled && repeatMode != .one && remainingUpcomingCount <= 2) else { return 0 }
+        // 无限续播只在歌单/专辑/队列已播到最后一首时才启用，避免与歌单顺序对冲。
+        guard force || (autoPlayEnabled && repeatMode != .one && remainingUpcomingCount == 0) else { return 0 }
         if let existingTask = activeExtendTask {
             return await existingTask.value
         }
@@ -296,12 +362,21 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             let currentIDs = Set(self.queue.map(\.id))
-            let filtered = fetched.filter { track in
+            var filtered = fetched.filter { track in
                 guard !currentIDs.contains(track.id) else { return false }
                 if let blocked = self.isTrackBlocked, blocked(track) { return false }
                 return true
             }
             guard !filtered.isEmpty else { return 0 }
+            // 推荐曲目常被统一套上电台歌单封面/种子曲封面，先清空再按单曲回填。
+            if let ph = SpotifyService.detectPlaceholderArtworkURL(in: filtered) {
+                for i in filtered.indices where filtered[i].artworkURL?.absoluteString == ph { filtered[i].artworkURL = nil }
+            }
+            if let seedArt = seedTrack.artworkURL {
+                for i in filtered.indices where filtered[i].artworkURL == seedArt && filtered[i].album != seedTrack.album {
+                    filtered[i].artworkURL = nil
+                }
+            }
 
             let startIdx = self.queue.count
             self.queue.append(contentsOf: filtered)
@@ -317,6 +392,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
             await AppLogger.shared.log(.player, "Autoplay extended queue by +\(filtered.count) tracks (seed: \(seedTrack.displayTitle))")
+            self.healQueueArtwork()
             return filtered.count
         }
         activeExtendTask = task
@@ -484,6 +560,17 @@ final class AudioPlayerManager: ObservableObject {
     private func switchSource(to candidate: AudioService.AudioCandidate, generation: Int) async {
         guard let track = currentTrack else { return }
         let resumeAt = currentTime()
+        if let prev = currentResolvedAudio, resolveError == nil {
+            rollbackSnapshot = SourceSnapshot(
+                audio: prev,
+                candidateID: currentSourceCandidateID,
+                title: currentSourceTitle,
+                artist: currentSourceArtist,
+                resumeAt: resumeAt > 2 ? resumeAt : nil
+            )
+        } else {
+            rollbackSnapshot = nil
+        }
         autoSkipTask?.cancel()
         consecutiveFailedTracks = 0
         isResolving = true
@@ -495,9 +582,14 @@ final class AudioPlayerManager: ObservableObject {
         let result = await AudioService.resolveCandidate(candidate, expectedDuration: track.duration)
         guard generation == loadGeneration, !Task.isCancelled else { return }
         guard let resolved = result.audio else {
+            let msg = "切换至 \(candidate.source.label) 失败：\(result.failureReason ?? "请尝试其他候选音源")"
+            if rollbackSnapshot != nil {
+                rollbackToPreviousSource(reason: msg, generation: generation)
+                return
+            }
             isResolving = false
             isPlaying = false
-            resolveError = "切换至 \(candidate.source.label) 失败：\(result.failureReason ?? "请尝试其他候选音源")"
+            resolveError = msg
             return
         }
         // Defer pinning until AVPlayer confirms readyToPlay so broken CDN nodes never get permanently pinned.
@@ -524,6 +616,7 @@ final class AudioPlayerManager: ObservableObject {
         userDidSeekNearEnd = false
         resolvedSource = resolved.source
         resolvedProviderDetail = resolved.providerDetail
+        currentResolvedAudio = resolved
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers
         detachCurrentPlayerItem()
@@ -545,6 +638,7 @@ final class AudioPlayerManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, self.loadGeneration == generation else { return }
                     self.consecutiveFailedTracks = 0
+                    self.rollbackSnapshot = nil
                     if let pending = self.pendingPinCandidate, pending.track.id == self.currentTrack?.id {
                         PinnedSourceStore.pin(candidate: pending.candidate, for: pending.track)
                         self.pendingPinCandidate = nil
@@ -594,6 +688,7 @@ final class AudioPlayerManager: ObservableObject {
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
                     self.assetDuration = assetSeconds
+                    self.autoAlignLyricsIfNeeded(assetSeconds: assetSeconds, source: resolved.source)
                     self.updateNowPlaying()
                     // Reject 30s/45s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
                     if allowAutoFallback,
@@ -883,8 +978,43 @@ final class AudioPlayerManager: ObservableObject {
 
     func adjustLyricsOffset(by delta: Double) {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 1)
-        if lyricsOffset > 5 { lyricsOffset = 5 }
-        if lyricsOffset < -5 { lyricsOffset = -5 }
+        if lyricsOffset > 8 { lyricsOffset = 8 }
+        if lyricsOffset < -8 { lyricsOffset = -8 }
+        if let track = currentTrack { saveLyricsOffset(lyricsOffset, for: track, manual: true) }
+    }
+
+    private func storedLyricsOffset(for track: Track) -> Double? {
+        let dict = UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetStoreKey) as? [String: Double]
+        return dict?[track.id]
+    }
+
+    private func saveLyricsOffset(_ value: Double, for track: Track, manual: Bool) {
+        var dict = (UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetStoreKey) as? [String: Double]) ?? [:]
+        if value == 0 && manual { dict.removeValue(forKey: track.id) } else { dict[track.id] = value }
+        if dict.count > 800 { dict = Dictionary(uniqueKeysWithValues: Array(dict.suffix(500))) }
+        UserDefaults.standard.set(dict, forKey: Self.lyricsOffsetStoreKey)
+    }
+
+    /// 音频比歌词所属版本多出 2~8 秒（常见于 B 站/YouTube 视频前奏）时自动延后歌词；用户手动微调过则不覆盖。
+    private func autoAlignLyricsIfNeeded(assetSeconds: TimeInterval, source: AudioService.ResolvedSource) {
+        guard let track = currentTrack, track.duration > 30, source != .local, source != .demo else { return }
+        guard storedLyricsOffset(for: track) == nil else { return }
+        let diff = assetSeconds - track.duration
+        guard diff >= 2, diff <= 8 else { return }
+        lyricsOffset = -diff.rounded(toPlaces: 1)
+    }
+
+    /// 手动切换音源失败时回到切换前可用的音源并从原进度继续。
+    private func rollbackToPreviousSource(reason: String, generation: Int) {
+        guard let snap = rollbackSnapshot else { return }
+        rollbackSnapshot = nil
+        pendingPinCandidate = nil
+        currentSourceCandidateID = snap.candidateID
+        currentSourceTitle = snap.title
+        currentSourceArtist = snap.artist
+        attachAndPlay(resolved: snap.audio, generation: generation, resumeAt: snap.resumeAt, allowAutoFallback: true)
+        resolveError = "已自动恢复原音源。\(reason)"
+        Task { await AppLogger.shared.log(.player, "Source switch rolled back: \(reason)") }
     }
 
     func applyLyrics(_ option: LyricsSearchOption) {
@@ -916,8 +1046,9 @@ final class AudioPlayerManager: ObservableObject {
             lyricsSynced = false
             lyricsSourceName = ""
             lyricsHasTranslation = false
+            lyricsOffset = storedLyricsOffset(for: track) ?? 0
             onTrackStarted?(track)
-            if autoPlayEnabled && repeatMode != .one && remainingUpcomingCount <= 2 {
+            if autoPlayEnabled && repeatMode != .one && remainingUpcomingCount == 0 {
                 Task { [weak self] in
                     _ = await self?.extendQueueIfNeeded(seed: track)
                 }
@@ -1030,6 +1161,10 @@ final class AudioPlayerManager: ObservableObject {
     ) async {
         guard generation == loadGeneration else { return }
         playbackWatchdogTask?.cancel()
+        if rollbackSnapshot != nil {
+            rollbackToPreviousSource(reason: "新音源无法播放（\(source.label)）：\(reason)", generation: generation)
+            return
+        }
         pendingPinCandidate = nil
         if let track = currentTrack, PinnedSourceStore.pinned(for: track)?.sourceRaw == source.rawValue {
             PinnedSourceStore.unpin(for: track)

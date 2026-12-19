@@ -803,14 +803,19 @@ final class SpotifyService: ObservableObject {
 
     func fetchLikedTracks() async -> [Track] {
         if !isWebAPIRateLimited {
-            do {
-                let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/me/tracks?limit=50")
-                let tracks = (page.items ?? []).compactMap { $0.track?.asTrack() }
-                if !tracks.isEmpty {
-                    return tracks
-                }
-            } catch {
-                // fall through to Pathfinder collection/tracks bridge
+            // 分页拉取全部已点赞歌曲（原实现仅取第一页 50 首）
+            var all: [Track] = []
+            var offset = 0
+            while offset < 3000 {
+                let page: SpotifyPaging<SpotifyPlaylistTrackItem>? = try? await authorizedGET("/me/tracks?limit=50&offset=\(offset)")
+                guard let page else { break }
+                let items = page.items ?? []
+                all.append(contentsOf: items.compactMap { $0.track?.asTrack() })
+                if items.count < 50 { break }
+                offset += 50
+            }
+            if !all.isEmpty {
+                return all
             }
         }
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
@@ -1033,6 +1038,7 @@ final class SpotifyService: ObservableObject {
             }
         }
         if !liked.isEmpty {
+            _ = library.mergeLikedFromRemote(liked)
             library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "已点赞的歌曲", tracks: liked)
             syncedCount += 1
             totalTracks += liked.count
@@ -2532,5 +2538,142 @@ private final class SpotifyMsgBridge: NSObject, WKScriptMessageHandler {
         if let dict = message.body as? [String: Any] {
             onMessage(dict)
         }
+    }
+}
+
+// MARK: - Liked Songs 双向同步（Spotify ⇄ GlassMusic 红心）
+//
+// 拉取：分页读取 /me/tracks 全部已点赞歌曲并并入本地红心，同时更新「已点赞的歌曲」同步歌单。
+// 推送：本地新增红心 → 严格匹配（标题一致 + 歌手互含 + 时长≤4s）后 PUT /me/tracks。
+//       匹配不确定的歌曲不写入，避免污染 Spotify 资料库。取消点赞默认不跨端传播。
+extension SpotifyService {
+    private static let pushedLikeKeysKey = "GlassMusic.spotify.pushedLikeKeys"
+    private static let unmatchedLikeKeysKey = "GlassMusic.spotify.unmatchedLikeKeys"
+
+    private struct LikeSearchResponse: Decodable {
+        struct Tracks: Decodable { let items: [Item]? }
+        struct Item: Decodable {
+            let id: String?
+            let name: String?
+            let duration_ms: Int?
+            let artists: [Artist]?
+        }
+        struct Artist: Decodable { let name: String? }
+        let tracks: Tracks?
+    }
+
+    private func likeKey(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private func authorizedWrite(method: String, path: String, jsonBody: [String: Any]) async -> Bool {
+        guard !isWebAPIRateLimited, let token = await validAccessToken(),
+              let url = URL(string: "https://api.spotify.com/v1\(path)") else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 12
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+        request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+        request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        if let ct = clientToken, !ct.isEmpty {
+            request.setValue(ct, forHTTPHeaderField: "client-token")
+        }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        if http.statusCode == 429 {
+            webAPIRateLimitedUntil = Date().addingTimeInterval(60)
+        }
+        if !(200..<300).contains(http.statusCode) {
+            await AppLogger.shared.log(.spotify, "\(method) \(path) failed: HTTP \(http.statusCode)")
+        }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    /// 严格匹配本地歌曲对应的 Spotify 曲目 ID；无法确定时返回 nil。
+    private func matchSpotifyTrackID(for track: Track) async -> String? {
+        if track.id.hasPrefix("sp:") {
+            let raw = String(track.id.dropFirst(3))
+            return (raw.count >= 15 && !raw.hasPrefix("embed_")) ? raw : nil
+        }
+        let title = ArtistNormalizer.cleanTitleForSearch(track.displayTitle)
+        let artist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+        guard !title.isEmpty,
+              let q = "\(title) \(artist)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
+        let resp: LikeSearchResponse? = try? await authorizedGET("/search?q=\(q)&type=track&limit=5")
+        let wantTitle = likeKey(title)
+        let wantArtist = likeKey(artist)
+        for item in resp?.tracks?.items ?? [] {
+            guard let id = item.id, let name = item.name, likeKey(name) == wantTitle else { continue }
+            let artistOK = wantArtist.isEmpty || (item.artists ?? []).contains { a in
+                let k = likeKey(a.name ?? "")
+                return !k.isEmpty && (k.contains(wantArtist) || wantArtist.contains(k))
+            }
+            guard artistOK else { continue }
+            if let d = track.duration, d > 0, let ms = item.duration_ms, abs(Double(ms) / 1000.0 - d) > 4 { continue }
+            return id
+        }
+        return nil
+    }
+
+    /// 把一批本地红心写入 Spotify「已点赞」。返回 (成功推送数, 未能确认匹配而跳过数)。
+    @discardableResult
+    func pushLikedTracksToSpotify(_ tracks: [Track], maxCount: Int = 150) async -> (pushed: Int, skipped: Int) {
+        guard isLoggedIn || accessToken != nil else { return (0, 0) }
+        var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
+        var unmatched = Set(UserDefaults.standard.stringArray(forKey: Self.unmatchedLikeKeysKey) ?? [])
+        var ids: [String] = []
+        var keys: [String] = []
+        var skipped = 0
+        for t in tracks where !pushedKeys.contains(t.id) && !unmatched.contains(t.id) {
+            if ids.count >= maxCount { break }
+            if let sid = await matchSpotifyTrackID(for: t) {
+                ids.append(sid)
+                keys.append(t.id)
+            } else {
+                unmatched.insert(t.id)
+                skipped += 1
+            }
+        }
+        var pushed = 0
+        var offset = 0
+        while offset < ids.count {
+            let end = min(offset + 50, ids.count)
+            let chunkIDs = Array(ids[offset..<end])
+            let chunkKeys = Array(keys[offset..<end])
+            if await authorizedWrite(method: "PUT", path: "/me/tracks", jsonBody: ["ids": chunkIDs]) {
+                pushed += chunkIDs.count
+                pushedKeys.formUnion(chunkKeys)
+            }
+            offset = end
+        }
+        UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
+        UserDefaults.standard.set(Array(unmatched.suffix(2000)), forKey: Self.unmatchedLikeKeysKey)
+        if pushed > 0 || skipped > 0 {
+            await AppLogger.shared.log(.spotify, "Liked push: +\(pushed) written, \(skipped) unmatched/skipped")
+        }
+        return (pushed, skipped)
+    }
+
+    /// 双向同步：先拉取 Spotify 已点赞并入本地红心，再把本地新增红心推送回 Spotify。
+    @discardableResult
+    func syncLikesBothWays(library: LibraryStore) async -> String {
+        guard isLoggedIn || accessToken != nil else { return "未登录 Spotify" }
+        let remote = await fetchLikedTracks()
+        var added = 0
+        if !remote.isEmpty {
+            added = library.mergeLikedFromRemote(remote)
+            _ = library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "已点赞的歌曲", tracks: remote)
+            var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
+            pushedKeys.formUnion(remote.map(\.id))
+            UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
+        }
+        let result = await pushLikedTracksToSpotify(library.likedTracks)
+        let msg = "Spotify 点赞同步：拉取 \(remote.count) 首（新增 \(added)），推送 \(result.pushed) 首，\(result.skipped) 首无法确认匹配已跳过"
+        await AppLogger.shared.log(.spotify, msg)
+        return msg
     }
 }

@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 // MARK: - Shared track row
 
@@ -146,7 +146,7 @@ struct HomeView: View {
                             Button("自定义首页展示") {
                                 showCustomizeSheet = true
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(WhitePillButtonStyle())
                             .tint(activeAccent)
                         }
                         .frame(maxWidth: .infinity)

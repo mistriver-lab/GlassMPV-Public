@@ -589,7 +589,7 @@ private struct LibrarySongsSubView: View {
                     } label: {
                         Label("播放", systemImage: "play.fill")
                             .font(.subheadline.bold())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -625,7 +625,7 @@ private struct LibrarySongsSubView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.displayTitle)
                                     .font(.body.weight(.medium))
-                                    .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                    .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
                                     .lineLimit(1)
                                 Text(track.displayArtist)
                                     .font(.caption)

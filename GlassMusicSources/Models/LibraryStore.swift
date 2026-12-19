@@ -136,13 +136,32 @@ final class LibraryStore: ObservableObject {
         likedTracks.contains { $0.id == track.id }
     }
 
+    /// 新增红心时的外部回调（用于把本地点赞推送回 Spotify）。
+    var onLikeAdded: ((Track) -> Void)?
+
     func toggleLike(_ track: Track) {
+        var added = false
         if let index = likedTracks.firstIndex(where: { $0.id == track.id }) {
             likedTracks.remove(at: index)
         } else {
             likedTracks.append(track)
+            added = true
         }
         save()
+        if added { onLikeAdded?(track) }
+    }
+
+    /// 把远端（如 Spotify）已点赞歌曲并入本地红心，返回新增数量。
+    @discardableResult
+    func mergeLikedFromRemote(_ tracks: [Track]) -> Int {
+        var ids = Set(likedTracks.map(\.id))
+        var added = 0
+        for t in tracks where ids.insert(t.id).inserted {
+            likedTracks.append(t)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
     }
 
     // MARK: - Local playlists

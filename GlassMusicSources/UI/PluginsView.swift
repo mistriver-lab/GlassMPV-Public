@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 // MARK: - Plugin Center View (Spotube-style Modular Sync & Provider Hub)
 
@@ -86,7 +86,7 @@ struct PluginsCenterView: View {
                             Button("一键登录") {
                                 loginPlatform = platform
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(WhitePillButtonStyle())
                             .controlSize(.small)
                             .tint(Color.appleMusicPink)
                         }
@@ -112,7 +112,7 @@ struct PluginsCenterView: View {
                                 if src == .bilibili || src == .youtube {
                                     Text("主力")
                                         .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(.black)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Color.appleMusicPink, in: Capsule())
@@ -192,7 +192,7 @@ struct PluginsCenterView: View {
                         Label("备份到云端", systemImage: "icloud.and.arrow.up")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(WhitePillButtonStyle())
                     .tint(Color.appleMusicPink)
                     .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
 

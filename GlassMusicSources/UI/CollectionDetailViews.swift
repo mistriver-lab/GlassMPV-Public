@@ -84,6 +84,7 @@ struct AppleMusicAlbumDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
@@ -166,7 +167,7 @@ struct AppleMusicAlbumDetailView: View {
                             } label: {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 22, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.black)
                                     .frame(width: 52, height: 52)
                                     .background(Color.appleMusicPink, in: Circle())
                                     .shadow(color: Color.appleMusicPink.opacity(0.35), radius: 10, y: 4)
@@ -196,7 +197,7 @@ struct AppleMusicAlbumDetailView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         if isActive {
-                                            Image(systemName: "waveform")
+                                            NowPlayingBars(isPlaying: player.isPlaying)
                                                 .font(.caption.bold())
                                                 .foregroundStyle(Color.appleMusicPink)
                                                 .frame(width: 24, alignment: .trailing)
@@ -209,7 +210,7 @@ struct AppleMusicAlbumDetailView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(track.displayTitle)
                                                 .font(.body.weight(isActive ? .semibold : .regular))
-                                                .foregroundStyle(isActive ? Color.appleMusicPink : .primary)
+                                                .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
                                                 .lineLimit(1)
                                             if track.displayArtist != ArtistNormalizer.normalize(album.artist) {
                                                 Text(track.displayArtist)
@@ -252,6 +253,8 @@ struct AppleMusicAlbumDetailView: View {
                             }
                             .padding(.horizontal, 20)
                             .padding(.vertical, 10)
+                            .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                            .id(track.id)
                             .contextMenu {
                                 TrackMenuButtons(track: track) {
                                     addSheetTrack = track
@@ -265,6 +268,8 @@ struct AppleMusicAlbumDetailView: View {
             .padding(.bottom, 110)
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: tracks, proxy: scrollProxy) }
+        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -406,6 +411,7 @@ struct AppleMusicPlaylistDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
@@ -608,13 +614,13 @@ struct AppleMusicPlaylistDetailView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 5) {
                                                 if isActive {
-                                                    Image(systemName: "waveform")
+                                                    NowPlayingBars(isPlaying: player.isPlaying)
                                                         .font(.caption2.bold())
                                                         .foregroundStyle(accentTint)
                                                 }
                                                 Text(track.displayTitle)
                                                     .font(.body.weight(isActive ? .semibold : .medium))
-                                                    .foregroundStyle(isActive ? accentTint : .primary)
+                                                    .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
                                                     .lineLimit(1)
                                             }
                                             NavigationLink {
@@ -670,6 +676,8 @@ struct AppleMusicPlaylistDetailView: View {
                             }
                             .padding(.horizontal, 20)
                             .padding(.vertical, 7)
+                            .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                            .id(track.id)
                             .contextMenu {
                                 TrackMenuButtons(track: track) {
                                     addSheetTrack = track
@@ -690,6 +698,8 @@ struct AppleMusicPlaylistDetailView: View {
             }
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
+        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
@@ -882,7 +892,7 @@ struct AppleMusicGenreDetailView: View {
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(track.displayTitle)
                                                         .font(.body.weight(.medium))
-                                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.appleMusicPink : .primary)
+                                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
                                                         .lineLimit(1)
                                                     NavigationLink {
                                                         ArtistDetailView(artistName: ArtistNormalizer.primaryArtist(from: track.displayArtist))
@@ -1039,6 +1049,7 @@ struct SpotifyPlaylistDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(spacing: 0) {
                 // Full-bleed Spotify-style gradient header fading smoothly into system background
@@ -1238,7 +1249,7 @@ struct SpotifyPlaylistDetailView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 5) {
                                                 if isActive {
-                                                    Image(systemName: "waveform")
+                                                    NowPlayingBars(isPlaying: player.isPlaying)
                                                         .font(.caption2.bold())
                                                         .foregroundStyle(Self.spotifyGreen)
                                                 }
@@ -1288,6 +1299,8 @@ struct SpotifyPlaylistDetailView: View {
                             }
                             .padding(.horizontal, 20)
                             .padding(.vertical, 7)
+                            .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                            .id(track.id)
                             .contextMenu {
                                 TrackMenuButtons(track: track) {
                                     addSheetTrack = track
@@ -1301,6 +1314,8 @@ struct SpotifyPlaylistDetailView: View {
             .padding(.bottom, 120)
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
+        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {

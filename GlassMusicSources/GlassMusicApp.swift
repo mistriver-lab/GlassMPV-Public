@@ -35,6 +35,7 @@ struct GlassMusicApp: App {
 struct ContentView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
     @Namespace private var playerNamespace
@@ -77,6 +78,14 @@ struct ContentView: View {
             }
             player.recentTrackIDsProvider = {
                 library.recentTracks.map(\.id)
+            }
+            // Spotify 红心双向同步：本地新增红心实时推送；启动后延迟拉取并回写。
+            library.onLikeAdded = { track in
+                Task { await spotify.pushLikedTracksToSpotify([track]) }
+            }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if spotify.isLoggedIn {
+                await spotify.syncLikesBothWays(library: library)
             }
         }
         .overlay {

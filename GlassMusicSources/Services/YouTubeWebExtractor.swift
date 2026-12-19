@@ -1,4 +1,5 @@
-import Foundation
+﻿import Foundation
+import UIKit
 import WebKit
 
 // MARK: - iOS Native Silent WKWebView YouTube Audio Extractor
@@ -26,7 +27,7 @@ final class YouTubeWebExtractor: NSObject {
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
 
-    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 8.5) async -> ResolvedAudio? {
+    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 11.0) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
         // Cancel any previous in-flight extraction cleanly
         finish(with: nil)
@@ -58,10 +59,20 @@ final class YouTubeWebExtractor: NSObject {
             config.userContentController = ucc
 
             let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
-            webView.isHidden = true
+            // 未挂载到窗口层级的 WKWebView 在 iOS 上会被节流（定时器/自动播放不执行），导致提取超时；
+            // 这里以近乎透明的 1x1 视图挂到 key window，提取完成后移除。
+            webView.alpha = 0.01
+            webView.isUserInteractionEnabled = false
+            webView.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
             webView.customUserAgent = Self.mobileSafariUA
             webView.navigationDelegate = self
             self.activeWebView = webView
+            if let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap({ $0.windows })
+                .first(where: { $0.isKeyWindow }) {
+                window.insertSubview(webView, at: 0)
+            }
 
             if let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en") {
                 var req = URLRequest(url: watchURL)
@@ -120,6 +131,7 @@ final class YouTubeWebExtractor: NSObject {
             webView.navigationDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "ytAudio")
             webView.loadHTMLString("", baseURL: nil)
+            webView.removeFromSuperview()
         }
         activeWebView = nil
         activeHandler = nil
@@ -244,7 +256,7 @@ final class YouTubeWebExtractor: NSObject {
         if (sent) { clearInterval(timer); return; }
         scanDOM();
       }, 350);
-      setTimeout(function() { clearInterval(timer); }, 8000);
+      setTimeout(function() { clearInterval(timer); }, 10500);
     })();
     """
 }

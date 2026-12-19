@@ -27,7 +27,9 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qqMusic: return URL(string: "https://y.qq.com/")!
-        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
+        // 汽水音乐官网只有下载落地页，没有登录入口；改走抖音统一账号（与汽水共用 SSO / sessionid），
+        // 桌面版首页对未登录用户会自动弹出「扫码 / 手机号验证码」登录窗。
+        case .qishui: return URL(string: "https://www.douyin.com/")!
         }
     }
 

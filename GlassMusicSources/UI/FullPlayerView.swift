@@ -11,6 +11,65 @@ import UIKit
 extension Color {
     // 统一黑白单色高级美学：保留符号兼容避免全项目漏改
     static let appleMusicPink = Color.white
+    // 「正在播放」高亮色：在黑白主题下提供清晰可辨的强调（避免白底白字、选中不明显）。
+    static let nowPlayingAccent = Color(red: 0.12, green: 0.84, blue: 0.40)
+}
+
+/// 动态均衡器图标：播放时跳动，暂停时静止。
+struct NowPlayingBars: View {
+    let isPlaying: Bool
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.caption.bold())
+            .foregroundStyle(Color.nowPlayingAccent)
+            .symbolEffect(.variableColor.iterative.reversing, isActive: isPlaying)
+            .frame(minWidth: 22, alignment: .trailing)
+    }
+}
+
+/// 一键滚动定位到正在播放的歌曲（仅当该曲目在当前列表内时显示）。
+struct LocateNowPlayingButton: View {
+    let tracks: [Track]
+    let proxy: ScrollViewProxy
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        if let id = player.currentTrack?.id, tracks.contains(where: { $0.id == id }) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeInOut(duration: 0.4)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            } label: {
+                Image(systemName: "dot.scope")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 46, height: 46)
+                    .background(Color.nowPlayingAccent, in: Circle())
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 18)
+            .padding(.bottom, 96)
+            .accessibilityLabel("定位到正在播放")
+        }
+    }
+}
+
+/// 白底黑字胶囊主按钮：避免在白色 tint 下 `.borderedProminent` 出现白字白底的空白按钮。
+struct WhitePillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.black)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                Color.white.opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1.0) : 0.35),
+                in: Capsule()
+            )
+    }
 }
 
 // MARK: - Mini player (iOS 26 Native Liquid Glass TabView Bottom Accessory, no progress bar)
@@ -1275,7 +1334,7 @@ private struct QueueSheet: View {
             }
 
             // Section 2: ∞ AutoPlay Similar Music
-            if player.autoPlayEnabled || !autoUpcoming.isEmpty {
+            if player.autoPlayEnabled {
                 Section {
                     if autoUpcoming.isEmpty && player.isExtendingQueue {
                         HStack(spacing: 10) {
@@ -1285,6 +1344,11 @@ private struct QueueSheet: View {
                                 .foregroundStyle(.white.opacity(0.72))
                         }
                         .listRowBackground(Color.clear)
+                    } else if autoUpcoming.isEmpty {
+                        Text("当前歌单/队列播完后，将自动接续相似推荐")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .listRowBackground(Color.clear)
                     } else {
                         ForEach(autoUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: true)

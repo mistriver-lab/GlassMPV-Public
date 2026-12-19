@@ -85,6 +85,13 @@ actor ArtworkImageCache {
         memory.totalCostLimit = 90 * 1024 * 1024
     }
 
+    /// 后台预取封面到内存/磁盘缓存，避免列表滚动时占位图长时间停留。
+    nonisolated func prefetch(_ urls: [URL]) {
+        for u in urls.prefix(30) {
+            Task.detached(priority: .utility) { _ = await ArtworkImageCache.shared.image(for: u) }
+        }
+    }
+
     func image(for rawURL: URL) async -> UIImage? {
         let url = ArtworkURLUpgrader.upgrade(rawURL) ?? rawURL
         let key = url as NSURL
@@ -212,6 +219,7 @@ struct CachedArtworkImage: View {
                 loadedURL = nil
                 return
             }
+            if loadedURL != url { loadedImage = nil }
             if loadedURL == url, loadedImage != nil { return }
             let img = await ArtworkImageCache.shared.image(for: url)
             if !Task.isCancelled {
