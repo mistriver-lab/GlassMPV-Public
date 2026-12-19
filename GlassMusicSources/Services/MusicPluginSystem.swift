@@ -89,6 +89,67 @@ enum NetEaseSyncPlugin {
         }
     }
 
+    /// Follows QQ Music short links (e.g. c6.y.qq.com) to obtain the final URL containing `id=` / `disstid=`.
+    static func resolveShortLink(_ input: String) async -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"https?://[^\s]+"#, options: .regularExpression),
+              let url = URL(string: String(trimmed[range])) else {
+            return trimmed
+        }
+        if extractPlaylistID(from: url.absoluteString) != nil {
+            return url.absoluteString
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let finalURL = resp.url?.absoluteString {
+            return finalURL
+        }
+        return trimmed
+    }
+
+    /// Fetches a logged-in QQ Music user's created/collected playlist IDs via uin + cookie.
+    static func fetchUserPlaylists(uin: String, cookie: String) async -> [(id: String, name: String)] {
+        guard let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 10)
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let dataObj = json["data"] as? [String: Any] else { return [] }
+            var results: [(String, String)] = []
+            var seen = Set<String>()
+            if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
+                for item in mymusic {
+                    if let idVal = item["id"], let title = item["title"] as? String {
+                        let sid = "\(idVal)"
+                        if sid != "0", seen.insert(sid).inserted {
+                            results.append((sid, title))
+                        }
+                    }
+                }
+            }
+            if let mydiss = dataObj["mydiss"] as? [String: Any],
+               let list = mydiss["list"] as? [[String: Any]] {
+                for item in list {
+                    if let idVal = item["dissid"], let title = item["title"] as? String {
+                        let sid = "\(idVal)"
+                        if sid != "0", seen.insert(sid).inserted {
+                            results.append((sid, title))
+                        }
+                    }
+                }
+            }
+            return results
+        } catch {
+            await AppLogger.shared.log(.metadata, "QQMusic user playlists fetch failed: \(error.localizedDescription)")
+            return []
+        }
+    }
+
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
         let endpoints = [
             "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=200",
@@ -160,6 +221,67 @@ enum QQMusicSyncPlugin {
             }
         }
         return nil
+    }
+
+    /// Follows QQ Music short links (e.g. c6.y.qq.com) to obtain the final URL containing `id=` / `disstid=`.
+    static func resolveShortLink(_ input: String) async -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"https?://[^\s]+"#, options: .regularExpression),
+              let url = URL(string: String(trimmed[range])) else {
+            return trimmed
+        }
+        if extractPlaylistID(from: url.absoluteString) != nil {
+            return url.absoluteString
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let finalURL = resp.url?.absoluteString {
+            return finalURL
+        }
+        return trimmed
+    }
+
+    /// Fetches a logged-in QQ Music user's created/collected playlist IDs via uin + cookie.
+    static func fetchUserPlaylists(uin: String, cookie: String) async -> [(id: String, name: String)] {
+        guard let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") else {
+            return []
+        }
+        var req = AudioService.request(url: url, timeout: 10)
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let dataObj = json["data"] as? [String: Any] else { return [] }
+            var results: [(String, String)] = []
+            var seen = Set<String>()
+            if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
+                for item in mymusic {
+                    if let idVal = item["id"], let title = item["title"] as? String {
+                        let sid = "\(idVal)"
+                        if sid != "0", seen.insert(sid).inserted {
+                            results.append((sid, title))
+                        }
+                    }
+                }
+            }
+            if let mydiss = dataObj["mydiss"] as? [String: Any],
+               let list = mydiss["list"] as? [[String: Any]] {
+                for item in list {
+                    if let idVal = item["dissid"], let title = item["title"] as? String {
+                        let sid = "\(idVal)"
+                        if sid != "0", seen.insert(sid).inserted {
+                            results.append((sid, title))
+                        }
+                    }
+                }
+            }
+            return results
+        } catch {
+            await AppLogger.shared.log(.metadata, "QQMusic user playlists fetch failed: \(error.localizedDescription)")
+            return []
+        }
     }
 
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
@@ -246,6 +368,150 @@ enum QQMusicSyncPlugin {
             }
         } catch {
             return []
+        }
+    }
+}
+
+// MARK: - Qishui Music (汽水音乐 / 抖音音乐) Playlist & Chart Sync Plugin
+
+enum QishuiSyncPlugin {
+    static func extractShareURL(from input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"https?://[^\s]+"#, options: .regularExpression) else {
+            return URL(string: trimmed)
+        }
+        return URL(string: String(trimmed[range]))
+    }
+
+    /// Parses a Qishui / Douyin music shared playlist link (follows short redirects and extracts embedded JSON tracks).
+    static func fetchPlaylistFromShareInput(_ input: String) async -> (id: String, name: String, tracks: [Track])? {
+        guard let url = extractShareURL(from: input) else { return nil }
+        var req = AudioService.request(url: url, timeout: 12)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let finalURL = resp.url?.absoluteString ?? url.absoluteString
+            guard let html = String(data: data, encoding: .utf8), !html.isEmpty else { return nil }
+
+            let playlistID: String = {
+                if let range = finalURL.range(of: #"(?:playlist_id=|playlist/|id=)(\d{6,})"#, options: .regularExpression) {
+                    return String(finalURL[range]).filter(\.isNumber)
+                }
+                return String(abs(finalURL.hashValue))
+            }()
+
+            var playlistName = "汽水音乐歌单"
+            var tracks: [Track] = []
+
+            // Extract JSON payload from `_ROUTER_DATA = {...}` or `<script id="RENDER_DATA">` or embedded track objects.
+            if let routerRange = html.range(of: "_ROUTER_DATA\\s*=\\s*(\\{.+?\\});?\\s*</script>", options: .regularExpression) {
+                let matched = String(html[routerRange])
+                if let braceStart = matched.firstIndex(of: "{"), let braceEnd = matched.lastIndex(of: "}") {
+                    let jsonStr = String(matched[braceStart...braceEnd])
+                    if let jsonData = jsonStr.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: jsonData) {
+                        if let name = findFirstString(in: obj, keys: ["playlist_name", "title", "name"]), !name.isEmpty {
+                            playlistName = name
+                        }
+                        collectTracks(in: obj, into: &tracks)
+                    }
+                }
+            }
+
+            // Fallback: regex scan for `"name":"...","artists":[...]` blocks in SSR HTML
+            if tracks.isEmpty {
+                let pattern = #""track"\s*:\s*\{[^\{\}]{0,800}?"name"\s*:\s*"([^"]+)"[^\{\}]{0,800}?"artists"\s*:\s*\[\s*\{[^\}\]]{0,200}?"name"\s*:\s*"([^"]+)""#
+                if let regex = try? NSRegularExpression(pattern: pattern) {
+                    let ns = html as NSString
+                    for match in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+                        guard match.numberOfRanges >= 3 else { continue }
+                        let title = ns.substring(with: match.range(at: 1))
+                        let artist = ns.substring(with: match.range(at: 2))
+                        guard !title.isEmpty else { continue }
+                        tracks.append(Track(
+                            id: "qishui:\(title.lowercased()):\(artist.lowercased())",
+                            title: title,
+                            artist: artist,
+                            album: playlistName
+                        ))
+                    }
+                }
+            }
+
+            // Deduplicate
+            var seen = Set<String>()
+            let unique = tracks.filter { t in
+                seen.insert("\(t.title.lowercased())||\(t.artist.lowercased())").inserted
+            }
+            guard !unique.isEmpty else { return nil }
+            await AppLogger.shared.log(.metadata, "Qishui plugin parsed '\(playlistName)' (\(unique.count) tracks)")
+            return (playlistID, playlistName, unique)
+        } catch {
+            await AppLogger.shared.log(.metadata, "Qishui playlist fetch failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Fetches Qishui / Douyin trending tracks for Home discovery (uses Douyin Hot Songs chart + iTunes fallback).
+    static func fetchHotChartTracks(limit: Int = 24) async -> [Track] {
+        // Douyin / Qishui trending chart ID on NetEase mirror (抖音排行榜 2250011882)
+        if let chart = await NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2250011882"), !chart.tracks.isEmpty {
+            return Array(chart.tracks.prefix(limit))
+        }
+        return await PublicMetadataService.searchTracks(query: "抖音 汽水 热门 流行", limit: limit, country: "cn")
+    }
+
+    private static func findFirstString(in node: Any, keys: [String]) -> String? {
+        if let dict = node as? [String: Any] {
+            for k in keys {
+                if let val = dict[k] as? String, !val.isEmpty, val.count < 80 {
+                    return val
+                }
+            }
+            for v in dict.values {
+                if let hit = findFirstString(in: v, keys: keys) { return hit }
+            }
+        } else if let arr = node as? [Any] {
+            for el in arr {
+                if let hit = findFirstString(in: el, keys: keys) { return hit }
+            }
+        }
+        return nil
+    }
+
+    private static func collectTracks(in node: Any, into result: inout [Track]) {
+        if let dict = node as? [String: Any] {
+            if let name = (dict["name"] as? String) ?? (dict["track_name"] as? String),
+               !name.isEmpty,
+               let artistsArr = dict["artists"] as? [[String: Any]], !artistsArr.isEmpty {
+                let artistNames = artistsArr.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }.joined(separator: " / ")
+                if !artistNames.isEmpty {
+                    let albumObj = dict["album"] as? [String: Any]
+                    let albumName = (albumObj?["name"] as? String) ?? ""
+                    let coverObj = albumObj?["url_cover"] as? [String: Any]
+                    let urls = coverObj?["urls"] as? [String]
+                    let artURL = urls?.first.flatMap { URL(string: $0) }
+                    let durMs = (dict["duration"] as? Double) ?? (dict["duration"] as? Int).map(Double.init)
+                    let durSec: TimeInterval? = durMs.map { $0 > 1000 ? $0 / 1000.0 : $0 }
+                    let tid = (dict["id"] as? String) ?? "\(name.lowercased()):\(artistNames.lowercased())"
+                    result.append(Track(
+                        id: "qishui:\(tid)",
+                        title: name,
+                        artist: artistNames,
+                        album: albumName,
+                        duration: durSec,
+                        artworkURL: artURL
+                    ))
+                    return
+                }
+            }
+            for v in dict.values {
+                collectTracks(in: v, into: &result)
+            }
+        } else if let arr = node as? [Any] {
+            for el in arr {
+                collectTracks(in: el, into: &result)
+            }
         }
     }
 }
@@ -487,6 +753,22 @@ final class PluginManager: ObservableObject {
             capabilities: [.playlistSync, .audioSource, .lyrics]
         ),
         MusicPluginInfo(
+            id: "qqmusic-sync",
+            name: "QQ 音乐同步插件",
+            subtitle: "支持网页登录同步个人歌单、粘贴链接/短链导入与热歌榜发现",
+            version: "1.2.0",
+            systemIcon: "music.quarternote.3",
+            capabilities: [.metadata, .playlistSync]
+        ),
+        MusicPluginInfo(
+            id: "qishui-sync",
+            name: "汽水音乐同步插件",
+            subtitle: "支持汽水/抖音分享歌单链接解析导入与热门音乐频道",
+            version: "1.0.0",
+            systemIcon: "bubbles.and.sparkles.fill",
+            capabilities: [.metadata, .playlistSync]
+        ),
+        MusicPluginInfo(
             id: "spotify-sync",
             name: "Spotify 账号与歌单插件",
             subtitle: "支持 App 内网页一键登录同步个人歌单，或免登录导入公开歌单",
@@ -627,17 +909,22 @@ final class PluginManager: ObservableObject {
         syncStatusMessage = "已同步「\(imported.name)」（\(imported.tracks.count) 首）"
     }
 
-    /// Syncs a QQ Music playlist link/ID into LibraryStore.
+    /// Syncs a QQ Music playlist link/ID (including c6.y.qq.com short links) into LibraryStore.
     func syncQQMusicPlaylist(_ input: String, into library: LibraryStore) async {
-        guard let pid = QQMusicSyncPlugin.extractPlaylistID(from: input) else {
+        isSyncing = true
+        syncStatusMessage = "正在解析 QQ 音乐歌单…"
+        defer { isSyncing = false }
+
+        let resolved = await QQMusicSyncPlugin.resolveShortLink(input)
+        guard let pid = QQMusicSyncPlugin.extractPlaylistID(from: resolved) else {
             syncStatusMessage = "无法识别 QQ 音乐歌单链接或 ID"
             return
         }
-        isSyncing = true
-        syncStatusMessage = "正在同步 QQ 音乐歌单…"
-        defer { isSyncing = false }
+        let effectiveCookie = qqCookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (KeychainStore.read(forKey: LoginPlatform.qqMusic.keychainKey) ?? "")
+            : qqCookie
 
-        if let detail = await QQMusicSyncPlugin.fetchPlaylistTracks(playlistID: pid, cookie: qqCookie),
+        if let detail = await QQMusicSyncPlugin.fetchPlaylistTracks(playlistID: pid, cookie: effectiveCookie),
            !detail.tracks.isEmpty {
             library.upsertSyncedPlaylist(
                 id: "plugin:qq:\(pid)",
@@ -646,8 +933,35 @@ final class PluginManager: ObservableObject {
             )
             syncStatusMessage = "已同步 QQ 音乐「\(detail.name)」（\(detail.tracks.count) 首）"
         } else {
-            syncStatusMessage = "同步失败：请确认 QQ 音乐歌单为公开状态或补充 Cookie。"
+            syncStatusMessage = "同步失败：请确认 QQ 音乐歌单为公开状态或先登录 QQ 音乐账号。"
         }
+    }
+
+    /// Syncs a Qishui Music / Douyin Music shared playlist link into LibraryStore.
+    func syncQishuiPlaylist(_ input: String, into library: LibraryStore) async {
+        isSyncing = true
+        syncStatusMessage = "正在解析汽水音乐歌单并补全封面…"
+        defer { isSyncing = false }
+
+        guard var detail = await QishuiSyncPlugin.fetchPlaylistFromShareInput(input), !detail.tracks.isEmpty else {
+            syncStatusMessage = "未解析到汽水音乐曲目，请确认粘贴的是汽水音乐公开歌单分享链接。"
+            return
+        }
+        for idx in 0..<min(detail.tracks.count, 10) {
+            if detail.tracks[idx].artworkURL == nil,
+               let art = await ArtworkImageCache.shared.backfillArtworkURL(
+                   title: detail.tracks[idx].title,
+                   artist: detail.tracks[idx].artist
+               ) {
+                detail.tracks[idx].artworkURL = art
+            }
+        }
+        library.upsertSyncedPlaylist(
+            id: "plugin:qishui:\(detail.id)",
+            name: detail.name,
+            tracks: detail.tracks
+        )
+        syncStatusMessage = "已同步汽水音乐「\(detail.name)」（\(detail.tracks.count) 首）"
     }
 
     /// Syncs a YouTube / YouTube Music playlist link/ID into LibraryStore.

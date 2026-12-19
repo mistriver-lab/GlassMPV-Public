@@ -153,6 +153,53 @@ enum ArtistNormalizer {
         return result
     }
 
+    /// Extracts featured/collaborating artist names embedded in a track title,
+    /// e.g. "Despacito (Mandarin Version) [feat. JJ Lin]" -> ["林俊杰"],
+    /// "千里之外 (feat. 費玉清)" -> ["费玉清"].
+    static func extractFeaturedArtists(from title: String) -> [String] {
+        let pattern = #"[\(\[（【]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^\)\]）】]+)[\)\]）】]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let nsTitle = title as NSString
+        let matches = regex.matches(in: title, range: NSRange(location: 0, length: nsTitle.length))
+        var result: [String] = []
+        var seen = Set<String>()
+        for match in matches {
+            guard match.numberOfRanges >= 2 else { continue }
+            let rawSegment = nsTitle.substring(with: match.range(at: 1))
+            for name in splitArtists(rawSegment) {
+                let key = name.lowercased()
+                if !key.isEmpty, seen.insert(key).inserted {
+                    result.append(name)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Combines primary `artist` field and any featured artists embedded in `title`, deduplicated in order.
+    static func combinedArtists(artist: String, title: String) -> [String] {
+        var result = splitArtists(artist)
+        var seen = Set(result.map { $0.lowercased() })
+        for featured in extractFeaturedArtists(from: title) {
+            let key = featured.lowercased()
+            if seen.insert(key).inserted {
+                result.append(featured)
+            }
+        }
+        return result
+    }
+
+    /// Normalizes a full artist string together with any featured artists in the track title using " / ".
+    static func normalize(artist: String, title: String) -> String {
+        let parts = combinedArtists(artist: artist, title: title)
+        guard !parts.isEmpty else {
+            return artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return parts.joined(separator: " / ")
+    }
+
     /// Normalizes a full artist string (potentially multi-artist) into canonical display form using " / ".
     static func normalize(_ raw: String) -> String {
         let parts = splitArtists(raw)

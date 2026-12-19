@@ -6,6 +6,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     case spotify = "spotify"
     case bilibili = "bilibili"
     case netease = "netease"
+    case qqMusic = "qq_music"
+    case qishui = "qishui"
 
     var id: String { rawValue }
 
@@ -14,6 +16,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "Spotify"
         case .bilibili: return "Bilibili"
         case .netease: return "网易云音乐"
+        case .qqMusic: return "QQ音乐"
+        case .qishui: return "汽水音乐"
         }
     }
 
@@ -22,14 +26,16 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
+        case .qqMusic: return URL(string: "https://y.qq.com/")!
+        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
         }
     }
 
     /// Uses desktop browser mode only for platforms with mobile "Download App" landing walls.
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili: return true
-        case .spotify, .netease: return false
+        case .bilibili, .qqMusic: return true
+        case .spotify, .netease, .qishui: return false
         }
     }
 
@@ -41,6 +47,10 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
             return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
         case .netease:
             return "完成登录后将自动安全保存凭证"
+        case .qqMusic:
+            return "请在页面右上角点击登录 QQ / 微信，登录成功后自动保存凭证（也可点右上角检测凭证）"
+        case .qishui:
+            return "请登录抖音/汽水音乐账号，完成后自动保存凭证；亦可在资料库直接粘贴汽水歌单链接导入"
         }
     }
 
@@ -49,6 +59,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "GlassMusic.spotify.cookie"
         case .bilibili: return BilibiliCookieStore.sessdataKeychainKey
         case .netease: return "GlassMusic.netease.cookie"
+        case .qqMusic: return "GlassMusic.qqmusic.cookie"
+        case .qishui: return "GlassMusic.qishui.cookie"
         }
     }
 
@@ -57,6 +69,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return ["sp_dc"]
         case .bilibili: return ["SESSDATA"]
         case .netease: return ["MUSIC_U"]
+        case .qqMusic: return ["qm_keyst", "qqmusic_key", "p_skey"]
+        case .qishui: return ["sessionid", "sessionid_ss", "sid_guard"]
         }
     }
 
@@ -65,6 +79,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return ["spotify.com"]
         case .bilibili: return ["bilibili.com"]
         case .netease: return ["163.com"]
+        case .qqMusic: return ["qq.com"]
+        case .qishui: return ["douyin.com", "qishui.com"]
         }
     }
 
@@ -73,6 +89,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"
         case .netease: return "cloud.fill"
+        case .qqMusic: return "music.quarternote.3"
+        case .qishui: return "bubbles.and.sparkles.fill"
         }
     }
 }
@@ -84,9 +102,13 @@ final class AccountSyncManager: ObservableObject {
     @Published var isSpotifySignedIn = false
     @Published var isNetEaseSignedIn = false
     @Published var isBilibiliSignedIn = false
+    @Published var isQQMusicSignedIn = false
+    @Published var isQishuiSignedIn = false
     @Published var spotifyAccountName: String?
     @Published var neteaseAccountName: String?
     @Published var bilibiliAccountName: String?
+    @Published var qqAccountName: String?
+    @Published var qishuiAccountName: String?
     @Published var isSyncing = false
     @Published var syncStatusMessage: String?
     @Published var lastCloudSyncAt: Date?
@@ -121,6 +143,12 @@ final class AccountSyncManager: ObservableObject {
 
         let bili = KeychainStore.read(forKey: LoginPlatform.bilibili.keychainKey)
         isBilibiliSignedIn = !(bili ?? "").isEmpty
+
+        let qq = KeychainStore.read(forKey: LoginPlatform.qqMusic.keychainKey)
+        isQQMusicSignedIn = !(qq ?? "").isEmpty
+
+        let qishui = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey)
+        isQishuiSignedIn = !(qishui ?? "").isEmpty
     }
 
     func saveCookie(_ cookie: String, for platform: LoginPlatform) {
@@ -169,6 +197,8 @@ final class AccountSyncManager: ObservableObject {
         KeychainStore.delete(forKey: platform.keychainKey)
         if platform == .spotify { spotifyAccountName = nil }
         if platform == .netease { neteaseAccountName = nil }
+        if platform == .qqMusic { qqAccountName = nil }
+        if platform == .qishui { qishuiAccountName = nil }
         if platform == .bilibili {
             bilibiliAccountName = nil
             Task { await BilibiliCookieStore.shared.invalidate() }
@@ -315,6 +345,69 @@ final class AccountSyncManager: ObservableObject {
         let msg = "已同步 \(synced) 个网易云歌单"
         syncStatusMessage = msg
         return msg
+    }
+
+    // MARK: - Sync QQ Music Personal Playlists via Logged-In Cookie
+
+    func syncQQMusicPersonalPlaylists(into library: LibraryStore) async -> String {
+        guard let cookie = KeychainStore.read(forKey: LoginPlatform.qqMusic.keychainKey), !cookie.isEmpty else {
+            return "请先登录 QQ 音乐账号"
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let uin = extractCookieValue(named: "uin", from: cookie)
+            ?? extractCookieValue(named: "p_uin", from: cookie)
+            ?? extractCookieValue(named: "wxuin", from: cookie)
+        let numericUin = (uin ?? "").filter(\.isNumber)
+        guard !numericUin.isEmpty else {
+            return "未从 QQ 音乐凭证中读取到用户 UIN，请重新登录或在资料库粘贴歌单链接导入"
+        }
+
+        let playlists = await QQMusicSyncPlugin.fetchUserPlaylists(uin: numericUin, cookie: cookie)
+        guard !playlists.isEmpty else {
+            return "未获取到 QQ 音乐个人歌单，可尝试在资料库直接粘贴歌单链接导入"
+        }
+        var synced = 0
+        var totalTracks = 0
+        for pl in playlists.prefix(12) {
+            if let detail = await QQMusicSyncPlugin.fetchPlaylistTracks(playlistID: pl.id, cookie: cookie),
+               !detail.tracks.isEmpty {
+                library.upsertSyncedPlaylist(id: "plugin:qq:\(pl.id)", name: detail.name, tracks: detail.tracks)
+                synced += 1
+                totalTracks += detail.tracks.count
+            }
+        }
+        let msg = synced > 0
+            ? "已同步 \(synced) 个 QQ 音乐歌单（共 \(totalTracks) 首）"
+            : "获取到 QQ 音乐歌单但曲目为空，请检查登录状态或粘贴链接导入"
+        syncStatusMessage = msg
+        return msg
+    }
+
+    // MARK: - Sync Qishui Music Hot / Personal Feed
+
+    func syncQishuiPlaylists(into library: LibraryStore) async -> String {
+        isSyncing = true
+        defer { isSyncing = false }
+        let tracks = await QishuiSyncPlugin.fetchHotChartTracks(limit: 30)
+        if !tracks.isEmpty {
+            library.upsertSyncedPlaylist(id: "plugin:qishui:hot", name: "汽水音乐 · 热门歌单", tracks: tracks)
+            let msg = "已同步汽水音乐热门歌单（\(tracks.count) 首）· 支持在资料库粘贴任意汽水歌单链接导入"
+            syncStatusMessage = msg
+            return msg
+        }
+        return "汽水音乐暂未拉取到歌单，请在资料库粘贴汽水分享链接导入"
+    }
+
+    private func extractCookieValue(named name: String, from header: String) -> String? {
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("\(name)=") {
+                return String(trimmed.dropFirst(name.count + 1))
+            }
+        }
+        return nil
     }
 
     // MARK: - WebDAV Cross-Device Cloud Sync (Works on Unsigned/Sideloaded IPAs)

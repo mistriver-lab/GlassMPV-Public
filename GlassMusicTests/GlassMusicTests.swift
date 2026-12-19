@@ -551,4 +551,43 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Rain On Me - Lady Gaga", expectedTitle: "Rain On Me"))
         XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Baby - Justin Bieber", expectedTitle: "Baby"))
     }
+
+    func testTraditionalChineseScoreMatchesSimplifiedBilibiliTitle() {
+        let score = RealAudioService.score(
+            candidateTitle: "孙燕姿 - 当冬夜渐暖 官方高清MV",
+            uploader: "华纳音乐",
+            duration: 288,
+            expectedTitle: "當冬夜漸暖",
+            expectedArtist: "孙燕姿",
+            expectedAlbum: "是時候",
+            expectedDuration: 289
+        )
+        XCTAssertGreaterThanOrEqual(score, 0.70)
+    }
+
+    func testFeaturedArtistExtractedFromTrackTitle() {
+        let track = Track(
+            id: "itunes:1",
+            title: "Despacito (Mandarin Version) [feat. JJ Lin]",
+            artist: "Luis Fonsi"
+        )
+        XCTAssertEqual(track.artistList, ["Luis Fonsi", "林俊杰"])
+        XCTAssertEqual(track.displayArtist, "Luis Fonsi / 林俊杰")
+
+        let track2 = Track(
+            id: "itunes:2",
+            title: "千里之外 (feat. 費玉清)",
+            artist: "周杰倫"
+        )
+        XCTAssertEqual(track2.artistList, ["周杰伦", "费玉清"])
+        XCTAssertEqual(track2.displayArtist, "周杰伦 / 费玉清")
+    }
+
+    func testQishuiAndQQLinkExtraction() {
+        XCTAssertEqual(QQMusicSyncPlugin.extractPlaylistID(from: "https://y.qq.com/n/ryqq/playlist/87654321"), "87654321")
+        XCTAssertEqual(
+            QishuiSyncPlugin.extractShareURL(from: "分享歌单 https://qishui.douyin.com/s/abcdefg/ 快来听")?.absoluteString,
+            "https://qishui.douyin.com/s/abcdefg/"
+        )
+    }
 }

@@ -129,6 +129,8 @@ struct FullPlayerView: View {
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var selectedArtistName: String?
+    @State private var artistPickerChoices: [String] = []
+    @State private var showArtistPicker = false
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var isCollapsing = false
@@ -252,6 +254,14 @@ struct FullPlayerView: View {
                         }
                 }
             }
+            .confirmationDialog("选择要查看的艺人", isPresented: $showArtistPicker, titleVisibility: .visible) {
+                ForEach(artistPickerChoices, id: \.self) { name in
+                    Button(name) {
+                        selectedArtistName = name
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
         .ignoresSafeArea()
     }
@@ -355,7 +365,13 @@ struct FullPlayerView: View {
                 if let track = player.currentTrack {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        selectedArtistName = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                        let artists = track.artistList
+                        if artists.count > 1 {
+                            artistPickerChoices = artists
+                            showArtistPicker = true
+                        } else {
+                            selectedArtistName = artists.first ?? ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Text(track.displayArtist)

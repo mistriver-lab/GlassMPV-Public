@@ -25,24 +25,25 @@ struct SearchView: View {
     @State private var searched = false
     @State private var addSheetTrack: Track?
     @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "GlassMusic.recentSearches") ?? []
+    @FocusState private var isSearchFocused: Bool
 
     private let hotSearches = ["周杰伦", "孙燕姿", "陈奕迅", "林俊杰", "邓紫棋", "屋顶", "告五人", "Taylor Swift"]
     private let categoryColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
         NavigationStack {
-            Group {
-                if !searched && query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    browseDiscoveryBody
-                } else {
-                    searchResultsBody
+            VStack(spacing: 0) {
+                persistentSearchBar
+
+                Group {
+                    if !searched && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        browseDiscoveryBody
+                    } else {
+                        searchResultsBody
+                    }
                 }
             }
             .navigationTitle("搜索")
-            .searchable(text: $query, prompt: "艺人、歌曲、专辑以及更多内容")
-            .onSubmit(of: .search) {
-                Task { await performSearch(reset: true) }
-            }
             .onChange(of: query) { _, newValue in
                 if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
                     clearResults()
@@ -63,6 +64,65 @@ struct SearchView: View {
                 AddToPlaylistSheet(track: track)
             }
         }
+    }
+
+    // MARK: - Always-Visible Liquid Glass Search Bar (fixes iOS 26 TabView .searchable hiding)
+
+    private var persistentSearchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(isSearchFocused ? Color.appleMusicPink : .secondary)
+
+                TextField("艺人、歌曲、专辑以及更多内容", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($isSearchFocused)
+                    .onSubmit {
+                        isSearchFocused = false
+                        Task { await performSearch(reset: true) }
+                    }
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        clearResults()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isSearchFocused ? Color.appleMusicPink.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 1)
+            )
+
+            if isSearchFocused || searched {
+                Button("取消") {
+                    isSearchFocused = false
+                    query = ""
+                    clearResults()
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.appleMusicPink)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isSearchFocused)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: searched)
     }
 
     // MARK: - Empty State: Recent Searches + Hot Keywords + 2-Column Apple Music Category Cards
@@ -325,6 +385,7 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, 110, for: .scrollContent)
 
         case .artists:
             List {
@@ -353,6 +414,7 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, 110, for: .scrollContent)
 
         case .albums:
             List {
@@ -376,6 +438,7 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, 110, for: .scrollContent)
 
         case .playlists:
             List {
@@ -425,6 +488,7 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, 110, for: .scrollContent)
         }
     }
 

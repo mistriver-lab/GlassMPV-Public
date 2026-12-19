@@ -11,6 +11,7 @@ enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
     case all = "全部"
     case netease = "网易云"
     case qqMusic = "QQ音乐"
+    case qishui = "汽水音乐"
     case spotify = "Spotify"
     case bilibili = "Bilibili"
     case youtube = "YouTube"
@@ -23,6 +24,7 @@ enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
         case .all: return "square.grid.2x2"
         case .netease: return "cloud.fill"
         case .qqMusic: return "music.quarternote.3"
+        case .qishui: return "bubbles.and.sparkles.fill"
         case .spotify: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"
         case .youtube: return "play.rectangle.fill"
@@ -44,6 +46,7 @@ struct LocalPlaylist: Identifiable, Codable, Hashable {
     var platform: PlaylistPlatform {
         if id.hasPrefix("plugin:netease:") || remoteSourceRaw == "netease" { return .netease }
         if id.hasPrefix("plugin:qq:") || remoteSourceRaw == "qq" { return .qqMusic }
+        if id.hasPrefix("plugin:qishui:") || remoteSourceRaw == "qishui" { return .qishui }
         if id.hasPrefix("plugin:spotify:") || remoteSourceRaw == "spotify" { return .spotify }
         if id.hasPrefix("plugin:bilibili:") || remoteSourceRaw == "bilibili" { return .bilibili }
         if id.hasPrefix("plugin:youtube:") || remoteSourceRaw == "youtube" { return .youtube }

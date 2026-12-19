@@ -52,10 +52,11 @@ enum RealAudioService {
 
     // MARK: - Spotube matching score
 
-    /// Normalise for comparison: lowercase, drop spaces and punctuation
-    /// that differ between YouTube titles and clean track names.
+    /// Normalise for comparison: convert Traditional Chinese to Simplified Chinese,
+    /// lowercase, and drop spaces/punctuation that differ between titles and clean track names.
     static func normalised(_ text: String) -> String {
-        let lowered = text.lowercased()
+        let simplified = ArtistNormalizer.toSimplifiedChinese(text)
+        let lowered = simplified.lowercased()
         let kept = lowered.unicodeScalars.filter { scalar in
             CharacterSet.alphanumerics.contains(scalar)
         }

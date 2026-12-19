@@ -4,6 +4,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var plugins: PluginManager
@@ -41,14 +42,35 @@ struct LibraryView: View {
                         Button {
                             showLinkImportSheet = true
                         } label: {
-                            Label("粘贴链接导入歌单（网易云 / QQ / Spotify）", systemImage: "link.badge.plus")
+                            Label("粘贴链接导入歌单（网易云 / QQ / 汽水 / Spotify）", systemImage: "link.badge.plus")
                         }
                         Divider()
+                        if accounts.isSpotifySignedIn || spotify.isLoggedIn {
+                            Button {
+                                Task { syncBanner = await spotify.syncPersonalPlaylists(into: library) }
+                            } label: {
+                                Label("同步 Spotify 个人歌单", systemImage: "dot.radiowaves.left.and.right")
+                            }
+                        }
                         if accounts.isNetEaseSignedIn {
                             Button {
                                 Task { syncBanner = await accounts.syncNetEasePersonalPlaylists(into: library) }
                             } label: {
                                 Label("同步网易云个人歌单", systemImage: "cloud.fill")
+                            }
+                        }
+                        if accounts.isQQMusicSignedIn {
+                            Button {
+                                Task { syncBanner = await accounts.syncQQMusicPersonalPlaylists(into: library) }
+                            } label: {
+                                Label("同步 QQ 音乐个人歌单", systemImage: "music.quarternote.3")
+                            }
+                        }
+                        if accounts.isQishuiSignedIn {
+                            Button {
+                                Task { syncBanner = await accounts.syncQishuiPlaylists(into: library) }
+                            } label: {
+                                Label("同步汽水音乐歌单", systemImage: "bubbles.and.sparkles.fill")
                             }
                         }
                         if accounts.isBilibiliSignedIn {
@@ -302,22 +324,24 @@ struct LibraryView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("粘贴网易云 / QQ音乐 / Spotify 歌单链接", text: $importLinkInput)
+                    TextField("粘贴网易云 / QQ / 汽水 / Spotify 歌单链接", text: $importLinkInput)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                 } header: {
                     Text("跨平台公开歌单导入")
                 } footer: {
-                    Text("自动识别链接所属平台并导入全部曲目，导入后支持在歌单页下拉增量刷新。")
+                    Text("自动识别网易云、QQ音乐、汽水音乐、Spotify 歌单链接或分享文案并导入全部曲目。")
                 }
                 Section {
                     Button("开始解析并导入") {
                         let raw = importLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task {
-                            if raw.contains("spotify.com") {
+                            if raw.contains("spotify.com") || raw.hasPrefix("spotify:playlist:") {
                                 await plugins.syncPublicSpotifyPlaylist(raw, into: library)
                             } else if raw.contains("y.qq.com") || raw.contains("qq.com") {
                                 await plugins.syncQQMusicPlaylist(raw, into: library)
+                            } else if raw.contains("douyin.com") || raw.contains("qishui") {
+                                await plugins.syncQishuiPlaylist(raw, into: library)
                             } else {
                                 await plugins.syncSingleNetEasePlaylist(raw, into: library)
                             }

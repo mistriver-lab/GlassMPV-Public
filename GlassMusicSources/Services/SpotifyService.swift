@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SwiftUI
+import UIKit
 import WebKit
 
 // MARK: - Spotify Web API client
@@ -75,7 +76,8 @@ final class SpotifyService: ObservableObject {
         if let ts = UserDefaults.standard.object(forKey: expiryKey) as? Date {
             tokenExpiry = ts
         }
-        isLoggedIn = accessToken != nil && !(accessToken ?? "").isEmpty
+        let hasCookie = !(KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        isLoggedIn = (accessToken != nil && !(accessToken ?? "").isEmpty) || hasCookie
     }
 
     // MARK: - PKCE auth
@@ -277,25 +279,40 @@ final class SpotifyService: ObservableObject {
         }
     }
 
+    private var isRefreshingWebToken = false
+
     private func authorizedGET<T: Decodable>(_ path: String) async throws -> T {
         guard let token = await validAccessToken() else {
+            await AppLogger.shared.log(.spotify, "GET \(path) skipped: no valid access token")
             throw URLError(.userAuthenticationRequired)
         }
         guard let url = URL(string: "https://api.spotify.com/v1\(path)") else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 8
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            await AppLogger.shared.log(.spotify, "GET \(path) returned 401, refreshing token")
             var refreshed = await refreshAccessToken()
-            if !refreshed {
+            if !refreshed && !isRefreshingWebToken {
+                isRefreshingWebToken = true
                 refreshed = await refreshFromWebCookieIfAvailable()
+                isRefreshingWebToken = false
             }
             guard refreshed, let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
             request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
-            let (retryData, _) = try await URLSession.shared.data(for: request)
+            let (retryData, retryResp) = try await URLSession.shared.data(for: request)
+            if let retryHTTP = retryResp as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
+                await AppLogger.shared.log(.spotify, "GET \(path) retry failed HTTP \(retryHTTP.statusCode)")
+                throw URLError(.badServerResponse)
+            }
             return try JSONDecoder().decode(T.self, from: retryData)
+        }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            await AppLogger.shared.log(.spotify, "GET \(path) failed HTTP \(http.statusCode)")
+            throw URLError(.badServerResponse)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -403,19 +420,25 @@ final class SpotifyService: ObservableObject {
     /// Fetches authentic Spotify native Home feed (Spotube-style Pathfinder home sections + real Spotify Web API),
     /// without mixing Apple RSS / iTunes fallback data.
     func fetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
-        if !isLoggedIn {
-            _ = await refreshFromWebCookieIfAvailable()
-        }
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cookieHeader: String? = (rawCookie?.isEmpty == false)
             ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
             : nil
 
-        // 1. Fetch authentic Spotify Pathfinder Home sections (works both logged-in and public anonymous, just like Spotube)
-        let pathfinderSections = await SpotifyWebTokenBridge.shared.fetchNativeHomeSections(usingCookieHeader: cookieHeader)
+        // Ensure we have a fresh Bearer token once before fanning out Web API calls.
+        if (accessToken ?? "").isEmpty || (tokenExpiry ?? .distantPast) < Date() {
+            if cookieHeader != nil {
+                _ = await refreshFromWebCookieIfAvailable()
+            }
+        }
 
-        // 2. If signed in, also pull real Spotify Web API personal shelves
+        // Run Pathfinder native home fetch and Web API shelves concurrently so UI never stalls serially.
+        async let pathfinderTask = SpotifyWebTokenBridge.shared.fetchNativeHomeSections(
+            usingCookieHeader: cookieHeader,
+            timeoutSeconds: 10.0
+        )
+
         var allPlaylists: [SpotifyPlaylist] = []
         var likedTracks: [Track] = []
         var recentTracks: [Track] = []
@@ -424,15 +447,26 @@ final class SpotifyService: ObservableObject {
         var savedAlbums: [SpotifyAlbum] = []
         var newReleases: [SpotifyAlbum] = []
 
-        if isLoggedIn {
-            allPlaylists = await fetchPlaylists()
-            likedTracks = await fetchLikedTracks()
-            recentTracks = await fetchRecentlyPlayed()
-            topArtists = await fetchTopArtists()
-            topTracks = await fetchTopTracks()
-            savedAlbums = await fetchSavedAlbums()
-            newReleases = await fetchNewReleases()
+        if isLoggedIn, let token = accessToken, !token.isEmpty {
+            async let playlistsTask = fetchPlaylists()
+            async let likedTask = fetchLikedTracks()
+            async let recentTask = fetchRecentlyPlayed()
+            async let topArtistsTask = fetchTopArtists()
+            async let topTracksTask = fetchTopTracks()
+            async let savedAlbumsTask = fetchSavedAlbums()
+            async let newReleasesTask = fetchNewReleases()
+
+            allPlaylists = await playlistsTask
+            likedTracks = await likedTask
+            recentTracks = await recentTask
+            topArtists = await topArtistsTask
+            topTracks = await topTracksTask
+            savedAlbums = await savedAlbumsTask
+            newReleases = await newReleasesTask
         }
+
+        let pathfinderSections = await pathfinderTask
+        await AppLogger.shared.log(.spotify, "Native Home feed: pathfinder=\(pathfinderSections.count) sections, playlists=\(allPlaylists.count), liked=\(likedTracks.count), recent=\(recentTracks.count)")
 
         let mfyKeywords = ["Discover Weekly", "Daily Mix", "Release Radar", "Your Daily Mix", "On Repeat", "Repeat Rewind", "Daylist", "每日混音", "每周发现", "新歌雷达"]
         let madeForYou = allPlaylists.filter { pl in
@@ -454,28 +488,40 @@ final class SpotifyService: ObservableObject {
 
     /// Syncs the signed-in user's Spotify playlists and Liked Songs directly into LibraryStore.
     func syncPersonalPlaylists(into library: LibraryStore) async -> String {
-        if !isLoggedIn {
+        if (accessToken ?? "").isEmpty || (tokenExpiry ?? .distantPast) < Date() {
             _ = await refreshFromWebCookieIfAvailable()
         }
-        guard isLoggedIn else {
-            return "Spotify 登录态已失效，请重新登录"
+        guard isLoggedIn, let token = accessToken, !token.isEmpty else {
+            await AppLogger.shared.log(.spotify, "syncPersonalPlaylists failed: no valid Bearer token")
+            return "Spotify 令牌获取失败，请检查代理网络或重新登录 Spotify"
         }
         await fetchProfile()
         var syncedCount = 0
+        var totalTracks = 0
+
         let liked = await fetchLikedTracks()
         if !liked.isEmpty {
             library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "Spotify · 已点赞的歌曲", tracks: liked)
             syncedCount += 1
+            totalTracks += liked.count
         }
         let playlists = await fetchPlaylists()
-        for pl in playlists.prefix(12) {
-            let tracks = await fetchPlaylistTracks(pl.id)
+        await AppLogger.shared.log(.spotify, "syncPersonalPlaylists found \(playlists.count) playlists, \(liked.count) liked tracks")
+        for pl in playlists.prefix(15) {
+            var tracks = await fetchPlaylistTracks(pl.id)
+            if tracks.isEmpty, let publicFallback = await PublicMetadataService.fetchPublicSpotifyPlaylist(id: pl.id) {
+                tracks = publicFallback.tracks
+            }
             if !tracks.isEmpty {
                 library.upsertSyncedPlaylist(id: "plugin:spotify:\(pl.id)", name: pl.name, tracks: tracks)
                 syncedCount += 1
+                totalTracks += tracks.count
             }
         }
-        return syncedCount > 0 ? "已同步 \(syncedCount) 个 Spotify 歌单" : "未获取到可同步的 Spotify 歌单"
+        if syncedCount > 0 {
+            return "已同步 \(syncedCount) 个 Spotify 歌单（共 \(totalTracks) 首）"
+        }
+        return "未获取到 Spotify 歌单（请确认代理可访问 api.spotify.com，或粘贴歌单链接导入）"
     }
 
     func searchTracks(_ query: String) async -> [Track] {
@@ -832,8 +878,10 @@ final class SpotifyWebTokenBridge: NSObject {
             config.userContentController = ucc
 
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: config)
-            wv.isHidden = true
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
             wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+            Self.attachHiddenWebView(wv)
             self.webView = wv
 
             if let cookie = HTTPCookie(properties: [
@@ -871,6 +919,7 @@ final class SpotifyWebTokenBridge: NSObject {
             wv.stopLoading()
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "spAuth")
             wv.loadHTMLString("", baseURL: nil)
+            wv.removeFromSuperview()
         }
         webView = nil
         bridge = nil
@@ -999,8 +1048,10 @@ final class SpotifyWebTokenBridge: NSObject {
             config.userContentController = ucc
 
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-            wv.isHidden = true
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
             wv.customUserAgent = BilibiliAudioResolver.desktopUA
+            Self.attachHiddenWebView(wv)
             self.homeWebView = wv
 
             let loadHome: @MainActor () -> Void = { [weak wv] in
@@ -1045,6 +1096,7 @@ final class SpotifyWebTokenBridge: NSObject {
             wv.stopLoading()
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "spHome")
             wv.loadHTMLString("", baseURL: nil)
+            wv.removeFromSuperview()
         }
         homeWebView = nil
         homeBridge = nil
@@ -1088,6 +1140,17 @@ final class SpotifyWebTokenBridge: NSObject {
             }
         }
         return result
+    }
+
+    /// Attaches a hidden 1x1 WKWebView to the active UIWindow so iOS WebKit actively executes
+    /// Spotify's SPA JavaScript instead of throttling/suspending an orphaned off-screen webview.
+    private static func attachHiddenWebView(_ wv: WKWebView) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+        if let host = window {
+            wv.frame = CGRect(x: -10, y: -10, width: 1, height: 1)
+            host.addSubview(wv)
+        }
     }
 
     private static func extractSpDc(from header: String) -> String {

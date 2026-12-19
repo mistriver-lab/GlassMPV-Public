@@ -46,7 +46,7 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
     }
 
     var displayArtist: String {
-        let normalized = ArtistNormalizer.normalize(artist)
+        let normalized = ArtistNormalizer.normalize(artist: artist, title: title)
         return normalized.isEmpty ? "未知艺人" : normalized
     }
     var displayTitle: String { title.isEmpty ? "未知歌曲" : title }
@@ -347,11 +347,11 @@ struct SpotifyUserProfile: Decodable {
 extension Track {
     /// Canonical Chinese-normalized artist display string with unified " / " separator.
     var normalizedArtist: String {
-        ArtistNormalizer.normalize(artist)
+        ArtistNormalizer.normalize(artist: artist, title: title)
     }
 
-    /// Individual artist names parsed from `artist`, ready for ArtistDetailView navigation.
+    /// Individual artist names parsed from `artist` + featured artists in `title`, ready for ArtistDetailView navigation.
     var artistList: [String] {
-        ArtistNormalizer.splitArtists(artist)
+        ArtistNormalizer.combinedArtists(artist: artist, title: title)
     }
 }

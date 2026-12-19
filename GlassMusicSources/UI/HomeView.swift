@@ -68,6 +68,7 @@ struct HomeView: View {
         case spotify = "Spotify"
         case netease = "网易云"
         case qqMusic = "QQ音乐"
+        case qishui = "汽水音乐"
         case youtube = "YouTube"
         var id: String { rawValue }
     }
@@ -1244,6 +1245,11 @@ struct HomeView: View {
             let hot = await QQMusicSyncPlugin.fetchHotChartTracks(limit: 24)
             primary = hot
             secondary = Array(hot.reversed().prefix(16))
+
+        case .qishui:
+            let hot = await QishuiSyncPlugin.fetchHotChartTracks(limit: 24)
+            primary = hot
+            secondary = Array(hot.dropFirst(min(4, hot.count)))
 
         case .youtube:
             let yt = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)

@@ -63,6 +63,10 @@ struct PluginsCenterView: View {
                                         statusBanner = await accounts.syncBilibiliFavorites(into: library)
                                     case .spotify:
                                         statusBanner = await spotify.syncPersonalPlaylists(into: library)
+                                    case .qqMusic:
+                                        statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
+                                    case .qishui:
+                                        statusBanner = await accounts.syncQishuiPlaylists(into: library)
                                     }
                                 }
                             }
@@ -300,6 +304,8 @@ struct PluginsCenterView: View {
         case .spotify: return accounts.isSpotifySignedIn || spotify.isLoggedIn
         case .netease: return accounts.isNetEaseSignedIn
         case .bilibili: return accounts.isBilibiliSignedIn
+        case .qqMusic: return accounts.isQQMusicSignedIn
+        case .qishui: return accounts.isQishuiSignedIn
         }
     }
 
@@ -313,6 +319,10 @@ struct PluginsCenterView: View {
             return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
         case .bilibili:
             return accounts.isBilibiliSignedIn ? (accounts.bilibiliAccountName ?? "已安全登录 · 解锁高码率 DASH 音频") : "主力免费音源 · 登录后解锁高码率音频与收藏夹"
+        case .qqMusic:
+            return accounts.isQQMusicSignedIn ? (accounts.qqAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可同步 QQ 音乐自建/收藏歌单"
+        case .qishui:
+            return accounts.isQishuiSignedIn ? (accounts.qishuiAccountName ?? "已安全登录 · 支持同步热歌与导入歌单") : "登录后同步汽水音乐偏好，亦支持粘贴歌单链接导入"
         }
     }
 
@@ -321,6 +331,8 @@ struct PluginsCenterView: View {
         case .spotify: return Color(red: 0.11, green: 0.72, blue: 0.33)
         case .netease: return Color(red: 0.86, green: 0.16, blue: 0.20)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
+        case .qqMusic: return Color(red: 0.14, green: 0.76, blue: 0.42)
+        case .qishui: return Color(red: 0.06, green: 0.84, blue: 0.68)
         }
     }
 
@@ -338,6 +350,7 @@ struct PluginsCenterView: View {
         case "apple-music-meta": return Color.appleMusicPink
         case "netease-sync": return Color(red: 0.85, green: 0.14, blue: 0.16)
         case "qqmusic-sync": return Color(red: 0.14, green: 0.76, blue: 0.42)
+        case "qishui-sync": return Color(red: 0.06, green: 0.84, blue: 0.68)
         case "spotify-sync": return Color(red: 0.11, green: 0.72, blue: 0.33)
         case "youtube-sync": return Color(red: 0.94, green: 0.16, blue: 0.16)
         default: return Color.indigo
@@ -348,8 +361,9 @@ struct PluginsCenterView: View {
         switch id {
         case "apple-music-meta": return true
         case "netease-sync": return !plugins.neteaseUID.trimmingCharacters(in: .whitespaces).isEmpty
-        case "qqmusic-sync": return !plugins.qqCookie.trimmingCharacters(in: .whitespaces).isEmpty || library.playlists.contains { $0.platform == .qqMusic }
-        case "spotify-sync": return spotify.isLoggedIn || SpotifyConfig.isConfigured || library.playlists.contains { $0.platform == .spotify }
+        case "qqmusic-sync": return !plugins.qqCookie.trimmingCharacters(in: .whitespaces).isEmpty || accounts.isQQMusicSignedIn || library.playlists.contains { $0.platform == .qqMusic }
+        case "qishui-sync": return accounts.isQishuiSignedIn || library.playlists.contains { $0.platform == .qishui }
+        case "spotify-sync": return spotify.isLoggedIn || accounts.isSpotifySignedIn || SpotifyConfig.isConfigured || library.playlists.contains { $0.platform == .spotify }
         case "youtube-sync": return library.playlists.contains { $0.platform == .youtube }
         case "custom-audio-plugin": return CustomResolverConfig.isConfigured
         default: return false
@@ -364,9 +378,12 @@ struct PluginsCenterView: View {
             return plugins.neteaseUID.isEmpty ? "未绑定" : "UID \(plugins.neteaseUID)"
         case "qqmusic-sync":
             let count = library.playlists.filter { $0.platform == .qqMusic }.count
-            return count > 0 ? "已同步 \(count) 歌单" : "免登录/可同步"
+            return count > 0 ? "已同步 \(count) 歌单" : (accounts.isQQMusicSignedIn ? "已登录" : "免登录/可同步")
+        case "qishui-sync":
+            let count = library.playlists.filter { $0.platform == .qishui }.count
+            return count > 0 ? "已同步 \(count) 歌单" : (accounts.isQishuiSignedIn ? "已登录" : "链接导入就绪")
         case "spotify-sync":
-            if spotify.isLoggedIn { return "已登录" }
+            if spotify.isLoggedIn || accounts.isSpotifySignedIn { return "已登录" }
             return SpotifyConfig.isConfigured ? "已配 Client ID" : "免登录/待配置"
         case "youtube-sync":
             let count = library.playlists.filter { $0.platform == .youtube }.count
@@ -394,6 +411,7 @@ private struct PluginConfigSheet: View {
 
     @State private var singleNetEaseURL = ""
     @State private var singleQQURL = ""
+    @State private var singleQishuiURL = ""
     @State private var singleSpotifyURL = ""
     @State private var singleYouTubeURL = ""
     @State private var m3u8Input = ""
@@ -406,6 +424,8 @@ private struct PluginConfigSheet: View {
                     neteaseSection
                 case "qqmusic-sync":
                     qqMusicSection
+                case "qishui-sync":
+                    qishuiSection
                 case "spotify-sync":
                     spotifySection
                 case "youtube-sync":
@@ -489,6 +509,32 @@ private struct PluginConfigSheet: View {
         }
         Section {
             Text("同步后的 QQ 音乐歌单将自动带上「QQ音乐」徽标并与其他平台歌单统一展示；播放时自动匹配高可用免费原唱音源。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var qishuiSection: some View {
+        Section("粘贴汽水音乐歌单分享链接") {
+            TextField("https://qishui.douyin.com/... 或分享文案", text: $singleQishuiURL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button {
+                let target = singleQishuiURL
+                Task { await plugins.syncQishuiPlaylist(target, into: library) }
+            } label: {
+                HStack {
+                    Label("解析并同步汽水歌单", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if plugins.isSyncing { ProgressView() }
+                }
+            }
+            .disabled(singleQishuiURL.trimmingCharacters(in: .whitespaces).isEmpty || plugins.isSyncing)
+            .foregroundStyle(Color.appleMusicPink)
+        }
+        Section {
+            Text("支持直接粘贴汽水音乐 App 分享出来的完整文案或短链接，自动跟随跳转提取歌单曲目并补全高清封面。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
