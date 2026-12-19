@@ -822,4 +822,55 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "", sort: .artist).map(\.id), ["3", "2", "1"])
         XCTAssertEqual(PlaylistTrackHelper.filterAndSort(list, query: "", sort: .duration).map(\.id), ["2", "1", "3"])
     }
+
+    func testIsLikelyNonOriginalAllowsNormalEnglishWordsAndBlocksTraditionalVariants() {
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Alive - Sia (Official Audio)", expectedTitle: "Alive"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Deliver Me", expectedTitle: "Deliver Me"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Recovery - James Arthur", expectedTitle: "Recovery"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "晴天 (Live) 演唱會", expectedTitle: "晴天"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "晴天 純音樂 鋼琴版", expectedTitle: "晴天"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "晴天 翻彈教學", expectedTitle: "晴天"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "Alive (Remix)", expectedTitle: "Alive"))
+    }
+
+    func testLyricScoreRejectsSameTitleDifferentArtist() {
+        let wrongArtist = LyricsService.scoreCandidate(
+            candidateTitle: "晴天",
+            candidateArtist: "路人甲",
+            candidateDuration: 269,
+            expectedTitle: "晴天",
+            expectedArtist: "周杰伦",
+            expectedDuration: 269,
+            isSynced: true
+        )
+        let rightArtist = LyricsService.scoreCandidate(
+            candidateTitle: "晴天",
+            candidateArtist: "周杰伦",
+            candidateDuration: 269,
+            expectedTitle: "晴天",
+            expectedArtist: "周杰伦",
+            expectedDuration: 269,
+            isSynced: true
+        )
+        XCTAssertLessThan(wrongArtist, 0.35)
+        XCTAssertGreaterThan(rightArtist, 0.90)
+    }
+
+    func testLRCParserAppliesTrailingOffsetToEnhancedWords() {
+        let lrc = """
+        [00:10.00]<00:10.00>Hello <00:10.50>World
+        [offset:+500]
+        """
+        let lines = LyricParser.parse(lrc)
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines[0].time, 10.5, accuracy: 0.01)
+        XCTAssertEqual(lines[0].words.first?.startTime ?? 0, 10.5, accuracy: 0.01)
+        XCTAssertEqual(lines[0].words.last?.startTime ?? 0, 11.0, accuracy: 0.01)
+    }
+
+    func testPinnedSourceStoreUnifiesTraditionalAndSimplifiedKeys() {
+        let trad = Track(id: "t1", title: "說愛你", artist: "蔡依林")
+        let simp = Track(id: "t2", title: "说爱你", artist: "蔡依林")
+        XCTAssertEqual(PinnedSourceStore.trackKey(for: trad), PinnedSourceStore.trackKey(for: simp))
+    }
 }

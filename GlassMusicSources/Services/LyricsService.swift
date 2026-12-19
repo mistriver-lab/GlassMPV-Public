@@ -110,12 +110,12 @@ enum LyricsService {
             return 0 // Reject unrelated titles immediately
         }
 
-        // 2. Artist match
+        // 2. Artist match (heavily penalize mismatch so same-title songs by different artists never collide)
         if !eArtist.isEmpty {
             if cArtist == eArtist || cArtist.contains(eArtist) || (cArtist.count >= 2 && eArtist.contains(cArtist)) {
                 score += 0.30
             } else {
-                score -= 0.20
+                score -= 0.45
             }
         }
 
@@ -134,12 +134,23 @@ enum LyricsService {
         }
 
         // 4. Penalize unwanted Live/Cover/Remix/Karaoke when expected title doesn't request them
-        let junkKeywords = ["伴奏", "instrumental", "karaoke", "ktv", "live", "现场", "翻唱", "dj", "remix", "慢摇", "纯音乐"]
-        let lowerCand = candidateTitle.lowercased()
-        let lowerExp = expectedTitle.lowercased()
+        let junkKeywords = ["伴奏", "instrumental", "karaoke", "ktv", "现场", "翻唱", "慢摇", "纯音乐", "sped up", "sped-up", "nightcore", "acoustic", "8d"]
+        let junkTokens = ["dj", "live", "remix", "cover"]
+        let lowerCand = ArtistNormalizer.toSimplifiedChinese(candidateTitle).lowercased()
+        let lowerExp = ArtistNormalizer.toSimplifiedChinese(expectedTitle).lowercased()
+        var penalized = false
         for kw in junkKeywords where lowerCand.contains(kw) && !lowerExp.contains(kw) {
             score -= 0.40
+            penalized = true
             break
+        }
+        if !penalized {
+            let candTokens = lowerCand.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let expTokens = Set(lowerExp.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            for tok in junkTokens where candTokens.contains(tok) && !expTokens.contains(tok) {
+                score -= 0.40
+                break
+            }
         }
 
         // 5. Prefer synced lyrics over plain text
@@ -164,16 +175,25 @@ enum LyricsService {
         }
     }
 
+    /// Avoids applying Hant-Hans conversion to Japanese (kana) or Korean (hangul) lines,
+    /// which would otherwise corrupt kanji like 駅 / 桜 / 涙.
+    private static func convertLineText(_ text: String) -> String {
+        let isJapaneseOrKorean = text.unicodeScalars.contains { scalar in
+            (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return isJapaneseOrKorean ? text : TextDisplayConverter.display(text)
+    }
+
     private static func convertForDisplay(_ result: Result) -> Result {
         guard TextDisplayConverter.isEnabled else { return result }
         let converted = result.lines.map { line in
             LyricLine(
                 index: line.index,
                 time: line.time,
-                text: TextDisplayConverter.display(line.text),
-                translation: line.translation.map { TextDisplayConverter.display($0) },
+                text: convertLineText(line.text),
+                translation: line.translation.map { convertLineText($0) },
                 words: line.words.map { w in
-                    LyricWord(startTime: w.startTime, duration: w.duration, text: TextDisplayConverter.display(w.text))
+                    LyricWord(startTime: w.startTime, duration: w.duration, text: convertLineText(w.text))
                 }
             )
         }
@@ -186,8 +206,8 @@ enum LyricsService {
             LyricLine(
                 index: line.index,
                 time: line.time,
-                text: TextDisplayConverter.display(line.text),
-                translation: line.translation.map { TextDisplayConverter.display($0) },
+                text: convertLineText(line.text),
+                translation: line.translation.map { convertLineText($0) },
                 words: line.words.map { w in
                     LyricWord(startTime: w.startTime, duration: w.duration, text: TextDisplayConverter.display(w.text))
                 }

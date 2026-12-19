@@ -469,13 +469,7 @@ struct SearchView: View {
                 }
                 ForEach(spotifyPlaylists) { pl in
                     NavigationLink {
-                        AppleMusicPlaylistDetailView(
-                            playlistID: nil,
-                            title: pl.name,
-                            subtitle: "Spotify 歌单",
-                            artworkURL: pl.artworkURL,
-                            initialTracks: []
-                        )
+                        SpotifyPlaylistDetailView(playlist: pl)
                     } label: {
                         HStack(spacing: 12) {
                             ArtworkView(url: pl.artworkURL, size: 52, cornerRadius: 9)

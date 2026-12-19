@@ -1586,12 +1586,22 @@ private struct AlternativeSourcesSheet: View {
                                 }
                                 Spacer()
                                 if PinnedSourceStore.pinned(for: track) != nil {
-                                    Text("已锁定")
+                                    Button {
+                                        PinnedSourceStore.unpin(for: track)
+                                        Task { await player.retryCurrentTrack() }
+                                        dismiss()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "pin.slash.fill")
+                                            Text("取消锁定")
+                                        }
                                         .font(.caption2.bold())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
                                         .background(Color.white, in: Capsule())
                                         .foregroundStyle(Color.black)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             .padding(.vertical, 2)

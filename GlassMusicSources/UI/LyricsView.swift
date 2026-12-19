@@ -512,14 +512,14 @@ private struct AppleMusicLyricRow: View, Equatable {
                     isUserScrolling: isUserScrolling
                 )
             } else {
-                Text(line.text)
+                Text(displayLyric(line.text))
                     .font(.system(size: mainFontSize, weight: .bold, design: .default))
                     .foregroundStyle(Color.white)
                     .lineSpacing(4)
             }
 
             if showTranslation, let trans = line.translation, !trans.isEmpty {
-                Text(trans)
+                Text(displayLyric(trans))
                     .font(.system(size: translationFontSize, weight: .semibold, design: .default))
                     .lineSpacing(2)
                     .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.60))
@@ -531,6 +531,13 @@ private struct AppleMusicLyricRow: View, Equatable {
         .contentShape(Rectangle())
         .animation(.smooth(duration: 0.34), value: isCurrent)
         .animation(.easeOut(duration: 0.18), value: isUserScrolling)
+    }
+
+    private func displayLyric(_ text: String) -> String {
+        let isJapaneseOrKorean = text.unicodeScalars.contains { scalar in
+            (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return isJapaneseOrKorean ? text : TextDisplayConverter.display(text)
     }
 }
 
@@ -560,14 +567,14 @@ private struct ActiveLyricLineText: View {
                 let rawFrac = (now - word.startTime) / max(word.duration, 0.06)
                 let clamped = min(max(rawFrac, 0), 1)
                 let alpha = 0.42 + 0.58 * clamped
-                var segment = AttributedString(word.text)
+                var segment = AttributedString(displayLyric(word.text))
                 segment.foregroundColor = Color.white.opacity(alpha)
                 result.append(segment)
             }
             return result
         }
 
-        let chars = Array(line.text)
+        let chars = Array(displayLyric(line.text))
         guard !chars.isEmpty else { return AttributedString("") }
         let lineDuration = max(nextLineTime - line.time, 0.4)
         let progress = min(max((now - line.time) / lineDuration, 0), 1)
@@ -583,6 +590,13 @@ private struct ActiveLyricLineText: View {
             result.append(segment)
         }
         return result
+    }
+
+    private func displayLyric(_ text: String) -> String {
+        let isJapaneseOrKorean = text.unicodeScalars.contains { scalar in
+            (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return isJapaneseOrKorean ? text : TextDisplayConverter.display(text)
     }
 }
 

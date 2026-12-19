@@ -326,14 +326,26 @@ enum BilibiliAudioResolver {
                 return nil
             }
             let audios = resp.data?.dash?.audio ?? []
-            // Prefer AAC/MP4A streams playable natively by AVPlayer, sorted by highest bandwidth/id.
+            // Strictly prefer native AVPlayer-playable AAC/MP4A streams (30280 / 30232 / 30216),
+            // excluding Dolby EC-3 (30250) and FLAC (30251) which can play silently or fail on AVPlayer.
+            let standardAACIDs: Set<Int> = [30280, 30232, 30216]
             let playable = audios
                 .filter { item in
-                    let mime = (item.mimeType ?? "").lowercased()
+                    let id = item.id ?? 0
+                    if id == 30250 || id == 30251 { return false }
                     let codecs = (item.codecs ?? "").lowercased()
-                    return mime.contains("mp4") || codecs.contains("mp4a") || codecs.isEmpty
+                    if !codecs.isEmpty {
+                        return codecs.contains("mp4a")
+                    }
+                    let mime = (item.mimeType ?? "").lowercased()
+                    return standardAACIDs.contains(id) || mime.contains("audio/mp4")
                 }
-                .sorted { ($0.bandwidth ?? $0.id ?? 0) > ($1.bandwidth ?? $1.id ?? 0) }
+                .sorted { lhs, rhs in
+                    let lStd = standardAACIDs.contains(lhs.id ?? 0)
+                    let rStd = standardAACIDs.contains(rhs.id ?? 0)
+                    if lStd != rStd { return lStd }
+                    return (lhs.bandwidth ?? lhs.id ?? 0) > (rhs.bandwidth ?? rhs.id ?? 0)
+                }
 
             for item in playable {
                 let candidateURLs = ([item.baseUrl, item.base_url] + (item.backupUrl ?? []) + (item.backup_url ?? []))

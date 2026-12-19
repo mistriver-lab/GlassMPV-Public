@@ -47,11 +47,19 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
     func cancelAll() {
         queue.async { [weak self] in
             guard let self else { return }
+            let pendingRequests = Array(self.requestsByTaskID.values)
             for (_, task) in self.tasksByRequestID {
                 task.cancel()
             }
             self.tasksByRequestID.removeAll()
             self.requestsByTaskID.removeAll()
+            for req in pendingRequests where !req.isFinished && !req.isCancelled {
+                req.finishLoading(with: NSError(
+                    domain: NSURLErrorDomain,
+                    code: NSURLErrorCancelled,
+                    userInfo: nil
+                ))
+            }
             self.session.invalidateAndCancel()
         }
     }
@@ -125,6 +133,19 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
                     domain: "BilibiliDashAssetLoader",
                     code: http.statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "B站音频流返回 HTTP \(http.statusCode)"]
+                ))
+                completionHandler(.cancel)
+                return
+            }
+
+            let requestedStart = max(0, loadingRequest.dataRequest?.requestedOffset ?? 0)
+            if requestedStart > 0 && http.statusCode == 200 {
+                requestsByTaskID.removeValue(forKey: dataTask.taskIdentifier)
+                tasksByRequestID.removeValue(forKey: ObjectIdentifier(loadingRequest))
+                loadingRequest.finishLoading(with: NSError(
+                    domain: "BilibiliDashAssetLoader",
+                    code: 416,
+                    userInfo: [NSLocalizedDescriptionKey: "B站音频流不支持 Range 跳转（返回 HTTP 200）"]
                 ))
                 completionHandler(.cancel)
                 return

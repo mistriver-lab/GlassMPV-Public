@@ -128,7 +128,9 @@ enum AudioService {
 
             case .bilibili:
                 guard !query.isEmpty else { continue }
-                if let bili = await BilibiliAudioResolver.resolve(track: track, query: query) {
+                if let bili = await withTimeout(seconds: 12.0, operation: {
+                    await BilibiliAudioResolver.resolve(track: track, query: query)
+                }) ?? nil {
                     return bili
                 }
 
@@ -156,13 +158,15 @@ enum AudioService {
 
             case .youtube:
                 if let ytAudio = await withTimeout(seconds: 12.5, operation: {
-                    await resolveViaInnerTube(query: query, expectedTitle: track.title, knownVideoID: resolvedVideoID)
+                    await resolveViaInnerTube(
+                        query: query,
+                        expectedTitle: track.title,
+                        expectedArtist: track.artist,
+                        expectedDuration: track.duration,
+                        knownVideoID: resolvedVideoID
+                    )
                 }) ?? nil {
-                    let verdict = await probePlayable(ytAudio, expectedDuration: track.duration)
-                    if verdict.isValid {
-                        return ytAudio
-                    }
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "探活未通过：\(verdict.reason)")
+                    return ytAudio
                 }
 
             case .piped:
@@ -170,9 +174,18 @@ enum AudioService {
                     var vid = resolvedVideoID
                     if vid == nil, !query.isEmpty {
                         let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
-                        let clean = scored.candidates.first { !isLikelyNonOriginal(candidateTitle: $0.track.title, expectedTitle: track.title) }
+                        let clean = scored.candidates.first { cand in
+                            guard !isLikelyNonOriginal(candidateTitle: cand.track.title, expectedTitle: track.title) else { return false }
+                            if cand.confidence < 0.50 { return false }
+                            return RealAudioService.matchesExpectedArtist(
+                                candidateTitle: cand.track.title,
+                                uploader: cand.track.artist,
+                                expectedArtist: track.artist
+                            )
+                        }
                         vid = clean?.videoID
                     }
+                    guard vid != nil else { return nil }
                     return await RealAudioService.resolveReal(track: track, overrideVideoID: vid)
                 }) ?? nil {
                     let verdict = await probePlayable(piped, expectedDuration: track.duration)
@@ -214,23 +227,23 @@ enum AudioService {
     }
 
     private static let nonOriginalKeywords: [String] = [
-        "翻唱", "翻唱版", "ai翻唱", "翻自", "翻拍", "完整翻唱", "cover", "cover by", "伴奏", "纯伴奏", "和声伴奏", "消音", "无人声",
-        "伴唱", "纯音乐", "钢琴版", "钢琴曲", "钢琴谱", "吉他谱", "吉他弹唱", "弹唱", "清唱", "吉他版", "指弹", "简谱", "乐谱",
+        "翻唱", "翻唱版", "ai翻唱", "翻自", "翻拍", "翻弹", "翻录", "完整翻唱", "cover by", "伴奏", "纯伴奏", "和声伴奏", "消音", "无人声",
+        "伴唱", "纯音乐", "乐器版", "器乐版", "钢琴版", "钢琴曲", "钢琴谱", "吉他谱", "吉他弹唱", "弹唱", "清唱", "吉他版", "指弹", "简谱", "乐谱",
         "口琴", "笛子", "小提琴版", "教学", "reaction", "反应", "解说", "讲解", "鬼畜", "翻跳", "混剪", "二创", "填词", "改词",
         "合集", "串烧", "1小时", "一小时", "循环版", "助眠", "盘点", "歌单", "采访", "访谈", "录屏", "切片",
         "女生版", "男生版", "女声版", "男声版", "烟嗓", "戏腔", "粤语版", "英文版", "日文版", "国语版", "合唱版", "治愈版", "温柔版",
-        "天赐的声音", "声生不息", "中国好声音", "中国新歌声", "蒙面唱将", "我是歌手", "音综", "街头", "路演", "驻唱", "纯享",
+        "天赐的声音", "声生不息", "中国好声音", "中国新歌声", "蒙面唱将", "我是歌手", "音综", "演唱会", "巡演", "音乐节", "街头", "路演", "驻唱", "纯享",
         "手书", "宅舞", "编舞", "练习室", "直拍", "fancam", "高燃", "踩点", "剪辑", "amv", "mad",
-        "dj版", "慢摇", "remix", "mashup", "bootleg", "加速版", "变速", "0.8x", "0.9x", "1.2x", "降调", "升调", "live", "现场版",
-        "sped up", "slowed", "reverb", "8d", "3d环绕", "nightcore", "instrumental", "off vocal", "inst.", "karaoke", "ktv", "ktv版", "vocal only",
+        "dj版", "慢摇", "mashup", "bootleg", "加速版", "变速", "0.8x", "0.9x", "1.2x", "1.5x", "2.0x", "降调", "升调", "现场版",
+        "sped up", "sped-up", "slowed", "reverb", "8d", "3d环绕", "nightcore", "instrumental", "off vocal", "karaoke", "ktv", "ktv版", "vocal only",
         "人声版", "人声提取", "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
-        "八音盒", "唢呐", "二胡版", "古筝版", "acappella", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits",
-        "翻奏", "ai版", "饭拍", "live版", "一镜到底", "karaoke"
+        "八音盒", "唢呐", "二胡版", "古筝版", "acapella", "acappella", "unplugged", "acoustic", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits",
+        "翻奏", "ai版", "饭拍", "live版", "一镜到底"
     ]
 
-    /// Standalone word-boundary tokens that indicate covers/edits without false-matching inside normal words like "Rain" or "Baby".
+    /// Standalone word-boundary tokens that indicate covers/edits without false-matching inside normal words like "Alive", "Deliver", "Discover", or "Rain".
     private static let nonOriginalWordBoundaryTokens: [String] = [
-        "ai", "dj", "by", "bgm", "1h", "10h", "loop"
+        "ai", "dj", "by", "bgm", "1h", "10h", "loop", "live", "cover", "remix", "inst"
     ]
 
     private static let originalBonusKeywords: [String] = [
@@ -239,8 +252,8 @@ enum AudioService {
 
     /// Detects covers, instrumentals, tutorials, reactions, and sped-up edits unless the expected title itself asks for them.
     static func isLikelyNonOriginal(candidateTitle: String, expectedTitle: String) -> Bool {
-        let cand = candidateTitle.lowercased()
-        let exp = expectedTitle.lowercased()
+        let cand = ArtistNormalizer.toSimplifiedChinese(candidateTitle).lowercased()
+        let exp = ArtistNormalizer.toSimplifiedChinese(expectedTitle).lowercased()
         for kw in nonOriginalKeywords {
             if cand.contains(kw) && !exp.contains(kw) {
                 return true
@@ -306,8 +319,9 @@ enum AudioService {
             let totalBytes = parseTotalLength(from: http)
             let expectedSec = expectedDuration ?? 180
             let isLongSong = expectedSec >= 75
-            // 30s~45s VIP preview MP3 @ 128kbps is ~480KB~720KB; require at least ~84kbps * expectedDuration (min 850KB) for full songs.
-            let minFullBytes = max(Int64(850_000), Int64(expectedSec * 10_500))
+            // 30s VIP preview MP3 @ 128kbps is ~480KB; require at least ~48kbps * expectedDuration (min 600KB)
+            // so legal 64kbps AAC (Bilibili 30216) passes while 30s previews are still rejected.
+            let minFullBytes = max(Int64(600_000), Int64(expectedSec * 6_000))
             if isLongSong, let totalBytes, totalBytes > 0, totalBytes < minFullBytes {
                 return .invalid("疑似 VIP 试听片段（仅 \(totalBytes / 1024) KB）")
             }
@@ -426,10 +440,12 @@ enum AudioService {
                             await searchNetEaseCandidates(track: track, query: query)
                         } ?? []
                     }
-                    group.addTask {
-                        await withTimeout(seconds: 6.5) {
-                            await searchInnerTubeCandidates(track: track, query: query)
-                        } ?? []
+                    if NetworkRegionDetector.canUseOverseas {
+                        group.addTask {
+                            await withTimeout(seconds: 6.5) {
+                                await searchInnerTubeCandidates(track: track, query: query)
+                            } ?? []
+                        }
                     }
                     for await batch in group {
                         if !batch.isEmpty {
@@ -638,7 +654,14 @@ enum AudioService {
                 let hasTrialMeta = item.isFreeTrial || str.lowercased().contains("jd-musicrep-ts")
                 let expectedMs = fullDurationMs ?? 0
                 let actualMs = item.time ?? 0
-                let isShortTrial = expectedMs > 60_000 && actualMs > 0 && (actualMs <= 55_000 || Double(actualMs) < Double(expectedMs) * 0.55)
+                let isShortTrial: Bool = {
+                    guard actualMs > 0 else { return false }
+                    if expectedMs > 60_000 {
+                        return actualMs <= 55_000 || Double(actualMs) < Double(expectedMs) * 0.55
+                    }
+                    // When caller has no duration metadata, still guard against classic 30s/45s trial clips.
+                    return actualMs <= 55_000
+                }()
                 if !hasTrialMeta && !isShortTrial {
                     await AudioDiagnosticsStore.shared.recordSuccess(provider: "netease:\(id)")
                     return ResolvedAudio(
@@ -658,7 +681,7 @@ enum AudioService {
 
     // MARK: - Meting Public Music Aggregator Fallback
 
-    private static func resolveMetingNetEaseSong(id: Int) async -> ResolvedAudio? {
+    private static func resolveMetingNetEaseSong(id: Int, expectedDuration: TimeInterval? = nil) async -> ResolvedAudio? {
         let endpoints = [
             "https://api.injahow.cn/meting/?server=netease&type=url&id=\(id)",
             "https://meting.qjqq.cn/api.php?server=netease&type=url&id=\(id)",
@@ -672,7 +695,7 @@ enum AudioService {
                 providerDetail: "meting:ne:\(id)",
                 headers: ["User-Agent": BilibiliAudioResolver.desktopUA]
             )
-            let verdict = await probePlayable(candidate, expectedDuration: nil)
+            let verdict = await probePlayable(candidate, expectedDuration: expectedDuration)
             if verdict.isValid {
                 await AudioDiagnosticsStore.shared.recordSuccess(provider: candidate.providerDetail)
                 return candidate
@@ -686,7 +709,7 @@ enum AudioService {
             .filter { !$0.isLikelyNonOriginal }
         for cand in candidates.prefix(4) {
             guard let sid = cand.neteaseSongID else { continue }
-            if let audio = await resolveMetingNetEaseSong(id: sid) {
+            if let audio = await resolveMetingNetEaseSong(id: sid, expectedDuration: track.duration) {
                 return audio
             }
         }
@@ -767,20 +790,59 @@ enum AudioService {
         ),
     ]
 
-    static func resolveViaInnerTube(query: String, expectedTitle: String = "", knownVideoID: String? = nil) async -> ResolvedAudio? {
+    static func resolveViaInnerTube(
+        query: String,
+        expectedTitle: String = "",
+        expectedArtist: String = "",
+        expectedDuration: TimeInterval? = nil,
+        knownVideoID: String? = nil
+    ) async -> ResolvedAudio? {
         if let knownVideoID, !knownVideoID.isEmpty {
             if let audio = await innerTubeAudio(videoID: knownVideoID) {
-                return audio
+                let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
+                if verdict.isValid { return audio }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "探活未通过：\(verdict.reason)")
             }
         }
-        let videoIDs = await innerTubeSearchVideoIDs(query: query, expectedTitle: expectedTitle, limit: 3)
-        guard !videoIDs.isEmpty else {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到匹配原唱视频")
+        let targetTrack = Track(
+            id: "yt-lookup",
+            title: expectedTitle.isEmpty ? query : expectedTitle,
+            artist: expectedArtist,
+            duration: expectedDuration
+        )
+        let scored = await searchInnerTubeCandidates(track: targetTrack, query: query)
+            .filter { cand in
+                guard !cand.isLikelyNonOriginal else { return false }
+                guard cand.videoID != nil else { return false }
+                if !expectedTitle.isEmpty && cand.confidence < 0.48 { return false }
+                if let exp = expectedDuration, exp >= 40, let dur = cand.duration, abs(dur - exp) > 25 {
+                    return false
+                }
+                return RealAudioService.matchesExpectedArtist(
+                    candidateTitle: cand.title,
+                    uploader: cand.artist,
+                    expectedArtist: expectedArtist
+                )
+            }
+            .sorted { $0.confidence > $1.confidence }
+
+        let fallbackIDs: [String]
+        if scored.isEmpty && expectedTitle.isEmpty {
+            fallbackIDs = await innerTubeSearchVideoIDs(query: query, expectedTitle: expectedTitle, limit: 3)
+        } else {
+            fallbackIDs = scored.prefix(4).compactMap(\.videoID)
+        }
+        guard !fallbackIDs.isEmpty else {
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到严格匹配的原唱视频")
             return nil
         }
-        for vid in videoIDs {
+        for vid in fallbackIDs {
             if let audio = await innerTubeAudio(videoID: vid) {
-                return audio
+                let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
+                if verdict.isValid {
+                    return audio
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "候选 \(vid) 探活未通过：\(verdict.reason)")
             }
         }
         return nil

@@ -127,7 +127,8 @@ enum NetworkRegionDetector {
               let http = resp as? HTTPURLResponse else {
             return false
         }
-        return http.statusCode == 204 || (200..<400).contains(http.statusCode)
+        // Strictly require 204 so Wi-Fi captive portals returning 200/302 don't fake overseas reachability.
+        return http.statusCode == 204
     }
 
     private static func probeSpotifyEdge() async -> Bool {

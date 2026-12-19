@@ -762,6 +762,14 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    func retryCurrentTrack(preservingPosition: Bool = false) async {
+        guard currentTrack != nil else { return }
+        consecutiveFailedTracks = 0
+        autoSkipTask?.cancel()
+        let resume = preservingPosition ? max(0, currentTime()) : nil
+        await startLoadCurrent(excludingSources: [], resumeAt: resume)
+    }
+
     private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = [], resumeAt: TimeInterval? = nil) async {
         loadGeneration += 1
         let generation = loadGeneration
@@ -799,10 +807,12 @@ final class AudioPlayerManager: ObservableObject {
         guard !queue.isEmpty else { return }
         consecutiveFailedTracks = 0
         autoSkipTask?.cancel()
-        if remainingUpcomingCount == 0 && autoPlayEnabled && repeatMode != .one {
+        if repeatMode == .off && remainingUpcomingCount == 0 && autoPlayEnabled {
+            let gen = loadGeneration
             Task { [weak self] in
                 guard let self else { return }
                 let added = await self.extendQueueIfNeeded(seed: self.currentTrack, force: true)
+                guard self.loadGeneration == gen else { return }
                 if added > 0 || self.queue.count > 1 {
                     self.advanceQueueIndex()
                     await self.startLoadCurrent()
@@ -900,7 +910,7 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
         if removedCurrent {
-            currentIndex = min(currentIndex, queue.count - 1)
+            currentIndex = max(0, min(currentIndex - removedBefore, queue.count - 1))
             if shuffleEnabled { rebuildShuffleOrder(anchoring: currentIndex) }
             Task { await startLoadCurrent() }
         } else {
@@ -1194,7 +1204,15 @@ final class AudioPlayerManager: ObservableObject {
         }
         await AppLogger.shared.log(.player, "Playback failed (\(source.label)): \(reason)")
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
-        if allowAutoFallback && source != .local && source != .demo && !failedSourcesForTrack.contains(source) {
+        if allowAutoFallback && source == .local {
+            if let track = currentTrack {
+                await AppLogger.shared.log(.player, "Local cache failed for '\(track.displayTitle)', falling back to online resolver")
+            }
+            failedSourcesForTrack.insert(.local)
+            await startLoadCurrent(excludingSources: failedSourcesForTrack)
+            return
+        }
+        if allowAutoFallback && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)
             await startLoadCurrent(excludingSources: failedSourcesForTrack)
             return
@@ -1286,9 +1304,11 @@ final class AudioPlayerManager: ObservableObject {
 
         switch repeatMode {
         case .one:
+            userDidSeekNearEnd = false
             seek(to: 0)
             player.play()
             isPlaying = true
+            updateNowPlaying()
         case .all:
             next()
         case .off:

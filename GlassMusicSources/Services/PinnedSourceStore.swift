@@ -18,8 +18,8 @@ enum PinnedSourceStore {
     private static let storageKey = "GlassMusic.pinnedAudioSources.v1"
 
     static func trackKey(for track: Track) -> String {
-        let title = ArtistNormalizer.cleanTitleForSearch(track.title).lowercased()
-        let artist = ArtistNormalizer.primaryArtist(from: track.artist).lowercased()
+        let title = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(track.title)).lowercased()
+        let artist = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.primaryArtist(from: track.artist)).lowercased()
         return "\(title)||\(artist)"
     }
 
@@ -76,13 +76,21 @@ enum AudioSourcePriorityStore {
     ]
 
     /// All configurable sources in user-defined order (for Settings UI).
+    /// Keeps custom resolver and meting fallback accessible when configured or explicitly saved.
     static func allOrdered() -> [AudioService.ResolvedSource] {
+        let available: [AudioService.ResolvedSource] = {
+            var base = defaultOrder
+            if CustomResolverConfig.isConfigured && !base.contains(.custom) {
+                base.insert(.custom, at: 0)
+            }
+            return base
+        }()
         guard let raw = UserDefaults.standard.stringArray(forKey: storageKey) else {
-            return defaultOrder
+            return available
         }
         var mapped = raw.compactMap { AudioService.ResolvedSource(rawValue: $0) }
-            .filter { defaultOrder.contains($0) }
-        for item in defaultOrder where !mapped.contains(item) {
+            .filter { available.contains($0) || $0 == .meting }
+        for item in available where !mapped.contains(item) {
             mapped.append(item)
         }
         return mapped

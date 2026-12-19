@@ -41,20 +41,29 @@ enum LyricParser {
         let timestampPattern = #"\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#
         guard let regex = try? NSRegularExpression(pattern: timestampPattern) else { return [] }
 
-        for rawLine in lrc.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            // [offset:+123] / [offset:-500]
-            if line.lowercased().hasPrefix("[offset:") {
-                let inner = line.dropFirst("[offset:".count).dropLast()
+        let lines = lrc.components(separatedBy: .newlines)
+        // First pass: locate [offset:+/-ms] anywhere in the file (even at the end).
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.lowercased().hasPrefix("[offset:"), trimmed.hasSuffix("]") {
+                let inner = trimmed.dropFirst("[offset:".count).dropLast().trimmingCharacters(in: .whitespaces)
                 if let ms = Double(inner) {
                     offsetSeconds = ms / 1000
                 }
+            }
+        }
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            let lower = line.lowercased()
+            if lower.hasPrefix("[offset:") {
                 continue
             }
-            // Skip metadata tags like [ti:...], [ar:...], [al:...], [by:...]
-            if line.hasPrefix("[ti:") || line.hasPrefix("[ar:") || line.hasPrefix("[al:")
-                || line.hasPrefix("[by:") || line.hasPrefix("[length:") {
+            // Skip metadata tags case-insensitively
+            if lower.hasPrefix("[ti:") || lower.hasPrefix("[ar:") || lower.hasPrefix("[al:")
+                || lower.hasPrefix("[by:") || lower.hasPrefix("[length:")
+                || lower.hasPrefix("[au:") || lower.hasPrefix("[re:") || lower.hasPrefix("[ve:") {
                 continue
             }
             let range = NSRange(line.startIndex..., in: line)
@@ -85,7 +94,7 @@ enum LyricParser {
         }
         parsed.sort { $0.0 < $1.0 }
         return parsed.enumerated().map { idx, item in
-            let (cleanText, words) = extractEnhancedWords(from: item.1, lineStart: item.0)
+            let (cleanText, words) = extractEnhancedWords(from: item.1, lineStart: item.0, offsetSeconds: offsetSeconds)
             return LyricLine(index: idx, time: item.0, text: cleanText, words: words)
         }
     }
@@ -147,7 +156,7 @@ enum LyricParser {
     }
 
     /// Strips `<mm:ss.xx>` enhanced LRC word tags if present and extracts word timings.
-    private static func extractEnhancedWords(from raw: String, lineStart: TimeInterval) -> (String, [LyricWord]) {
+    private static func extractEnhancedWords(from raw: String, lineStart: TimeInterval, offsetSeconds: TimeInterval = 0) -> (String, [LyricWord]) {
         guard raw.contains("<") else { return (raw, []) }
         let pattern = #"<(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?>([^<]*)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return (raw, []) }
@@ -173,7 +182,7 @@ enum LyricParser {
             }
             let token = String(raw[txtR])
             guard !token.isEmpty else { continue }
-            rawTokens.append((mins * 60 + secs + frac, token))
+            rawTokens.append((max(0, mins * 60 + secs + frac + offsetSeconds), token))
             assembled += token
         }
         guard !rawTokens.isEmpty else { return (raw, []) }
