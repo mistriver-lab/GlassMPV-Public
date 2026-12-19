@@ -64,20 +64,8 @@ enum BilibiliAudioResolver {
         let effectiveQuery = primaryQuery.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : primaryQuery
         var candidates = await fetchSearchBatch(track: track, query: effectiveQuery, pageSize: 12)
 
-        // If first pass returned no clean original candidates, retry with clean title alone (helps Spotify/English tracks)
-        // and then explicit "原唱" hint for Chinese tracks.
-        var hasOriginal = candidates.contains { !$0.isLikelyNonOriginal && $0.confidence >= 0.42 }
-        if !hasOriginal {
-            let titleOnly = ArtistNormalizer.cleanTitleForSearch(track.title)
-            if !titleOnly.isEmpty, titleOnly.lowercased() != effectiveQuery.lowercased() {
-                let extra = await fetchSearchBatch(track: track, query: titleOnly, pageSize: 10)
-                var seen = Set(candidates.map(\.id))
-                for item in extra where seen.insert(item.id).inserted {
-                    candidates.append(item)
-                }
-                hasOriginal = candidates.contains { !$0.isLikelyNonOriginal && $0.confidence >= 0.42 }
-            }
-        }
+        // If first pass returned no clean original candidates, retry once with explicit "原唱" hint.
+        let hasOriginal = candidates.contains { !$0.isLikelyNonOriginal && $0.confidence >= 0.50 }
         if !hasOriginal {
             let fallbackQuery = "\(effectiveQuery) 原唱"
             let extra = await fetchSearchBatch(track: track, query: fallbackQuery, pageSize: 10)

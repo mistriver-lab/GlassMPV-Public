@@ -412,17 +412,17 @@ enum AudioService {
                         }
                     }
                     group.addTask {
-                        await withTimeout(seconds: 4.5) {
+                        await withTimeout(seconds: 9.0) {
                             await BilibiliAudioResolver.searchCandidates(track: track, query: query)
                         } ?? []
                     }
                     group.addTask {
-                        await withTimeout(seconds: 4.5) {
+                        await withTimeout(seconds: 6.5) {
                             await searchNetEaseCandidates(track: track, query: query)
                         } ?? []
                     }
                     group.addTask {
-                        await withTimeout(seconds: 4.5) {
+                        await withTimeout(seconds: 6.5) {
                             await searchInnerTubeCandidates(track: track, query: query)
                         } ?? []
                     }

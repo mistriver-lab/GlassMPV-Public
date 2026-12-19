@@ -85,7 +85,17 @@ final class AudioPlayerManager: ObservableObject {
     private var failToEndObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
+    private let sessionStorageKey = "GlassMusic.playbackSession.v1"
+
+    private struct PlaybackSessionSnapshot: Codable {
+        var queue: [Track]
+        var currentIndex: Int
+        var position: TimeInterval
+        var repeatModeRaw: String
+        var shuffleEnabled: Bool
+    }
     private var sleepTimer: Timer?
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
@@ -109,6 +119,39 @@ final class AudioPlayerManager: ObservableObject {
         UIApplication.shared.beginReceivingRemoteControlEvents()
         setupRemoteCommands()
         setupAudioSessionObservers()
+        restorePlaybackSession()
+    }
+
+    func savePlaybackSession() {
+        guard !queue.isEmpty, queue.indices.contains(currentIndex) else { return }
+        let snapshot = PlaybackSessionSnapshot(
+            queue: Array(queue.prefix(100)),
+            currentIndex: min(currentIndex, min(queue.count, 100) - 1),
+            position: currentTime(),
+            repeatModeRaw: repeatMode.rawValue,
+            shuffleEnabled: shuffleEnabled
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: sessionStorageKey)
+        }
+    }
+
+    private func restorePlaybackSession() {
+        guard let data = UserDefaults.standard.data(forKey: sessionStorageKey),
+              let snapshot = try? JSONDecoder().decode(PlaybackSessionSnapshot.self, from: data),
+              !snapshot.queue.isEmpty,
+              snapshot.queue.indices.contains(snapshot.currentIndex) else {
+            return
+        }
+        queue = snapshot.queue
+        currentIndex = snapshot.currentIndex
+        currentTrack = snapshot.queue[snapshot.currentIndex]
+        repeatMode = RepeatMode(rawValue: snapshot.repeatModeRaw) ?? .off
+        shuffleEnabled = snapshot.shuffleEnabled
+        if snapshot.position > 2 {
+            pendingResumeAt = snapshot.position
+        }
+        updateNowPlaying()
     }
 
     private func activateAudioSession() {
@@ -426,7 +469,7 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = []) async {
+    private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = [], resumeAt: TimeInterval? = nil) async {
         loadGeneration += 1
         let generation = loadGeneration
         if excludingSources.isEmpty {
@@ -435,7 +478,7 @@ final class AudioPlayerManager: ObservableObject {
         loadTask?.cancel()
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
-            await self.loadCurrent(generation: generation, excludingSources: excludingSources)
+            await self.loadCurrent(generation: generation, excludingSources: excludingSources, resumeAt: resumeAt)
         }
         loadTask = task
         await task.value
@@ -445,12 +488,16 @@ final class AudioPlayerManager: ObservableObject {
         if isPlaying {
             player.pause()
             isPlaying = false
+            savePlaybackSession()
         } else if player.currentItem != nil {
             activateAudioSession()
             player.play()
             isPlaying = true
         } else if let track = currentTrack {
-            Task { await play(track: track, in: queue.isEmpty ? [track] : queue) }
+            let resume = pendingResumeAt
+            Task {
+                await startLoadCurrent(resumeAt: resume)
+            }
         }
         updateNowPlaying()
     }
@@ -663,10 +710,11 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Loading
 
-    private func loadCurrent(generation: Int, excludingSources: Set<AudioService.ResolvedSource>) async {
+    private func loadCurrent(generation: Int, excludingSources: Set<AudioService.ResolvedSource>, resumeAt: TimeInterval? = nil) async {
         guard generation == loadGeneration, !Task.isCancelled, queue.indices.contains(currentIndex) else { return }
         let track = queue[currentIndex]
         currentTrack = track
+        savePlaybackSession()
         Task { await AppLogger.shared.log(.player, "Loading track '\(track.displayTitle)' by '\(track.displayArtist)'") }
         resolveError = nil
         resolvedSource = nil
@@ -775,7 +823,7 @@ final class AudioPlayerManager: ObservableObject {
         attachAndPlay(
             resolved: resolved,
             generation: generation,
-            resumeAt: nil,
+            resumeAt: resumeAt,
             allowAutoFallback: true
         )
     }
@@ -842,7 +890,17 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self, self.isPlaying else { return }
                 self.player.pause()
                 self.isPlaying = false
+                self.savePlaybackSession()
                 self.updateNowPlaying()
+            }
+        }
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.savePlaybackSession()
             }
         }
     }
