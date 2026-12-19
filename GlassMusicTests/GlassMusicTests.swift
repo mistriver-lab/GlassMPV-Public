@@ -592,10 +592,10 @@ final class GlassMusicTests: XCTestCase {
     }
 
     func testLoginPlatformEndpointsForQQAndQishui() {
-        XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("ptlogin2.qq.com"))
-        XCTAssertFalse(LoginPlatform.qqMusic.prefersDesktopMode)
-        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
-        XCTAssertFalse(LoginPlatform.qishui.loginURL.absoluteString.hasSuffix("/qishui"))
+        XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("y.qq.com"))
+        XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
+        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("music.douyin.com/qishui"))
+        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
     }
 
     @MainActor
