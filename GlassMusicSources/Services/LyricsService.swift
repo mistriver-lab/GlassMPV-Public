@@ -72,6 +72,41 @@ enum LyricSyncDetector {
         }
         return true
     }
+
+    /// Detects mislabeled lyric payloads whose opening header line declares a completely different
+    /// "Artist - Title" (e.g. "宇桐非 - 没有你我哪都不想去" returned while playing "淡淡的歌 - 许飞").
+    static func isMismatchedHeader(_ lines: [LyricLine], expectedTitle: String, expectedArtist: String) -> Bool {
+        let expTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(expectedTitle))
+            .lowercased()
+            .filter { $0.isLetter || $0.isNumber }
+        let expArtist = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.primaryArtist(from: expectedArtist))
+            .lowercased()
+            .filter { $0.isLetter || $0.isNumber }
+        guard !expTitle.isEmpty else { return false }
+
+        let separators = [" - ", " – ", " — ", "－"]
+        for line in lines.prefix(3) {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 48 else { continue }
+            for sep in separators {
+                let parts = trimmed.components(separatedBy: sep)
+                guard parts.count == 2 else { continue }
+                let left = ArtistNormalizer.toSimplifiedChinese(parts[0]).lowercased().filter { $0.isLetter || $0.isNumber }
+                let right = ArtistNormalizer.toSimplifiedChinese(parts[1]).lowercased().filter { $0.isLetter || $0.isNumber }
+                guard left.count >= 2, right.count >= 2 else { continue }
+                // Skip standard lyric metadata credits.
+                if ["作词", "作曲", "编曲", "演唱", "制作", "混音", "歌词", "词", "曲", "by"].contains(where: { left.contains($0) }) {
+                    continue
+                }
+                let titleMatches = left.contains(expTitle) || expTitle.contains(left) || right.contains(expTitle) || expTitle.contains(right)
+                let artistMatches = expArtist.isEmpty || left.contains(expArtist) || expArtist.contains(left) || right.contains(expArtist) || expArtist.contains(right)
+                if !titleMatches && !artistMatches {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }
 
 enum LyricsService {
@@ -497,15 +532,11 @@ enum LyricsService {
             .sorted { $0.1 > $1.1 }
         }
 
-        // Strict pass first; if nothing clears 0.35 (e.g. bilingual artist name mismatch on exact title+duration),
-        // allow a slightly relaxed retry so existing lyrics aren't hidden as "无歌词".
+        // Strict pass only; do NOT relax to 0.20 when artist disagrees (prevents unrelated mislabeled uploads).
         var ranked = pickBest(candidates, 0.35)
-        if ranked.isEmpty {
-            ranked = pickBest(candidates, 0.20)
-        }
         if ranked.isEmpty && !artist.isEmpty {
             let titleOnly = await searchNetEaseSongCandidates(query: title, limit: 12)
-            ranked = pickBest(titleOnly, 0.25)
+            ranked = pickBest(titleOnly, 0.35)
         }
 
         for (song, _) in ranked.prefix(5) {
@@ -515,7 +546,8 @@ enum LyricsService {
                 title: song.name ?? title,
                 artist: song.artists?.first?.name ?? artist,
                 duration: song.duration.map { TimeInterval($0) / 1000.0 }
-            ), !option.lines.isEmpty {
+            ), !option.lines.isEmpty,
+               !LyricSyncDetector.isMismatchedHeader(option.lines, expectedTitle: title, expectedArtist: artist) {
                 return Result(
                     lines: option.lines,
                     isSynced: option.isSynced,

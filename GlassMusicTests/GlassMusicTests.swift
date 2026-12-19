@@ -966,6 +966,26 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(ArtistNormalizer.normalizeSingle("Ada Zhuang"), "庄心妍")
     }
 
+    func testLyricMismatchedHeaderRejectsWrongSong() {
+        let wrongLines = [
+            LyricLine(index: 0, time: 0, text: "宇桐非 - 没有你我哪都不想去"),
+            LyricLine(index: 1, time: 5, text: "歌词编辑: 李泽昊")
+        ]
+        XCTAssertTrue(LyricSyncDetector.isMismatchedHeader(wrongLines, expectedTitle: "淡淡的歌", expectedArtist: "许飞"))
+
+        let matchingLines = [
+            LyricLine(index: 0, time: 0, text: "许飞 - 淡淡的歌"),
+            LyricLine(index: 1, time: 5, text: "作词: 某人")
+        ]
+        XCTAssertFalse(LyricSyncDetector.isMismatchedHeader(matchingLines, expectedTitle: "淡淡的歌", expectedArtist: "许飞"))
+
+        let creditOnly = [
+            LyricLine(index: 0, time: 0, text: "作词 - 某人"),
+            LyricLine(index: 1, time: 5, text: "第一句歌词")
+        ]
+        XCTAssertFalse(LyricSyncDetector.isMismatchedHeader(creditOnly, expectedTitle: "淡淡的歌", expectedArtist: "许飞"))
+    }
+
     func testSpotifyTrackIDExtractionHandlesAllPrefixes() {
         XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "sp:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")
         XCTAssertEqual(SpotifyService.extractSpotifyTrackID(from: "sp:track:4uLU6hMCjMI75M1A2tKUQC"), "4uLU6hMCjMI75M1A2tKUQC")

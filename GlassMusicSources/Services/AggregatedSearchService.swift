@@ -280,7 +280,7 @@ enum AggregatedSearchService {
         var seenTracks = Set<String>()
         var topTracks: [Track] = []
         let authoritativeTracks = itIDTracks + neIDTracks
-        let keywordTracks = (itFallbackTracks + neKeywordTracks).filter(exactArtistMatch)
+        let keywordTracks = (itFallbackTracks + neKeywordTracks).filter { exactArtistMatch($0.artist) }
         let orderedCandidates =
             authoritativeTracks.filter { isCleanTrack($0) && isPrimaryArtistMatch($0.artist) } +
             authoritativeTracks.filter(isCleanTrack) +
@@ -310,7 +310,7 @@ enum AggregatedSearchService {
         var allAlbums: [PublicAlbum] = []
         let albumJunk = ["伴奏", "instrumental", "中国新歌声", "中国好声音", "声生不息", "对唱冠军", "對唱冠軍", "新歌 + 精選", "新歌+精选"]
         let authoritativeAlbums = itIDAlbums + neIDAlbums
-        let keywordAlbums = (itFallbackAlbums + neKeywordAlbums).filter(exactArtistMatch)
+        let keywordAlbums = (itFallbackAlbums + neKeywordAlbums).filter { exactArtistMatch($0.artist) }
         for a in (authoritativeAlbums + keywordAlbums) {
             let lowerTitle = a.name.lowercased()
             if albumJunk.contains(where: { lowerTitle.contains($0) }) { continue }
