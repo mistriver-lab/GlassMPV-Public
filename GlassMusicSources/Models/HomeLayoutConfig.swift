@@ -106,6 +106,48 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
         case .youtube: return "融合 YouTube 热门音乐潮流单曲"
         }
     }
+
+    var accentColor: Color {
+        switch self {
+        case .spotify: return Color(red: 0.11, green: 0.73, blue: 0.33)
+        case .apple: return Color.appleMusicPink
+        case .netease: return Color(red: 0.90, green: 0.08, blue: 0.18)
+        case .qqMusic: return Color(red: 0.19, green: 0.76, blue: 0.49)
+        case .youtube: return Color(red: 1.0, green: 0.15, blue: 0.15)
+        }
+    }
+
+    /// Spotube-style platform-native homepage section order & visual identity.
+    var nativeSectionOrder: [HomeSectionID] {
+        switch self {
+        case .spotify:
+            return [.quickGrid, .dailyMix, .recent, .similarArtists, .guessYouLike, .liked]
+        case .apple:
+            return [.topPicks, .multiPlatformCharts, .recent, .similarArtists, .guessYouLike, .liked]
+        case .netease:
+            return [.topPicks, .multiPlatformCharts, .similarArtists, .guessYouLike, .recent, .liked]
+        case .qqMusic:
+            return [.multiPlatformCharts, .topPicks, .similarArtists, .guessYouLike, .recent, .liked]
+        case .youtube:
+            return [.quickGrid, .multiPlatformCharts, .guessYouLike, .similarArtists, .recent, .liked]
+        }
+    }
+}
+
+enum ArtistProfileSource: String, CaseIterable, Identifiable, Codable, Sendable {
+    case appleMusicUS = "apple_us"
+    case spotify = "spotify"
+    case aggregated = "aggregated"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .appleMusicUS: return "Apple Music 美区"
+        case .spotify: return "Spotify"
+        case .aggregated: return "多平台聚合"
+        }
+    }
 }
 
 @MainActor
@@ -122,6 +164,9 @@ final class HomeLayoutStore: ObservableObject {
     @Published var enabledChartChannels: [String] {
         didSet { persist() }
     }
+    @Published var artistProfileSource: ArtistProfileSource {
+        didSet { persist() }
+    }
 
     private let defaults: UserDefaults
     private let storageKey = "GlassMusic.homeLayoutConfig.v1"
@@ -131,6 +176,7 @@ final class HomeLayoutStore: ObservableObject {
         var hiddenSections: [HomeSectionID]
         var recommendationSource: HomeRecommendationSource
         var enabledChartChannels: [String]
+        var artistProfileSource: ArtistProfileSource?
     }
 
     static let allChannelRawValues: [String] = ["Apple Music", "Spotify", "网易云", "QQ音乐", "YouTube"]
@@ -150,11 +196,13 @@ final class HomeLayoutStore: ObservableObject {
             let migratedChannels = decoded.enabledChartChannels.map { $0 == "综合精选" ? "Apple Music" : $0 }
             let validChannels = migratedChannels.filter { Self.allChannelRawValues.contains($0) }
             self.enabledChartChannels = validChannels.isEmpty ? Self.allChannelRawValues : validChannels
+            self.artistProfileSource = decoded.artistProfileSource ?? .appleMusicUS
         } else {
             self.sectionOrder = HomeSectionID.defaultOrder
             self.hiddenSections = HomeSectionID.defaultHidden
             self.recommendationSource = .spotify
             self.enabledChartChannels = Self.allChannelRawValues
+            self.artistProfileSource = .appleMusicUS
         }
     }
 
@@ -197,6 +245,7 @@ final class HomeLayoutStore: ObservableObject {
         hiddenSections = HomeSectionID.defaultHidden
         recommendationSource = .spotify
         enabledChartChannels = Self.allChannelRawValues
+        artistProfileSource = .appleMusicUS
     }
 
     private func persist() {
@@ -204,7 +253,8 @@ final class HomeLayoutStore: ObservableObject {
             sectionOrder: sectionOrder,
             hiddenSections: Array(hiddenSections),
             recommendationSource: recommendationSource,
-            enabledChartChannels: enabledChartChannels
+            enabledChartChannels: enabledChartChannels,
+            artistProfileSource: artistProfileSource
         )
         if let data = try? JSONEncoder().encode(snapshot) {
             defaults.set(data, forKey: storageKey)

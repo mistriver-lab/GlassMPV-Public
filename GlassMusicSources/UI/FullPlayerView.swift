@@ -177,11 +177,11 @@ struct FullPlayerView: View {
                     .padding(.bottom, max(safeBottom, 12))
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 12) {
                         dragHandle(screenHeight: geo.size.height)
-                        Spacer(minLength: 4)
-                        artwork(width: min(geo.size.width - 52, geo.size.height * 0.40))
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 2)
+                        artwork(width: min(geo.size.width - 52, geo.size.height * 0.37))
+                        Spacer(minLength: 2)
                         titleRow
                         PlayerProgressTimelineSection(
                             qualityBadgeText: qualityBadgeText,
@@ -193,13 +193,13 @@ struct FullPlayerView: View {
                         bottomRow
                     }
                     .padding(.horizontal, 26)
-                    .padding(.top, safeTop + 6)
-                    .padding(.bottom, max(safeBottom, 14) + 8)
-                    .frame(width: geo.size.width, height: geo.size.height + safeTop + safeBottom)
+                    .padding(.top, safeTop + 4)
+                    .padding(.bottom, max(safeBottom, 16) + 4)
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .transition(.opacity)
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height + safeTop + safeBottom)
+            .frame(width: geo.size.width, height: geo.size.height)
             .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
             .scaleEffect(1.0 - dragFraction * 0.035, anchor: .top)
             .offset(y: max(dismissDragOffset, 0))
@@ -436,17 +436,25 @@ struct FullPlayerView: View {
     private var statusSection: some View {
         ZStack {
             if player.isResolving {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Color.white)
-                    Text("正在匹配最优音源…")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
+                Button {
+                    showSourcesSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color.white)
+                        Text("正在匹配最优音源…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                        Text("· 换源")
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.14), in: Capsule())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .buttonStyle(.plain)
             } else if let error = player.resolveError {
                 HStack(spacing: 8) {
                     Text(error)

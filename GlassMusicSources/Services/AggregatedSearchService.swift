@@ -247,17 +247,88 @@ enum AggregatedSearchService {
         return converted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    /// Pure Apple Music US storefront artist catalog (zero NetEase mix).
+    static func fetchAppleMusicUSArtistProfile(name: String) async -> ArtistProfileData {
+        let normalizedName = ArtistNormalizer.normalizeSingle(name)
+        let targetSimplified = toSimplifiedLower(normalizedName)
+        let official = await fetchOfficialITunesArtistCatalog(name: normalizedName, preferredCountries: ["us", "tw", "cn"])
+        var itT = official.tracks
+        var itA = official.albums
+        if itT.isEmpty {
+            itT = await PublicMetadataService.searchTracks(query: normalizedName, limit: 35)
+        }
+        if itA.isEmpty {
+            itA = await PublicMetadataService.searchAlbums(query: normalizedName, limit: 25)
+        }
+
+        var seenTracks = Set<String>()
+        var topTracks: [Track] = []
+        for t in itT {
+            let key = toSimplifiedLower(ArtistNormalizer.cleanTitleForSearch(t.title))
+            if seenTracks.insert(key).inserted {
+                topTracks.append(t)
+            }
+        }
+
+        var seenAlbums = Set<String>()
+        var allAlbums: [PublicAlbum] = []
+        for a in itA {
+            let key = toSimplifiedLower(a.name)
+            if seenAlbums.insert(key).inserted {
+                allAlbums.append(a)
+            }
+        }
+
+        let fullAlbums = allAlbums
+            .filter { $0.trackCount >= 5 }
+            .sorted { ($0.releaseYear ?? "") > ($1.releaseYear ?? "") }
+        let singles = allAlbums
+            .filter { $0.trackCount > 0 && $0.trackCount < 5 }
+            .sorted { ($0.releaseYear ?? "") > ($1.releaseYear ?? "") }
+        let latest = fullAlbums.first ?? singles.first
+        let heroArtwork = latest?.artworkURL ?? topTracks.first?.artworkURL
+
+        var simSeen: Set<String> = [targetSimplified, "群星", "various artists", "未知艺人"]
+        var similar: [AggregatedArtist] = []
+        for t in topTracks {
+            for co in t.artistList where simSeen.insert(toSimplifiedLower(co)).inserted {
+                similar.append(AggregatedArtist(
+                    id: "am-sim:\(co)",
+                    name: co,
+                    artworkURL: t.artworkURL,
+                    albumCount: nil,
+                    trackCount: nil,
+                    sourceLabel: "Apple Music 美区"
+                ))
+            }
+        }
+
+        return ArtistProfileData(
+            name: normalizedName,
+            artworkURL: heroArtwork,
+            bio: "Apple Music (美区)",
+            latestRelease: latest,
+            topTracks: Array(topTracks.prefix(30)),
+            albums: Array(fullAlbums.prefix(18)),
+            singlesAndEPs: Array(singles.prefix(12)),
+            similarArtists: Array(similar.prefix(10))
+        )
+    }
+
     /// Resolves the official iTunes Artist ID (prefers TW catalog for complete Mandopop rights, falls back to CN/US)
     /// and fetches the artist's official top songs and studio albums via `/lookup`.
-    private static func fetchOfficialITunesArtistCatalog(name: String) async -> (tracks: [Track], albums: [PublicAlbum]) {
+    private static func fetchOfficialITunesArtistCatalog(
+        name: String,
+        preferredCountries: [String] = ["tw", "cn", "us"]
+    ) async -> (tracks: [Track], albums: [PublicAlbum]) {
         guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
             return ([], [])
         }
         let targetSimplified = toSimplifiedLower(name)
         var resolvedArtistID: Int?
-        var resolvedCountry = "tw"
+        var resolvedCountry = preferredCountries.first ?? "us"
 
-        for country in ["tw", "cn", "us"] {
+        for country in preferredCountries {
             guard let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&entity=musicArtist&country=\(country)&limit=5") else { continue }
             var req = AudioService.request(url: url, timeout: 6)
             req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")

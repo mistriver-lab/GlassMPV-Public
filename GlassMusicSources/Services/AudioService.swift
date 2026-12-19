@@ -877,41 +877,72 @@ enum AudioService {
 
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
-        var lastReason = "未返回可用流"
-        for profile in innerTubeClients {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.timeoutInterval = 10
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-            var clientDict: [String: Any] = [
-                "clientName": profile.name, "clientVersion": profile.version, "hl": "zh-CN", "gl": "US",
-            ]
-            if let v = profile.deviceMake { clientDict["deviceMake"] = v }
-            if let v = profile.deviceModel { clientDict["deviceModel"] = v }
-            if let v = profile.osName { clientDict["osName"] = v }
-            if let v = profile.osVersion { clientDict["osVersion"] = v }
-            if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
-            var context: [String: Any] = ["client": clientDict]
-            if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
-            let body: [String: Any] = ["context": context, "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
-            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-            do {
-                let (data, _) = try await URLSession.shared.data(for: req)
-                guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                if let extracted = extractInnerTubeAudio(from: json) {
-                    let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
-                    await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
-                    return ResolvedAudio(url: extracted.url, source: .youtube, format: extracted.format, providerDetail: detail, headers: ["User-Agent": profile.userAgent])
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
+            for profile in innerTubeClients {
+                group.addTask {
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 5.5
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                    var clientDict: [String: Any] = [
+                        "clientName": profile.name, "clientVersion": profile.version, "hl": "zh-CN", "gl": "US",
+                    ]
+                    if let v = profile.deviceMake { clientDict["deviceMake"] = v }
+                    if let v = profile.deviceModel { clientDict["deviceModel"] = v }
+                    if let v = profile.osName { clientDict["osName"] = v }
+                    if let v = profile.osVersion { clientDict["osVersion"] = v }
+                    if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
+                    var context: [String: Any] = ["client": clientDict]
+                    if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
+                    let body: [String: Any] = ["context": context, "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
+                    req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                    do {
+                        let (data, _) = try await URLSession.shared.data(for: req)
+                        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                            return (nil, "\(profile.name): 无效 JSON")
+                        }
+                        if let extracted = extractInnerTubeAudio(from: json) {
+                            let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
+                            let audio = ResolvedAudio(
+                                url: extracted.url,
+                                source: .youtube,
+                                format: extracted.format,
+                                providerDetail: detail,
+                                headers: ["User-Agent": profile.userAgent]
+                            )
+                            return (audio, nil)
+                        }
+                        if let status = json["playabilityStatus"] as? [String: Any],
+                           let reason = status["reason"] as? String, !reason.isEmpty {
+                            return (nil, "\(profile.name): \(reason)")
+                        }
+                        return (nil, "\(profile.name): 无直链流(SABR/受限)")
+                    } catch {
+                        return (nil, "\(profile.name): \(error.localizedDescription)")
+                    }
                 }
-                if let status = json["playabilityStatus"] as? [String: Any], let reason = status["reason"] as? String, !reason.isEmpty {
-                    lastReason = "\(profile.name): \(reason)"
-                }
-            } catch {
-                lastReason = "\(profile.name): \(error.localizedDescription)"
             }
+            var reasons: [String] = []
+            for await result in group {
+                if let audio = result.0 {
+                    group.cancelAll()
+                    return (audio, "")
+                }
+                if let r = result.1 {
+                    reasons.append(r)
+                }
+            }
+            return (nil, reasons.first ?? "未返回可用流")
         }
-        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: lastReason)
+
+        if let audio = outcome.audio {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
+            await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(audio.providerDetail)")
+            return audio
+        }
+        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: outcome.reason)
+        await AppLogger.shared.log(.audio, "YouTube InnerTube failed \(videoID): \(outcome.reason)")
         return nil
     }
 

@@ -114,7 +114,9 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        // Always use a fresh non-persistent store so stale/expired cookies from previous sessions
+        // never auto-dismiss the login sheet or leak cookies across platforms.
+        config.websiteDataStore = .nonPersistent()
         let prefs = WKWebpagePreferences()
         prefs.preferredContentMode = platform.prefersDesktopMode ? .desktop : .mobile
         config.defaultWebpagePreferences = prefs
@@ -171,15 +173,20 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         func inspectCookies(in webView: WKWebView) {
             guard !didCapture else { return }
             let required = platform.requiredCookieNames
+            let allowedDomains = platform.cookieDomains
             let callback = onCookieCaptured
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self, !self.didCapture else { return }
-                let matched = cookies.contains { cookie in
+                let platformCookies = cookies.filter { cookie in
+                    guard !cookie.value.isEmpty else { return false }
+                    let domain = cookie.domain.lowercased()
+                    return allowedDomains.contains { domain.contains($0) }
+                }
+                let matched = platformCookies.contains { cookie in
                     required.contains(cookie.name) && !cookie.value.isEmpty
                 }
                 guard matched else { return }
-                let header = cookies
-                    .filter { !$0.value.isEmpty }
+                let header = platformCookies
                     .map { "\($0.name)=\($0.value)" }
                     .joined(separator: "; ")
                 self.didCapture = true

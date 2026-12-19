@@ -352,6 +352,83 @@ final class SpotifyService: ObservableObject {
         }
     }
 
+    /// 完整 Spotify 歌手主页（热门单曲 + 专辑 + 单曲/EP + 相似艺人）。
+    func fetchArtistProfile(name: String) async -> ArtistProfileData? {
+        guard isLoggedIn else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return nil
+        }
+        do {
+            let searchRes: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=artist&limit=5")
+            guard let artists = searchRes.artists?.items, !artists.isEmpty else { return nil }
+            let lowerTarget = trimmed.lowercased()
+            let matched = artists.first { $0.name.lowercased() == lowerTarget } ?? artists[0]
+            guard !matched.id.isEmpty else { return nil }
+
+            async let topTask: SpotifyTopTracksResp? = try? authorizedGET("/artists/\(matched.id)/top-tracks?market=US")
+            async let albumsTask: SpotifyPaging<SpotifyArtistAlbumItem>? = try? authorizedGET("/artists/\(matched.id)/albums?include_groups=album,single&market=US&limit=30")
+            async let relatedTask: SpotifyRelatedArtistsResp? = try? authorizedGET("/artists/\(matched.id)/related-artists")
+
+            let (topResp, albumsPage, relatedResp) = await (topTask, albumsTask, relatedTask)
+            let topTracks = (topResp?.tracks ?? []).map { $0.asTrack() }
+
+            var seenNames = Set<String>()
+            var fullAlbums: [PublicAlbum] = []
+            var singles: [PublicAlbum] = []
+            for item in (albumsPage?.items ?? []) {
+                let key = item.name.lowercased()
+                guard seenNames.insert(key).inserted else { continue }
+                let count = item.total_tracks ?? 0
+                let year = item.release_date.map { String($0.prefix(4)) }
+                let artURL = item.images?.first?.url.flatMap { URL(string: $0) }
+                let stableID = abs(item.id.hashValue)
+                let pub = PublicAlbum(
+                    id: stableID,
+                    title: item.name,
+                    artist: matched.name,
+                    artworkURL: artURL,
+                    trackCount: count,
+                    releaseYear: year,
+                    spotifyAlbumID: item.id
+                )
+                if item.album_type == "album" || count >= 5 {
+                    fullAlbums.append(pub)
+                } else {
+                    singles.append(pub)
+                }
+            }
+
+            let related: [AggregatedArtist] = (relatedResp?.artists ?? []).prefix(10).map { a in
+                AggregatedArtist(
+                    id: "sp:\(a.id)",
+                    name: a.name,
+                    artworkURL: a.images?.first?.url.flatMap { URL(string: $0) },
+                    albumCount: nil,
+                    trackCount: nil,
+                    sourceLabel: "Spotify"
+                )
+            }
+            let heroArtwork = matched.images?.first?.url.flatMap { URL(string: $0) }
+                ?? fullAlbums.first?.artworkURL
+                ?? topTracks.first?.artworkURL
+            let latest = fullAlbums.first ?? singles.first
+            return ArtistProfileData(
+                name: matched.name,
+                artworkURL: heroArtwork,
+                bio: matched.genres?.prefix(3).joined(separator: " · "),
+                latestRelease: latest,
+                topTracks: topTracks,
+                albums: Array(fullAlbums.prefix(18)),
+                singlesAndEPs: Array(singles.prefix(12)),
+                similarArtists: related
+            )
+        } catch {
+            return nil
+        }
+    }
+
     private nonisolated static let formAllowedCharacters: CharacterSet = {
         var set = CharacterSet.alphanumerics
         set.insert(charactersIn: "-._~")
@@ -404,3 +481,20 @@ struct SpotifySearchAllResponse: Decodable {
 
 extension SpotifyAlbum: Identifiable {}
 extension SpotifyArtist: Identifiable {}
+
+private struct SpotifyTopTracksResp: Decodable {
+    var tracks: [SpotifyTrack]?
+}
+
+private struct SpotifyRelatedArtistsResp: Decodable {
+    var artists: [SpotifyArtist]?
+}
+
+private struct SpotifyArtistAlbumItem: Decodable {
+    var id: String
+    var name: String
+    var album_type: String?
+    var total_tracks: Int?
+    var release_date: String?
+    var images: [SpotifyImage]?
+}

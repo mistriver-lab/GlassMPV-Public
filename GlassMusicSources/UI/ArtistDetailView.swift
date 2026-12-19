@@ -12,9 +12,12 @@ struct ArtistDetailView: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
+    @EnvironmentObject private var homeLayout: HomeLayoutStore
 
     @State private var profile: ArtistProfileData?
     @State private var isLoading = true
+    @State private var sourceNotice: String?
     @State private var addSheetTrack: Track?
     @State private var showAllTopTracks = false
 
@@ -26,6 +29,15 @@ struct ArtistDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 heroHeader
+
+                artistSourcePickerBar
+
+                if let notice = sourceNotice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                }
 
                 if isLoading && profile == nil {
                     VStack(spacing: 12) {
@@ -111,10 +123,57 @@ struct ArtistDetailView: View {
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
         }
-        .task(id: normalizedName) {
-            isLoading = true
+        .task(id: "\(normalizedName)|\(homeLayout.artistProfileSource.rawValue)") {
+            await loadProfile()
+        }
+    }
+
+    private func loadProfile() async {
+        isLoading = true
+        sourceNotice = nil
+        switch homeLayout.artistProfileSource {
+        case .spotify:
+            if spotify.isLoggedIn, let sp = await spotify.fetchArtistProfile(name: normalizedName) {
+                profile = sp
+            } else {
+                sourceNotice = spotify.isLoggedIn
+                    ? "Spotify 未检索到该艺人，已自动回退至 Apple Music 美区"
+                    : "未登录 Spotify，当前以 Apple Music 美区展示（登录后自动切换为 Spotify 歌手主页）"
+                profile = await AggregatedSearchService.fetchAppleMusicUSArtistProfile(name: normalizedName)
+            }
+        case .appleMusicUS:
+            profile = await AggregatedSearchService.fetchAppleMusicUSArtistProfile(name: normalizedName)
+        case .aggregated:
             profile = await AggregatedSearchService.fetchArtistProfile(name: normalizedName)
-            isLoading = false
+        }
+        isLoading = false
+    }
+
+    private var artistSourcePickerBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(ArtistProfileSource.allCases) { source in
+                    let isSelected = homeLayout.artistProfileSource == source
+                    Button {
+                        guard homeLayout.artistProfileSource != source else { return }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            homeLayout.artistProfileSource = source
+                        }
+                    } label: {
+                        Text(source.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? Color.appleMusicPink : Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
         }
     }
 

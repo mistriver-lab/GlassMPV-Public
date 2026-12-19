@@ -74,6 +74,16 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var cookieDomains: [String] {
+        switch self {
+        case .spotify: return ["spotify.com"]
+        case .bilibili: return ["bilibili.com"]
+        case .netease: return ["163.com"]
+        case .qishui: return ["douyin.com", "qishui.com", "bytedance.com"]
+        case .qq: return ["qq.com"]
+        }
+    }
+
     var iconName: String {
         switch self {
         case .spotify: return "dot.radiowaves.left.and.right"
@@ -146,9 +156,43 @@ final class AccountSyncManager: ObservableObject {
     func saveCookie(_ cookie: String, for platform: LoginPlatform) {
         KeychainStore.save(cookie, forKey: platform.keychainKey)
         if platform == .bilibili {
-            Task { await BilibiliCookieStore.shared.invalidate() }
+            Task {
+                await BilibiliCookieStore.shared.invalidate()
+                await verifyBilibiliSession()
+            }
         }
         refreshAuthStates()
+    }
+
+    /// Verifies that the stored Bilibili SESSDATA actually authenticates via `/x/web-interface/nav`.
+    @discardableResult
+    func verifyBilibiliSession() async -> Bool {
+        guard let cookie = KeychainStore.read(forKey: LoginPlatform.bilibili.keychainKey), !cookie.isEmpty,
+              let navURL = URL(string: "https://api.bilibili.com/x/web-interface/nav") else {
+            bilibiliAccountName = nil
+            return false
+        }
+        var navReq = AudioService.request(url: navURL, timeout: 8)
+        navReq.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        navReq.setValue(cookie.contains("SESSDATA=") ? cookie : "SESSDATA=\(cookie)", forHTTPHeaderField: "Cookie")
+        do {
+            let (navData, _) = try await URLSession.shared.data(for: navReq)
+            let navResp = try JSONDecoder().decode(BiliNavResponse.self, from: navData)
+            if navResp.data?.isLogin == true, let uname = navResp.data?.uname, !uname.isEmpty {
+                bilibiliAccountName = uname
+                syncStatusMessage = "Bilibili 已验证登录：\(uname)"
+                await AppLogger.shared.log(.audio, "Bilibili login verified as \(uname)")
+                return true
+            } else {
+                bilibiliAccountName = nil
+                syncStatusMessage = "Bilibili 登录态无效或已过期，请重新登录"
+                await AppLogger.shared.log(.audio, "Bilibili login verification failed (isLogin=false)")
+                return false
+            }
+        } catch {
+            await AppLogger.shared.log(.audio, "Bilibili nav verify error: \(error.localizedDescription)")
+            return false
+        }
     }
 
     func signOut(_ platform: LoginPlatform) {
@@ -386,7 +430,7 @@ final class AccountSyncManager: ObservableObject {
 // MARK: - Decodables
 
 private struct BiliNavResponse: Decodable {
-    struct DataObj: Decodable { var mid: Int?; var uname: String? }
+    struct DataObj: Decodable { var isLogin: Bool?; var mid: Int?; var uname: String? }
     var data: DataObj?
 }
 private struct BiliFavListResponse: Decodable {

@@ -226,6 +226,7 @@ struct PublicAlbum: Identifiable, Hashable, Sendable {
     let artworkURL: URL?
     let trackCount: Int
     let releaseYear: String?
+    var spotifyAlbumID: String? = nil
 
     var name: String { title }
 }

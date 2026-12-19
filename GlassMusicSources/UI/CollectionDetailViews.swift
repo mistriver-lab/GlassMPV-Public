@@ -49,6 +49,7 @@ struct AppleMusicAlbumDetailView: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var addSheetTrack: Track?
@@ -209,7 +210,11 @@ struct AppleMusicAlbumDetailView: View {
         }
         .task {
             isLoading = true
-            tracks = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id)
+            if let spID = album.spotifyAlbumID {
+                tracks = await spotify.fetchAlbumTracks(spID)
+            } else {
+                tracks = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id)
+            }
             isLoading = false
         }
     }
@@ -227,6 +232,7 @@ struct AppleMusicPlaylistDetailView: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
     @StateObject private var accounts = AccountSyncManager.shared
 
     @State private var tracks: [Track] = []
@@ -449,6 +455,7 @@ struct AppleMusicGenreDetailView: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
     @State private var result = AggregatedSearchResult()
     @State private var isLoading = true
     @State private var addSheetTrack: Track?

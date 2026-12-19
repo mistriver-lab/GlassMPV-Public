@@ -127,7 +127,7 @@ enum BilibiliAudioResolver {
                         continue
                     }
                 }
-                if (item.is_pay ?? 0) == 1 || (item.is_charge_video ?? false) {
+                if (item.is_pay ?? 0) == 1 || (item.is_charge_video?.boolValue ?? false) {
                     continue
                 }
                 let keywordNonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
@@ -225,7 +225,7 @@ enum BilibiliAudioResolver {
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-view", reason: "视频不可用(\(code))")
                 return nil
             }
-            if viewResp.data?.rights?.pay == 1 || viewResp.data?.is_charge_video == true || (viewResp.data?.state ?? 0) < 0 {
+            if viewResp.data?.rights?.pay == 1 || viewResp.data?.is_charge_video?.boolValue == true || (viewResp.data?.state ?? 0) < 0 {
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili-view", reason: "充电/付费或下架视频已跳过(\(bvid))")
                 return nil
             }
@@ -371,13 +371,29 @@ private struct BiliSearchResponse: Decodable {
     var data: DataObj?
 }
 
+private struct FlexibleBool: Decodable {
+    let boolValue: Bool
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let b = try? container.decode(Bool.self) {
+            self.boolValue = b
+        } else if let i = try? container.decode(Int.self) {
+            self.boolValue = i != 0
+        } else if let s = try? container.decode(String.self) {
+            self.boolValue = s == "1" || s.lowercased() == "true"
+        } else {
+            self.boolValue = false
+        }
+    }
+}
+
 private struct BiliSearchItem: Decodable {
     var bvid: String?
     var title: String?
     var author: String?
     var duration: String?
     var is_pay: Int?
-    var is_charge_video: Bool?
+    var is_charge_video: FlexibleBool?
 }
 
 private struct BiliViewResponse: Decodable {
@@ -387,7 +403,7 @@ private struct BiliViewResponse: Decodable {
     struct DataObj: Decodable {
         var cid: Int?
         var state: Int?
-        var is_charge_video: Bool?
+        var is_charge_video: FlexibleBool?
         var rights: RightsObj?
     }
     var code: Int?

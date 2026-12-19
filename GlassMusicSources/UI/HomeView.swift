@@ -89,6 +89,10 @@ struct HomeView: View {
         homeLayout.recommendationSource
     }
 
+    private var effectiveSections: [HomeSectionID] {
+        activeSource.nativeSectionOrder.filter { !homeLayout.hiddenSections.contains($0) }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -114,7 +118,7 @@ struct HomeView: View {
                         .padding(.horizontal)
                     }
 
-                    if homeLayout.visibleSections.isEmpty {
+                    if effectiveSections.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 38))
@@ -125,12 +129,12 @@ struct HomeView: View {
                                 showCustomizeSheet = true
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(Color.appleMusicPink)
+                            .tint(activeSource.accentColor)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 60)
                     } else {
-                        ForEach(homeLayout.visibleSections) { section in
+                        ForEach(effectiveSections) { section in
                             sectionView(for: section)
                         }
                     }
@@ -236,7 +240,10 @@ struct HomeView: View {
                             .foregroundStyle(isSelected ? Color.white : Color.primary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .liquidGlassCapsule(selected: isSelected)
+                            .background(
+                                isSelected ? source.accentColor : Color.white.opacity(0.10),
+                                in: Capsule()
+                            )
                     }
                     .buttonStyle(ScalePressButtonStyle())
                 }
