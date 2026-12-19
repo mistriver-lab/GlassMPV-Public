@@ -1163,34 +1163,10 @@ final class SpotifyService: ObservableObject {
         req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8),
-              let nextData = parseNextDataJSON(from: html),
-              let props = nextData["props"] as? [String: Any],
-              let pageProps = props["pageProps"] as? [String: Any],
-              let state = pageProps["state"] as? [String: Any],
-              let dataNode = state["data"] as? [String: Any],
-              let entity = dataNode["entity"] as? [String: Any],
-              let trackList = entity["trackList"] as? [[String: Any]] else {
+              let html = String(data: data, encoding: .utf8) else {
             return []
         }
-        let coverArt = ((entity["visualIdentity"] as? [String: Any])?["image"] as? [[String: Any]])?.first?["url"] as? String
-        let artURL = coverArt.flatMap(URL.init(string:))
-        let albumName = (entity["name"] as? String) ?? ""
-        return trackList.compactMap { item in
-            guard let title = item["title"] as? String, !title.isEmpty else { return nil }
-            let uri = (item["uri"] as? String) ?? ""
-            let spID = uri.split(separator: ":").last.map(String.init) ?? UUID().uuidString
-            let subtitle = (item["subtitle"] as? String) ?? ""
-            let durMs = (item["duration"] as? NSNumber)?.doubleValue ?? 0
-            return Track(
-                id: "sp:\(spID)",
-                title: title,
-                artist: subtitle.isEmpty ? "未知艺人" : subtitle,
-                album: albumName,
-                duration: durMs > 0 ? durMs / 1000.0 : nil,
-                artworkURL: artURL
-            )
-        }
+        return parseEmbedPlaylistTracks(from: html)
     }
 
     /// 艺人的专辑（艺人页点开后列）。
