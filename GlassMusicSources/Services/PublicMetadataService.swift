@@ -62,24 +62,61 @@ enum PublicMetadataService {
         if collectionID < 0 {
             return await AggregatedSearchService.fetchNetEaseAlbumTracks(albumID: collectionID)
         }
-        var components = URLComponents(string: "https://itunes.apple.com/lookup")
-        components?.queryItems = [
-            URLQueryItem(name: "id", value: String(collectionID)),
-            URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: "100"),
-            URLQueryItem(name: "country", value: "cn"),
-            URLQueryItem(name: "lang", value: "zh_cn"),
-        ]
-        guard let url = components?.url else { return [] }
-        do {
-            let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
-            let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
-            return (decoded.results ?? [])
-                .filter { ($0.wrapperType ?? "") == "track" }
-                .compactMap { $0.asTrack() }
-        } catch {
-            return []
+        let cleanID = String(abs(collectionID))
+        for country in ["us", "cn", "hk"] {
+            var components = URLComponents(string: "https://itunes.apple.com/lookup")
+            components?.queryItems = [
+                URLQueryItem(name: "id", value: cleanID),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "country", value: country),
+            ]
+            guard let url = components?.url else { continue }
+            do {
+                let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 8))
+                let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+                let tracks = (decoded.results ?? [])
+                    .filter { ($0.wrapperType ?? "") == "track" }
+                    .compactMap { $0.asTrack() }
+                if !tracks.isEmpty {
+                    return tracks
+                }
+            } catch {
+                continue
+            }
         }
+        return []
+    }
+
+    /// Fallback album track search when lookup by collectionID returns empty (common for region-restricted singles/EPs).
+    static func searchAlbumTracksFallback(albumName: String, artistName: String, artworkURL: URL?) async -> [Track] {
+        let cleanAlbum = albumName
+            .replacingOccurrences(of: " - Single", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: " - EP", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = "\(cleanAlbum) \(artistName)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+
+        for country in ["cn", "us"] {
+            let candidates = await searchTracks(query: query, limit: 25, country: country)
+            let albumLower = cleanAlbum.lowercased()
+            let exact = candidates.filter {
+                $0.album.lowercased().contains(albumLower) || albumLower.contains($0.album.lowercased())
+            }
+            if !exact.isEmpty {
+                return exact.map { t in
+                    var copy = t
+                    if copy.artworkURL == nil { copy.artworkURL = artworkURL }
+                    return copy
+                }
+            }
+            let artistLower = artistName.lowercased()
+            let byArtist = candidates.filter { $0.artist.lowercased().contains(artistLower) }
+            if !byArtist.isEmpty {
+                return Array(byArtist.prefix(10))
+            }
+        }
+        return []
     }
 
     // MARK: - Apple Music RSS Top Charts

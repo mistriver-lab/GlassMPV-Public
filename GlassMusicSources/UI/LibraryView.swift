@@ -474,7 +474,7 @@ private struct LibraryPlaylistsSubView: View {
                         } label: {
                             Text(p.rawValue)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(sel ? .white : .primary)
+                                .foregroundStyle(sel ? Color.black : Color.primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .liquidGlassCapsule(selected: sel)

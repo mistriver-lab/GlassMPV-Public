@@ -165,8 +165,10 @@ enum BilibiliAudioResolver {
                 if let dur {
                     if let expected = track.duration, expected >= 60 {
                         let diff = abs(dur - expected)
-                        if diff > 35 {
-                            conf -= 0.25
+                        if diff > 25 {
+                            conf -= 0.35
+                        } else if diff > 15 {
+                            conf -= 0.18
                         }
                     } else if dur >= 105 && dur <= 450 {
                         conf += nonOrig ? 0.0 : 0.08
@@ -202,9 +204,9 @@ enum BilibiliAudioResolver {
         // Hard-block instrumentals / KTV / covers / low-confidence mismatches / wrong-duration compilations during automatic resolution.
         let strictOriginals = candidates.filter { cand in
             guard !cand.isLikelyNonOriginal else { return false }
-            guard cand.confidence >= 0.52 else { return false }
+            guard cand.confidence >= 0.58 else { return false }
             if let expected = track.duration, expected >= 60, let dur = cand.duration {
-                if abs(dur - expected) > 35 { return false }
+                if abs(dur - expected) > 25 { return false }
             }
             return true
         }

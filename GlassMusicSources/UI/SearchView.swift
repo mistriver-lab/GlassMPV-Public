@@ -281,7 +281,7 @@ struct SearchView: View {
                     } label: {
                         Text(scopeLabel(item))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .foregroundStyle(isSelected ? Color.black : Color.primary)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 7)
                             .liquidGlassCapsule(selected: isSelected)

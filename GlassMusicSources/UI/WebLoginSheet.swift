@@ -242,6 +242,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             ? BilibiliAudioResolver.desktopUA
             : Self.mobileSafariUA
         context.coordinator.webView = webView
+        context.coordinator.startPeriodicCookieCheck()
         webView.load(URLRequest(url: platform.loginURL))
         return webView
     }
@@ -272,6 +273,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         private var capturedSpotifyExpiryMs: Int64?
         private var didKickOpenSpotify = false
         private var spotifyFallbackTask: Task<Void, Never>?
+        private var cookiePollTask: Task<Void, Never>?
         var lastCheckToken = 0
 
         init(
@@ -284,9 +286,22 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             self.onResultCaptured = onResultCaptured
         }
 
+        func startPeriodicCookieCheck() {
+            cookiePollTask?.cancel()
+            cookiePollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled, let self, !self.didCapture, let wv = self.webView else { break }
+                    self.inspectCookies(in: wv, forceComplete: false)
+                }
+            }
+        }
+
         func cancelPendingFallback() {
             spotifyFallbackTask?.cancel()
             spotifyFallbackTask = nil
+            cookiePollTask?.cancel()
+            cookiePollTask = nil
         }
 
         // Handle target="_blank" / popup login windows inside the same WKWebView instead of silently dropping them.
@@ -434,6 +449,7 @@ private struct NativeQRLoginPane: View {
     let onConfirmed: (String) -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var challenge: QRCodeChallenge?
     @State private var isLoading = true
     @State private var stateText = "正在生成登录二维码…"
@@ -481,16 +497,16 @@ private struct NativeQRLoginPane: View {
                         } label: {
                             Label("刷新二维码", systemImage: "arrow.clockwise")
                                 .font(.subheadline.bold())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.black)
                                 .padding(.horizontal, 18)
                                 .padding(.vertical, 10)
-                                .background(Color.appleMusicPink, in: Capsule())
+                                .background(Color.white, in: Capsule())
                         }
                     } else if isScanned {
                         VStack(spacing: 6) {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 40))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(.white)
                             Text("已扫码")
                                 .font(.caption.bold())
                                 .foregroundStyle(.white)
@@ -532,10 +548,10 @@ private struct NativeQRLoginPane: View {
                             systemImage: savedToPhotos ? "checkmark.circle.fill" : "square.and.arrow.down"
                         )
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
-                        .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .disabled(challenge == nil || isLoading || isExpiredOrFailed)
 
@@ -580,9 +596,40 @@ private struct NativeQRLoginPane: View {
         .task(id: platform) {
             await loadAndStartPolling()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active, let active = challenge, !isExpiredOrFailed, !isLoading else { return }
+            Task { await pollOnce(for: active) }
+        }
         .onDisappear {
             pollTask?.cancel()
             pollTask = nil
+        }
+    }
+
+    private func pollOnce(for activeChallenge: QRCodeChallenge) async {
+        let state = await PlatformQRLoginService.poll(challenge: activeChallenge)
+        guard !Task.isCancelled else { return }
+        await MainActor.run {
+            switch state {
+            case .waiting:
+                break
+            case .scannedNeedsConfirm(let msg):
+                isScanned = true
+                stateText = msg
+                onStatusUpdate(msg)
+            case .expired(let msg):
+                isExpiredOrFailed = true
+                stateText = msg
+                onStatusUpdate(msg)
+            case .failed(let msg):
+                isExpiredOrFailed = true
+                stateText = msg
+                onStatusUpdate(msg)
+            case .confirmed(let cookieHeader, let nickname):
+                isScanned = true
+                stateText = nickname.map { "欢迎 \($0)，正在保存凭证…" } ?? "登录成功，正在保存凭证…"
+                onConfirmed(cookieHeader)
+            }
         }
     }
 

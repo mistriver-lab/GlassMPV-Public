@@ -19,7 +19,7 @@ struct GlassMusicApp: App {
                 .environmentObject(downloads)
                 .environmentObject(plugins)
                 .environmentObject(homeLayout)
-                .tint(Color.appleMusicPink)
+                .tint(Color.white)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     Task {
@@ -54,12 +54,12 @@ struct ContentView: View {
                 SettingsView()
             }
         }
-        .tint(Color.appleMusicPink)
+        .tint(Color.white)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView(namespace: playerNamespace) {
                 guard player.currentTrack != nil, !showFullPlayer else { return }
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.90)) {
+                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.30)) {
                     showFullPlayer = true
                 }
             }
@@ -125,9 +125,9 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "person.crop.circle.badge.checkmark")
                                 .font(.title3)
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Color.black)
                                 .frame(width: 34, height: 34)
-                                .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("账号登录与播放音源管理")
                                     .font(.headline)
@@ -411,8 +411,8 @@ private struct LogViewerSheet: View {
         Button(title) { filter = category }
             .font(.caption.bold())
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(filter == category ? Color.appleMusicPink : Color.white.opacity(0.14), in: Capsule())
-            .foregroundStyle(Color.white)
+            .background(filter == category ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            .foregroundStyle(filter == category ? Color.black : Color.white)
     }
 
     private func reload() async {

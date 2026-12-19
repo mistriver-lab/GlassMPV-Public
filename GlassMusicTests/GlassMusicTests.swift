@@ -735,8 +735,44 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qqMusic))
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.netease))
-        XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qishui))
+        XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.qishui))
         XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.spotify))
+    }
+
+    func testDetectPlaceholderArtworkURLCatchesPartialDuplicates() {
+        let shared = URL(string: "https://i.scdn.co/image/playlist_cover")!
+        var tracks: [Track] = []
+        for i in 1...10 {
+            tracks.append(Track(id: "sp:\(i)", title: "Song \(i)", artist: "A", artworkURL: URL(string: "https://i.scdn.co/image/unique_\(i)")))
+        }
+        for i in 11...25 {
+            tracks.append(Track(id: "sp:\(i)", title: "Song \(i)", artist: "B", artworkURL: shared))
+        }
+        let detected = SpotifyService.detectPlaceholderArtworkURL(in: tracks, playlistArtworkURL: nil)
+        XCTAssertEqual(detected, shared.absoluteString)
+    }
+
+    func testQQPTUICBResponseParsing() {
+        let ok = PlatformQRLoginService.parseQQPTUICB("ptuiCB('0','0','https://graph.qq.com/jump?k=1','0','登录成功！','锦')")
+        XCTAssertEqual(ok.code, "0")
+        XCTAssertEqual(ok.redirectURL, "https://graph.qq.com/jump?k=1")
+        XCTAssertEqual(ok.nickname, "锦")
+
+        let scanned = PlatformQRLoginService.parseQQPTUICB("ptuiCB('67','0','','0','二维码认证中。','')")
+        XCTAssertEqual(scanned.code, "67")
+
+        let canceled = PlatformQRLoginService.parseQQPTUICB("ptuiCB('68','0','','0','已取消登录。','')")
+        XCTAssertEqual(canceled.code, "68")
+
+        let expired = PlatformQRLoginService.parseQQPTUICB("ptuiCB('65','0','','0','二维码已失效。','')")
+        XCTAssertEqual(expired.code, "65")
+    }
+
+    func testNonOriginalCoverKeywordsRejectChineseCovers() {
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "哭笑不得 吉他弹唱翻唱", expectedTitle: "哭笑不得"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "哭笑不得（AI翻唱女声版）", expectedTitle: "哭笑不得"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "哭笑不得 翻奏", expectedTitle: "哭笑不得"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "哭笑不得 - 阿悄 官方原版", expectedTitle: "哭笑不得"))
     }
 
     func testPlaylistTrackHelperFilterAndSort() {

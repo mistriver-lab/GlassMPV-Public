@@ -148,7 +148,7 @@ struct PluginsCenterView: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(Color.appleMusicPink)
+                        .tint(Color(white: 0.45))
                     }
                 }
                 .onMove { from, to in

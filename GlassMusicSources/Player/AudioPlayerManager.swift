@@ -30,6 +30,9 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var resolveError: String?
     @Published private(set) var resolvedSource: AudioService.ResolvedSource?
     @Published private(set) var resolvedProviderDetail: String?
+    @Published private(set) var currentSourceCandidateID: String?
+    @Published private(set) var currentSourceTitle: String?
+    @Published private(set) var currentSourceArtist: String?
     /// 最近一次解析到的可播放地址（下载用；本地文件时就是本地地址）。
     @Published private(set) var lastResolvedURL: URL?
     @Published private(set) var lastResolvedHeaders: [String: String] = [:]
@@ -499,6 +502,9 @@ final class AudioPlayerManager: ObservableObject {
         }
         // Defer pinning until AVPlayer confirms readyToPlay so broken CDN nodes never get permanently pinned.
         pendingPinCandidate = (candidate, track)
+        currentSourceCandidateID = candidate.id
+        currentSourceTitle = candidate.title
+        currentSourceArtist = candidate.artist
         attachAndPlay(
             resolved: resolved,
             generation: generation,
@@ -899,6 +905,9 @@ final class AudioPlayerManager: ObservableObject {
         resolveError = nil
         resolvedSource = nil
         resolvedProviderDetail = nil
+        currentSourceCandidateID = nil
+        currentSourceTitle = nil
+        currentSourceArtist = nil
         lastResolvedURL = nil
         lastResolvedHeaders = [:]
         assetDuration = 0

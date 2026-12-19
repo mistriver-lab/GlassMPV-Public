@@ -70,7 +70,6 @@ enum HomeSectionID: String, CaseIterable, Identifiable, Codable, Sendable {
 
 enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case spotify = "spotify"
-    case apple = "apple"
     case netease = "netease"
     case qqMusic = "qq_music"
     case qishui = "qishui"
@@ -81,7 +80,6 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     var title: String {
         switch self {
         case .spotify: return "Spotify 推荐风格"
-        case .apple: return "Apple Music 精选"
         case .netease: return "网易云热门口味"
         case .qqMusic: return "QQ音乐流行精选"
         case .qishui: return "汽水音乐热歌"
@@ -92,7 +90,6 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     var shortLabel: String {
         switch self {
         case .spotify: return "Spotify"
-        case .apple: return "Apple Music"
         case .netease: return "网易云"
         case .qqMusic: return "QQ音乐"
         case .qishui: return "汽水音乐"
@@ -103,7 +100,6 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     var subtitle: String {
         switch self {
         case .spotify: return "优先 Spotify 每日推荐与均衡分散混音算法，不扎堆同歌手"
-        case .apple: return "Apple Music 区域热榜 + 本地收听历史混合推荐"
         case .netease: return "融合网易云热歌榜与华语/日韩偏好推荐"
         case .qqMusic: return "融合 QQ 音乐热歌榜与流行单曲推荐"
         case .qishui: return "融合汽水音乐 / 抖音热歌榜与流行精选"
@@ -112,14 +108,7 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     }
 
     var accentColor: Color {
-        switch self {
-        case .spotify: return Color(red: 0.11, green: 0.73, blue: 0.33)
-        case .apple: return Color.appleMusicPink
-        case .netease: return Color(red: 0.90, green: 0.08, blue: 0.18)
-        case .qqMusic: return Color(red: 0.19, green: 0.76, blue: 0.49)
-        case .qishui: return Color(red: 0.06, green: 0.84, blue: 0.68)
-        case .youtube: return Color(red: 1.0, green: 0.15, blue: 0.15)
-        }
+        Color.white
     }
 
     /// Spotube-style platform-native homepage section order & visual identity.
@@ -127,8 +116,6 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .spotify:
             return [.quickGrid, .dailyMix, .recent, .similarArtists, .guessYouLike, .liked]
-        case .apple:
-            return [.topPicks, .multiPlatformCharts, .recent, .similarArtists, .guessYouLike, .liked]
         case .netease:
             return [.topPicks, .multiPlatformCharts, .similarArtists, .guessYouLike, .recent, .liked]
         case .qqMusic:

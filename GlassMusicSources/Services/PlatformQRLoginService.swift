@@ -48,8 +48,8 @@ enum PlatformQRLoginService {
 
     static func supportsNativeQR(_ platform: LoginPlatform) -> Bool {
         switch platform {
-        case .qqMusic, .netease, .qishui: return true
-        case .spotify, .bilibili: return false
+        case .qqMusic, .netease: return true
+        case .spotify, .bilibili, .qishui: return false
         }
     }
 
@@ -71,7 +71,33 @@ enum PlatformQRLoginService {
         }
     }
 
-    // MARK: - QQ Music QR Login
+    // MARK: - QQ Music QR Login (isolated ephemeral session to avoid stale shared qrsig cookies)
+
+    private static func makeIsolatedQQSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 12
+        return URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }
+
+    nonisolated static func parseQQPTUICB(_ body: String) -> (code: String, redirectURL: String?, message: String?, nickname: String?) {
+        let pattern = #"ptuiCB\(\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'\s*,\s*'([^']*)'(?:\s*,\s*'([^']*)')?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return ("", nil, nil, nil)
+        }
+        let range = NSRange(body.startIndex..<body.endIndex, in: body)
+        guard let match = regex.firstMatch(in: body, range: range) else {
+            return ("", nil, nil, nil)
+        }
+        func group(_ idx: Int) -> String? {
+            guard idx < match.numberOfRanges, let r = Range(match.range(at: idx), in: body) else { return nil }
+            let val = String(body[r])
+            return val.isEmpty ? nil : val
+        }
+        return (group(1) ?? "", group(3), group(5), group(6))
+    }
 
     private static func fetchQQChallenge() async -> QRCodeChallenge? {
         let rand = Double.random(in: 0.0001...0.9999)
@@ -83,19 +109,16 @@ enum PlatformQRLoginService {
         req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        let session = makeIsolatedQQSession()
+        defer { session.invalidateAndCancel() }
+        guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               !data.isEmpty else {
             return nil
         }
-        let headerFields = http.allHeaderFields.reduce(into: [String: String]()) { acc, pair in
-            if let k = pair.key as? String, let v = pair.value as? String {
-                acc[k] = v
-            }
-        }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
-        var qrsig = cookies.first(where: { $0.name == "qrsig" })?.value ?? ""
+        let cookies = extractCookiePairs(from: http, url: url)
+        var qrsig = cookies["qrsig"] ?? ""
         if qrsig.isEmpty, let setCookie = http.value(forHTTPHeaderField: "Set-Cookie") {
             qrsig = extractRegex(pattern: #"qrsig=([^;\s]+)"#, in: setCookie) ?? ""
         }
@@ -113,7 +136,7 @@ enum PlatformQRLoginService {
         guard !qrsig.isEmpty else { return .expired(message: "二维码凭证缺失，请刷新") }
         let token = ptqrToken(for: qrsig)
         let ts = Int(Date().timeIntervalSince1970 * 1000)
-        guard let url = URL(string: "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptqrtoken=\(token)&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-\(ts)&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383&") else {
+        guard let url = URL(string: "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptqrtoken=\(token)&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-\(ts)&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383&pt_3rd_aid=100497308") else {
             return .failed(message: "轮询地址无效")
         }
         var req = URLRequest(url: url)
@@ -122,52 +145,74 @@ enum PlatformQRLoginService {
         req.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
         req.setValue("qrsig=\(qrsig)", forHTTPHeaderField: "Cookie")
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        let session = makeIsolatedQQSession()
+        defer { session.invalidateAndCancel() }
+        guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               let body = String(data: data, encoding: .utf8) else {
             return .waiting
         }
-        let code = extractRegex(pattern: #"ptuiCB\('(\d+)'"#, in: body) ?? ""
-        switch code {
+        let parsed = parseQQPTUICB(body)
+        switch parsed.code {
         case "66":
             return .waiting
         case "67":
             return .scannedNeedsConfirm(message: "已扫码，请在手机 QQ 上点击确认登录")
         case "65":
             return .expired(message: "二维码已过期，请点击刷新")
+        case "68":
+            return .failed(message: "已在手机 QQ 取消授权，请重新扫码")
         case "0":
             var collected: [String: String] = extractCookiePairs(from: http, url: url)
-            let nickname = extractRegex(pattern: #"ptuiCB\('0','\d+','[^']*','\d+','[^']*','([^']*)'"#, in: body)
-            if let redirectURLString = extractRegex(pattern: #"ptuiCB\('0','\d+','(https?://[^']+)'"#, in: body),
+            if let redirectURLString = parsed.redirectURL,
                let redirectURL = URL(string: redirectURLString) {
                 let extra = await followQQRedirectCollectCookies(url: redirectURL, seedCookies: collected)
                 for (k, v) in extra { collected[k] = v }
             }
             if collected.isEmpty {
+                await AppLogger.shared.log(.audio, "QQ QR code=0 but empty cookies; redirect=\(parsed.redirectURL ?? "nil")")
                 return .failed(message: "扫码成功但未收到 QQ 凭证，请改用网页登录或 QQ号同步")
             }
             let header = collected.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
-            return .confirmed(cookieHeader: header, nickname: nickname?.isEmpty == false ? nickname : nil)
+            return .confirmed(cookieHeader: header, nickname: parsed.nickname)
         default:
+            if !parsed.code.isEmpty {
+                await AppLogger.shared.log(.audio, "QQ ptqrlogin code=\(parsed.code) msg=\(parsed.message ?? "")")
+                if let msg = parsed.message, !msg.isEmpty, parsed.code != "66" {
+                    return .failed(message: "QQ 登录提示：\(msg)")
+                }
+            }
             return .waiting
         }
     }
 
     private static func followQQRedirectCollectCookies(url: URL, seedCookies: [String: String]) async -> [String: String] {
         var collected = seedCookies
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10
-        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
-        if !collected.isEmpty {
-            req.setValue(collected.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
-        }
-        let delegate = NoRedirectDelegate()
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        var currentURL: URL? = url
+        let session = makeIsolatedQQSession()
         defer { session.invalidateAndCancel() }
-        if let (_, resp) = try? await session.data(for: req),
-           let http = resp as? HTTPURLResponse {
-            for (k, v) in extractCookiePairs(from: http, url: url) {
+
+        for _ in 0..<6 {
+            guard let target = currentURL else { break }
+            var req = URLRequest(url: target)
+            req.timeoutInterval = 10
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            if !collected.isEmpty {
+                req.setValue(collected.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+            }
+            guard let (_, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                break
+            }
+            for (k, v) in extractCookiePairs(from: http, url: target) {
                 collected[k] = v
+            }
+            if (300..<400).contains(http.statusCode),
+               let loc = http.value(forHTTPHeaderField: "Location"),
+               let nextURL = URL(string: loc, relativeTo: target)?.absoluteURL {
+                currentURL = nextURL
+            } else {
+                break
             }
         }
         return collected

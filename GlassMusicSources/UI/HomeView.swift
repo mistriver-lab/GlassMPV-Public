@@ -64,7 +64,6 @@ struct HomeView: View {
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
-        case apple = "Apple Music"
         case spotify = "Spotify"
         case netease = "网易云"
         case qqMusic = "QQ音乐"
@@ -73,9 +72,17 @@ struct HomeView: View {
         var id: String { rawValue }
     }
 
+    enum SpotifyHomeFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case music = "音乐"
+        case podcasts = "播客"
+        var id: String { rawValue }
+    }
+
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
     @State private var spotifyHome = SpotifyNativeHomeFeed()
+    @State private var spotifyFilter: SpotifyHomeFilter = .all
     @State private var platformHome = PlatformNativeHomeFeed()
     @State private var platformTracks: [Track] = []
     @State private var platformSecondaryTracks: [Track] = []
@@ -103,7 +110,9 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 22) {
+                    homeSourceSwitcherBar
+
                     if let warning = networkWarning, platformTracks.isEmpty && spotifyHome.isEmpty {
                         HStack(spacing: 10) {
                             Image(systemName: "wifi.exclamationmark")
@@ -151,44 +160,17 @@ struct HomeView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 110)
             }
-            .navigationTitle(activeSource == .spotify ? "Spotify" : "首页")
+            .navigationTitle(activeSource.shortLabel)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        ForEach(HomeRecommendationSource.allCases) { source in
-                            Button {
-                                guard homeLayout.recommendationSource != source else { return }
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    homeLayout.recommendationSource = source
-                                }
-                            } label: {
-                                Label(
-                                    source.shortLabel,
-                                    systemImage: homeLayout.recommendationSource == source ? "checkmark" : "music.note.list"
-                                )
-                            }
-                        }
-                        Divider()
-                        Button {
-                            showCustomizeSheet = true
-                        } label: {
-                            Label("自定义首页布局", systemImage: "slider.horizontal.3")
-                        }
+                    Button {
+                        showCustomizeSheet = true
                     } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(activeAccent)
-                                .frame(width: 7, height: 7)
-                            Text(activeSource.shortLabel)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .liquidGlassCapsule()
                     }
 
                     NavigationLink {
@@ -196,7 +178,7 @@ struct HomeView: View {
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(activeAccent)
+                            .foregroundStyle(.white)
                     }
                 }
             }
@@ -273,18 +255,87 @@ struct HomeView: View {
         }
     }
 
+    // MARK: - Intuitive Single-Tap Top Platform Switcher
+
+    private var homeSourceSwitcherBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(HomeRecommendationSource.allCases) { source in
+                    let isSel = activeSource == source
+                    Button {
+                        guard homeLayout.recommendationSource != source else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            homeLayout.recommendationSource = source
+                        }
+                    } label: {
+                        Text(source.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSel ? Color.black : Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .liquidGlassCapsule(selected: isSel)
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.94))
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
     // MARK: - Authentic Native Spotify Home (Spotube-style Pathfinder + Spotify Web API)
+
+    private func isPodcastSection(_ section: SpotifyNativeHomeSection) -> Bool {
+        let lower = section.title.lowercased()
+        let kws = ["播客", "podcast", "episode", "show", "有声书", "单集"]
+        return kws.contains { lower.contains($0) }
+    }
 
     @ViewBuilder
     private var spotifyNativeHomeBody: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        VStack(alignment: .leading, spacing: 22) {
+            // Spotify-style top filter bar: Avatar + 全部 / 音乐 / 播客
+            HStack(spacing: 8) {
+                NavigationLink {
+                    PluginsCenterView()
+                } label: {
+                    let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
+                    Text(initial ?? "S")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .liquidGlassCapsule()
+                }
+                .buttonStyle(.plain)
+
+                ForEach(SpotifyHomeFilter.allCases) { filter in
+                    let isSel = spotifyFilter == filter
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                            spotifyFilter = filter
+                        }
+                    } label: {
+                        Text(filter.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSel ? Color.black : Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .liquidGlassCapsule(selected: isSel)
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.94))
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+
             if !spotify.isLoggedIn {
                 HStack(spacing: 12) {
                     Image(systemName: "music.note.house.fill")
                         .font(.title3)
-                        .foregroundStyle(HomeRecommendationSource.spotify.accentColor)
+                        .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
-                        .background(HomeRecommendationSource.spotify.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("登录 Spotify 获取专属原生首页")
                             .font(.subheadline.weight(.semibold))
@@ -300,19 +351,19 @@ struct HomeView: View {
                     .foregroundStyle(.black)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .background(HomeRecommendationSource.spotify.accentColor, in: Capsule())
+                    .background(Color.white, in: Capsule())
                 }
                 .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .liquidGlassCard(cornerRadius: 16)
                 .padding(.horizontal, 20)
             } else {
                 // Explicit one-tap Spotify playlist sync bar
                 HStack(spacing: 10) {
                     if spotify.isSyncingPlaylists {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(.small).tint(.white)
                     } else {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .foregroundStyle(HomeRecommendationSource.spotify.accentColor)
+                            .foregroundStyle(.white)
                             .font(.title3)
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -330,7 +381,7 @@ struct HomeView: View {
                             GlassToastCenter.shared.show(
                                 icon: result.hasPrefix("已同步") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                                 title: result,
-                                tint: HomeRecommendationSource.spotify.accentColor
+                                tint: .white
                             )
                         }
                     }
@@ -338,30 +389,51 @@ struct HomeView: View {
                     .foregroundStyle(.black)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(HomeRecommendationSource.spotify.accentColor, in: Capsule())
+                    .background(Color.white, in: Capsule())
                     .disabled(spotify.isSyncingPlaylists)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .liquidGlassCard(cornerRadius: 14)
                 .padding(.horizontal, 20)
             }
 
             if isLoading && spotifyHome.isEmpty {
                 VStack(spacing: 12) {
-                    ProgressView()
+                    ProgressView().tint(.white)
                     Text("正在直连 Spotify 原生首页…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 56)
+            } else if spotifyFilter == .podcasts {
+                let podcastSections = spotifyHome.sections.filter { !$0.isShortcut && isPodcastSection($0) }
+                if podcastSections.isEmpty {
+                    ContentUnavailableView(
+                        "暂无播客推荐",
+                        systemImage: "mic.fill",
+                        description: Text("当前账号或区域未返回播客内容，切回「全部」或「音乐」浏览歌单。")
+                    )
+                    .padding(.vertical, 36)
+                    .frame(maxWidth: .infinity)
+                    .liquidGlassCard(cornerRadius: 16)
+                    .padding(.horizontal, 20)
+                } else {
+                    ForEach(podcastSections) { section in
+                        spotifyPathfinderSectionView(section)
+                    }
+                }
             } else {
                 // 1. Native Spotify 2x4 Quick Access Grid (Pathfinder Shortcuts + Liked Songs + Top Playlists)
                 spotifyNativeQuickGrid
 
-                // 2. Authentic Spotify Pathfinder Home Sections (identical to Spotify / Spotube)
-                ForEach(spotifyHome.sections.filter { !$0.isShortcut }) { section in
+                // 2. Authentic Spotify Pathfinder Home Sections (filtered when "音乐" is selected)
+                let visibleSections = spotifyHome.sections.filter { sec in
+                    guard !sec.isShortcut else { return false }
+                    return spotifyFilter == .music ? !isPodcastSection(sec) : true
+                }
+                ForEach(visibleSections) { section in
                     spotifyPathfinderSectionView(section)
                 }
 
@@ -465,8 +537,8 @@ struct HomeView: View {
                             Spacer(minLength: 4)
                         }
                         .padding(.trailing, 8)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .liquidGlassCard(cornerRadius: 10)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(ScalePressButtonStyle())
                 }
@@ -485,8 +557,8 @@ struct HomeView: View {
                             Spacer(minLength: 4)
                         }
                         .padding(.trailing, 8)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .liquidGlassCard(cornerRadius: 10)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(ScalePressButtonStyle())
                 }
@@ -766,11 +838,98 @@ struct HomeView: View {
 
     @ViewBuilder
     private var nativePlatformHomeBody: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            // 1. 2x3 Quick Access Shortcut Grid
-            if !platformHome.shortcuts.isEmpty {
+        VStack(alignment: .leading, spacing: 24) {
+            // Platform-tailored hero module
+            switch activeSource {
+            case .netease:
+                HStack(spacing: 10) {
+                    if let first = platformHome.dailyTracks.first {
+                        Button {
+                            Task { await player.play(track: first, in: platformHome.dailyTracks) }
+                        } label: {
+                            Label("每日推荐", systemImage: "calendar")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .liquidGlassCapsule(selected: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                    }
+                    if !platformHome.dailyTracks.isEmpty {
+                        Button {
+                            player.setShuffle(true)
+                            let spread = ShuffleEngine.spreadTracks(platformHome.dailyTracks)
+                            if let pick = spread.first {
+                                Task { await player.play(track: pick, in: spread) }
+                            }
+                        } label: {
+                            Label("私人漫游", systemImage: "radio")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .liquidGlassCapsule()
+                        }
+                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                    }
+                }
+                .padding(.horizontal, 20)
+
+            case .qishui:
+                if let hero = platformHome.shelves.first?.cards.first {
+                    ZStack(alignment: .bottomLeading) {
+                        ArtworkView(url: hero.artworkURL, size: 220, cornerRadius: 18)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 196)
+                            .clipped()
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.88)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        HStack(alignment: .bottom, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("汽水电台")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.76))
+                                Text(hero.title)
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                let pool = hero.tracks.isEmpty ? platformHome.dailyTracks : hero.tracks
+                                if let first = pool.first {
+                                    player.setShuffle(true)
+                                    Task { await player.play(track: first, in: pool) }
+                                }
+                            } label: {
+                                Label("开始连播", systemImage: "play.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.white, in: Capsule())
+                            }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.94))
+                        }
+                        .padding(16)
+                    }
+                    .frame(height: 196)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 20)
+                }
+
+            case .qqMusic, .youtube, .spotify:
+                EmptyView()
+            }
+
+            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (liquid glass)
+            if !platformHome.shortcuts.isEmpty && activeSource != .qishui {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(platformHome.shortcuts.prefix(6)) { card in
+                    ForEach(platformHome.shortcuts.prefix(activeSource == .qqMusic ? 4 : 6)) { card in
                         NavigationLink {
                             AppleMusicPlaylistDetailView(
                                 playlistID: nil,
@@ -778,7 +937,7 @@ struct HomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: activeAccent
+                                accentTint: .white
                             )
                         } label: {
                             HStack(spacing: 10) {
@@ -791,8 +950,8 @@ struct HomeView: View {
                                 Spacer(minLength: 4)
                             }
                             .padding(.trailing, 8)
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .liquidGlassCard(cornerRadius: 10)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(ScalePressButtonStyle())
                     }
@@ -1491,18 +1650,6 @@ struct HomeView: View {
         case .spotify:
             break
 
-        case .apple:
-            let region = plugins.appleMusicCountry
-            async let chartsTask = PublicMetadataService.fetchTopCharts(country: region, limit: 24)
-            async let recTask = PublicMetadataService.buildRecommendations(
-                recent: library.recentTracks,
-                liked: library.likedTracks,
-                spotifyRecommendations: []
-            )
-            let (charts, rec) = await (chartsTask, recTask)
-            primary = charts
-            secondary = rec
-
         case .netease:
             nativeFeed = await NetEaseSyncPlugin.fetchNativeHomeFeed()
             primary = nativeFeed.dailyTracks
@@ -1613,7 +1760,7 @@ private struct HomeCustomizationSheet: View {
                                 set: { homeLayout.setVisible($0, for: section) }
                             ))
                             .labelsHidden()
-                            .tint(Color.appleMusicPink)
+                            .tint(Color(white: 0.45))
                         }
                     }
                     .onMove { offsets, destination in

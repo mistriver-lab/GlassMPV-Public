@@ -47,10 +47,6 @@ struct ArtistDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else if let profile {
-                    if let latest = profile.latestRelease {
-                        latestReleaseSection(latest)
-                    }
-
                     if !profile.topTracks.isEmpty {
                         topSongsSection(profile.topTracks)
                     }
@@ -80,29 +76,10 @@ struct ArtistDetailView: View {
             .padding(.bottom, 110)
         }
         .ignoresSafeArea(edges: .top)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Picker("数据来源", selection: $homeLayout.artistProfileSource) {
-                        ForEach(ArtistProfileSource.allCases) { source in
-                            Text(source.shortLabel).tag(source)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(homeLayout.artistProfileSource.shortLabel)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.ultraThinMaterial, in: Capsule())
-                }
-
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if let tracks = profile?.topTracks, !tracks.isEmpty {
                         Button {
@@ -132,16 +109,16 @@ struct ArtistDetailView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCapsule()
                 }
             }
         }
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
         }
-        .task(id: "\(normalizedName)|\(homeLayout.artistProfileSource.rawValue)") {
+        .task(id: normalizedName) {
             await loadProfile()
         }
     }
@@ -149,47 +126,34 @@ struct ArtistDetailView: View {
     private func loadProfile() async {
         isLoading = true
         sourceNotice = nil
-        switch homeLayout.artistProfileSource {
-        case .spotify:
-            if spotify.isLoggedIn, let sp = await spotify.fetchArtistProfile(name: normalizedName) {
-                profile = sp
-            } else {
-                sourceNotice = spotify.isLoggedIn
-                    ? "Spotify 未检索到该艺人，已自动回退至 Apple Music 美区"
-                    : "未登录 Spotify，当前以 Apple Music 美区展示（登录后自动切换为 Spotify 歌手主页）"
-                profile = await AggregatedSearchService.fetchAppleMusicUSArtistProfile(name: normalizedName)
-            }
-        case .appleMusicUS:
-            profile = await AggregatedSearchService.fetchAppleMusicUSArtistProfile(name: normalizedName)
-        case .aggregated:
-            async let aggTask = AggregatedSearchService.fetchArtistProfile(name: normalizedName)
-            let spProfile: ArtistProfileData? = spotify.isLoggedIn
-                ? await spotify.fetchArtistProfile(name: normalizedName)
-                : nil
-            var merged = await aggTask
-            if let sp = spProfile {
-                if merged.artworkURL == nil { merged.artworkURL = sp.artworkURL }
-                if (merged.bio ?? "").isEmpty { merged.bio = sp.bio }
-                var seenTrackKeys = Set(merged.topTracks.map { "\($0.title.lowercased())|\($0.artist.lowercased())" })
-                for t in sp.topTracks {
-                    let key = "\(t.title.lowercased())|\(t.artist.lowercased())"
-                    if seenTrackKeys.insert(key).inserted {
-                        merged.topTracks.append(t)
-                    }
-                }
-                var seenAlbums = Set((merged.albums + merged.singlesAndEPs).map { $0.name.lowercased() })
-                for alb in sp.albums where seenAlbums.insert(alb.name.lowercased()).inserted {
-                    merged.albums.append(alb)
-                }
-                for single in sp.singlesAndEPs where seenAlbums.insert(single.name.lowercased()).inserted {
-                    merged.singlesAndEPs.append(single)
-                }
-                if merged.similarArtists.isEmpty {
-                    merged.similarArtists = sp.similarArtists
+        // Silently aggregate best available catalog (iTunes CN/US + NetEase; Spotify supplemented when logged in).
+        async let aggTask = AggregatedSearchService.fetchArtistProfile(name: normalizedName)
+        let spProfile: ArtistProfileData? = spotify.isLoggedIn
+            ? await spotify.fetchArtistProfile(name: normalizedName)
+            : nil
+        var merged = await aggTask
+        if let sp = spProfile {
+            if merged.artworkURL == nil { merged.artworkURL = sp.artworkURL }
+            if (merged.bio ?? "").isEmpty { merged.bio = sp.bio }
+            var seenTrackKeys = Set(merged.topTracks.map { "\($0.title.lowercased())|\($0.artist.lowercased())" })
+            for t in sp.topTracks {
+                let key = "\(t.title.lowercased())|\(t.artist.lowercased())"
+                if seenTrackKeys.insert(key).inserted {
+                    merged.topTracks.append(t)
                 }
             }
-            profile = merged
+            var seenAlbums = Set((merged.albums + merged.singlesAndEPs).map { $0.name.lowercased() })
+            for alb in sp.albums where seenAlbums.insert(alb.name.lowercased()).inserted {
+                merged.albums.append(alb)
+            }
+            for single in sp.singlesAndEPs where seenAlbums.insert(single.name.lowercased()).inserted {
+                merged.singlesAndEPs.append(single)
+            }
+            if merged.similarArtists.isEmpty {
+                merged.similarArtists = sp.similarArtists
+            }
         }
+        profile = merged
         isLoading = false
     }
 
@@ -262,10 +226,9 @@ struct ArtistDetailView: View {
                             } label: {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 18, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.black)
                                     .frame(width: 48, height: 48)
-                                    .background(Color.appleMusicPink, in: Circle())
-                                    .shadow(color: Color.appleMusicPink.opacity(0.45), radius: 10, y: 4)
+                                    .background(Color.white, in: Circle())
                             }
                             .buttonStyle(ScalePressButtonStyle())
                         }

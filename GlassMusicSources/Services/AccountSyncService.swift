@@ -50,7 +50,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .qqMusic:
             return "推荐使用「扫码登录」避开密码风控；也可点右侧「QQ号同步」免密拉取公开歌单"
         case .qishui:
-            return "推荐使用「扫码登录」（抖音/汽水互通）；网页模式已切换桌面端避开下载引导页"
+            return "已启用桌面登录页，可直接使用抖音扫码或手机号验证码登录，完成后自动保存凭证"
         }
     }
 

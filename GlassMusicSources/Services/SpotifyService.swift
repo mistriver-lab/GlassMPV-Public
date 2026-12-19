@@ -297,8 +297,20 @@ final class SpotifyService: ObservableObject {
     }
 
     private var isRefreshingWebToken = false
+    private var webAPIRateLimitedUntil: Date?
+    private var playlistTracksCache: [String: [Track]] = [:]
+
+    private var isWebAPIRateLimited: Bool {
+        if let until = webAPIRateLimitedUntil, Date() < until {
+            return true
+        }
+        return false
+    }
 
     private func authorizedGET<T: Decodable>(_ path: String) async throws -> T {
+        if isWebAPIRateLimited {
+            throw URLError(.resourceUnavailable)
+        }
         guard let token = await validAccessToken() else {
             await AppLogger.shared.log(.spotify, "GET \(path) skipped: no valid access token")
             throw URLError(.userAuthenticationRequired)
@@ -317,6 +329,11 @@ final class SpotifyService: ObservableObject {
             request.setValue(ct, forHTTPHeaderField: "client-token")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+            webAPIRateLimitedUntil = Date().addingTimeInterval(60)
+            await AppLogger.shared.log(.spotify, "GET \(path) returned HTTP 429 — cooling down Web API for 60s")
+            throw URLError(.resourceUnavailable)
+        }
         if let http = response as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
             await AppLogger.shared.log(.spotify, "GET \(path) returned \(http.statusCode), refreshing token")
             var refreshed = await refreshAccessToken()
@@ -331,6 +348,11 @@ final class SpotifyService: ObservableObject {
                 request.setValue(ct, forHTTPHeaderField: "client-token")
             }
             let (retryData, retryResp) = try await URLSession.shared.data(for: request)
+            if let retryHTTP = retryResp as? HTTPURLResponse, retryHTTP.statusCode == 429 {
+                webAPIRateLimitedUntil = Date().addingTimeInterval(60)
+                await AppLogger.shared.log(.spotify, "GET \(path) retry returned HTTP 429 — cooling down Web API for 60s")
+                throw URLError(.resourceUnavailable)
+            }
             if let retryHTTP = retryResp as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
                 await AppLogger.shared.log(.spotify, "GET \(path) retry failed HTTP \(retryHTTP.statusCode)")
                 throw URLError(.badServerResponse)
@@ -374,25 +396,54 @@ final class SpotifyService: ObservableObject {
         }
     }
 
-    /// Fetches playlist tracks using a 3-tier resilient cascade:
-    /// 1. Standard Spotify Web API `/playlists/{id}/tracks` (fast for user-owned playlists)
-    /// 2. Spotify Embed page `open.spotify.com/embed/playlist/{id}` `__NEXT_DATA__` (works for Spotify-owned/algorithmic `37i9dQZF1E...` playlists where Web API returns 404)
-    /// 3. Hidden WKWebView Pathfinder `playlistV2` interceptor with `sp_dc` cookie (guaranteed for personalized Daily Mix / 每日推荐 playlists)
-    func fetchPlaylistTracks(_ playlistID: String) async -> [Track] {
+    /// Detects a shared placeholder/playlist cover URL inside a track list (even when only part of the tracks duplicate it).
+    nonisolated static func detectPlaceholderArtworkURL(in tracks: [Track], playlistArtworkURL: URL? = nil) -> String? {
+        guard tracks.count >= 2 else { return nil }
+        var counts: [String: Int] = [:]
+        for t in tracks {
+            guard let urlStr = t.artworkURL?.absoluteString, !urlStr.isEmpty else { continue }
+            counts[urlStr, default: 0] += 1
+        }
+        if let plURL = playlistArtworkURL?.absoluteString, !plURL.isEmpty, (counts[plURL] ?? 0) >= 2 {
+            return plURL
+        }
+        if counts.count == 1, let only = counts.keys.first {
+            return only
+        }
+        if tracks.count >= 5, let (mostCommon, freq) = counts.max(by: { $0.value < $1.value }) {
+            let ratio = Double(freq) / Double(tracks.count)
+            if freq >= 3 && ratio >= 0.30 {
+                return mostCommon
+            }
+        }
+        return nil
+    }
+
+    /// Fast non-blocking playlist fetch: returns immediately from cache or Embed/Pathfinder with any duplicated
+    /// playlist placeholder cover blanked out so tracks never render rows of copied playlist artwork.
+    func fetchPlaylistTracksFast(_ playlistID: String, playlistArtworkURL: URL? = nil, force: Bool = false) async -> [Track] {
         let cleanID = playlistID
             .replacingOccurrences(of: "spotify:playlist:", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty else { return [] }
 
-        // Tier 1: Standard Web API
-        do {
-            let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/playlists/\(cleanID)/tracks?limit=100")
-            let tracks = (page.items ?? []).compactMap { $0.track?.asTrack() }
-            if !tracks.isEmpty {
-                return tracks
+        if !force, let cached = playlistTracksCache[cleanID], !cached.isEmpty {
+            return cached
+        }
+
+        // Skip Tier 1 for algorithmic Spotify playlists (37i9dQZF1...) or when Web API is cooling down from HTTP 429.
+        let skipWebAPI = cleanID.hasPrefix("37i9dQZF1") || isWebAPIRateLimited
+        if !skipWebAPI {
+            do {
+                let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/playlists/\(cleanID)/tracks?limit=100")
+                let tracks = (page.items ?? []).compactMap { $0.track?.asTrack() }
+                if !tracks.isEmpty {
+                    playlistTracksCache[cleanID] = tracks
+                    return tracks
+                }
+            } catch {
+                await AppLogger.shared.log(.metadata, "Spotify Web API playlist \(cleanID) failed/empty, falling back to Embed/Pathfinder")
             }
-        } catch {
-            await AppLogger.shared.log(.metadata, "Spotify Web API playlist \(cleanID) failed/empty, falling back to Embed/Pathfinder")
         }
 
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
@@ -401,26 +452,149 @@ final class SpotifyService: ObservableObject {
             ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
             : nil
 
-        // Tier 2: Spotify Embed JSON (fast HTTP GET; handles algorithmic 37i9dQZF1E... playlists)
-        let embedTracks = await Self.fetchEmbedPlaylistTracks(playlistID: cleanID, cookieHeader: cookieHeader)
+        // Tier 2: Spotify Embed JSON (fast HTTP GET; handles algorithmic 37i9dQZF1... playlists)
+        var embedTracks = await Self.fetchEmbedPlaylistTracks(playlistID: cleanID, cookieHeader: cookieHeader)
         if !embedTracks.isEmpty {
-            let enriched = await enrichPlaylistTrackArtworks(embedTracks)
-            await AppLogger.shared.log(.metadata, "Spotify Embed loaded \(enriched.count) tracks for playlist \(cleanID)")
-            return enriched
+            if let placeholder = Self.detectPlaceholderArtworkURL(in: embedTracks, playlistArtworkURL: playlistArtworkURL) {
+                for idx in embedTracks.indices where embedTracks[idx].artworkURL?.absoluteString == placeholder {
+                    embedTracks[idx].artworkURL = nil
+                }
+            }
+            playlistTracksCache[cleanID] = embedTracks
+            await AppLogger.shared.log(.metadata, "Spotify Embed loaded \(embedTracks.count) tracks for playlist \(cleanID)")
+            return embedTracks
         }
 
         // Tier 3: Pathfinder WKWebView interceptor (personalized Daily Mix / Discover Weekly)
-        let pathfinderTracks = await SpotifyWebTokenBridge.shared.fetchPlaylistTracks(
+        var pathfinderTracks = await SpotifyWebTokenBridge.shared.fetchPlaylistTracks(
             playlistID: cleanID,
             usingCookieHeader: cookieHeader,
             timeoutSeconds: 14.0
         )
         if !pathfinderTracks.isEmpty {
-            let enriched = await enrichPlaylistTrackArtworks(pathfinderTracks)
-            await AppLogger.shared.log(.metadata, "Spotify Pathfinder loaded \(enriched.count) tracks for playlist \(cleanID)")
-            return enriched
+            if let placeholder = Self.detectPlaceholderArtworkURL(in: pathfinderTracks, playlistArtworkURL: playlistArtworkURL) {
+                for idx in pathfinderTracks.indices where pathfinderTracks[idx].artworkURL?.absoluteString == placeholder {
+                    pathfinderTracks[idx].artworkURL = nil
+                }
+            }
+            playlistTracksCache[cleanID] = pathfinderTracks
+            await AppLogger.shared.log(.metadata, "Spotify Pathfinder loaded \(pathfinderTracks.count) tracks for playlist \(cleanID)")
+            return pathfinderTracks
         }
         return pathfinderTracks
+    }
+
+    /// Streams per-track artwork backfill in batches (no 40-track cap) and writes back to the in-memory playlist cache.
+    func enrichPlaylistTrackArtworksStreaming(
+        playlistID: String,
+        tracks: [Track],
+        playlistArtworkURL: URL? = nil,
+        onBatchUpdated: @MainActor @escaping ([Track]) -> Void
+    ) async -> [Track] {
+        guard !tracks.isEmpty else { return tracks }
+        var updated = tracks
+        if let placeholder = Self.detectPlaceholderArtworkURL(in: updated, playlistArtworkURL: playlistArtworkURL) {
+            for idx in updated.indices where updated[idx].artworkURL?.absoluteString == placeholder {
+                updated[idx].artworkURL = nil
+            }
+        }
+        let cleanID = playlistID
+            .replacingOccurrences(of: "spotify:playlist:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Pass 1: Fast batch Web API `/tracks?ids=...` when not rate-limited
+        let spotifyIDs: [String] = updated.compactMap { track in
+            guard track.artworkURL == nil, track.id.hasPrefix("sp:") else { return nil }
+            let raw = String(track.id.dropFirst(3))
+            guard raw.count >= 15, !raw.hasPrefix("embed_") else { return nil }
+            return raw
+        }
+
+        if !spotifyIDs.isEmpty, !isWebAPIRateLimited, await validAccessToken() != nil {
+            var artBySpotifyID: [String: (url: URL, album: String?)] = [:]
+            var offset = 0
+            while offset < spotifyIDs.count && !isWebAPIRateLimited {
+                let end = min(offset + 50, spotifyIDs.count)
+                let chunk = Array(spotifyIDs[offset..<end])
+                offset = end
+                let idsParam = chunk.joined(separator: ",")
+                if let resp: SpotifyTracksBatchResponse = try? await authorizedGET("/tracks?ids=\(idsParam)") {
+                    for item in resp.tracks ?? [] {
+                        guard let st = item, !st.id.isEmpty, let art = st.artworkURL else { continue }
+                        artBySpotifyID[st.id] = (art, st.album?.name)
+                    }
+                }
+            }
+            if !artBySpotifyID.isEmpty {
+                for idx in updated.indices where updated[idx].id.hasPrefix("sp:") {
+                    let spID = String(updated[idx].id.dropFirst(3))
+                    if let hit = artBySpotifyID[spID] {
+                        updated[idx].artworkURL = hit.url
+                        if let albumName = hit.album, !albumName.isEmpty {
+                            updated[idx].album = albumName
+                        }
+                    }
+                }
+                if !cleanID.isEmpty { playlistTracksCache[cleanID] = updated }
+                await onBatchUpdated(updated)
+            }
+        }
+
+        // Pass 2: Full oEmbed backfill (no 40-track cap), 8 concurrent workers streaming updates every 6 hits
+        let stillNeedingIndices: [Int] = updated.indices.filter { idx in
+            guard updated[idx].id.hasPrefix("sp:"), updated[idx].artworkURL == nil else { return false }
+            let raw = String(updated[idx].id.dropFirst(3))
+            return raw.count >= 15 && !raw.hasPrefix("embed_")
+        }
+
+        if !stillNeedingIndices.isEmpty {
+            await withTaskGroup(of: (Int, URL?).self) { group in
+                var nextPos = 0
+                let maxConcurrent = 8
+                var pendingUpdates = 0
+
+                while nextPos < min(maxConcurrent, stillNeedingIndices.count) {
+                    let rowIdx = stillNeedingIndices[nextPos]
+                    let spID = String(updated[rowIdx].id.dropFirst(3))
+                    group.addTask {
+                        let url = await Self.fetchOEmbedTrackArtwork(spotifyTrackID: spID)
+                        return (rowIdx, url)
+                    }
+                    nextPos += 1
+                }
+
+                for await (rowIdx, url) in group {
+                    if let url {
+                        updated[rowIdx].artworkURL = url
+                        pendingUpdates += 1
+                        if pendingUpdates >= 6 {
+                            pendingUpdates = 0
+                            if !cleanID.isEmpty { playlistTracksCache[cleanID] = updated }
+                            await onBatchUpdated(updated)
+                        }
+                    }
+                    if nextPos < stillNeedingIndices.count && !Task.isCancelled {
+                        let nextIdx = stillNeedingIndices[nextPos]
+                        let spID = String(updated[nextIdx].id.dropFirst(3))
+                        group.addTask {
+                            let url = await Self.fetchOEmbedTrackArtwork(spotifyTrackID: spID)
+                            return (nextIdx, url)
+                        }
+                        nextPos += 1
+                    }
+                }
+            }
+            if !cleanID.isEmpty { playlistTracksCache[cleanID] = updated }
+            await onBatchUpdated(updated)
+        }
+        return updated
+    }
+
+    /// Fetches playlist tracks using a 3-tier resilient cascade (kept for background batch sync compatibility).
+    func fetchPlaylistTracks(_ playlistID: String) async -> [Track] {
+        let fast = await fetchPlaylistTracksFast(playlistID)
+        guard !fast.isEmpty else { return [] }
+        return await enrichPlaylistTrackArtworks(fast)
     }
 
     /// Backfills per-track album artwork when Spotify Embed returns all tracks with the same playlist cover.
@@ -628,12 +802,31 @@ final class SpotifyService: ObservableObject {
     }
 
     func fetchLikedTracks() async -> [Track] {
-        do {
-            let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/me/tracks?limit=50")
-            return (page.items ?? []).compactMap { $0.track?.asTrack() }
-        } catch {
-            return []
+        if !isWebAPIRateLimited {
+            do {
+                let page: SpotifyPaging<SpotifyPlaylistTrackItem> = try await authorizedGET("/me/tracks?limit=50")
+                let tracks = (page.items ?? []).compactMap { $0.track?.asTrack() }
+                if !tracks.isEmpty {
+                    return tracks
+                }
+            } catch {
+                // fall through to Pathfinder collection/tracks bridge
+            }
         }
+        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawCookie, !rawCookie.isEmpty {
+            let cookieHeader = rawCookie.contains("sp_dc=") ? rawCookie : "sp_dc=\(rawCookie)"
+            let bridged = await SpotifyWebTokenBridge.shared.fetchLikedTracks(
+                usingCookieHeader: cookieHeader,
+                timeoutSeconds: 14.0
+            )
+            if !bridged.isEmpty {
+                await AppLogger.shared.log(.spotify, "Spotify Pathfinder loaded \(bridged.count) liked tracks")
+                return bridged
+            }
+        }
+        return []
     }
 
     func fetchRecentlyPlayed() async -> [Track] {
@@ -832,9 +1025,15 @@ final class SpotifyService: ObservableObject {
         var syncedCount = 0
         var totalTracks = 0
 
-        let liked = await fetchLikedTracks()
+        var liked = await fetchLikedTracks()
+        if liked.isEmpty {
+            let feed = fallbackFeed ?? Self.loadCachedHomeFeed()
+            if let cachedLiked = feed?.likedTracks, !cachedLiked.isEmpty {
+                liked = cachedLiked
+            }
+        }
         if !liked.isEmpty {
-            library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "Spotify · 已点赞的歌曲", tracks: liked)
+            library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "已点赞的歌曲", tracks: liked)
             syncedCount += 1
             totalTracks += liked.count
         }
@@ -939,13 +1138,58 @@ final class SpotifyService: ObservableObject {
         }
     }
 
-    /// 专辑里的歌（专辑页点开后播）。
+    /// 专辑里的歌（专辑页点开后播，含 Embed 兜底绕过 429）。
     func fetchAlbumTracks(_ albumID: String) async -> [Track] {
-        do {
-            let page: SpotifyPaging<SpotifyTrack> = try await authorizedGET("/albums/\(albumID)/tracks?limit=50")
-            return (page.items ?? []).map { $0.asTrack() }
-        } catch {
+        let cleanID = albumID
+            .replacingOccurrences(of: "spotify:album:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { return [] }
+        if !isWebAPIRateLimited {
+            do {
+                let page: SpotifyPaging<SpotifyTrack> = try await authorizedGET("/albums/\(cleanID)/tracks?limit=50")
+                let tracks = (page.items ?? []).map { $0.asTrack() }
+                if !tracks.isEmpty { return tracks }
+            } catch {
+                // fall through to Spotify Embed album JSON
+            }
+        }
+        return await Self.fetchEmbedAlbumTracks(albumID: cleanID)
+    }
+
+    private static func fetchEmbedAlbumTracks(albumID: String) async -> [Track] {
+        guard let url = URL(string: "https://open.spotify.com/embed/album/\(albumID)") else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8),
+              let nextData = parseNextDataJSON(from: html),
+              let props = nextData["props"] as? [String: Any],
+              let pageProps = props["pageProps"] as? [String: Any],
+              let state = pageProps["state"] as? [String: Any],
+              let dataNode = state["data"] as? [String: Any],
+              let entity = dataNode["entity"] as? [String: Any],
+              let trackList = entity["trackList"] as? [[String: Any]] else {
             return []
+        }
+        let coverArt = ((entity["visualIdentity"] as? [String: Any])?["image"] as? [[String: Any]])?.first?["url"] as? String
+        let artURL = coverArt.flatMap(URL.init(string:))
+        let albumName = (entity["name"] as? String) ?? ""
+        return trackList.compactMap { item in
+            guard let title = item["title"] as? String, !title.isEmpty else { return nil }
+            let uri = (item["uri"] as? String) ?? ""
+            let spID = uri.split(separator: ":").last.map(String.init) ?? UUID().uuidString
+            let subtitle = (item["subtitle"] as? String) ?? ""
+            let durMs = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+            return Track(
+                id: "sp:\(spID)",
+                title: title,
+                artist: subtitle.isEmpty ? "未知艺人" : subtitle,
+                album: albumName,
+                duration: durMs > 0 ? durMs / 1000.0 : nil,
+                artworkURL: artURL
+            )
         }
     }
 
@@ -1538,6 +1782,10 @@ final class SpotifyWebTokenBridge: NSObject {
     private var playlistBridge: SpotifyMsgBridge?
     private var playlistContinuation: CheckedContinuation<[Track], Never>?
     private var playlistTimeoutTask: Task<Void, Never>?
+    private var likedWebView: WKWebView?
+    private var likedBridge: SpotifyMsgBridge?
+    private var likedContinuation: CheckedContinuation<[Track], Never>?
+    private var likedTimeoutTask: Task<Void, Never>?
 
     /// Intercepts both Pathfinder v1 (GET) and Pathfinder v2 (POST JSON) responses for Home & LibraryV3.
     private static let pathfinderHookScript = """
@@ -1547,6 +1795,7 @@ final class SpotifyWebTokenBridge: NSObject {
       var homeSent = false;
       var libSent = false;
       var playlistSent = false;
+      var likedSent = false;
       var lastToken = '';
       var lastClientToken = '';
 
@@ -1686,6 +1935,47 @@ final class SpotifyWebTokenBridge: NSObject {
         } catch (e) { return null; }
       }
 
+      function extractLikedTracks(json) {
+        try {
+          var lib = json && json.data && json.data.me && json.data.me.library;
+          var rawItems = (lib && lib.tracks && lib.tracks.items) || [];
+          if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
+          var tracks = [];
+          var seen = {};
+          for (var i = 0; i < rawItems.length; i++) {
+            var entry = rawItems[i];
+            var td = entry && entry.track && entry.track.data;
+            if (!td) continue;
+            var uri = (entry.track && entry.track._uri) || td.uri || '';
+            if (uri.indexOf('spotify:track:') !== 0) continue;
+            var tid = uri.split(':')[2] || '';
+            var name = td.name || '';
+            if (!tid || !name || seen[tid]) continue;
+            seen[tid] = true;
+            var artists = (td.artists && Array.isArray(td.artists.items))
+              ? td.artists.items.map(function(a) { return (a.profile && a.profile.name) || a.name || ''; }).filter(Boolean).join(', ')
+              : '';
+            var albumObj = td.albumOfTrack || {};
+            var albumName = albumObj.name || '';
+            var art = '';
+            var sources = (albumObj.coverArt && albumObj.coverArt.sources) || [];
+            if (Array.isArray(sources) && sources.length > 0) {
+              art = sources[0].url || '';
+            }
+            var durMs = (td.duration && td.duration.totalMilliseconds) || (td.trackDuration && td.trackDuration.totalMilliseconds) || 0;
+            tracks.push({
+              id: tid,
+              title: name,
+              artist: artists,
+              album: albumName,
+              durationMs: durMs,
+              artworkURL: art
+            });
+          }
+          return tracks.length > 0 ? tracks : null;
+        } catch (e) { return null; }
+      }
+
       var origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = function(input, init) {
@@ -1733,6 +2023,15 @@ final class SpotifyWebTokenBridge: NSObject {
                       playlistSent = true;
                       window.webkit.messageHandlers.spPlaylist.postMessage({
                         tracks: trks
+                      });
+                    }
+                  }
+                  if (!likedSent && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.spLikedTracks) {
+                    var lks = extractLikedTracks(data);
+                    if (lks && lks.length > 0) {
+                      likedSent = true;
+                      window.webkit.messageHandlers.spLikedTracks.postMessage({
+                        tracks: lks
                       });
                     }
                   }
@@ -2040,6 +2339,95 @@ final class SpotifyWebTokenBridge: NSObject {
         playlistBridge = nil
         if let cont = playlistContinuation {
             playlistContinuation = nil
+            cont.resume(returning: result)
+        }
+    }
+
+    /// Intercepts Spotify Pathfinder `fetchLibraryTracks` response from `open.spotify.com/collection/tracks`
+    /// so Liked Songs sync cleanly even when `api.spotify.com/v1/me/tracks` returns HTTP 429.
+    func fetchLikedTracks(usingCookieHeader cookieHeader: String, timeoutSeconds: TimeInterval = 14.0) async -> [Track] {
+        finishLiked(with: [])
+        let cookies = Self.makeHTTPCookies(from: cookieHeader)
+        guard !cookies.isEmpty else { return [] }
+
+        return await withCheckedContinuation { cont in
+            self.likedContinuation = cont
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = self.makeSpotifyDataStore()
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .desktop
+            config.defaultWebpagePreferences = prefs
+
+            let msgBridge = SpotifyMsgBridge { [weak self] dict in
+                guard let self, let rawTracks = dict["tracks"] as? [[String: Any]] else { return }
+                let parsed: [Track] = rawTracks.compactMap { item in
+                    guard let tid = item["id"] as? String, !tid.isEmpty,
+                          let title = item["title"] as? String, !title.isEmpty else { return nil }
+                    let artist = (item["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let album = item["album"] as? String ?? ""
+                    let artStr = item["artworkURL"] as? String ?? ""
+                    let durMs = (item["durationMs"] as? NSNumber)?.doubleValue ?? 0
+                    return Track(
+                        id: "sp:\(tid)",
+                        title: title,
+                        artist: artist.isEmpty ? "未知艺人" : artist,
+                        album: album,
+                        duration: durMs > 0 ? durMs / 1000.0 : nil,
+                        artworkURL: artStr.isEmpty ? nil : URL(string: artStr)
+                    )
+                }
+                if !parsed.isEmpty {
+                    self.finishLiked(with: parsed)
+                }
+            }
+            self.likedBridge = msgBridge
+
+            let ucc = WKUserContentController()
+            ucc.add(msgBridge, name: "spLikedTracks")
+            ucc.addUserScript(WKUserScript(
+                source: Self.pathfinderHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
+            wv.customUserAgent = BilibiliAudioResolver.desktopUA
+            Self.attachHiddenWebView(wv)
+            self.likedWebView = wv
+
+            Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
+                Task { @MainActor [weak wv] in
+                    if let url = URL(string: "https://open.spotify.com/collection/tracks") {
+                        wv?.load(URLRequest(url: url))
+                    }
+                }
+            }
+
+            likedTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    self?.finishLiked(with: [])
+                }
+            }
+        }
+    }
+
+    private func finishLiked(with result: [Track]) {
+        likedTimeoutTask?.cancel()
+        likedTimeoutTask = nil
+        if let wv = likedWebView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "spLikedTracks")
+            wv.loadHTMLString("", baseURL: nil)
+            wv.removeFromSuperview()
+        }
+        likedWebView = nil
+        likedBridge = nil
+        if let cont = likedContinuation {
+            likedContinuation = nil
             cont.resume(returning: result)
         }
     }

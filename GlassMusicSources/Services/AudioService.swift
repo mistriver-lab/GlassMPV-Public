@@ -222,7 +222,8 @@ enum AudioService {
         "dj版", "慢摇", "remix", "mashup", "bootleg", "加速版", "变速", "0.8x", "0.9x", "1.2x", "降调", "升调", "live", "现场版",
         "sped up", "slowed", "reverb", "8d", "3d环绕", "nightcore", "instrumental", "off vocal", "inst.", "karaoke", "ktv", "ktv版", "vocal only",
         "人声版", "人声提取", "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
-        "八音盒", "唢呐", "二胡版", "古筝版", "acappella", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits"
+        "八音盒", "唢呐", "二胡版", "古筝版", "acappella", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits",
+        "翻奏", "ai版", "饭拍", "live版", "一镜到底", "karaoke"
     ]
 
     /// Standalone word-boundary tokens that indicate covers/edits without false-matching inside normal words like "Rain" or "Baby".
@@ -750,6 +751,18 @@ enum AudioService {
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
             androidSdkVersion: nil, embedURL: nil
         ),
+        InnerTubeClientProfile(
+            name: "WEB_EMBEDDED_PLAYER", clientID: "56", version: "1.20250101.00.00",
+            userAgent: BilibiliAudioResolver.desktopUA,
+            deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+        ),
+        InnerTubeClientProfile(
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientID: "85", version: "2.0",
+            userAgent: BilibiliAudioResolver.desktopUA,
+            deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+        ),
     ]
 
     static func resolveViaInnerTube(query: String, expectedTitle: String = "", knownVideoID: String? = nil) async -> ResolvedAudio? {
@@ -928,14 +941,72 @@ enum AudioService {
             await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(audio.providerDetail)")
             return audio
         }
-        // Fallback: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
+        // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
         if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 8.5) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
             return webAudio
         }
+        // Fallback 3: Piped public proxy nodes (bypasses proxy IP LOGIN_REQUIRED)
+        let dummyTrack = Track(id: "piped:\(videoID)", title: videoID, artist: "", youtubeVideoID: videoID)
+        if let pipedAudio = await RealAudioService.resolveReal(track: dummyTrack, overrideVideoID: videoID) {
+            await AppLogger.shared.log(.audio, "YouTube Piped fallback hit \(videoID): \(pipedAudio.providerDetail)")
+            return pipedAudio
+        }
+        // Fallback 4: Invidious public audio proxy nodes
+        if let invAudio = await Self.resolveViaInvidious(videoID: videoID) {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: invAudio.providerDetail)
+            await AppLogger.shared.log(.audio, "YouTube Invidious fallback hit \(videoID): \(invAudio.providerDetail)")
+            return invAudio
+        }
         await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: outcome.reason)
-        await AppLogger.shared.log(.audio, "YouTube InnerTube + WebKit failed \(videoID): \(outcome.reason)")
+        await AppLogger.shared.log(.audio, "YouTube InnerTube + WebKit + Piped + Invidious failed \(videoID): \(outcome.reason)")
         return nil
+    }
+
+    private static let invidiousInstances: [String] = [
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+        "https://yewtu.be",
+        "https://invidious.jing.rocks",
+    ]
+
+    private static func resolveViaInvidious(videoID: String) async -> ResolvedAudio? {
+        await withTaskGroup(of: ResolvedAudio?.self) { group in
+            for base in invidiousInstances {
+                group.addTask {
+                    guard let url = URL(string: "\(base)/api/v1/videos/\(videoID)") else { return nil }
+                    do {
+                        let (data, resp) = try await URLSession.shared.data(for: request(url: url, timeout: 7))
+                        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              let formats = json["adaptiveFormats"] as? [[String: Any]] else {
+                            return nil
+                        }
+                        let mp4 = formats.filter {
+                            let type = ($0["type"] as? String ?? "").lowercased()
+                            let u = ($0["url"] as? String ?? "")
+                            return type.contains("audio/mp4") && !u.isEmpty
+                        }
+                        guard let picked = mp4.first(where: { ($0["itag"] as? String) == "140" || ($0["itag"] as? Int) == 140 }) ?? mp4.first,
+                              let rawURL = picked["url"] as? String,
+                              let streamURL = URL(string: rawURL) else {
+                            return nil
+                        }
+                        let host = base.replacingOccurrences(of: "https://", with: "")
+                        return ResolvedAudio(url: streamURL, source: .youtube, format: .aacMP4, providerDetail: "invidious:\(host):\(videoID)", headers: [:])
+                    } catch {
+                        return nil
+                    }
+                }
+            }
+            for await hit in group {
+                if let audio = hit {
+                    group.cancelAll()
+                    return audio
+                }
+            }
+            return nil
+        }
     }
 
     // MARK: - NetEase (scored + filters 30s previews)

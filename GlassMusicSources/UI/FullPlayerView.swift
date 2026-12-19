@@ -9,7 +9,8 @@ import UIKit
 // 注意：绝不在 .foregroundStyle 里写 .accentColor（那曾导致 CI 崩溃），
 // 永远写 Color.appleMusicPink 或 Color.white 这类完整写法。
 extension Color {
-    static let appleMusicPink = Color(red: 0.98, green: 0.18, blue: 0.28)
+    // 统一黑白单色高级美学：保留符号兼容避免全项目漏改
+    static let appleMusicPink = Color.white
 }
 
 // MARK: - Mini player (iOS 26 Native Liquid Glass TabView Bottom Accessory, no progress bar)
@@ -138,8 +139,7 @@ struct FullPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let dragFraction = min(max(dismissDragOffset / max(geo.size.height, 1), 0), 1)
-            let dynamicCornerRadius: CGFloat = isDismissDragging ? min(dismissDragOffset * 0.28, 38) : 0
+            let dynamicCornerRadius: CGFloat = isDismissDragging ? 38 : 0
             let windowInsets = Self.hardwareSafeAreaInsets
             let safeTop = max(geo.safeAreaInsets.top, windowInsets.top)
             let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
@@ -203,7 +203,7 @@ struct FullPlayerView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
-            .scaleEffect(1.0 - dragFraction * 0.035, anchor: .top)
+            .compositingGroup()
             .offset(y: max(dismissDragOffset, 0))
             .allowsHitTesting(!isCollapsing)
             .simultaneousGesture(
@@ -304,12 +304,12 @@ struct FullPlayerView: View {
         isCollapsing = true
         isDismissDragging = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        // Single-pass pure GPU translation at native 120Hz ProMotion (no competing exit transition or opacity blend).
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.94)) {
-            dismissDragOffset = max(screenHeight, 600) + 120
+        // Deterministic single-pass pure GPU translation — zero spring tail truncation or stutter.
+        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)) {
+            dismissDragOffset = max(screenHeight, 600) + 60
         }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 270_000_000)
+            try? await Task.sleep(nanoseconds: 280_000_000)
             onCollapse()
         }
     }
@@ -957,7 +957,7 @@ private struct QueueSheet: View {
     @State private var isEditingQueue = false
     @State private var trackForPlaylist: Track?
 
-    private static let spotifyGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
+    private static let spotifyGreen = Color.white
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1466,6 +1466,9 @@ private struct AlternativeSourcesSheet: View {
 
     private func isCurrentlyPlaying(_ item: AudioService.AudioCandidate) -> Bool {
         guard player.currentTrack?.id == track.id else { return false }
+        if let activeID = player.currentSourceCandidateID, activeID == item.id {
+            return true
+        }
         if let detail = player.resolvedProviderDetail?.lowercased() {
             if let bvid = item.bvid?.lowercased(), detail.contains(bvid) { return true }
             if let sid = item.neteaseSongID, detail.contains("\(sid)") { return true }
@@ -1501,12 +1504,18 @@ private struct AlternativeSourcesSheet: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "waveform.circle.fill")
                                     .font(.title2)
-                                    .foregroundStyle(player.resolvedSource != nil ? Color.green : Color.secondary)
+                                    .foregroundStyle(player.resolvedSource != nil ? Color.white : Color.secondary)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(player.resolvedSource?.label ?? (player.isResolving ? "正在自动匹配最优音源…" : "尚未解析"))
                                         .font(.subheadline.bold())
+                                    if let title = player.currentSourceTitle, !title.isEmpty {
+                                        Text("\(title)\(player.currentSourceArtist.map { " · \($0)" } ?? "")")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.9))
+                                            .lineLimit(2)
+                                    }
                                     Text(player.resolvedProviderDetail ?? "默认优先 Bilibili DASH，失败时自动切换网易云 / Meting / YouTube")
-                                        .font(.caption)
+                                        .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
@@ -1516,8 +1525,8 @@ private struct AlternativeSourcesSheet: View {
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(Color.appleMusicPink.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(Color.appleMusicPink)
+                                        .background(Color.white, in: Capsule())
+                                        .foregroundStyle(Color.black)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -1543,39 +1552,39 @@ private struct AlternativeSourcesSheet: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
                                             if active {
-                                                Image(systemName: "waveform")
+                                                Image(systemName: "checkmark.circle.fill")
                                                     .font(.caption.bold())
-                                                    .foregroundStyle(Color.appleMusicPink)
+                                                    .foregroundStyle(Color.white)
                                             }
                                             Text(item.title)
                                                 .font(.subheadline.bold())
-                                                .foregroundStyle(active ? Color.appleMusicPink : Color.primary)
+                                                .foregroundStyle(Color.primary)
                                                 .lineLimit(1)
                                         }
                                         HStack(spacing: 6) {
                                             Text(item.source.label)
                                                 .font(.caption2.bold())
                                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                                .background(Color.appleMusicPink.opacity(0.22), in: Capsule())
-                                                .foregroundStyle(Color.appleMusicPink)
+                                                .background(Color.white.opacity(0.16), in: Capsule())
+                                                .foregroundStyle(Color.white)
                                             if active {
-                                                Text("正在播放")
+                                                Text("当前播放")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.green.opacity(0.22), in: Capsule())
-                                                    .foregroundStyle(Color.green)
+                                                    .background(Color.white, in: Capsule())
+                                                    .foregroundStyle(Color.black)
                                             } else if item.id == bestOriginalID {
-                                                Text("✨ 推荐原唱")
+                                                Text("推荐原唱")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.green.opacity(0.20), in: Capsule())
-                                                    .foregroundStyle(Color.green)
+                                                    .background(Color.white.opacity(0.22), in: Capsule())
+                                                    .foregroundStyle(Color.white)
                                             } else if item.isLikelyNonOriginal {
-                                                Text("伴奏/非原唱")
+                                                Text("翻唱/伴奏")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.orange.opacity(0.20), in: Capsule())
-                                                    .foregroundStyle(Color.orange)
+                                                    .background(Color.white.opacity(0.08), in: Capsule())
+                                                    .foregroundStyle(Color.secondary)
                                             }
                                             Text(item.artist)
                                                 .font(.caption)
@@ -1587,7 +1596,7 @@ private struct AlternativeSourcesSheet: View {
                                     VStack(alignment: .trailing, spacing: 4) {
                                         Text("匹配 \(Int(item.confidence * 100))%")
                                             .font(.caption2.bold())
-                                            .foregroundStyle(item.confidence >= 0.6 && !item.isLikelyNonOriginal ? Color.green : Color.orange)
+                                            .foregroundStyle(item.confidence >= 0.6 && !item.isLikelyNonOriginal ? Color.white : Color.secondary)
                                         if let dur = item.duration, dur > 0 {
                                             Text(dur.mmss)
                                                 .font(.caption2)
@@ -1597,7 +1606,7 @@ private struct AlternativeSourcesSheet: View {
                                     }
                                 }
                             }
-                            .listRowBackground(active ? Color.appleMusicPink.opacity(0.08) : Color.clear)
+                            .listRowBackground(active ? Color.white.opacity(0.10) : Color.clear)
                         }
                     }
                     .listStyle(.plain)
@@ -1617,6 +1626,9 @@ private struct AlternativeSourcesSheet: View {
                         merged.append(item)
                     }
                     candidates = merged.sorted { lhs, rhs in
+                        let la = isCurrentlyPlaying(lhs)
+                        let ra = isCurrentlyPlaying(rhs)
+                        if la != ra { return la }
                         if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
                             return !lhs.isLikelyNonOriginal
                         }

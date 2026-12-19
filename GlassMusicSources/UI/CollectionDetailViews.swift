@@ -22,7 +22,7 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             if isSelected {
                 content
-                    .background(Color.appleMusicPink, in: Capsule())
+                    .background(Color.white, in: Capsule())
                     .glassEffect(.regular.interactive(), in: .capsule)
             } else {
                 content
@@ -30,7 +30,7 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
             }
         } else {
             if isSelected {
-                content.background(Color.appleMusicPink, in: Capsule())
+                content.background(Color.white, in: Capsule())
             } else {
                 content.background(.ultraThinMaterial, in: Capsule())
             }
@@ -38,9 +38,27 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
     }
 }
 
+struct LiquidGlassCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+    }
+}
+
 extension View {
     func liquidGlassCapsule(selected: Bool = false) -> some View {
         modifier(LiquidGlassCapsuleModifier(isSelected: selected))
+    }
+
+    func liquidGlassCard(cornerRadius: CGFloat = 14) -> some View {
+        modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius))
     }
 }
 
@@ -83,7 +101,7 @@ struct AppleMusicAlbumDetailView: View {
                     VStack(spacing: 14) {
                         ArtworkView(url: album.artworkURL, size: 232, cornerRadius: 14)
                             .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
-                            .padding(.top, 16)
+                            .padding(.top, 108)
 
                         VStack(spacing: 6) {
                             Text(album.name)
@@ -246,6 +264,8 @@ struct AppleMusicAlbumDetailView: View {
             }
             .padding(.bottom, 110)
         }
+        .ignoresSafeArea(edges: .top)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -271,11 +291,20 @@ struct AppleMusicAlbumDetailView: View {
         .task {
             isLoading = true
             async let colorTask = ArtworkDominantColor.extract(from: album.artworkURL)
+            var loaded: [Track] = []
             if let spID = album.spotifyAlbumID {
-                tracks = await spotify.fetchAlbumTracks(spID)
+                loaded = await spotify.fetchAlbumTracks(spID)
             } else {
-                tracks = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id)
+                loaded = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id)
             }
+            if loaded.isEmpty {
+                loaded = await PublicMetadataService.searchAlbumTracksFallback(
+                    albumName: album.name,
+                    artistName: ArtistNormalizer.primaryArtist(from: album.artist),
+                    artworkURL: album.artworkURL
+                )
+            }
+            tracks = loaded
             if let extracted = await colorTask {
                 withAnimation(.easeInOut(duration: 0.3)) {
                     dominantColor = extracted
@@ -332,7 +361,7 @@ struct AppleMusicPlaylistDetailView: View {
     let artworkURL: URL?
     let initialTracks: [Track]
     var remotePlaylistToFetch: AggregatedPlaylist? = nil
-    var accentTint: Color = .appleMusicPink
+    var accentTint: Color = .white
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
@@ -402,7 +431,7 @@ struct AppleMusicPlaylistDetailView: View {
                             .shadow(color: .black.opacity(0.40), radius: 22, y: 12)
                             Spacer()
                         }
-                        .padding(.top, 14)
+                        .padding(.top, 108)
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text(liveLocalPlaylist?.name ?? title)
@@ -488,10 +517,10 @@ struct AppleMusicPlaylistDetailView: View {
                             } label: {
                                 Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
                                     .font(.system(size: 22, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.black)
                                     .frame(width: 52, height: 52)
-                                    .background(accentTint, in: Circle())
-                                    .shadow(color: accentTint.opacity(0.35), radius: 10, y: 4)
+                                    .background(Color.white, in: Circle())
+                                    .shadow(color: Color.black.opacity(0.30), radius: 10, y: 4)
                             }
                             .buttonStyle(ScalePressButtonStyle(scale: 0.92))
                             .disabled(visibleTracks.isEmpty)
@@ -660,6 +689,8 @@ struct AppleMusicPlaylistDetailView: View {
                 tracks = await AggregatedSearchService.fetchNetEasePlaylistTracks(playlistID: remote.remoteID)
             }
         }
+        .ignoresSafeArea(edges: .top)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -892,6 +923,8 @@ struct AppleMusicGenreDetailView: View {
             .padding(.bottom, 110)
         }
         .navigationTitle(category.title)
+        .ignoresSafeArea(edges: .top)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -965,7 +998,7 @@ struct SpotifyPlaylistDetailView: View {
         PlaylistTrackHelper.filterAndSort(tracks, query: searchText, sort: sortOption)
     }
 
-    private static let spotifyGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
+    private static let spotifyGreen = Color.white
 
     private var heroArtworkURL: URL? {
         playlist.artworkURL ?? tracks.first?.artworkURL
@@ -1028,7 +1061,7 @@ struct SpotifyPlaylistDetailView: View {
                                 .shadow(color: .black.opacity(0.42), radius: 22, y: 12)
                             Spacer()
                         }
-                        .padding(.top, 12)
+                        .padding(.top, 108)
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text(playlist.name)
@@ -1059,8 +1092,8 @@ struct SpotifyPlaylistDetailView: View {
                             .padding(.top, 2)
                         }
 
-                        // Spotify-style Action Bar (Save / Refresh / Menu on left, Shuffle + Big Green Play on right)
-                        HStack(spacing: 18) {
+                        // Streamlined single-row monochrome action bar
+                        HStack(spacing: 12) {
                             Button {
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 guard !tracks.isEmpty else { return }
@@ -1072,43 +1105,47 @@ struct SpotifyPlaylistDetailView: View {
                                     subtitle: playlist.name
                                 )
                             } label: {
-                                Image(systemName: isSavedToLibrary ? "checkmark.circle.fill" : "plus.circle")
-                                    .font(.system(size: 24, weight: .regular))
-                                    .foregroundStyle(isSavedToLibrary ? Self.spotifyGreen : .secondary)
+                                Label(isSavedToLibrary ? "已保存" : "保存", systemImage: isSavedToLibrary ? "checkmark" : "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isSavedToLibrary ? Color.black : Color.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .liquidGlassCapsule(selected: isSavedToLibrary)
                             }
+                            .buttonStyle(.plain)
                             .disabled(tracks.isEmpty)
 
                             Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await loadTracks(force: true) }
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showSearchField.toggle()
+                                    if !showSearchField { searchText = "" }
+                                }
                             } label: {
-                                Image(systemName: "arrow.clockwise.circle")
-                                    .font(.system(size: 24, weight: .regular))
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(showSearchField ? Color.black : Color.white)
+                                    .frame(width: 34, height: 34)
+                                    .liquidGlassCapsule(selected: showSearchField)
                             }
-                            .disabled(isLoading)
+                            .buttonStyle(.plain)
 
                             Menu {
-                                Button {
-                                    guard !tracks.isEmpty else { return }
-                                    library.upsertSyncedPlaylist(id: "sp:\(playlist.id)", name: playlist.name, tracks: tracks)
-                                    isSavedToLibrary = true
-                                } label: {
-                                    Label("保存到资料库歌单", systemImage: "plus.rectangle.on.folder")
-                                }
-                                Button {
-                                    Task { await loadTracks(force: true) }
-                                } label: {
-                                    Label("重新拉取曲目与封面", systemImage: "arrow.clockwise")
+                                ForEach(PlaylistSortOption.allCases) { opt in
+                                    Button {
+                                        sortOption = opt
+                                    } label: {
+                                        Label(opt.rawValue, systemImage: sortOption == opt ? "checkmark" : "arrow.up.arrow.down")
+                                    }
                                 }
                             } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 28)
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(sortOption == .defaultOrder ? Color.white : Color.black)
+                                    .frame(width: 34, height: 34)
+                                    .liquidGlassCapsule(selected: sortOption != .defaultOrder)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
                             Button {
                                 guard !tracks.isEmpty else { return }
@@ -1120,8 +1157,8 @@ struct SpotifyPlaylistDetailView: View {
                                 }
                             } label: {
                                 Image(systemName: "shuffle")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(player.shuffleEnabled ? Self.spotifyGreen : .secondary)
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(player.shuffleEnabled ? Color.white : Color.white.opacity(0.65))
                                     .frame(width: 36, height: 36)
                             }
                             .disabled(tracks.isEmpty)
@@ -1137,69 +1174,16 @@ struct SpotifyPlaylistDetailView: View {
                                 }
                             } label: {
                                 Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 22, weight: .bold))
+                                    .font(.system(size: 20, weight: .bold))
                                     .foregroundStyle(.black)
-                                    .frame(width: 52, height: 52)
-                                    .background(Self.spotifyGreen, in: Circle())
-                                    .shadow(color: Self.spotifyGreen.opacity(0.35), radius: 10, y: 4)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.white, in: Circle())
                             }
                             .buttonStyle(ScalePressButtonStyle(scale: 0.92))
                             .disabled(tracks.isEmpty)
                         }
                         .padding(.top, 4)
                         .padding(.bottom, 6)
-
-                        // Spotify-style Quick Capsule Row (Search / Sort / Save)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        showSearchField.toggle()
-                                        if !showSearchField { searchText = "" }
-                                    }
-                                } label: {
-                                    Label(showSearchField ? "收起搜索" : "搜索", systemImage: "magnifyingglass")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(showSearchField ? Self.spotifyGreen : .primary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color(.secondarySystemGroupedBackground).opacity(0.9), in: Capsule())
-                                }
-
-                                Menu {
-                                    ForEach(PlaylistSortOption.allCases) { opt in
-                                        Button {
-                                            sortOption = opt
-                                        } label: {
-                                            Label(opt.rawValue, systemImage: sortOption == opt ? "checkmark" : "arrow.up.arrow.down")
-                                        }
-                                    }
-                                } label: {
-                                    Label(sortOption == .defaultOrder ? "排序" : sortOption.rawValue, systemImage: "arrow.up.arrow.down")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(sortOption == .defaultOrder ? .primary : Self.spotifyGreen)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color(.secondarySystemGroupedBackground).opacity(0.9), in: Capsule())
-                                }
-
-                                Button {
-                                    guard !tracks.isEmpty else { return }
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    library.upsertSyncedPlaylist(id: "sp:\(playlist.id)", name: playlist.name, tracks: tracks)
-                                    isSavedToLibrary = true
-                                    GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已同步到资料库", subtitle: playlist.name, tint: Self.spotifyGreen)
-                                } label: {
-                                    Label(isSavedToLibrary ? "已保存" : "保存歌单", systemImage: isSavedToLibrary ? "checkmark.circle.fill" : "plus")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(isSavedToLibrary ? Self.spotifyGreen : .primary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color(.secondarySystemGroupedBackground).opacity(0.9), in: Capsule())
-                                }
-                                .disabled(tracks.isEmpty)
-                            }
-                        }
 
                         if showSearchField {
                             HStack(spacing: 8) {
@@ -1316,6 +1300,8 @@ struct SpotifyPlaylistDetailView: View {
             }
             .padding(.bottom, 120)
         }
+        .ignoresSafeArea(edges: .top)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await loadTracks(force: true)
@@ -1339,10 +1325,24 @@ struct SpotifyPlaylistDetailView: View {
     private func loadTracks(force: Bool) async {
         if !force && !tracks.isEmpty { return }
         isLoading = true
-        let fetched = await spotify.fetchPlaylistTracks(playlist.id)
+        let fast = await spotify.fetchPlaylistTracksFast(
+            playlist.id,
+            playlistArtworkURL: playlist.artworkURL,
+            force: force
+        )
         if !Task.isCancelled {
-            tracks = fetched
+            tracks = fast
             isLoading = false
+        }
+        guard !fast.isEmpty, !Task.isCancelled else { return }
+        _ = await spotify.enrichPlaylistTrackArtworksStreaming(
+            playlistID: playlist.id,
+            tracks: fast,
+            playlistArtworkURL: playlist.artworkURL
+        ) { updated in
+            if !Task.isCancelled {
+                tracks = updated
+            }
         }
     }
 }
