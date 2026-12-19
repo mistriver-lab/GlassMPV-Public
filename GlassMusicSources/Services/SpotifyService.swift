@@ -74,15 +74,23 @@ final class SpotifyService: ObservableObject {
     private let expiryKey = "GlassMusic.spotify.tokenExpiry"
 
     init() {
-        // TODO: move tokens to Keychain before any public release.
-        accessToken = UserDefaults.standard.string(forKey: tokenKey)
-        clientToken = UserDefaults.standard.string(forKey: clientTokenKey)
-        refreshToken = UserDefaults.standard.string(forKey: refreshKey)
+        accessToken = KeychainStore.readOrMigrate(keychainKey: tokenKey, legacyDefaultsKey: tokenKey)
+        clientToken = KeychainStore.readOrMigrate(keychainKey: clientTokenKey, legacyDefaultsKey: clientTokenKey)
+        refreshToken = KeychainStore.readOrMigrate(keychainKey: refreshKey, legacyDefaultsKey: refreshKey)
         if let ts = UserDefaults.standard.object(forKey: expiryKey) as? Date {
             tokenExpiry = ts
         }
         let hasCookie = !(KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
         isLoggedIn = (accessToken != nil && !(accessToken ?? "").isEmpty) || hasCookie
+    }
+
+    private func persistSecret(_ value: String?, forKey key: String) {
+        if let value, !value.isEmpty {
+            KeychainStore.save(value, forKey: key)
+        } else {
+            KeychainStore.delete(forKey: key)
+        }
+        UserDefaults.standard.removeObject(forKey: key)
     }
 
     // MARK: - PKCE auth
@@ -148,9 +156,9 @@ final class SpotifyService: ObservableObject {
         userProfile = nil
         isLoggedIn = false
         syncProgressMessage = nil
-        UserDefaults.standard.removeObject(forKey: tokenKey)
-        UserDefaults.standard.removeObject(forKey: clientTokenKey)
-        UserDefaults.standard.removeObject(forKey: refreshKey)
+        persistSecret(nil, forKey: tokenKey)
+        persistSecret(nil, forKey: clientTokenKey)
+        persistSecret(nil, forKey: refreshKey)
         UserDefaults.standard.removeObject(forKey: expiryKey)
         SpotifyWebTokenBridge.shared.clearPersistentDataStore()
     }
@@ -163,8 +171,8 @@ final class SpotifyService: ObservableObject {
         if let seconds = token.expiresIn {
             tokenExpiry = Date().addingTimeInterval(TimeInterval(seconds - 60))
         }
-        UserDefaults.standard.set(accessToken, forKey: tokenKey)
-        UserDefaults.standard.set(refreshToken, forKey: refreshKey)
+        persistSecret(accessToken, forKey: tokenKey)
+        persistSecret(refreshToken, forKey: refreshKey)
         if let expiry = tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
         isLoggedIn = accessToken != nil
     }
@@ -190,7 +198,7 @@ final class SpotifyService: ObservableObject {
         }
         if let ct = capturedClientToken, !ct.isEmpty {
             self.clientToken = ct
-            UserDefaults.standard.set(ct, forKey: clientTokenKey)
+            persistSecret(ct, forKey: clientTokenKey)
         }
         if let token = capturedToken, !token.isEmpty {
             self.accessToken = token
@@ -199,7 +207,7 @@ final class SpotifyService: ObservableObject {
             } else {
                 self.tokenExpiry = Date().addingTimeInterval(3000)
             }
-            UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+            persistSecret(self.accessToken, forKey: tokenKey)
             if let expiry = self.tokenExpiry {
                 UserDefaults.standard.set(expiry, forKey: expiryKey)
             }
@@ -246,7 +254,7 @@ final class SpotifyService: ObservableObject {
                     } else {
                         self.tokenExpiry = Date().addingTimeInterval(3000)
                     }
-                    UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+                    persistSecret(self.accessToken, forKey: tokenKey)
                     if let expiry = self.tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
                     self.isLoggedIn = true
                     return true
@@ -258,14 +266,14 @@ final class SpotifyService: ObservableObject {
             self.accessToken = refreshed.token
             if let ct = refreshed.clientToken, !ct.isEmpty {
                 self.clientToken = ct
-                UserDefaults.standard.set(ct, forKey: clientTokenKey)
+                persistSecret(ct, forKey: clientTokenKey)
             }
             if let expMs = refreshed.expiresAtMs, expMs > 0 {
                 self.tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
             } else {
                 self.tokenExpiry = Date().addingTimeInterval(3000)
             }
-            UserDefaults.standard.set(self.accessToken, forKey: tokenKey)
+            persistSecret(self.accessToken, forKey: tokenKey)
             if let expiry = self.tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
             self.isLoggedIn = true
             return true
@@ -1054,13 +1062,13 @@ final class SpotifyService: ObservableObject {
             if let freshToken = webSession.token, !freshToken.isEmpty {
                 self.accessToken = freshToken
                 self.tokenExpiry = Date().addingTimeInterval(3000)
-                UserDefaults.standard.set(freshToken, forKey: tokenKey)
+                persistSecret(freshToken, forKey: tokenKey)
                 UserDefaults.standard.set(self.tokenExpiry, forKey: expiryKey)
                 self.isLoggedIn = true
             }
             if let ct = webSession.clientToken, !ct.isEmpty {
                 self.clientToken = ct
-                UserDefaults.standard.set(ct, forKey: clientTokenKey)
+                persistSecret(ct, forKey: clientTokenKey)
             }
             playlists = webSession.playlists
             if playlists.isEmpty {

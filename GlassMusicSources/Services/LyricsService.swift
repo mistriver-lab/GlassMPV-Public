@@ -133,7 +133,71 @@ enum LyricsService {
         }
     }
 
-    // MARK: - Candidate Matching Score
+    // MARK: - Candidate Matching Score & Version Tags
+
+    /// Canonical version/language tags extracted from track titles (e.g. "(英文版)", "(English Ver.)", "(Live)").
+    enum VersionTag: String, CaseIterable, Hashable {
+        case english
+        case japanese
+        case cantonese
+        case korean
+        case chinese
+        case live
+        case acoustic
+        case remix
+        case dj
+        case piano
+        case instrumental
+        case cover
+        case spedUp
+        case slowed
+
+        private static let rules: [(tag: VersionTag, substrings: [String], wordTokens: [String])] = [
+            (.english, ["英文版", "英语版", "英文", "english version", "english ver", "eng ver", "en ver"], ["english", "eng"]),
+            (.japanese, ["日文版", "日语版", "日文", "japanese version", "japanese ver", "jp ver", "jpn ver"], ["japanese", "jpn"]),
+            (.cantonese, ["粤语版", "广东话版", "粤语", "cantonese version", "cantonese ver"], ["cantonese"]),
+            (.korean, ["韩文版", "韩语版", "韩文", "korean version", "korean ver", "kr ver", "kor ver"], ["korean", "kor"]),
+            (.chinese, ["中文版", "国语版", "汉语版", "中文", "mandarin version", "chinese version", "chinese ver", "cn ver"], ["mandarin", "chinese"]),
+            (.live, ["现场版", "现场"], ["live"]),
+            (.acoustic, ["不插电", "unplugged", "acoustic"], []),
+            (.remix, ["混音版", "混音"], ["remix"]),
+            (.dj, ["慢摇"], ["dj"]),
+            (.piano, ["钢琴版", "钢琴"], ["piano"]),
+            (.instrumental, ["伴奏", "instrumental", "karaoke", "ktv", "纯音乐"], []),
+            (.cover, ["翻唱"], ["cover"]),
+            (.spedUp, ["sped up", "sped-up", "nightcore", "加速版"], []),
+            (.slowed, ["slowed", "降速版"], []),
+        ]
+
+        static func extract(from rawTitle: String) -> Set<VersionTag> {
+            let lower = ArtistNormalizer.toSimplifiedChinese(rawTitle).lowercased()
+            let tokens = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            var tags = Set<VersionTag>()
+            for rule in rules {
+                if rule.substrings.contains(where: { lower.contains($0) }) ||
+                    rule.wordTokens.contains(where: { tokens.contains($0) }) {
+                    tags.insert(rule.tag)
+                }
+            }
+            return tags
+        }
+    }
+
+    /// Splits a track title into its bare base title (for broad search recall) and canonical version tags (for strict scoring).
+    static func parseTitleAndTags(_ rawTitle: String) -> (baseTitle: String, tags: Set<VersionTag>) {
+        let cleaned = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(rawTitle))
+        let tags = VersionTag.extract(from: cleaned)
+        var base = cleaned
+        let tagSuffixPatterns = [
+            #"\s*[\(\[（【][^\]）】\)]*(?:英文|英语|english|eng\b|日文|日语|japanese|jp\b|粤语|广东话|cantonese|韩文|韩语|korean|kr\b|中文|国语|mandarin|chinese|live|现场|acoustic|不插电|unplugged|remix|混音|dj\b|piano|钢琴|伴奏|instrumental|karaoke|ktv|纯音乐|cover|翻唱|sped[\s-]?up|nightcore|加速|slowed|reverb|降速|ver\.?|version|版)[^\]）】\)]*[\)\]）】]"#,
+            #"\s*-\s*(?:english|japanese|cantonese|korean|mandarin|chinese|live|acoustic|remix|instrumental|cover|sped[\s-]?up|slowed|英文版|日文版|粤语版|韩文版|中文版|国语版|现场版|伴奏).*$"#,
+        ]
+        for pattern in tagSuffixPatterns {
+            base = base.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        base = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (base.isEmpty ? cleaned : base, tags)
+    }
 
     static func scoreCandidate(
         candidateTitle: String,
@@ -144,8 +208,10 @@ enum LyricsService {
         expectedDuration: TimeInterval?,
         isSynced: Bool
     ) -> Double {
-        let cTitle = normalizeForMatch(candidateTitle)
-        let eTitle = normalizeForMatch(expectedTitle)
+        let candParsed = parseTitleAndTags(candidateTitle)
+        let expParsed = parseTitleAndTags(expectedTitle)
+        let cTitle = normalizeForMatch(candParsed.baseTitle)
+        let eTitle = normalizeForMatch(expParsed.baseTitle)
         let cArtist = normalizeForMatch(candidateArtist)
         let eArtist = normalizeForMatch(expectedArtist)
 
@@ -153,7 +219,7 @@ enum LyricsService {
 
         var score = 0.0
 
-        // 1. Title match
+        // 1. Base title match (tag differences are handled symmetrically in step 4)
         if cTitle == eTitle {
             score += 0.45
         } else if cTitle.contains(eTitle) || (eTitle.count >= 3 && eTitle.contains(cTitle)) {
@@ -185,24 +251,27 @@ enum LyricsService {
             }
         }
 
-        // 4. Penalize unwanted Live/Cover/Remix/Karaoke when expected title doesn't request them
-        let junkKeywords = ["伴奏", "instrumental", "karaoke", "ktv", "现场", "翻唱", "慢摇", "纯音乐", "sped up", "sped-up", "nightcore", "acoustic", "8d"]
-        let junkTokens = ["dj", "live", "remix", "cover"]
-        let lowerCand = ArtistNormalizer.toSimplifiedChinese(candidateTitle).lowercased()
-        let lowerExp = ArtistNormalizer.toSimplifiedChinese(expectedTitle).lowercased()
-        var penalized = false
-        for kw in junkKeywords where lowerCand.contains(kw) && !lowerExp.contains(kw) {
-            score -= 0.40
-            penalized = true
-            break
-        }
-        if !penalized {
-            let candTokens = lowerCand.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            let expTokens = Set(lowerExp.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-            for tok in junkTokens where candTokens.contains(tok) && !expTokens.contains(tok) {
-                score -= 0.40
-                break
+        // 4. Symmetric version/language tag alignment:
+        //    - Tagged track (e.g. "(英文版)", "(Live)") rewards matching tags and penalizes untagged/mismatched versions.
+        //    - Untagged track penalizes unwanted Live/Cover/Remix/Language-variant/Instrumental versions.
+        let expTags = expParsed.tags
+        let candTags = candParsed.tags
+        if !expTags.isEmpty {
+            let extraTags = candTags.subtracting(expTags)
+            if expTags.isSubset(of: candTags) {
+                score += extraTags.isEmpty ? 0.35 : 0.15
+            } else if !candTags.intersection(expTags).isEmpty {
+                score += 0.05
+                score -= 0.20 * Double(extraTags.count)
+            } else if extraTags.isEmpty {
+                // Candidate is untagged original when user asked for a specific variant (e.g. English Ver.)
+                score -= 0.38
+            } else {
+                // Candidate has a conflicting tag (e.g. Japanese Ver. when expecting English Ver.)
+                score -= 0.45
             }
+        } else if !candTags.isEmpty {
+            score -= 0.40
         }
 
         // 5. Prefer synced lyrics over plain text
@@ -314,10 +383,20 @@ enum LyricsService {
     }
 
     private static func searchBestLRCLIB(cleanTitle: String, cleanArtist: String, expectedDuration: TimeInterval?) async -> Result? {
+        let parsed = parseTitleAndTags(cleanTitle)
         let query = "\(cleanTitle) \(cleanArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return nil }
-        let options = await searchLRCLIB(query: query)
-        let pool = options.isEmpty && !cleanArtist.isEmpty ? await searchLRCLIB(query: cleanTitle) : options
+        var pool = await searchLRCLIB(query: query)
+        // Broad recall pass using bare baseTitle when the title carries version tags (e.g. "(English Ver.)" / "(英文版)")
+        if !parsed.tags.isEmpty && parsed.baseTitle != cleanTitle {
+            let baseQuery = "\(parsed.baseTitle) \(cleanArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseHits = await searchLRCLIB(query: baseQuery)
+            let seen = Set(pool.map(\.id))
+            pool.append(contentsOf: baseHits.filter { !seen.contains($0.id) })
+        }
+        if pool.isEmpty && !cleanArtist.isEmpty {
+            pool = await searchLRCLIB(query: parsed.baseTitle)
+        }
         let ranked = pool.map { opt -> (LyricsSearchOption, Double) in
             let s = scoreCandidate(
                 candidateTitle: opt.title,
@@ -372,11 +451,19 @@ enum LyricsService {
     // MARK: - NetEase Cloud Music Lyrics
 
     private static func fetchBestFromNetEase(title: String, artist: String, expectedDuration: TimeInterval?) async -> Result? {
+        let parsed = parseTitleAndTags(title)
         let query = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return nil }
         var candidates = await searchNetEaseSongCandidates(query: query, limit: 12)
+        // Two-stage recall: search by bare baseTitle too when the title contains version tags, then score strictly by tag alignment.
+        if !parsed.tags.isEmpty && parsed.baseTitle != title {
+            let baseQuery = "\(parsed.baseTitle) \(artist)".trimmingCharacters(in: .whitespaces)
+            let baseHits = await searchNetEaseSongCandidates(query: baseQuery, limit: 12)
+            let seen = Set(candidates.compactMap(\.id))
+            candidates.append(contentsOf: baseHits.filter { $0.id.map { !seen.contains($0) } ?? true })
+        }
         if candidates.isEmpty && !artist.isEmpty {
-            candidates = await searchNetEaseSongCandidates(query: title, limit: 12)
+            candidates = await searchNetEaseSongCandidates(query: parsed.baseTitle, limit: 12)
         }
         guard !candidates.isEmpty else { return nil }
 

@@ -191,8 +191,6 @@ struct FullPlayerView: View {
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var selectedArtistName: String?
-    @State private var artistPickerChoices: [String] = []
-    @State private var showArtistPicker = false
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var isCollapsing = false
@@ -327,14 +325,6 @@ struct FullPlayerView: View {
                         }
                 }
             }
-            .confirmationDialog("选择要查看的艺人", isPresented: $showArtistPicker, titleVisibility: .visible) {
-                ForEach(artistPickerChoices, id: \.self) { name in
-                    Button(name) {
-                        selectedArtistName = name
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            }
         }
         .ignoresSafeArea()
     }
@@ -436,27 +426,48 @@ struct FullPlayerView: View {
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
                 if let track = player.currentTrack {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        let artists = track.artistList
-                        if artists.count > 1 {
-                            artistPickerChoices = artists
-                            showArtistPicker = true
-                        } else {
+                    let artists = track.artistList
+                    if artists.count > 1 {
+                        Menu {
+                            Section("选择要查看的艺人") {
+                                ForEach(artists, id: \.self) { name in
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        selectedArtistName = name
+                                    } label: {
+                                        Label(name, systemImage: "person.circle")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(track.displayArtist)
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(Color.white.opacity(0.76))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.42))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             selectedArtistName = artists.first ?? ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(track.displayArtist)
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(Color.white.opacity(0.76))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.42))
+                            }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(track.displayArtist)
-                                .font(.system(size: 18))
-                                .foregroundStyle(Color.white.opacity(0.76))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.white.opacity(0.42))
-                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             Spacer()

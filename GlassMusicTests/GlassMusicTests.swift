@@ -958,4 +958,82 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertNil(SpotifyService.extractSpotifyTrackID(from: "sp:embed_0_123456789012345"))
         XCTAssertNil(SpotifyService.extractSpotifyTrackID(from: "itunes:123456789"))
     }
+
+    func testCustomResolverTokenClearsLegacyPlaintextDefaults() {
+        let key = CustomResolverConfig.tokenKey
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer {
+            KeychainStore.delete(forKey: key)
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        UserDefaults.standard.set("legacy-secret-token", forKey: key)
+        let migrated = CustomResolverConfig.apiToken
+        XCTAssertEqual(migrated, "legacy-secret-token")
+        XCTAssertNil(UserDefaults.standard.string(forKey: key), "Legacy plaintext token should be removed from UserDefaults after migration")
+
+        CustomResolverConfig.apiToken = "  new-token-value  "
+        XCTAssertNil(UserDefaults.standard.string(forKey: key), "Updated API token must never be written back to plaintext UserDefaults")
+        CustomResolverConfig.apiToken = ""
+        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+    }
+
+    func testLyricsVersionTagsMatchSymmetrically() {
+        let parsed = LyricsService.parseTitleAndTags("琵琶行 (English Ver.)")
+        XCTAssertEqual(parsed.baseTitle, "琵琶行")
+        XCTAssertTrue(parsed.tags.contains(.english))
+
+        let englishMatch = LyricsService.scoreCandidate(
+            candidateTitle: "琵琶行 (英文版)",
+            candidateArtist: "奇然",
+            candidateDuration: 240,
+            expectedTitle: "琵琶行 (English Ver.)",
+            expectedArtist: "奇然",
+            expectedDuration: 240,
+            isSynced: true
+        )
+        let originalMismatch = LyricsService.scoreCandidate(
+            candidateTitle: "琵琶行",
+            candidateArtist: "奇然",
+            candidateDuration: 240,
+            expectedTitle: "琵琶行 (English Ver.)",
+            expectedArtist: "奇然",
+            expectedDuration: 240,
+            isSynced: true
+        )
+        let japaneseMismatch = LyricsService.scoreCandidate(
+            candidateTitle: "琵琶行 (日文版)",
+            candidateArtist: "奇然",
+            candidateDuration: 240,
+            expectedTitle: "琵琶行 (English Ver.)",
+            expectedArtist: "奇然",
+            expectedDuration: 240,
+            isSynced: true
+        )
+        XCTAssertGreaterThan(englishMatch, originalMismatch)
+        XCTAssertGreaterThan(originalMismatch, japaneseMismatch)
+
+        let plainPrefersOriginal = LyricsService.scoreCandidate(
+            candidateTitle: "琵琶行",
+            candidateArtist: "奇然",
+            candidateDuration: 240,
+            expectedTitle: "琵琶行",
+            expectedArtist: "奇然",
+            expectedDuration: 240,
+            isSynced: true
+        )
+        let plainPenalizesEnglish = LyricsService.scoreCandidate(
+            candidateTitle: "琵琶行 (英文版)",
+            candidateArtist: "奇然",
+            candidateDuration: 240,
+            expectedTitle: "琵琶行",
+            expectedArtist: "奇然",
+            expectedDuration: 240,
+            isSynced: true
+        )
+        XCTAssertGreaterThan(plainPrefersOriginal, plainPenalizesEnglish)
+    }
 }

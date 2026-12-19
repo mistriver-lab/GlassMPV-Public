@@ -99,8 +99,18 @@ enum CustomResolverConfig {
     }
 
     static var apiToken: String {
-        get { UserDefaults.standard.string(forKey: tokenKey) ?? "" }
-        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: tokenKey) }
+        get {
+            KeychainStore.readOrMigrate(keychainKey: tokenKey, legacyDefaultsKey: tokenKey) ?? ""
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                KeychainStore.delete(forKey: tokenKey)
+            } else {
+                KeychainStore.save(trimmed, forKey: tokenKey)
+            }
+            UserDefaults.standard.removeObject(forKey: tokenKey)
+        }
     }
 
     static func normalizedBaseURL(_ raw: String) -> URL? {

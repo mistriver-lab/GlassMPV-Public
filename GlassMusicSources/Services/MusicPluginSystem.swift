@@ -1391,13 +1391,31 @@ final class PluginManager: ObservableObject {
         didSet { UserDefaults.standard.set(neteaseUID, forKey: "GlassMusic.plugin.netease.uid") }
     }
     @Published var neteaseCookie: String {
-        didSet { UserDefaults.standard.set(neteaseCookie, forKey: "GlassMusic.plugin.netease.cookie") }
+        didSet {
+            let key = "GlassMusic.plugin.netease.cookie"
+            let trimmed = neteaseCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                KeychainStore.delete(forKey: key)
+            } else {
+                KeychainStore.save(trimmed, forKey: key)
+            }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
     @Published var neteaseAccountName: String {
         didSet { UserDefaults.standard.set(neteaseAccountName, forKey: "GlassMusic.plugin.netease.name") }
     }
     @Published var qqCookie: String {
-        didSet { UserDefaults.standard.set(qqCookie, forKey: "GlassMusic.plugin.qq.cookie") }
+        didSet {
+            let key = "GlassMusic.plugin.qq.cookie"
+            let trimmed = qqCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                KeychainStore.delete(forKey: key)
+            } else {
+                KeychainStore.save(trimmed, forKey: key)
+            }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
     @Published var spotifyClientID: String {
         didSet { UserDefaults.standard.set(spotifyClientID, forKey: SpotifyConfig.clientIDStorageKey) }
@@ -1409,9 +1427,15 @@ final class PluginManager: ObservableObject {
     init() {
         self.appleMusicCountry = UserDefaults.standard.string(forKey: "GlassMusic.plugin.apple.country") ?? "cn"
         self.neteaseUID = UserDefaults.standard.string(forKey: "GlassMusic.plugin.netease.uid") ?? ""
-        self.neteaseCookie = UserDefaults.standard.string(forKey: "GlassMusic.plugin.netease.cookie") ?? ""
+        self.neteaseCookie = KeychainStore.readOrMigrate(
+            keychainKey: "GlassMusic.plugin.netease.cookie",
+            legacyDefaultsKey: "GlassMusic.plugin.netease.cookie"
+        ) ?? ""
         self.neteaseAccountName = UserDefaults.standard.string(forKey: "GlassMusic.plugin.netease.name") ?? ""
-        self.qqCookie = UserDefaults.standard.string(forKey: "GlassMusic.plugin.qq.cookie") ?? ""
+        self.qqCookie = KeychainStore.readOrMigrate(
+            keychainKey: "GlassMusic.plugin.qq.cookie",
+            legacyDefaultsKey: "GlassMusic.plugin.qq.cookie"
+        ) ?? ""
         self.spotifyClientID = UserDefaults.standard.string(forKey: SpotifyConfig.clientIDStorageKey) ?? ""
     }
 
