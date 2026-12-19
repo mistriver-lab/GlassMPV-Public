@@ -2595,7 +2595,7 @@ extension SpotifyService {
         return ((200..<300).contains(http.statusCode), http.statusCode)
     }
 
-    static func extractSpotifyTrackID(from rawID: String) -> String? {
+    nonisolated static func extractSpotifyTrackID(from rawID: String) -> String? {
         var cleaned = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("sp:spotify:track:") {
             cleaned = String(cleaned.dropFirst("sp:spotify:track:".count))
