@@ -258,82 +258,7 @@ struct SettingsView: View {
                 }
 
                 // 5. 高级与诊断（折叠收纳，保持主设置页清爽）
-                Section("高级与诊断") {
-                    DisclosureGroup("音源状态与自建解析器") {
-                        HStack {
-                            Text("当前优先级")
-                            Spacer()
-                            Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        HStack {
-                            Text("当前这首在用")
-                            Spacer()
-                            Text(player.resolvedProviderDetail ?? player.resolvedSource?.label ?? "尚未播放")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        TextField("自建解析器地址（如 http://192.168.1.10:8787）", text: $customResolverURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        SecureField("访问令牌（Bearer Token，可选）", text: $customResolverToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        if !customResolverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button("清除自建解析器", role: .destructive) {
-                                customResolverURL = ""
-                                customResolverToken = ""
-                            }
-                        }
-                    }
-
-                    DisclosureGroup("网络诊断与日志（\(logEntries.count) 条）") {
-                        if let detail = diagnostics.lastProviderDetail {
-                            HStack {
-                                Text("最近成功音源")
-                                Spacer()
-                                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        if let lastError = diagnostics.lastResolveError {
-                            Text("上次失败：\(lastError)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Button {
-                            showLogSheet = true
-                        } label: {
-                            Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
-                        }
-                        Button {
-                            Task {
-                                if let fileURL = await AppLogger.shared.writeExportFile() {
-                                    GlassMusicSharePresenter.present(fileURL: fileURL)
-                                }
-                            }
-                        } label: {
-                            Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
-                        }
-                        Button {
-                            UIPasteboard.general.string = exportedLogText
-                        } label: {
-                            Label("复制日志到剪贴板", systemImage: "doc.on.doc")
-                                .foregroundStyle(.secondary)
-                        }
-                        if !logEntries.isEmpty {
-                            Button("清空诊断日志", role: .destructive) {
-                                Task {
-                                    await AppLogger.shared.clear()
-                                    await refreshLogs()
-                                }
-                            }
-                        }
-                    }
-                }
+                advancedDiagnosticsSection
 
                 Section("关于") {
                     HStack {
@@ -370,6 +295,86 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showHomeCustomize) {
                 HomeCustomizationSheet()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var advancedDiagnosticsSection: some View {
+        Section("高级与诊断") {
+            DisclosureGroup("音源状态与自建解析器") {
+                HStack {
+                    Text("当前优先级")
+                    Spacer()
+                    Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                HStack {
+                    Text("当前这首在用")
+                    Spacer()
+                    Text(player.resolvedProviderDetail ?? player.resolvedSource?.label ?? "尚未播放")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                TextField("自建解析器地址（如 http://192.168.1.10:8787）", text: $customResolverURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                SecureField("访问令牌（Bearer Token，可选）", text: $customResolverToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !customResolverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("清除自建解析器", role: .destructive) {
+                        customResolverURL = ""
+                        customResolverToken = ""
+                    }
+                }
+            }
+
+            DisclosureGroup("网络诊断与日志（\(logEntries.count) 条）") {
+                if let detail = diagnostics.lastProviderDetail {
+                    HStack {
+                        Text("最近成功音源")
+                        Spacer()
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                if let lastError = diagnostics.lastResolveError {
+                    Text("上次失败：\(lastError)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    showLogSheet = true
+                } label: {
+                    Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
+                }
+                Button {
+                    Task {
+                        if let fileURL = await AppLogger.shared.writeExportFile() {
+                            GlassMusicSharePresenter.present(fileURL: fileURL)
+                        }
+                    }
+                } label: {
+                    Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.string = exportedLogText
+                } label: {
+                    Label("复制日志到剪贴板", systemImage: "doc.on.doc")
+                        .foregroundStyle(.secondary)
+                }
+                if !logEntries.isEmpty {
+                    Button("清空诊断日志", role: .destructive) {
+                        Task {
+                            await AppLogger.shared.clear()
+                            await refreshLogs()
+                        }
+                    }
+                }
             }
         }
     }

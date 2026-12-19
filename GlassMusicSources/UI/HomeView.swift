@@ -1730,7 +1730,7 @@ extension SpotifyPlaylist: Identifiable {}
 
 // MARK: - Home Customization Sheet (Section Visibility, Order, Recommendation Source & Shuffle)
 
-private struct HomeCustomizationSheet: View {
+struct HomeCustomizationSheet: View {
     @EnvironmentObject private var homeLayout: HomeLayoutStore
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
