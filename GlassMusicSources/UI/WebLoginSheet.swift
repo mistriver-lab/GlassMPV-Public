@@ -8,19 +8,67 @@ struct WebLoginSheet: View {
     let onCaptured: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var captured = false
-    @State private var statusTip = "完成登录后将自动安全保存凭证"
+    @State private var statusTip: String
     @State private var manualCheckToken = 0
+    @State private var showManualCookieInput = false
+    @State private var manualCookieText = ""
+
+    init(platform: LoginPlatform, onCaptured: @escaping (String) -> Void) {
+        self.platform = platform
+        self.onCaptured = onCaptured
+        self._statusTip = State(initialValue: platform.loginHint)
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: captured ? "checkmark.seal.fill" : "lock.shield.fill")
-                        .foregroundStyle(captured ? .green : Color.appleMusicPink)
-                    Text(statusTip)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: captured ? "checkmark.seal.fill" : "lock.shield.fill")
+                            .foregroundStyle(captured ? .green : Color.appleMusicPink)
+                        Text(statusTip)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if platform == .spotify || platform == .qishui {
+                            Button(showManualCookieInput ? "收起" : "手动导入") {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showManualCookieInput.toggle()
+                                }
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                        }
+                    }
+                    if showManualCookieInput {
+                        HStack(spacing: 8) {
+                            TextField(
+                                platform == .spotify ? "粘贴 sp_dc Cookie 值（Google 账号专用）" : "粘贴完整 Cookie 字符串",
+                                text: $manualCookieText
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            Button("保存") {
+                                let raw = manualCookieText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !raw.isEmpty else { return }
+                                let formatted: String
+                                if platform == .spotify && !raw.contains("sp_dc=") {
+                                    formatted = "sp_dc=\(raw)"
+                                } else {
+                                    formatted = raw
+                                }
+                                captured = true
+                                statusTip = "凭证已保存至 Keychain"
+                                onCaptured(formatted)
+                                dismiss()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.appleMusicPink)
+                            .controlSize(.small)
+                        }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -67,9 +115,12 @@ private struct LoginWebViewContainer: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        let prefs = WKWebpagePreferences()
+        prefs.preferredContentMode = platform.prefersDesktopMode ? .desktop : .mobile
+        config.defaultWebpagePreferences = prefs
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        webView.customUserAgent = (platform == .spotify || platform == .qishui)
+        webView.customUserAgent = platform.prefersDesktopMode
             ? BilibiliAudioResolver.desktopUA
             : BilibiliAudioResolver.userAgent
         webView.load(URLRequest(url: platform.loginURL))
@@ -92,6 +143,20 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         init(platform: LoginPlatform, onCookieCaptured: @escaping (String) -> Void) {
             self.platform = platform
             self.onCookieCaptured = onCookieCaptured
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = navigationAction.request.url else { return .allow }
+            let scheme = (url.scheme ?? "").lowercased()
+            // Block deep-link app launches & App Store download redirects (bilibili://, qqmusic://, itms-apps://, etc.)
+            if scheme != "http" && scheme != "https" && scheme != "about" {
+                return .cancel
+            }
+            let host = (url.host ?? "").lowercased()
+            if host.contains("apps.apple.com") || host.contains("itunes.apple.com") || url.path.lowercased().contains("/download") {
+                return .cancel
+            }
+            return .allow
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

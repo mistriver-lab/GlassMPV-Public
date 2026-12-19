@@ -24,10 +24,33 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var loginURL: URL {
         switch self {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
-        case .bilibili: return URL(string: "https://passport.bilibili.com/h5-app/passport/login")!
+        case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qishui: return URL(string: "https://music.douyin.com/qishui")!
-        case .qq: return URL(string: "https://y.qq.com")!
+        case .qq: return URL(string: "https://y.qq.com/n/ryqq/profile")!
+        }
+    }
+
+    /// Uses desktop browser mode + desktop UA to bypass mobile "Download App" landing walls.
+    var prefersDesktopMode: Bool {
+        switch self {
+        case .netease: return false
+        case .spotify, .bilibili, .qishui, .qq: return true
+        }
+    }
+
+    var loginHint: String {
+        switch self {
+        case .spotify:
+            return "Google 禁止在内置浏览器授权，请使用 Spotify 邮箱/密码登录，或点击下方手动导入 sp_dc"
+        case .bilibili:
+            return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
+        case .qq:
+            return "已启用桌面登录页，请点击页面右上角登录按钮完成 QQ/微信登录"
+        case .qishui:
+            return "完成网页登录后点击「检测凭证」保存（若页面提示下载 App 可手动导入 Cookie）"
+        case .netease:
+            return "完成登录后将自动安全保存凭证"
         }
     }
 

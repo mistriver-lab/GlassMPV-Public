@@ -212,13 +212,22 @@ enum AudioService {
     }
 
     private static let nonOriginalKeywords: [String] = [
-        "翻唱", "翻唱版", "ai翻唱", "cover", "cover by", "伴奏", "纯伴奏", "和声伴奏", "消音", "无人声",
-        "伴唱", "纯音乐", "钢琴版", "钢琴曲", "钢琴谱", "吉他谱", "吉他弹唱", "吉他版", "指弹", "简谱", "乐谱",
-        "口琴", "笛子", "小提琴版", "教学", "reaction", "反应", "解说", "讲解", "鬼畜", "翻跳", "混剪",
+        "翻唱", "翻唱版", "ai翻唱", "翻自", "翻拍", "完整翻唱", "cover", "cover by", "伴奏", "纯伴奏", "和声伴奏", "消音", "无人声",
+        "伴唱", "纯音乐", "钢琴版", "钢琴曲", "钢琴谱", "吉他谱", "吉他弹唱", "弹唱", "清唱", "吉他版", "指弹", "简谱", "乐谱",
+        "口琴", "笛子", "小提琴版", "教学", "reaction", "反应", "解说", "讲解", "鬼畜", "翻跳", "混剪", "二创", "填词", "改词",
         "合集", "串烧", "1小时", "一小时", "循环版", "助眠", "盘点", "歌单", "采访", "访谈", "录屏", "切片",
-        "dj版", "dj ", " dj", "慢摇", "remix", "加速版", "变速", "0.8x", "0.9x", "1.2x", "降调", "升调", "live", "现场版",
-        "sped up", "nightcore", "instrumental", "karaoke", "ktv", "ktv版", "vocal only",
-        "人声版", "试听", "片段", "预告", "花絮", "铃声", "八音盒", "唢呐", "二胡版", "古筝版", "acappella"
+        "女生版", "男生版", "女声版", "男声版", "烟嗓", "戏腔", "粤语版", "英文版", "日文版", "国语版", "合唱版", "治愈版", "温柔版",
+        "天赐的声音", "声生不息", "中国好声音", "中国新歌声", "蒙面唱将", "我是歌手", "音综", "街头", "路演", "驻唱", "纯享",
+        "手书", "宅舞", "编舞", "练习室", "直拍", "fancam", "高燃", "踩点", "剪辑", "amv", "mad",
+        "dj版", "慢摇", "remix", "mashup", "bootleg", "加速版", "变速", "0.8x", "0.9x", "1.2x", "降调", "升调", "live", "现场版",
+        "sped up", "slowed", "reverb", "8d", "3d环绕", "nightcore", "instrumental", "off vocal", "inst.", "karaoke", "ktv", "ktv版", "vocal only",
+        "人声版", "人声提取", "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
+        "八音盒", "唢呐", "二胡版", "古筝版", "acappella", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits"
+    ]
+
+    /// Standalone word-boundary tokens that indicate covers/edits without false-matching inside normal words like "Rain" or "Baby".
+    private static let nonOriginalWordBoundaryTokens: [String] = [
+        "ai", "dj", "by", "bgm", "1h", "10h", "loop"
     ]
 
     private static let originalBonusKeywords: [String] = [
@@ -231,6 +240,13 @@ enum AudioService {
         let exp = expectedTitle.lowercased()
         for kw in nonOriginalKeywords {
             if cand.contains(kw) && !exp.contains(kw) {
+                return true
+            }
+        }
+        let candTokens = cand.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let expTokens = Set(exp.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        for token in nonOriginalWordBoundaryTokens {
+            if candTokens.contains(token) && !expTokens.contains(token) {
                 return true
             }
         }
@@ -285,9 +301,9 @@ enum AudioService {
                 return .invalid("空音频流")
             }
             let totalBytes = parseTotalLength(from: http)
-            let isLongSong = (expectedDuration ?? 180) >= 60
-            // 30s MP3 @ 128kbps ≈ 480KB; reject tiny clipped/VIP preview files (< 380KB) for normal full-length songs.
-            if isLongSong, let totalBytes, totalBytes > 0, totalBytes < 380_000 {
+            let isLongSong = (expectedDuration ?? 180) >= 75
+            // 30s MP3 @ 128kbps ≈ 480KB; reject tiny clipped/VIP preview files (< 620KB) for normal full-length songs.
+            if isLongSong, let totalBytes, totalBytes > 0, totalBytes < 620_000 {
                 return .invalid("疑似 VIP 试听片段（仅 \(totalBytes / 1024) KB）")
             }
             return .valid(contentLength: totalBytes)
@@ -902,6 +918,14 @@ enum AudioService {
     // MARK: - NetEase (scored + filters 30s previews)
 
     static func resolveViaNetEase(track: Track, query: String) async -> ResolvedAudio? {
+        // Fast exact path: if track already carries an official NetEase song ID (`ne:<id>`), try it directly first.
+        if track.id.hasPrefix("ne:"),
+           let directID = Int(track.id.dropFirst("ne:".count)) {
+            let expectedMs = track.duration.map { Int($0 * 1000) }
+            if let directAudio = await resolveNetEaseSong(id: directID, fullDurationMs: expectedMs) {
+                return directAudio
+            }
+        }
         let effectiveQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
         let q = effectiveQuery.isEmpty ? query : effectiveQuery
         guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -931,8 +955,21 @@ enum AudioService {
                 }
                 let artistStr = ArtistNormalizer.normalize((song.artists ?? []).compactMap { $0.name }.joined(separator: " / "))
                 let durSec = song.duration.map { TimeInterval($0) / 1000.0 }
-                let conf = RealAudioService.scoreQueryMatch(candidateTitle: rawTitle, uploader: artistStr, duration: durSec, rawQuery: q, expectedDuration: track.duration)
-                return conf >= 0.3 ? (song, conf) : nil
+                let conf = RealAudioService.score(
+                    candidateTitle: rawTitle,
+                    uploader: artistStr,
+                    duration: durSec,
+                    expectedTitle: track.title,
+                    expectedArtist: track.artist,
+                    expectedAlbum: track.album,
+                    expectedDuration: track.duration
+                )
+                let artistOK = RealAudioService.matchesExpectedArtist(
+                    candidateTitle: rawTitle,
+                    uploader: artistStr,
+                    expectedArtist: track.artist
+                )
+                return (conf >= 0.50 && artistOK) ? (song, conf) : nil
             }.sorted { $0.1 > $1.1 }
             for (song, _) in ranked.prefix(5) {
                 guard let songID = song.id else { continue }

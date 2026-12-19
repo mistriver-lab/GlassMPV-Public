@@ -61,8 +61,8 @@ struct ContentView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView(namespace: playerNamespace) {
-                guard player.currentTrack != nil else { return }
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                guard player.currentTrack != nil, !showFullPlayer else { return }
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.90)) {
                     showFullPlayer = true
                 }
             }
@@ -85,11 +85,16 @@ struct ContentView: View {
         .overlay {
             if showFullPlayer {
                 FullPlayerView(namespace: playerNamespace) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                    // FullPlayerView already drove its own single-pass 120Hz slide-out animation;
+                    // unmount immediately without stacking a second competing transition.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
                         showFullPlayer = false
                     }
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.move(edge: .bottom))
+                .zIndex(100)
             }
         }
     }

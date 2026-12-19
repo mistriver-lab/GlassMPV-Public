@@ -80,7 +80,7 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     var title: String {
         switch self {
         case .spotify: return "Spotify 推荐风格"
-        case .apple: return "综合精选（Apple Music）"
+        case .apple: return "Apple Music 精选"
         case .netease: return "网易云热门口味"
         case .qqMusic: return "QQ音乐流行精选"
         case .youtube: return "YouTube 潮流音乐"
@@ -90,7 +90,7 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
     var shortLabel: String {
         switch self {
         case .spotify: return "Spotify"
-        case .apple: return "综合精选"
+        case .apple: return "Apple Music"
         case .netease: return "网易云"
         case .qqMusic: return "QQ音乐"
         case .youtube: return "YouTube"
@@ -133,7 +133,7 @@ final class HomeLayoutStore: ObservableObject {
         var enabledChartChannels: [String]
     }
 
-    static let allChannelRawValues: [String] = ["综合精选", "Spotify", "网易云", "QQ音乐", "YouTube"]
+    static let allChannelRawValues: [String] = ["Apple Music", "Spotify", "网易云", "QQ音乐", "YouTube"]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -147,7 +147,8 @@ final class HomeLayoutStore: ObservableObject {
             self.sectionOrder = normalizedOrder
             self.hiddenSections = Set(decoded.hiddenSections)
             self.recommendationSource = decoded.recommendationSource
-            let validChannels = decoded.enabledChartChannels.filter { Self.allChannelRawValues.contains($0) }
+            let migratedChannels = decoded.enabledChartChannels.map { $0 == "综合精选" ? "Apple Music" : $0 }
+            let validChannels = migratedChannels.filter { Self.allChannelRawValues.contains($0) }
             self.enabledChartChannels = validChannels.isEmpty ? Self.allChannelRawValues : validChannels
         } else {
             self.sectionOrder = HomeSectionID.defaultOrder

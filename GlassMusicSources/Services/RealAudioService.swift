@@ -62,8 +62,8 @@ enum RealAudioService {
         return String(String.UnicodeScalarView(kept))
     }
 
-    /// Spotube's scoring table (see header). All inputs are plain strings;
-    /// empty expected values simply score 0 on their lines.
+    /// Spotube + spotDL + UnblockNeteaseMusic hybrid scoring table.
+    /// Enforces strict title match (no single-character reverse-contains bug) and artist presence.
     static func score(
         candidateTitle: String,
         uploader: String,
@@ -73,38 +73,112 @@ enum RealAudioService {
         expectedAlbum: String,
         expectedDuration: TimeInterval?
     ) -> Double {
-        var points = 0.0
         let title = normalised(candidateTitle)
-        let wantedTitle = normalised(expectedTitle)
-        let wantedArtist = normalised(expectedArtist)
+        let cleanExpectedTitle = ArtistNormalizer.cleanTitleForSearch(expectedTitle)
+        let wantedTitle = normalised(cleanExpectedTitle.isEmpty ? expectedTitle : cleanExpectedTitle)
+        let wantedArtists = ArtistNormalizer.splitArtists(expectedArtist)
+            .map { normalised($0) }
+            .filter { !$0.isEmpty }
         let wantedAlbum = normalised(expectedAlbum)
         let uploaderNorm = normalised(uploader)
 
-        if !wantedTitle.isEmpty, title.contains(wantedTitle) || wantedTitle.contains(title) {
-            points += 0.3
-        }
-        let uploaderIsArtist = !wantedArtist.isEmpty && (uploaderNorm.contains(wantedArtist) || wantedArtist.contains(uploaderNorm))
-        if uploaderIsArtist {
-            points += 0.3
-        }
-        if let duration, let expectedDuration {
-            let diff = abs(duration - expectedDuration)
-            if diff <= 10 {
-                points += 0.2
-            } else if diff <= 30 {
-                points += 0.1
+        guard !title.isEmpty, !wantedTitle.isEmpty else { return 0.0 }
+
+        // 1. Strict Title Match (max 0.40) — prevents reverse-contains on short garbage titles.
+        var titleScore = 0.0
+        if title == wantedTitle {
+            titleScore = 0.40
+        } else if title.contains(wantedTitle) {
+            titleScore = 0.35
+        } else if wantedTitle.count >= 4, title.count >= max(3, Int(Double(wantedTitle.count) * 0.72)), wantedTitle.contains(title) {
+            titleScore = 0.25
+        } else {
+            let overlap = characterOverlapRatio(source: wantedTitle, target: title)
+            if overlap >= 0.75 {
+                titleScore = 0.22
+            } else {
+                // Hard gate: if the candidate title does not even contain the expected track title, reject.
+                return 0.0
             }
         }
-        if !wantedArtist.isEmpty, title.contains(wantedArtist) {
-            points += 0.1
+
+        var points = titleScore
+
+        // 2. Artist Match (max 0.35) — checks uploader/channel AND candidate title against all split artists.
+        var uploaderIsArtist = false
+        var titleHasArtist = false
+        if !wantedArtists.isEmpty {
+            for artistNorm in wantedArtists {
+                let uploaderHit = !uploaderNorm.isEmpty && (
+                    uploaderNorm == artistNorm ||
+                    uploaderNorm.contains(artistNorm) ||
+                    (uploaderNorm.count >= 2 && artistNorm.count >= 3 && artistNorm.contains(uploaderNorm) && Double(uploaderNorm.count) / Double(artistNorm.count) >= 0.6)
+                )
+                if uploaderHit { uploaderIsArtist = true }
+                if title.contains(artistNorm) { titleHasArtist = true }
+            }
+            if uploaderIsArtist {
+                points += 0.30
+                if titleHasArtist { points += 0.05 }
+            } else if titleHasArtist {
+                points += 0.28
+            } else {
+                // Expected an artist, but neither the title nor uploader mentions them -> heavy penalty (likely cover or different song).
+                points -= 0.25
+            }
         }
-        if !wantedAlbum.isEmpty, title.contains(wantedAlbum) {
-            points += 0.1
+
+        // 3. Duration Match (spotDL-style curve, max 0.20, mismatch penalty)
+        if let duration, let expectedDuration, expectedDuration >= 30 {
+            let diff = abs(duration - expectedDuration)
+            if diff <= 5 {
+                points += 0.20
+            } else if diff <= 12 {
+                points += 0.15
+            } else if diff <= 22 {
+                points += 0.06
+            } else if diff > 35 {
+                points -= 0.25
+            }
+        }
+
+        // 4. Album / Official Topic Bonus
+        if !wantedAlbum.isEmpty, wantedAlbum.count >= 2, title.contains(wantedAlbum) {
+            points += 0.05
         }
         if uploader.lowercased().contains("- topic"), uploaderIsArtist {
-            points += 0.1
+            points += 0.10
         }
-        return min(points, 1.0)
+
+        return min(max(points, 0.0), 1.0)
+    }
+
+    /// Checks whether a candidate explicitly matches at least one expected artist in either title or uploader.
+    static func matchesExpectedArtist(candidateTitle: String, uploader: String, expectedArtist: String) -> Bool {
+        let wantedArtists = ArtistNormalizer.splitArtists(expectedArtist)
+            .map { normalised($0) }
+            .filter { !$0.isEmpty }
+        guard !wantedArtists.isEmpty else { return true }
+        let titleNorm = normalised(candidateTitle)
+        let uploaderNorm = normalised(uploader)
+        for artistNorm in wantedArtists {
+            if titleNorm.contains(artistNorm) { return true }
+            if !uploaderNorm.isEmpty && (
+                uploaderNorm == artistNorm ||
+                uploaderNorm.contains(artistNorm) ||
+                (uploaderNorm.count >= 2 && artistNorm.count >= 3 && artistNorm.contains(uploaderNorm) && Double(uploaderNorm.count) / Double(artistNorm.count) >= 0.6)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func characterOverlapRatio(source: String, target: String) -> Double {
+        guard !source.isEmpty else { return 0 }
+        let targetChars = Set(target)
+        let matched = source.filter { targetChars.contains($0) }.count
+        return Double(matched) / Double(source.count)
     }
 
     /// Handles single-keyword queries ("稻香") and reversed "Artist Title" queries.

@@ -510,8 +510,15 @@ private struct AppleMusicLyricRow: View {
                 let rawFrac = (currentTime - word.startTime) / max(word.duration, 0.06)
                 let clamped = min(max(rawFrac, 0), 1)
                 let alpha = 0.38 + 0.62 * clamped
+                // Apple Music Sing subtle vertical bounce as each word is sung.
+                let bounce = rawFrac >= 0 && rawFrac <= 1.25
+                    ? CGFloat(sin(min(rawFrac, 1.0) * .pi) * 2.8)
+                    : 0
                 var segment = AttributedString(word.text)
                 segment.foregroundColor = Color.white.opacity(alpha)
+                if bounce > 0.05 {
+                    segment.baselineOffset = bounce
+                }
                 result.append(segment)
             }
             return result
@@ -527,8 +534,14 @@ private struct AppleMusicLyricRow: View {
             let pos = Double(idx)
             let local = min(max((cursor - pos + softEdge * 0.5) / softEdge, 0), 1)
             let alpha = 0.40 + 0.60 * local
+            // Active singing wave lift across the current syllable cluster.
+            let waveDist = abs(cursor - pos)
+            let bounce: CGFloat = waveDist < 2.2 ? CGFloat(cos((waveDist / 2.2) * (.pi / 2.0)) * 2.6) : 0
             var segment = AttributedString(String(ch))
             segment.foregroundColor = Color.white.opacity(alpha)
+            if bounce > 0.05 {
+                segment.baselineOffset = bounce
+            }
             result.append(segment)
         }
         return result
@@ -538,10 +551,10 @@ private struct AppleMusicLyricRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(renderedLyricText)
                 .font(.system(size: mainFontSize, weight: .bold, design: .default))
-                .lineSpacing(3)
+                .lineSpacing(4)
                 .shadow(
-                    color: isCurrent && enableWordGlow ? Color.white.opacity(0.28) : .clear,
-                    radius: isCurrent ? 10 : 0,
+                    color: isCurrent && enableWordGlow ? Color.white.opacity(0.32) : .clear,
+                    radius: isCurrent ? 12 : 0,
                     x: 0,
                     y: 0
                 )
@@ -553,14 +566,14 @@ private struct AppleMusicLyricRow: View {
                     .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.62))
             }
         }
-        .scaleEffect(isCurrent ? 1.03 : 0.97, anchor: .leading)
-        .offset(y: isCurrent ? -1.5 : 0)
+        .scaleEffect(isCurrent ? 1.05 : 0.96, anchor: .leading)
+        .offset(y: isCurrent ? -4.0 : 0)
         .opacity(targetOpacity)
         .blur(radius: targetBlur)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .animation(
-            .spring(response: 0.46, dampingFraction: 0.80).delay(cascadeDelay),
+            .spring(response: 0.42, dampingFraction: 0.68).delay(cascadeDelay),
             value: isCurrent
         )
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)

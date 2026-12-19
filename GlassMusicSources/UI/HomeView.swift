@@ -64,7 +64,7 @@ struct HomeView: View {
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
-        case apple = "综合精选"
+        case apple = "Apple Music"
         case spotify = "Spotify"
         case netease = "网易云"
         case qqMusic = "QQ音乐"
@@ -245,23 +245,13 @@ struct HomeView: View {
         }
     }
 
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        if hour < 12 {
-            return "早上好"
-        } else if hour < 18 {
-            return "下午好"
-        } else {
-            return "晚上好"
-        }
-    }
-
-    // MARK: - Spotify-style 2x3 Quick Access Grid
+    // MARK: - Platform Quick Access 2x3 Grid (Purely follows active platform switcher)
 
     private var quickGridTracks: [Track] {
         var seen = Set<String>()
         var result: [Track] = []
-        for t in library.recentTracks + platformTracks + library.likedTracks {
+        let primaryPool = platformTracks.isEmpty ? (library.recentTracks + library.likedTracks) : platformTracks
+        for t in primaryPool {
             if seen.insert(t.id).inserted {
                 result.append(t)
                 if result.count >= 6 { break }
@@ -275,9 +265,6 @@ struct HomeView: View {
         let items = quickGridTracks
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text(greeting)
-                    .font(.title3.bold())
-                    .padding(.horizontal)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     ForEach(items) { track in
                         Button {
@@ -753,6 +740,9 @@ struct HomeView: View {
         switch targetSource {
         case .spotify:
             var spotifyRecTracks: [Track] = []
+            if !spotify.isLoggedIn {
+                _ = await spotify.refreshFromWebCookieIfAvailable()
+            }
             if spotify.isLoggedIn {
                 async let mfy = spotify.fetchMadeForYou()
                 async let lk = spotify.fetchLikedTracks()

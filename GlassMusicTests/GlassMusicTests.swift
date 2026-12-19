@@ -520,4 +520,35 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(reloaded.isVisible(.recent))
         XCTAssertEqual(reloaded.recommendationSource, .spotify)
     }
+
+    func testStrictMatchingRejectsCoversWrongArtistsAndSingleCharHits() {
+        // Reject single-char reverse-contains false match
+        let singleChar = RealAudioService.score(
+            candidateTitle: "爱",
+            uploader: "某路人",
+            duration: 210,
+            expectedTitle: "爱在西元前",
+            expectedArtist: "周杰伦",
+            expectedAlbum: "",
+            expectedDuration: 214
+        )
+        XCTAssertEqual(singleChar, 0.0)
+
+        // Reject same title by completely different artist on UGC platform
+        XCTAssertFalse(
+            RealAudioService.matchesExpectedArtist(
+                candidateTitle: "《晴天》治愈女声",
+                uploader: "小明爱唱歌",
+                expectedArtist: "周杰伦"
+            )
+        )
+
+        // Expanded anti-cover keywords + word-boundary safety
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "晴天 女生版 弹唱", expectedTitle: "晴天"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "晴天 AI 翻自周杰伦", expectedTitle: "晴天"))
+        XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "Love Story (Slowed + Reverb)", expectedTitle: "Love Story"))
+        // Must not false-positive on normal English words containing "ai" or "by"
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Rain On Me - Lady Gaga", expectedTitle: "Rain On Me"))
+        XCTAssertFalse(AudioService.isLikelyNonOriginal(candidateTitle: "Baby - Justin Bieber", expectedTitle: "Baby"))
+    }
 }

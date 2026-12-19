@@ -82,15 +82,21 @@ final class AudioPlayerManager: ObservableObject {
 
     private let player = AVPlayer()
     private var finishObserver: NSObjectProtocol?
+    private var failToEndObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var sleepTimer: Timer?
     private var loadGeneration: Int = 0
     private var loadTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+    private var posterTask: Task<Void, Never>?
+    private var durationTask: Task<Void, Never>?
     private var playbackWatchdogTask: Task<Void, Never>?
     private var autoSkipTask: Task<Void, Never>?
     private var pendingResumeAt: TimeInterval?
+    private var userDidSeekNearEnd = false
     private var pendingPinCandidate: (candidate: AudioService.AudioCandidate, track: Track)?
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
     private var consecutiveFailedTracks: Int = 0
@@ -99,14 +105,48 @@ final class AudioPlayerManager: ObservableObject {
     private var nowPlayingArtworkTrackID: String?
 
     init() {
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            // Audio session setup is best-effort on first launch.
-        }
+        activateAudioSession()
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         setupRemoteCommands()
         setupAudioSessionObservers()
+    }
+
+    private func activateAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+        } catch {
+            // Audio session setup is best-effort on launch/resume.
+        }
+    }
+
+    private func cancelAuxiliaryTasks() {
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
+        posterTask?.cancel()
+        posterTask = nil
+        durationTask?.cancel()
+        durationTask = nil
+        playbackWatchdogTask?.cancel()
+        playbackWatchdogTask = nil
+    }
+
+    private func detachCurrentPlayerItem() {
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if let observer = finishObserver {
+            NotificationCenter.default.removeObserver(observer)
+            finishObserver = nil
+        }
+        if let observer = failToEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            failToEndObserver = nil
+        }
+        player.pause()
+        player.currentItem?.asset.cancelLoading()
     }
 
     var duration: TimeInterval {
@@ -269,16 +309,19 @@ final class AudioPlayerManager: ObservableObject {
         resumeAt: TimeInterval?,
         allowAutoFallback: Bool
     ) {
+        guard generation == loadGeneration else { return }
+        activateAudioSession()
+        userDidSeekNearEnd = false
         resolvedSource = resolved.source
         resolvedProviderDetail = resolved.providerDetail
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers
+        detachCurrentPlayerItem()
         let asset = resolved.headers.isEmpty
             ? AVURLAsset(url: resolved.url)
             : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
         let item = AVPlayerItem(asset: asset)
         pendingResumeAt = resumeAt
-        statusObservation?.invalidate()
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .readyToPlay {
                 Task { @MainActor [weak self] in
@@ -307,18 +350,48 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
-        if let observer = finishObserver { NotificationCenter.default.removeObserver(observer) }
         finishObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleFinished() }
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
+                await self.handleFinished(generation: generation, source: resolved.source, allowAutoFallback: allowAutoFallback)
+            }
+        }
+        failToEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let errMsg = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中途断流"
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
+                await self.handleItemFailed(
+                    generation: generation,
+                    source: resolved.source,
+                    reason: errMsg,
+                    allowAutoFallback: allowAutoFallback
+                )
+            }
         }
         player.replaceCurrentItem(with: item)
-        Task { [weak self] in
+        durationTask?.cancel()
+        durationTask = Task { [weak self] in
             if let assetSeconds = try? await item.asset.load(.duration).seconds,
                assetSeconds.isFinite, assetSeconds > 0 {
                 await MainActor.run {
-                    guard let self, self.loadGeneration == generation else { return }
+                    guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
                     self.assetDuration = assetSeconds
                     self.updateNowPlaying()
+                    // Reject 30s/40s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
+                    if allowAutoFallback,
+                       resolved.source != .local && resolved.source != .demo,
+                       let expected = self.currentTrack?.duration,
+                       expected >= 75,
+                       assetSeconds <= 42 {
+                        Task {
+                            await self.handleItemFailed(
+                                generation: generation,
+                                source: resolved.source,
+                                reason: "检测到试听片段（仅 \(Int(assetSeconds)) 秒），自动切换完整音源",
+                                allowAutoFallback: true
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -373,6 +446,7 @@ final class AudioPlayerManager: ObservableObject {
             player.pause()
             isPlaying = false
         } else if player.currentItem != nil {
+            activateAudioSession()
             player.play()
             isPlaying = true
         } else if let track = currentTrack {
@@ -546,7 +620,11 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func seek(to seconds: TimeInterval) {
-        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        let clamped = max(0, seconds)
+        if duration > 30, clamped > duration * 0.8 {
+            userDidSeekNearEnd = true
+        }
+        let time = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: time)
         updateNowPlaying()
     }
@@ -604,13 +682,13 @@ final class AudioPlayerManager: ObservableObject {
             onTrackStarted?(track)
         }
         isResolving = true
-        statusObservation?.invalidate()
-        statusObservation = nil
-        player.pause()
+        cancelAuxiliaryTasks()
+        detachCurrentPlayerItem()
 
         if excludingSources.isEmpty {
-            Task { [weak self] in
+            lyricsTask = Task { [weak self] in
                 let lyrics = await LyricsService.fetch(for: track)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id else { return }
                     self.lyricLines = lyrics.lines
@@ -619,7 +697,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsHasTranslation = lyrics.hasTranslation
                 }
             }
-            Task { [weak self] in
+            artworkTask = Task { [weak self] in
                 var bestURL = ArtworkURLUpgrader.upgrade(track.artworkURL)
                 if ArtworkURLUpgrader.needsSquareArtworkBackfill(bestURL),
                    let backfilled = await ArtworkImageCache.shared.backfillArtworkURL(
@@ -628,12 +706,14 @@ final class AudioPlayerManager: ObservableObject {
                    ) {
                     bestURL = backfilled
                 }
+                guard !Task.isCancelled else { return }
                 var loadedImg: UIImage?
                 if let bestURL {
                     loadedImg = await ArtworkImageCache.shared.image(for: bestURL)
                 }
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard let self, self.currentTrack?.id == track.id else { return }
+                    guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id else { return }
                     if let bestURL, bestURL != self.currentTrack?.artworkURL {
                         self.currentTrack?.artworkURL = bestURL
                         if self.queue.indices.contains(self.currentIndex),
@@ -647,14 +727,19 @@ final class AudioPlayerManager: ObservableObject {
                         self.nowPlayingAnimatedArtwork = nil
                         self.updateNowPlaying()
 
-                        // Synthesize iOS 26 3:4 Lock Screen full-screen animated poster in background
-                        Task { [weak self] in
+                        // Synthesize iOS 26 3:4 Lock Screen full-screen animated poster in background (cancellable)
+                        self.posterTask?.cancel()
+                        self.posterTask = Task { [weak self] in
+                            // Small delay so rapid skipping never spawns heavy video poster encodes.
+                            try? await Task.sleep(nanoseconds: 900_000_000)
+                            guard !Task.isCancelled else { return }
                             guard let assets = await LockScreenArtworkEngine.shared.preparePoster(
                                 trackID: track.id,
                                 sourceImage: loadedImg
                             ) else { return }
+                            guard !Task.isCancelled else { return }
                             await MainActor.run {
-                                guard let self, self.currentTrack?.id == track.id,
+                                guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id,
                                       let animated = LockScreenArtworkEngine.makeAnimatedArtwork(from: assets) else { return }
                                 self.nowPlayingAnimatedArtwork = animated
                                 self.updateNowPlaying()
@@ -762,7 +847,32 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func handleFinished() {
+    private func handleFinished(
+        generation: Int,
+        source: AudioService.ResolvedSource,
+        allowAutoFallback: Bool
+    ) async {
+        guard generation == loadGeneration else { return }
+        let played = currentTime()
+        let expected = currentTrack?.duration ?? 0
+        // If playback ended prematurely (e.g. truncated stream or 30s preview clip) and user didn't seek to the end,
+        // fall back to another audio source instead of unexpectedly skipping to the next song.
+        if allowAutoFallback,
+           !userDidSeekNearEnd,
+           source != .local && source != .demo,
+           expected >= 75,
+           played < expected * 0.55,
+           played < 55,
+           !failedSourcesForTrack.contains(source) {
+            await handleItemFailed(
+                generation: generation,
+                source: source,
+                reason: "音频流在 \(Int(played)) 秒处异常中断，自动切换其他音源",
+                allowAutoFallback: true
+            )
+            return
+        }
+
         switch repeatMode {
         case .one:
             seek(to: 0)
@@ -806,6 +916,9 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
             info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = currentIndex
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
             if nowPlayingArtworkTrackID == track.id {
                 if let art = nowPlayingArtwork {
                     info[MPMediaItemPropertyArtwork] = art

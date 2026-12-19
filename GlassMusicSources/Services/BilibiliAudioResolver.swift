@@ -142,32 +142,42 @@ enum BilibiliAudioResolver {
                 if (item.is_pay ?? 0) == 1 || (item.is_charge_video ?? false) {
                     continue
                 }
-                let nonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
-                var conf = RealAudioService.scoreQueryMatch(
+                let keywordNonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
+                let artistMatched = RealAudioService.matchesExpectedArtist(
+                    candidateTitle: cleanTitle,
+                    uploader: author,
+                    expectedArtist: track.artist
+                )
+                // On Bilibili (UGC platform), if the track has a known artist but neither the video title nor the uploader
+                // mentions that artist, it is almost certainly an amateur cover or unrelated video.
+                let nonOrig = keywordNonOrig || (!track.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !artistMatched)
+                var conf = RealAudioService.score(
                     candidateTitle: cleanTitle,
                     uploader: author,
                     duration: dur,
-                    rawQuery: trimmed,
+                    expectedTitle: track.title,
+                    expectedArtist: track.artist,
+                    expectedAlbum: track.album,
                     expectedDuration: track.duration
                 )
                 conf += AudioService.originalityAdjustment(candidateTitle: cleanTitle, expectedTitle: track.title)
+                if nonOrig && !keywordNonOrig {
+                    conf -= 0.30
+                }
                 if let dur {
                     if let expected = track.duration, expected >= 60 {
                         let diff = abs(dur - expected)
-                        if diff <= 12 {
-                            conf += 0.20
-                        } else if diff <= 25 {
-                            conf += 0.08
-                        } else if diff > 40 {
-                            conf -= 0.30
+                        if diff > 35 {
+                            conf -= 0.25
                         }
                     } else if dur >= 105 && dur <= 450 {
-                        conf += nonOrig ? 0.0 : 0.10
+                        conf += nonOrig ? 0.0 : 0.08
                     } else if dur < 50 || dur > 720 {
                         conf -= 0.28
                     }
                 }
-                conf = min(1.0, max(0.05, conf))
+                conf = min(1.0, max(0.0, conf))
+                guard conf >= 0.15 else { continue }
                 candidates.append(AudioService.AudioCandidate(
                     id: "bili:\(bvid)",
                     title: cleanTitle.isEmpty ? track.title : cleanTitle,
@@ -191,15 +201,16 @@ enum BilibiliAudioResolver {
 
     static func resolve(track: Track, query: String) async -> ResolvedAudio? {
         let candidates = await searchCandidates(track: track, query: query)
-        // Hard-block instrumentals / KTV / covers / mismatched-duration compilations during automatic resolution.
+        // Hard-block instrumentals / KTV / covers / low-confidence mismatches / wrong-duration compilations during automatic resolution.
         let strictOriginals = candidates.filter { cand in
             guard !cand.isLikelyNonOriginal else { return false }
+            guard cand.confidence >= 0.52 else { return false }
             if let expected = track.duration, expected >= 60, let dur = cand.duration {
-                if abs(dur - expected) > 45 { return false }
+                if abs(dur - expected) > 35 { return false }
             }
             return true
         }
-        for candidate in strictOriginals.prefix(6) {
+        for candidate in strictOriginals.prefix(5) {
             if let bvid = candidate.bvid, let audio = await resolveBvid(bvid) {
                 let verdict = await AudioService.probePlayable(audio, expectedDuration: track.duration)
                 if verdict.isValid {

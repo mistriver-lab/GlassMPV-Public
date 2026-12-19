@@ -131,14 +131,16 @@ struct FullPlayerView: View {
     @State private var selectedArtistName: String?
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
+    @State private var isCollapsing = false
     @State private var artworkSwipeOffset: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
             let dragFraction = min(max(dismissDragOffset / max(geo.size.height, 1), 0), 1)
             let dynamicCornerRadius: CGFloat = isDismissDragging ? min(dismissDragOffset * 0.28, 38) : 0
-            let safeTop = geo.safeAreaInsets.top
-            let safeBottom = geo.safeAreaInsets.bottom
+            let windowInsets = Self.hardwareSafeAreaInsets
+            let safeTop = max(geo.safeAreaInsets.top, windowInsets.top)
+            let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
 
             ZStack {
                 AmbientArtworkBackground(
@@ -171,12 +173,12 @@ struct FullPlayerView: View {
                             selectedArtistName = artistName
                         }
                     )
-                    .padding(.top, safeTop)
-                    .padding(.bottom, safeBottom)
+                    .padding(.top, safeTop + 6)
+                    .padding(.bottom, max(safeBottom, 12))
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
                     VStack(spacing: 14) {
-                        dragHandle
+                        dragHandle(screenHeight: geo.size.height)
                         Spacer(minLength: 4)
                         artwork(width: min(geo.size.width - 52, geo.size.height * 0.40))
                         Spacer(minLength: 4)
@@ -199,12 +201,13 @@ struct FullPlayerView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height + safeTop + safeBottom)
             .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
-            .scaleEffect(1.0 - dragFraction * 0.04, anchor: .top)
+            .scaleEffect(1.0 - dragFraction * 0.035, anchor: .top)
             .offset(y: max(dismissDragOffset, 0))
+            .allowsHitTesting(!isCollapsing)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12, coordinateSpace: .global)
                     .onChanged { value in
-                        guard !showLyrics else { return }
+                        guard !showLyrics, !isCollapsing else { return }
                         let dy = value.translation.height
                         let dx = abs(value.translation.width)
                         if !isDismissDragging {
@@ -215,7 +218,7 @@ struct FullPlayerView: View {
                         dismissDragOffset = max(0, dy)
                     }
                     .onEnded { value in
-                        guard !showLyrics, isDismissDragging else { return }
+                        guard !showLyrics, isDismissDragging, !isCollapsing else { return }
                         finishDismissDrag(
                             dy: value.translation.height,
                             predicted: value.predictedEndTranslation.height,
@@ -253,6 +256,15 @@ struct FullPlayerView: View {
         .ignoresSafeArea()
     }
 
+    private static var hardwareSafeAreaInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        return window?.safeAreaInsets ?? UIEdgeInsets(top: 54, left: 0, bottom: 34, right: 0)
+    }
+
     private func finishDismissDrag(dy: CGFloat, predicted: CGFloat, screenHeight: CGFloat) {
         let shouldDismiss = dy > 105 || predicted > 220
         if shouldDismiss {
@@ -266,25 +278,30 @@ struct FullPlayerView: View {
     }
 
     private func collapseSmoothly(screenHeight: CGFloat) {
+        guard !isCollapsing else { return }
+        isCollapsing = true
+        isDismissDragging = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.easeOut(duration: 0.22)) {
-            dismissDragOffset = max(screenHeight, 600)
+        // Single-pass pure GPU translation at native 120Hz ProMotion (no competing exit transition or opacity blend).
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.94)) {
+            dismissDragOffset = max(screenHeight, 600) + 120
         }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 190_000_000)
-            isDismissDragging = false
+            try? await Task.sleep(nanoseconds: 270_000_000)
             onCollapse()
         }
     }
 
-    private var dragHandle: some View {
+    private func dragHandle(screenHeight: CGFloat) -> some View {
         Capsule()
             .fill(Color.white.opacity(isDismissDragging ? 0.58 : 0.36))
             .frame(width: isDismissDragging ? 44 : 38, height: 5)
             .padding(.top, 6)
             .padding(.bottom, 4)
             .contentShape(Rectangle().inset(by: -16))
-            .onTapGesture(perform: onCollapse)
+            .onTapGesture {
+                collapseSmoothly(screenHeight: screenHeight)
+            }
             .animation(.easeOut(duration: 0.15), value: isDismissDragging)
     }
 

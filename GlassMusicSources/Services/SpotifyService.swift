@@ -164,7 +164,55 @@ final class SpotifyService: ObservableObject {
         if let refresh = refreshToken, await refreshAccessToken() {
             return accessToken
         }
+        if await refreshFromWebCookieIfAvailable() {
+            return accessToken
+        }
         return accessToken
+    }
+
+    /// Bridges WebLogin `sp_dc` cookie from Keychain into a Spotify Web Player Bearer token
+    /// so users who sign in via WebLoginSheet immediately unlock personalized Made For You & Liked Songs on Home.
+    @discardableResult
+    func refreshFromWebCookieIfAvailable() async -> Bool {
+        guard let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCookie.isEmpty else {
+            return false
+        }
+        let cookieHeader = rawCookie.contains("sp_dc=") ? rawCookie : "sp_dc=\(rawCookie)"
+        guard let url = URL(string: "https://open.spotify.com/get_access_token?reason=transport&productType=web_player") else {
+            return false
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        req.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return false
+            }
+            struct WebTokenResp: Decodable {
+                var accessToken: String?
+                var accessTokenExpirationTimestampMs: Int64?
+                var isAnonymous: Bool?
+            }
+            let decoded = try JSONDecoder().decode(WebTokenResp.self, from: data)
+            guard let token = decoded.accessToken, !token.isEmpty, decoded.isAnonymous != true else {
+                return false
+            }
+            accessToken = token
+            if let expMs = decoded.accessTokenExpirationTimestampMs {
+                tokenExpiry = Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0 - 60)
+            } else {
+                tokenExpiry = Date().addingTimeInterval(3000)
+            }
+            isLoggedIn = true
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func refreshAccessToken() async -> Bool {
