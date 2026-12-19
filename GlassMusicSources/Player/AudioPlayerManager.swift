@@ -402,10 +402,6 @@ final class AudioPlayerManager: ObservableObject {
 
     func previous() {
         guard !queue.isEmpty else { return }
-        if currentTime() > 3 {
-            seek(to: 0)
-            return
-        }
         if shuffleEnabled, shuffleOrder.count == queue.count, shuffleCursor > 0 {
             shuffleCursor -= 1
             currentIndex = shuffleOrder[shuffleCursor]
