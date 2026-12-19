@@ -60,6 +60,29 @@ struct AppleMusicLyricsContent: View {
             VStack(spacing: 0) {
                 dragHandle
                 headerBar
+                if player.lyricsSyncReport.isSuspicious, let reason = player.lyricsSyncReport.reason {
+                    Button {
+                        showSearchSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.badge.exclamationmark")
+                                .font(.caption2.bold())
+                            Text(reason)
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("切换")
+                                .font(.caption2.bold())
+                        }
+                        .foregroundStyle(Color.orange)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 8)
+                }
             }
             .contentShape(Rectangle())
             .highPriorityGesture(

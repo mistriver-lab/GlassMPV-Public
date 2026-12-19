@@ -873,4 +873,80 @@ final class GlassMusicTests: XCTestCase {
         let simp = Track(id: "t2", title: "说爱你", artist: "蔡依林")
         XCTAssertEqual(PinnedSourceStore.trackKey(for: trad), PinnedSourceStore.trackKey(for: simp))
     }
+
+    func testStableHashIsDeterministic() {
+        let h1 = StableHash.hex("我的收藏歌单")
+        let h2 = StableHash.hex("我的收藏歌单")
+        let h3 = StableHash.hex("另一个歌单")
+        XCTAssertEqual(h1, h2)
+        XCTAssertNotEqual(h1, h3)
+        XCTAssertEqual(h1.count, 16)
+    }
+
+    func testChartRankHistoryComputeDeltas() {
+        XCTAssertTrue(ChartRankHistory.computeDeltas(currentIDs: ["a", "b"], previousIDs: nil).isEmpty)
+        let deltas = ChartRankHistory.computeDeltas(
+            currentIDs: ["b", "c", "a", "d"],
+            previousIDs: ["a", "b", "c"]
+        )
+        XCTAssertEqual(deltas["b"], .up(1))
+        XCTAssertEqual(deltas["c"], .up(1))
+        XCTAssertEqual(deltas["a"], .down(2))
+        XCTAssertEqual(deltas["d"], .new)
+    }
+
+    func testChartRankHistoryExactTitleDedupKeepsDistinctSubstrings() {
+        let cards = [
+            NativeHomePlaylistCard(id: "1", title: "热歌榜", subtitle: "", artworkURL: nil, tracks: []),
+            NativeHomePlaylistCard(id: "2", title: "欧美热歌榜", subtitle: "", artworkURL: nil, tracks: []),
+            NativeHomePlaylistCard(id: "3", title: "新歌榜", subtitle: "", artworkURL: nil, tracks: [])
+        ]
+        let filtered = ChartRankHistory.dedupedCards(cards, excludingTitles: ["热歌榜"])
+        XCTAssertEqual(filtered.map(\.title), ["欧美热歌榜", "新歌榜"])
+    }
+
+    func testNonOriginalReasonCatchesBilibiliVocalStemAndSurroundUploads() {
+        XCTAssertEqual(
+            AudioService.nonOriginalReason(candidateTitle: "【HiRes无损-纯人声】【万妮达 Vinida】25°C", expectedTitle: "25°C"),
+            "纯人声/干声"
+        )
+        XCTAssertEqual(
+            AudioService.nonOriginalReason(candidateTitle: "[Hi-Res + 5.1声道] 25°C - 万妮达 | DTS/Dolby Atmos 杜比环绕全景声试音频", expectedTitle: "25°C"),
+            "5.1/杜比试音"
+        )
+        XCTAssertEqual(
+            AudioService.nonOriginalReason(candidateTitle: "Vinida Weng 万妮达 - 25°C (Dance Performance)", expectedTitle: "25°C"),
+            "舞蹈/舞台"
+        )
+        XCTAssertNil(
+            AudioService.nonOriginalReason(candidateTitle: "25°C - 万妮达 Vinida Weng 官方音源", expectedTitle: "25°C")
+        )
+    }
+
+    func testLyricSyncDetectorFlagsDurationDriftAndCorruptYRC() {
+        let sample = [
+            LyricLine(index: 0, time: 12.0, text: "Line 1"),
+            LyricLine(index: 1, time: 185.0, text: "Line 2")
+        ]
+        let ok = LyricSyncDetector.analyze(lines: sample, audioDuration: 186, lyricSourceDuration: 185)
+        XCTAssertFalse(ok.isSuspicious)
+
+        let drift = LyricSyncDetector.analyze(lines: sample, audioDuration: 198, lyricSourceDuration: 186)
+        XCTAssertTrue(drift.isSuspicious)
+        XCTAssertEqual(drift.driftSeconds ?? 0, 12, accuracy: 0.1)
+
+        let tailOver = LyricSyncDetector.analyze(
+            lines: [LyricLine(index: 0, time: 10, text: "A"), LyricLine(index: 1, time: 210, text: "B")],
+            audioDuration: 180,
+            lyricSourceDuration: nil
+        )
+        XCTAssertTrue(tailOver.isSuspicious)
+
+        let badYRC = [
+            LyricLine(index: 0, time: 0, text: "A"),
+            LyricLine(index: 1, time: 0, text: "B")
+        ]
+        XCTAssertFalse(LyricSyncDetector.isValidSyncedLines(badYRC, expectedDuration: 180))
+        XCTAssertTrue(LyricSyncDetector.isValidSyncedLines(sample, expectedDuration: 190))
+    }
 }

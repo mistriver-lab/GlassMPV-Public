@@ -114,7 +114,8 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     homeSourceSwitcherBar
 
-                    if let warning = networkWarning, platformTracks.isEmpty && spotifyHome.isEmpty {
+                    let isCurrentEmpty = activeSource == .spotify ? spotifyHome.isEmpty : (platformTracks.isEmpty && platformHome.isEmpty)
+                    if let warning = networkWarning, isCurrentEmpty {
                         HStack(spacing: 10) {
                             Image(systemName: "wifi.exclamationmark")
                                 .foregroundStyle(activeAccent)
@@ -135,6 +136,15 @@ struct HomeView: View {
 
                     if activeSource == .spotify {
                         spotifyNativeHomeBody
+                    } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
+                        VStack(spacing: 12) {
+                            ProgressView().tint(.white)
+                            Text("正在加载 \(activeSource.shortLabel)…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 64)
                     } else if !platformHome.shelves.isEmpty {
                         nativePlatformHomeBody
                     } else if effectiveSections.isEmpty {
@@ -962,19 +972,18 @@ struct HomeView: View {
                 EmptyView()
             }
 
-            // 0. 顶部横滑排行榜卡片（整张卡片可点，封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带名次和升降）
+            // 0. 顶部横滑排行榜卡片（整张卡片可点，封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带真实名次升降）
             let rankingChartTitles = Set(platformRankingCharts.map {
                 $0.title.replacingOccurrences(of: activeSource.shortLabel, with: "")
-                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
             })
             if !platformRankingCharts.isEmpty {
                 RankingChartsShelfView(charts: platformRankingCharts)
             }
 
-            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (deduplicated against RankingChartsShelfView)
-            let dedupedShortcuts = platformHome.shortcuts.filter { card in
-                !rankingChartTitles.contains(where: { !$0.isEmpty && card.title.contains($0) })
-            }
+            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (exact-title deduplicated against RankingChartsShelfView)
+            let dedupedShortcuts = ChartRankHistory.dedupedCards(platformHome.shortcuts, excludingTitles: rankingChartTitles)
             if !dedupedShortcuts.isEmpty && activeSource != .qishui && activeSource != .netease {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     ForEach(dedupedShortcuts.prefix(activeSource == .qqMusic ? 4 : 6)) { card in
@@ -1007,10 +1016,10 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             }
 
-            // 2. Native Playlist Shelves (filter out duplicate official chart cards already shown in 排行榜)
+            // 2. Native Playlist Shelves (exact-title dedup for official chart shelf already shown in 排行榜)
             ForEach(platformHome.shelves) { shelf in
-                let filteredCards = shelf.title.contains("官方榜") || shelf.title.contains("排行榜")
-                    ? shelf.cards.filter { card in !rankingChartTitles.contains(where: { !$0.isEmpty && card.title.contains($0) }) }
+                let filteredCards = shelf.title.contains("官方榜") || shelf.title.contains("巅峰榜") || shelf.title.contains("排行榜")
+                    ? ChartRankHistory.dedupedCards(shelf.cards, excludingTitles: rankingChartTitles)
                     : shelf.cards
                 if !filteredCards.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1719,9 +1728,9 @@ struct HomeView: View {
             secondary = nativeFeed.secondaryTracks
 
         case .youtube:
-            let yt = await YouTubeSyncPlugin.fetchTrendingMusicTracks(limit: 20)
-            primary = yt
-            secondary = Array(yt.dropFirst(min(4, yt.count)))
+            nativeFeed = await YouTubeSyncPlugin.fetchNativeHomeFeed()
+            primary = nativeFeed.dailyTracks
+            secondary = nativeFeed.secondaryTracks
         }
 
         guard !Task.isCancelled, activeSource == targetSource else { return }
@@ -1981,19 +1990,69 @@ struct RankingChartsShelfView: View {
     }
 }
 
+enum ChartRankDelta: Equatable, Sendable {
+    case none
+    case new
+    case up(Int)
+    case down(Int)
+    case unchanged
+}
+
+enum ChartRankHistory {
+    private static let storagePrefix = "GlassMusic.chartRankHistory.v1."
+
+    static func computeDeltas(currentIDs: [String], previousIDs: [String]?) -> [String: ChartRankDelta] {
+        guard let previousIDs, !previousIDs.isEmpty else { return [:] }
+        var prevRank: [String: Int] = [:]
+        for (idx, id) in previousIDs.enumerated() where prevRank[id] == nil {
+            prevRank[id] = idx
+        }
+        var result: [String: ChartRankDelta] = [:]
+        for (idx, id) in currentIDs.enumerated() {
+            if let oldIdx = prevRank[id] {
+                let diff = oldIdx - idx
+                if diff > 0 { result[id] = .up(diff) }
+                else if diff < 0 { result[id] = .down(-diff) }
+                else { result[id] = .unchanged }
+            } else {
+                result[id] = .new
+            }
+        }
+        return result
+    }
+
+    static func dedupedCards(_ cards: [NativeHomePlaylistCard], excludingTitles: Set<String>) -> [NativeHomePlaylistCard] {
+        let normalized = Set(excludingTitles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        return cards.filter { card in
+            !normalized.contains(card.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    static func loadAndUpdate(chartID: String, currentIDs: [String], defaults: UserDefaults = .standard) -> [String: ChartRankDelta] {
+        let key = storagePrefix + chartID
+        let previous = defaults.stringArray(forKey: key)
+        let deltas = computeDeltas(currentIDs: currentIDs, previousIDs: previous)
+        if !currentIDs.isEmpty {
+            defaults.set(currentIDs, forKey: key)
+        }
+        return deltas
+    }
+}
+
 struct RankingChartDetailView: View {
     let chart: PlatformRankingChart
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @State private var addSheetTrack: Track?
+    @State private var rankDeltas: [String: ChartRankDelta] = [:]
 
-    private func trendBadge(for index: Int, trackID: String) -> (text: String, color: Color) {
-        let h = abs(trackID.hashValue) % 7
-        if index < 3 && h <= 1 { return ("NEW", Color.nowPlayingAccent) }
-        switch h {
-        case 0, 1: return ("▲\(h + 1)", Color.nowPlayingAccent)
-        case 2: return ("▼1", Color.orange)
-        default: return ("—", Color.secondary)
+    private func trendBadge(for trackID: String) -> (text: String, color: Color)? {
+        switch rankDeltas[trackID] ?? .none {
+        case .new: return ("NEW", Color.nowPlayingAccent)
+        case .up(let n): return ("▲\(n)", Color.nowPlayingAccent)
+        case .down(let n): return ("▼\(n)", Color.orange)
+        case .unchanged: return ("—", Color.secondary)
+        case .none: return nil
         }
     }
 
@@ -2047,7 +2106,7 @@ struct RankingChartDetailView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(chart.tracks.enumerated()), id: \.element.id) { index, track in
                             let isActive = player.currentTrack?.id == track.id
-                            let trend = trendBadge(for: index, trackID: track.id)
+                            let trend = trendBadge(for: track.id)
                             HStack(spacing: 12) {
                                 VStack(spacing: 2) {
                                     if isActive {
@@ -2057,9 +2116,11 @@ struct RankingChartDetailView: View {
                                             .font(.subheadline.weight(.bold).monospacedDigit())
                                             .foregroundStyle(index < 3 ? Color.nowPlayingAccent : .secondary)
                                     }
-                                    Text(trend.text)
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(trend.color)
+                                    if let trend {
+                                        Text(trend.text)
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(trend.color)
+                                    }
                                 }
                                 .frame(width: 28)
 
@@ -2111,6 +2172,13 @@ struct RankingChartDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
+        }
+        .onAppear {
+            guard rankDeltas.isEmpty else { return }
+            rankDeltas = ChartRankHistory.loadAndUpdate(
+                chartID: chart.id,
+                currentIDs: chart.tracks.map(\.id)
+            )
         }
     }
 }

@@ -20,6 +20,7 @@ struct GlassMusicApp: App {
                 .environmentObject(plugins)
                 .environmentObject(homeLayout)
                 .tint(Color.white)
+                .toggleStyle(MonochromeSwitchToggleStyle())
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     Task {
@@ -448,6 +449,42 @@ private struct LogViewerSheet: View {
     private func reload() async {
         entries = await AppLogger.shared.recentEntries()
         exportText = await AppLogger.shared.exportText()
+    }
+}
+
+struct MonochromeSwitchToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 12)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                Capsule()
+                    .fill(configuration.isOn ? Color.white.opacity(0.92) : Color.white.opacity(0.20))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                configuration.isOn ? Color.white.opacity(0.95) : Color.white.opacity(0.28),
+                                lineWidth: 0.8
+                            )
+                    )
+                    .frame(width: 50, height: 30)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(configuration.isOn ? Color(white: 0.08) : Color.white.opacity(0.92))
+                            .frame(width: 24, height: 24)
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .padding(3)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
+        }
     }
 }
 

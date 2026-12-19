@@ -236,7 +236,11 @@ enum AudioService {
         "手书", "宅舞", "编舞", "练习室", "直拍", "fancam", "高燃", "踩点", "剪辑", "amv", "mad",
         "dj版", "慢摇", "mashup", "bootleg", "加速版", "变速", "0.8x", "0.9x", "1.2x", "1.5x", "2.0x", "降调", "升调", "现场版",
         "sped up", "sped-up", "slowed", "reverb", "8d", "3d环绕", "nightcore", "instrumental", "off vocal", "karaoke", "ktv", "ktv版", "vocal only",
-        "人声版", "人声提取", "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
+        "人声版", "人声提取", "纯人声", "去人声", "提取人声", "分离人声", "干声", "无伴奏",
+        "5.1声道", "7.1声道", "5.1", "7.1", "杜比", "dolby", "atmos", "dts", "全景声", "环绕声", "环绕音", "空间音频", "试音频", "发烧试音", "音质测试", "无损试音",
+        "dance performance", "dance practice", "choreography", "performance video", "打歌", "舞台", "编舞版",
+        "livehouse", "巡回", "音乐会", "跨年", "晚会", "春晚", "翻配", "混音版", "电音版", "摇滚版", "民谣版", "交响版", "抒情版", "慢速", "倍速", "卡点", "bgm版", "剪辑版",
+        "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
         "八音盒", "唢呐", "二胡版", "古筝版", "acapella", "acappella", "unplugged", "acoustic", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits",
         "翻奏", "ai版", "饭拍", "live版", "一镜到底"
     ]
@@ -249,6 +253,27 @@ enum AudioService {
     private static let originalBonusKeywords: [String] = [
         "官方", "official", "mv", "hi-res", "hires", "flac", "无损", "动态歌词", "歌词版", "audio"
     ]
+
+    /// Returns a human-readable category when a candidate title indicates a non-original/stem/test upload.
+    static func nonOriginalReason(candidateTitle: String, expectedTitle: String) -> String? {
+        let cand = ArtistNormalizer.toSimplifiedChinese(candidateTitle).lowercased()
+        let exp = ArtistNormalizer.toSimplifiedChinese(expectedTitle).lowercased()
+        let categories: [(label: String, keywords: [String])] = [
+            ("纯人声/干声", ["纯人声", "人声版", "人声提取", "提取人声", "分离人声", "干声", "清唱", "vocal only", "acapella", "acappella", "无伴奏"]),
+            ("5.1/杜比试音", ["5.1声道", "7.1声道", "5.1", "7.1", "杜比", "dolby", "atmos", "dts", "全景声", "环绕声", "环绕音", "3d环绕", "空间音频", "试音频", "发烧试音", "音质测试", "无损试音"]),
+            ("舞蹈/舞台", ["dance performance", "dance practice", "choreography", "performance video", "打歌", "舞台", "直拍", "fancam", "练习室", "编舞", "宅舞", "翻跳"]),
+            ("伴奏/纯音乐", ["伴奏", "纯伴奏", "和声伴奏", "消音", "无人声", "去人声", "伴唱", "纯音乐", "乐器版", "器乐版", "instrumental", "off vocal", "karaoke", "ktv", "ktv版"]),
+            ("翻唱/二创", ["翻唱", "翻唱版", "ai翻唱", "翻自", "翻弹", "翻奏", "翻录", "完整翻唱", "cover by", "二创", "翻配", "ai版", "填词", "改词"]),
+            ("现场/演出", ["现场版", "live版", "演唱会", "巡演", "巡回", "音乐节", "音乐会", "livehouse", "跨年", "晚会", "春晚", "音综", "纯享", "街头", "路演", "驻唱", "饭拍"]),
+            ("变速/Remix", ["dj版", "慢摇", "mashup", "bootleg", "加速版", "变速", "慢速", "倍速", "降调", "升调", "sped up", "sped-up", "slowed", "nightcore", "0.8x", "0.9x", "1.2x", "1.5x", "2.0x"])
+        ]
+        for cat in categories {
+            for kw in cat.keywords where cand.contains(kw) && !exp.contains(kw) {
+                return cat.label
+            }
+        }
+        return isLikelyNonOriginal(candidateTitle: candidateTitle, expectedTitle: expectedTitle) ? "非原唱版本" : nil
+    }
 
     /// Detects covers, instrumentals, tutorials, reactions, and sped-up edits unless the expected title itself asks for them.
     static func isLikelyNonOriginal(candidateTitle: String, expectedTitle: String) -> Bool {

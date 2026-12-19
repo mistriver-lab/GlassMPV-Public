@@ -52,6 +52,7 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyricsSynced = false
     @Published private(set) var lyricsSourceName: String = ""
     @Published private(set) var lyricsHasTranslation = false
+    @Published private(set) var lyricsSyncReport: LyricSyncReport = .ok
     @Published var shuffleEnabled = false {
         didSet {
             if shuffleEnabled {
@@ -617,6 +618,11 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsSynced = lyrics.isSynced
                     self.lyricsSourceName = lyrics.sourceName
                     self.lyricsHasTranslation = lyrics.hasTranslation
+                    self.lyricsSyncReport = LyricSyncDetector.analyze(
+                        lines: lyrics.lines,
+                        audioDuration: self.duration > 0 ? self.duration : candidate.duration ?? track.duration,
+                        lyricSourceDuration: lyrics.sourceDuration
+                    )
                 }
             }
         }
@@ -1055,6 +1061,11 @@ final class AudioPlayerManager: ObservableObject {
         lyricsSynced = option.isSynced
         lyricsSourceName = option.sourceName
         lyricsHasTranslation = option.hasTranslation
+        lyricsSyncReport = LyricSyncDetector.analyze(
+            lines: option.lines,
+            audioDuration: duration > 0 ? duration : currentTrack?.duration,
+            lyricSourceDuration: option.duration
+        )
     }
 
     // MARK: - Loading
@@ -1079,6 +1090,7 @@ final class AudioPlayerManager: ObservableObject {
             lyricsSynced = false
             lyricsSourceName = ""
             lyricsHasTranslation = false
+            lyricsSyncReport = .ok
             lyricsOffset = storedLyricsOffset(for: track) ?? 0
             onTrackStarted?(track)
             if autoPlayEnabled && repeatMode != .one && remainingUpcomingCount == 0 {
@@ -1101,6 +1113,11 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsSynced = lyrics.isSynced
                     self.lyricsSourceName = lyrics.sourceName
                     self.lyricsHasTranslation = lyrics.hasTranslation
+                    self.lyricsSyncReport = LyricSyncDetector.analyze(
+                        lines: lyrics.lines,
+                        audioDuration: self.duration > 0 ? self.duration : track.duration,
+                        lyricSourceDuration: lyrics.sourceDuration
+                    )
                 }
             }
             artworkTask = Task { [weak self] in

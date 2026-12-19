@@ -13,12 +13,64 @@ struct LyricsSearchOption: Identifiable, Hashable, Sendable {
     var duration: TimeInterval? = nil
 }
 
+// MARK: - Automatic Lyric Sync & Drift Detection
+
+struct LyricSyncReport: Equatable, Sendable {
+    let isSuspicious: Bool
+    let driftSeconds: TimeInterval?
+    let reason: String?
+
+    static let ok = LyricSyncReport(isSuspicious: false, driftSeconds: nil, reason: nil)
+}
+
+enum LyricSyncDetector {
+    /// Checks whether lyric timing likely drifts from the playing audio using duration & end-timestamp signals.
+    static func analyze(lines: [LyricLine], audioDuration: TimeInterval?, lyricSourceDuration: TimeInterval?) -> LyricSyncReport {
+        guard !lines.isEmpty else { return .ok }
+        if let audioDur = audioDuration, audioDur >= 30,
+           let sourceDur = lyricSourceDuration, sourceDur >= 30 {
+            let diff = audioDur - sourceDur
+            if abs(diff) > 6.0 {
+                let absSec = Int(abs(diff).rounded())
+                let msg = diff > 0
+                    ? "当前音源比歌词版本长约 \(absSec)s（可能含 MV 前奏/片尾）"
+                    : "当前音源比歌词版本短约 \(absSec)s（可能是剪辑/电台版）"
+                return LyricSyncReport(isSuspicious: true, driftSeconds: diff, reason: msg)
+            }
+        }
+        if let audioDur = audioDuration, audioDur >= 30,
+           let lastTime = lines.map(\.time).filter({ $0 >= 0 }).max(),
+           lastTime > audioDur + 5.0 {
+            let over = Int((lastTime - audioDur).rounded())
+            return LyricSyncReport(
+                isSuspicious: true,
+                driftSeconds: -(lastTime - audioDur),
+                reason: "歌词末尾超出音频 \(over)s，可能匹配到其他版本"
+            )
+        }
+        return .ok
+    }
+
+    /// Rejects corrupted YRC word-synced payloads whose timestamps are all zero or non-monotonic.
+    static func isValidSyncedLines(_ lines: [LyricLine], expectedDuration: TimeInterval?) -> Bool {
+        let times = lines.map(\.time).filter { $0 >= 0 }
+        guard times.count >= 2 else { return false }
+        let uniqueCount = Set(times.map { Int($0 * 10) }).count
+        guard uniqueCount >= 2 else { return false }
+        if let dur = expectedDuration, dur >= 30, let maxTime = times.max(), maxTime > dur + 30 {
+            return false
+        }
+        return true
+    }
+}
+
 enum LyricsService {
     struct Result: Sendable {
         var lines: [LyricLine]
         var isSynced: Bool
         var sourceName: String = "LRCLIB"
         var hasTranslation: Bool = false
+        var sourceDuration: TimeInterval? = nil
     }
 
     static func fetch(for track: Track) async -> Result {
@@ -197,7 +249,7 @@ enum LyricsService {
                 }
             )
         }
-        return Result(lines: converted, isSynced: result.isSynced, sourceName: result.sourceName, hasTranslation: result.hasTranslation)
+        return Result(lines: converted, isSynced: result.isSynced, sourceName: result.sourceName, hasTranslation: result.hasTranslation, sourceDuration: result.sourceDuration)
     }
 
     private static func convertOptionForDisplay(_ option: LyricsSearchOption) -> LyricsSearchOption {
@@ -240,25 +292,54 @@ enum LyricsService {
             items.append(URLQueryItem(name: "duration", value: String(Int(duration))))
         }
         components?.queryItems = items
-        guard let url = components?.url else { return nil }
+        guard let url = components?.url else { return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration) }
         do {
             let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 6))
             if let http = response as? HTTPURLResponse, http.statusCode == 404 {
-                return nil
+                return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration)
             }
             let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: data)
             let synced = LyricParser.parse(decoded.syncedLyrics)
             if !synced.isEmpty {
-                return Result(lines: synced, isSynced: true, sourceName: "LRCLIB")
+                return Result(lines: synced, isSynced: true, sourceName: "LRCLIB", sourceDuration: track.duration)
             }
             let plain = LyricParser.parsePlain(decoded.plainLyrics)
             if !plain.isEmpty {
-                return Result(lines: plain, isSynced: false, sourceName: "LRCLIB (纯文本)")
+                return Result(lines: plain, isSynced: false, sourceName: "LRCLIB (纯文本)", sourceDuration: track.duration)
             }
-            return nil
+            return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration)
         } catch {
-            return nil
+            return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration)
         }
+    }
+
+    private static func searchBestLRCLIB(cleanTitle: String, cleanArtist: String, expectedDuration: TimeInterval?) async -> Result? {
+        let query = "\(cleanTitle) \(cleanArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let options = await searchLRCLIB(query: query)
+        let pool = options.isEmpty && !cleanArtist.isEmpty ? await searchLRCLIB(query: cleanTitle) : options
+        let ranked = pool.map { opt -> (LyricsSearchOption, Double) in
+            let s = scoreCandidate(
+                candidateTitle: opt.title,
+                candidateArtist: opt.artist,
+                candidateDuration: opt.duration,
+                expectedTitle: cleanTitle,
+                expectedArtist: cleanArtist,
+                expectedDuration: expectedDuration,
+                isSynced: opt.isSynced
+            )
+            return (opt, s)
+        }
+        .filter { $0.1 >= 0.25 }
+        .sorted { $0.1 > $1.1 }
+        guard let best = ranked.first?.0 else { return nil }
+        return Result(
+            lines: best.lines,
+            isSynced: best.isSynced,
+            sourceName: best.sourceName,
+            hasTranslation: best.hasTranslation,
+            sourceDuration: best.duration
+        )
     }
 
     private static func searchLRCLIB(query: String) async -> [LyricsSearchOption] {
@@ -293,11 +374,14 @@ enum LyricsService {
     private static func fetchBestFromNetEase(title: String, artist: String, expectedDuration: TimeInterval?) async -> Result? {
         let query = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return nil }
-        let candidates = await searchNetEaseSongCandidates(query: query, limit: 6)
+        var candidates = await searchNetEaseSongCandidates(query: query, limit: 12)
+        if candidates.isEmpty && !artist.isEmpty {
+            candidates = await searchNetEaseSongCandidates(query: title, limit: 12)
+        }
         guard !candidates.isEmpty else { return nil }
 
-        let ranked = candidates
-            .map { song -> (NetEaseLyricsSong, Double) in
+        let pickBest: ([NetEaseLyricsSong], Double) -> [(NetEaseLyricsSong, Double)] = { pool, minScore in
+            pool.map { song -> (NetEaseLyricsSong, Double) in
                 let sTitle = song.name ?? ""
                 let sArtist = song.artists?.map { $0.name ?? "" }.joined(separator: " ") ?? ""
                 let sDur = song.duration.map { TimeInterval($0) / 1000.0 }
@@ -312,10 +396,22 @@ enum LyricsService {
                 )
                 return (song, s)
             }
-            .filter { $0.1 >= 0.35 }
+            .filter { $0.1 >= minScore }
             .sorted { $0.1 > $1.1 }
+        }
 
-        for (song, _) in ranked.prefix(3) {
+        // Strict pass first; if nothing clears 0.35 (e.g. bilingual artist name mismatch on exact title+duration),
+        // allow a slightly relaxed retry so existing lyrics aren't hidden as "无歌词".
+        var ranked = pickBest(candidates, 0.35)
+        if ranked.isEmpty {
+            ranked = pickBest(candidates, 0.20)
+        }
+        if ranked.isEmpty && !artist.isEmpty {
+            let titleOnly = await searchNetEaseSongCandidates(query: title, limit: 12)
+            ranked = pickBest(titleOnly, 0.25)
+        }
+
+        for (song, _) in ranked.prefix(5) {
             guard let songID = song.id else { continue }
             if let option = await fetchNetEaseSongLyric(
                 id: songID,
@@ -327,7 +423,8 @@ enum LyricsService {
                     lines: option.lines,
                     isSynced: option.isSynced,
                     sourceName: option.sourceName,
-                    hasTranslation: option.hasTranslation
+                    hasTranslation: option.hasTranslation,
+                    sourceDuration: option.duration
                 )
             }
         }
@@ -377,7 +474,9 @@ enum LyricsService {
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
             let resp = try JSONDecoder().decode(NetEaseLyricPayload.self, from: data)
-            let yrc = LyricParser.parseNetEaseYRC(resp.yrc?.lyric)
+            let rawYrc = LyricParser.parseNetEaseYRC(resp.yrc?.lyric)
+            let yrcValid = LyricSyncDetector.isValidSyncedLines(rawYrc, expectedDuration: duration)
+            let yrc = yrcValid ? rawYrc : []
             let orig = yrc.isEmpty ? LyricParser.parse(resp.lrc?.lyric) : yrc
             let trans = LyricParser.parse(resp.tlyric?.lyric)
             if !orig.isEmpty {

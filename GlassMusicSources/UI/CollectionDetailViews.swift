@@ -471,7 +471,7 @@ struct AppleMusicPlaylistDetailView: View {
                             if liveLocalPlaylist == nil && !displayedTracks.isEmpty {
                                 Button {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    let id = remotePlaylistToFetch.map { "plugin:\($0.sourcePlatform):\($0.remoteID)" } ?? "playlist:\(title.hashValue)"
+                                    let id = remotePlaylistToFetch.map { "plugin:\($0.sourcePlatform):\($0.remoteID)" } ?? "playlist:\(StableHash.hex(title))"
                                     library.upsertSyncedPlaylist(id: id, name: title, tracks: displayedTracks)
                                     savedBanner = "已保存到资料库歌单"
                                     GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已保存到资料库", subtitle: title, tint: accentTint)
