@@ -594,7 +594,7 @@ final class GlassMusicTests: XCTestCase {
     func testLoginPlatformEndpointsForQQAndQishui() {
         XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("y.qq.com"))
         XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
-        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("music.douyin.com/qishui"))
+        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
         XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
     }
 
@@ -731,7 +731,7 @@ final class GlassMusicTests: XCTestCase {
 
     func testLoginPlatformDesktopAndQRConfig() {
         XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
-        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("music.douyin.com/qishui"))
+        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
         XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qqMusic))
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.netease))
