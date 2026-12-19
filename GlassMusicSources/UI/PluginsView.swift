@@ -211,57 +211,48 @@ struct PluginsCenterView: View {
                 Text("专为无签自签 IPA 打造，无需 iCloud 付费容器即可跨设备双向同步所有歌单、红心收藏与黑名单。")
             }
 
-            // MARK: 高级插件配置
-            Section("平台插件与高级配置") {
-                ForEach(PluginManager.builtInPlugins) { plugin in
-                    Button {
-                        selectedPlugin = plugin
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: plugin.systemIcon)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(Color.white)
-                                .frame(width: 42, height: 42)
-                                .background(iconColor(for: plugin.id), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            // MARK: 高级平台配置（折叠收纳，避免「插件」干扰日常使用）
+            Section {
+                DisclosureGroup("高级平台配置") {
+                    ForEach(PluginManager.builtInPlugins) { plugin in
+                        Button {
+                            selectedPlugin = plugin
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: plugin.systemIcon)
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(iconColor(for: plugin.id), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(plugin.name)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    Text("v\(plugin.version)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(plugin.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                HStack(spacing: 6) {
-                                    ForEach(plugin.capabilities, id: \.rawValue) { cap in
-                                        Text(cap.rawValue)
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(Color.appleMusicPink)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.appleMusicPink.opacity(0.14), in: Capsule())
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(plugin.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Text(statusBadge(for: plugin.id))
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(isConnected(plugin.id) ? Color.green : Color.secondary)
                                     }
-                                    Spacer()
-                                    Text(statusBadge(for: plugin.id))
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(isConnected(plugin.id) ? Color.green : Color.secondary)
+                                    Text(plugin.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
                                 }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.tertiary)
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.tertiary)
+                            .padding(.vertical, 3)
                         }
-                        .padding(.vertical, 4)
                     }
                 }
+            } footer: {
+                Text("平台发现与歌单同步底层引擎默认自动运行，一般无需手动配置。")
             }
         }
-        .navigationTitle("账号与插件中心")
+        .navigationTitle("账号与音源管理")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 EditButton()

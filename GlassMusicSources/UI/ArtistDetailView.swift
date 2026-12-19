@@ -20,12 +20,14 @@ struct ArtistDetailView: View {
     @State private var sourceNotice: String?
     @State private var addSheetTrack: Track?
     @State private var showAllTopTracks = false
+    @State private var bioExpanded = false
 
     private var normalizedName: String {
-        ArtistNormalizer.normalizeSingle(artistName)
+        TextDisplayConverter.display(ArtistNormalizer.normalizeSingle(artistName))
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 heroHeader
@@ -47,6 +49,10 @@ struct ArtistDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else if let profile {
+                    if let latest = profile.albums.first ?? profile.singlesAndEPs.first {
+                        latestReleaseSection(latest)
+                    }
+
                     if !profile.topTracks.isEmpty {
                         topSongsSection(profile.topTracks)
                     }
@@ -63,6 +69,10 @@ struct ArtistDetailView: View {
                         similarArtistsSection(profile.similarArtists)
                     }
 
+                    if let bio = profile.bio, !bio.isEmpty {
+                        artistBioSection(TextDisplayConverter.display(bio))
+                    }
+
                     if profile.topTracks.isEmpty && profile.albums.isEmpty {
                         ContentUnavailableView(
                             "暂无更多作品",
@@ -76,6 +86,10 @@ struct ArtistDetailView: View {
             .padding(.bottom, 110)
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .bottomTrailing) {
+            LocateNowPlayingButton(tracks: profile?.topTracks ?? [], proxy: scrollProxy)
+        }
+        }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -291,7 +305,7 @@ struct ArtistDetailView: View {
                     .font(.title3.bold())
                 Spacer()
                 if tracks.count > 8 {
-                    Button(showAllTopTracks ? "收起" : "查看全部") {
+                    Button(showAllTopTracks ? "收起" : "查看全部（\(tracks.count) 首）") {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             showAllTopTracks.toggle()
                         }
@@ -304,6 +318,7 @@ struct ArtistDetailView: View {
 
             LazyVStack(spacing: 0) {
                 ForEach(visible) { track in
+                    let isActive = player.currentTrack?.id == track.id
                     HStack(spacing: 12) {
                         Button {
                             Task { await player.play(track: track, in: tracks) }
@@ -311,11 +326,16 @@ struct ArtistDetailView: View {
                             HStack(spacing: 12) {
                                 ArtworkView(url: track.artworkURL, size: 48, cornerRadius: 8)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(track.displayTitle)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
-                                        .lineLimit(1)
-                                    Text(track.album.isEmpty ? track.displayArtist : track.album)
+                                    HStack(spacing: 5) {
+                                        if isActive {
+                                            NowPlayingBars(isPlaying: player.isPlaying)
+                                        }
+                                        Text(track.displayTitle)
+                                            .font(.body.weight(isActive ? .semibold : .medium))
+                                            .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
+                                            .lineLimit(1)
+                                    }
+                                    Text(track.album.isEmpty ? track.displayArtist : TextDisplayConverter.display(track.album))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -339,6 +359,8 @@ struct ArtistDetailView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 7)
+                    .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                    .id(track.id)
                     .contextMenu {
                         TrackMenuButtons(track: track) {
                             addSheetTrack = track
@@ -354,9 +376,21 @@ struct ArtistDetailView: View {
 
     private func albumShelfSection(title: String, albums: [PublicAlbum]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.title3.bold())
-                .padding(.horizontal, 20)
+            HStack {
+                Text(title)
+                    .font(.title3.bold())
+                Spacer()
+                if albums.count > 2 {
+                    NavigationLink {
+                        ArtistAlbumsGridView(title: "\(normalizedName) · 全部\(title)", albums: albums)
+                    } label: {
+                        Text("查看全部（\(albums.count)）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.appleMusicPink)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
@@ -417,5 +451,62 @@ struct ArtistDetailView: View {
                 .padding(.horizontal, 20)
             }
         }
+    }
+
+    private func artistBioSection(_ bio: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("艺人简介")
+                .font(.title3.bold())
+            Text(bio)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(bioExpanded ? nil : 4)
+            Button(bioExpanded ? "收起简介" : "展开全部简介") {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    bioExpanded.toggle()
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.appleMusicPink)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 20)
+    }
+}
+
+private struct ArtistAlbumsGridView: View {
+    let title: String
+    let albums: [PublicAlbum]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
+                ForEach(albums) { album in
+                    NavigationLink {
+                        AppleMusicAlbumDetailView(album: album)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ArtworkView(url: album.artworkURL, size: 162, cornerRadius: 12)
+                                .frame(maxWidth: .infinity)
+                            Text(TextDisplayConverter.display(album.name))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(album.trackCount > 0 ? "\(album.trackCount) 首歌曲" : album.artist)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 110)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

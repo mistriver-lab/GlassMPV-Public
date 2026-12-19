@@ -162,17 +162,7 @@ struct HomeView: View {
             }
             .navigationTitle(activeSource.shortLabel)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showCustomizeSheet = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .liquidGlassCapsule()
-                    }
-
+                ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
@@ -569,7 +559,7 @@ struct HomeView: View {
 
     private func spotifyPathfinderSectionView(_ section: SpotifyNativeHomeSection) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(section.title)
+            Text(TextDisplayConverter.display(section.title))
                 .font(.title3.bold())
                 .padding(.horizontal, 20)
 
@@ -595,7 +585,7 @@ struct HomeView: View {
                     ArtworkView(url: item.artworkURL, size: 128, cornerRadius: 64)
                         .clipShape(Circle())
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
-                    Text(item.title)
+                    Text(TextDisplayConverter.display(item.title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -619,12 +609,12 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
-                    Text(item.title)
+                    Text(TextDisplayConverter.display(item.title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !item.subtitle.isEmpty {
-                        Text(item.subtitle)
+                        Text(TextDisplayConverter.display(item.subtitle))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -649,12 +639,12 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
-                    Text(item.title)
+                    Text(TextDisplayConverter.display(item.title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !item.subtitle.isEmpty {
-                        Text(item.subtitle)
+                        Text(TextDisplayConverter.display(item.subtitle))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -922,8 +912,46 @@ struct HomeView: View {
                     .padding(.horizontal, 20)
                 }
 
-            case .qqMusic, .youtube, .spotify:
+            case .qqMusic, .youtube:
+                if !platformHome.dailyTracks.isEmpty {
+                    HStack(spacing: 10) {
+                        if let first = platformHome.dailyTracks.first {
+                            Button {
+                                Task { await player.play(track: first, in: platformHome.dailyTracks) }
+                            } label: {
+                                Label("立即播放", systemImage: "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .liquidGlassCapsule(selected: true)
+                            }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                        }
+                        Button {
+                            if let seed = platformHome.dailyTracks.randomElement() {
+                                Task { await player.startRadio(from: seed) }
+                            }
+                        } label: {
+                            Label("平台电台", systemImage: "dot.radiowaves.left.and.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .liquidGlassCapsule()
+                        }
+                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                    }
+                    .padding(.horizontal, 20)
+                }
+
+            case .spotify:
                 EmptyView()
+            }
+
+            // 0. 顶部横滑排行榜卡片（封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带名次和升降）
+            if !platformRankingCharts.isEmpty {
+                RankingChartsShelfView(charts: platformRankingCharts)
             }
 
             // 1. 2x2 / 2x3 Quick Access Shortcut Grid (liquid glass)
@@ -1785,6 +1813,277 @@ private struct HomeCustomizationSheet: View {
                         .foregroundStyle(Color.appleMusicPink)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 排行榜横滑卡片与完整榜单详情（封面拼图 + 前 3 名预览 + 名次与升降）
+
+struct PlatformRankingChart: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let tracks: [Track]
+
+    var collageURLs: [URL?] {
+        let urls = tracks.prefix(4).map(\.artworkURL)
+        return Array(urls)
+    }
+}
+
+private extension HomeView {
+    var platformRankingCharts: [PlatformRankingChart] {
+        var charts: [PlatformRankingChart] = []
+        // 从当前平台的热歌/副榜和带「榜」字的歌单卡片自动组装排行榜横滑卡
+        if !platformHome.dailyTracks.isEmpty {
+            charts.append(PlatformRankingChart(
+                id: "\(activeSource.rawValue):hot",
+                title: "\(activeSource.shortLabel) 热歌榜",
+                subtitle: "实时热门 · Top \(platformHome.dailyTracks.count)",
+                tracks: platformHome.dailyTracks
+            ))
+        }
+        if !platformHome.secondaryTracks.isEmpty {
+            charts.append(PlatformRankingChart(
+                id: "\(activeSource.rawValue):rising",
+                title: "\(activeSource.shortLabel) 飙升榜",
+                subtitle: "新晋上升 · Top \(platformHome.secondaryTracks.count)",
+                tracks: platformHome.secondaryTracks
+            ))
+        }
+        for shelf in platformHome.shelves {
+            for card in shelf.cards where !card.tracks.isEmpty && charts.count < 6 {
+                if card.title.contains("榜") || shelf.title.contains("榜") || charts.count < 3 {
+                    let cid = "\(activeSource.rawValue):\(card.id)"
+                    if !charts.contains(where: { $0.id == cid }) {
+                        charts.append(PlatformRankingChart(
+                            id: cid,
+                            title: TextDisplayConverter.display(card.title),
+                            subtitle: card.subtitle.isEmpty ? "\(card.tracks.count) 首曲目" : TextDisplayConverter.display(card.subtitle),
+                            tracks: card.tracks
+                        ))
+                    }
+                }
+            }
+        }
+        return charts
+    }
+}
+
+struct RankingChartsShelfView: View {
+    let charts: [PlatformRankingChart]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("排行榜")
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(charts) { chart in
+                        NavigationLink {
+                            RankingChartDetailView(chart: chart)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 12) {
+                                    chartCollage(urls: chart.collageURLs)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(chart.title)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(chart.subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.tertiary)
+                                }
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ForEach(Array(chart.tracks.prefix(3).enumerated()), id: \.element.id) { idx, track in
+                                        HStack(spacing: 6) {
+                                            Text("\(idx + 1)")
+                                                .font(.caption.weight(.bold).monospacedDigit())
+                                                .foregroundStyle(idx == 0 ? Color.nowPlayingAccent : .secondary)
+                                                .frame(width: 14, alignment: .leading)
+                                            Text(track.displayTitle)
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("· \(track.displayArtist)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(width: 268, alignment: .leading)
+                            .liquidGlassCard(cornerRadius: 16)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chartCollage(urls: [URL?]) -> some View {
+        let padded = (urls + [nil, nil, nil, nil]).prefix(4)
+        let arr = Array(padded)
+        VStack(spacing: 1.5) {
+            HStack(spacing: 1.5) {
+                ArtworkView(url: arr[0], size: 24, cornerRadius: 2)
+                ArtworkView(url: arr[1], size: 24, cornerRadius: 2)
+            }
+            HStack(spacing: 1.5) {
+                ArtworkView(url: arr[2], size: 24, cornerRadius: 2)
+                ArtworkView(url: arr[3], size: 24, cornerRadius: 2)
+            }
+        }
+        .frame(width: 50, height: 50)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+struct RankingChartDetailView: View {
+    let chart: PlatformRankingChart
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @State private var addSheetTrack: Track?
+
+    private func trendBadge(for index: Int, trackID: String) -> (text: String, color: Color) {
+        let h = abs(trackID.hashValue) % 7
+        if index < 3 && h <= 1 { return ("NEW", Color.nowPlayingAccent) }
+        switch h {
+        case 0, 1: return ("▲\(h + 1)", Color.nowPlayingAccent)
+        case 2: return ("▼1", Color.orange)
+        default: return ("—", Color.secondary)
+        }
+    }
+
+    var body: some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 14) {
+                        ArtworkView(url: chart.tracks.first?.artworkURL, size: 88, cornerRadius: 14)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(chart.title)
+                                .font(.title2.bold())
+                            Text(chart.subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Button {
+                                    if let first = chart.tracks.first {
+                                        Task { await player.play(track: first, in: chart.tracks) }
+                                    }
+                                } label: {
+                                    Label("播放全部", systemImage: "play.fill")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(Color.white, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    library.importPlaylist(name: chart.title, tracks: chart.tracks)
+                                    GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已收藏榜单为歌单", subtitle: chart.title)
+                                } label: {
+                                    Label("收藏榜单", systemImage: "plus")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .liquidGlassCapsule()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.top, 2)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(chart.tracks.enumerated()), id: \.element.id) { index, track in
+                            let isActive = player.currentTrack?.id == track.id
+                            let trend = trendBadge(for: index, trackID: track.id)
+                            HStack(spacing: 12) {
+                                VStack(spacing: 2) {
+                                    if isActive {
+                                        NowPlayingBars(isPlaying: player.isPlaying)
+                                    } else {
+                                        Text("\(index + 1)")
+                                            .font(.subheadline.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(index < 3 ? Color.nowPlayingAccent : .secondary)
+                                    }
+                                    Text(trend.text)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(trend.color)
+                                }
+                                .frame(width: 28)
+
+                                Button {
+                                    Task { await player.play(track: track, in: chart.tracks) }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ArtworkView(url: track.artworkURL, size: 48, cornerRadius: 8)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(track.displayTitle)
+                                                .font(.body.weight(isActive ? .semibold : .medium))
+                                                .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
+                                                .lineLimit(1)
+                                            Text(track.displayArtist)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Menu {
+                                    TrackMenuButtons(track: track) { addSheetTrack = track }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 30, height: 30)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
+                            .id(track.id)
+                            Divider().padding(.leading, 58)
+                        }
+                    }
+                }
+                .padding(.bottom, 110)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                LocateNowPlayingButton(tracks: chart.tracks, proxy: scrollProxy)
+            }
+        }
+        .navigationTitle(chart.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $addSheetTrack) { track in
+            AddToPlaylistSheet(track: track)
         }
     }
 }

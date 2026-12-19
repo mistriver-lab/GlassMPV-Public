@@ -997,9 +997,9 @@ final class AudioPlayerManager: ObservableObject {
 
     /// 音频比歌词所属版本多出 2~8 秒（常见于 B 站/YouTube 视频前奏）时自动延后歌词；用户手动微调过则不覆盖。
     private func autoAlignLyricsIfNeeded(assetSeconds: TimeInterval, source: AudioService.ResolvedSource) {
-        guard let track = currentTrack, track.duration > 30, source != .local, source != .demo else { return }
+        guard let track = currentTrack, let expected = track.duration, expected > 30, source != .local, source != .demo else { return }
         guard storedLyricsOffset(for: track) == nil else { return }
-        let diff = assetSeconds - track.duration
+        let diff = assetSeconds - expected
         guard diff >= 2, diff <= 8 else { return }
         lyricsOffset = -diff.rounded(toPlaces: 1)
     }

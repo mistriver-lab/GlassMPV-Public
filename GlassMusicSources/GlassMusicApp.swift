@@ -119,15 +119,20 @@ struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
+    @AppStorage(TextDisplayConverter.storageKey) private var convertTraditionalToSimplified = true
     @State private var diagnostics = AudioDiagnosticsStore.Snapshot()
     @State private var logEntries: [AppLogger.Entry] = []
     @State private var exportedLogText = ""
     @State private var showLogSheet = false
+    @State private var showHomeCustomize = false
+    @State private var isSyncingLikes = false
+    @State private var likeSyncNotice: String?
 
     var body: some View {
         NavigationStack {
             List {
-                Section("账号、音源与同步中心") {
+                // 1. 账号与音源管理
+                Section("账号与音源") {
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
@@ -138,204 +143,211 @@ struct SettingsView: View {
                                 .frame(width: 34, height: 34)
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("账号登录与播放音源管理")
+                                Text("账号登录与音源管理")
                                     .font(.headline)
-                                Text("Spotify / 汽水音乐 / B站 / 网易云 / QQ 登录、音源排序与云同步")
+                                Text("Spotify / 汽水 / B站 / 网易云 / QQ 登录、音源排序与云同步")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
+
+                    if spotify.isLoggedIn {
+                        Button {
+                            guard !isSyncingLikes else { return }
+                            isSyncingLikes = true
+                            Task {
+                                likeSyncNotice = await spotify.syncLikesBothWays(library: library)
+                                isSyncingLikes = false
+                            }
+                        } label: {
+                            HStack {
+                                Label("双向同步 Spotify 已点赞歌曲", systemImage: "arrow.triangle.2.circlepath")
+                                Spacer()
+                                if isSyncingLikes { ProgressView() }
+                            }
+                        }
+                        if let notice = likeSyncNotice {
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                Section("播放与随机算法") {
+
+                // 2. 外观与显示（含原首页自定义入口 + 繁体转简体）
+                Section("外观与显示") {
+                    Toggle(isOn: $convertTraditionalToSimplified) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("繁体转简体显示")
+                            Text("仅优化 Spotify 等页面的显示文字，不影响搜索与音源匹配")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(Color.nowPlayingAccent)
+
+                    Button {
+                        showHomeCustomize = true
+                    } label: {
+                        HStack {
+                            Label("自定义首页模块与排序", systemImage: "slider.horizontal.3")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(homeLayout.recommendationSource.shortLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+
+                // 3. 播放与歌词
+                Section("播放与歌词") {
                     Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
                         ForEach(ShuffleAlgorithm.allCases) { algo in
                             Text(algo.title).tag(algo)
                         }
                     }
-                    Text(player.shuffleAlgorithm.subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("播放音源状态") {
+                    Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
+                        .tint(Color.nowPlayingAccent)
+
                     HStack {
-                        Text("当前优先级")
+                        Text("当前曲目歌词偏移")
                         Spacer()
-                        Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    HStack {
-                        Text("当前这首在用")
-                        Spacer()
-                        Text(player.resolvedProviderDetail ?? player.resolvedSource?.label ?? "尚未播放")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Text("首页推荐平台与播放音源完全解耦：无论首页切到 Spotify 还是其他平台，播放始终优先使用最优可用音源（默认 B站优先）。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("自建解析器（可选）") {
-                    TextField("服务地址，如 http://192.168.1.10:8787", text: $customResolverURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    SecureField("访问令牌（可选，Bearer Token）", text: $customResolverToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !customResolverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("清除自建解析器", role: .destructive) {
-                            customResolverURL = ""
-                            customResolverToken = ""
-                        }
-                    }
-                    Text("接口约定：GET /resolve?v={videoID}&q={query}，返回 JSON {url, format, headers, provider}。配置后将作为最高优先级真音源。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("真实音源诊断") {
-                    HStack {
-                        Text("Piped 实例")
-                        Spacer()
-                        Text(diagnostics.lastInstanceUsed?.replacingOccurrences(of: "https://", with: "") ?? "尚未使用")
-                            .foregroundStyle(.secondary)
-                    }
-                    if let detail = diagnostics.lastProviderDetail {
-                        HStack {
-                            Text("最近成功音源")
-                            Spacer()
-                            Text(detail)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    if let lastError = diagnostics.lastResolveError {
-                        Text("上次失败：\(lastError)")
-                            .font(.footnote)
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                    ForEach(diagnostics.recentFailures.dropFirst().prefix(3), id: \.self) { item in
-                        Text(item)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Button("刷新诊断") {
-                            Task { diagnostics = await AudioDiagnosticsStore.shared.snapshot() }
-                        }
-                        .foregroundStyle(Color.appleMusicPink)
-                        Spacer()
-                        if !diagnostics.recentFailures.isEmpty {
-                            Button("清空记录") {
-                                Task {
-                                    await AudioDiagnosticsStore.shared.clearErrors()
-                                    diagnostics = await AudioDiagnosticsStore.shared.snapshot()
-                                }
-                            }
-                            .foregroundStyle(.secondary)
-                        }
+                        Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Text(String(format: "%+.1fs", player.lyricsOffset))
+                            .monospacedDigit()
+                            .frame(minWidth: 50)
+                        Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                     }
                 }
-                Section("实时诊断日志") {
-                    HStack {
-                        Text("已记录日志")
-                        Spacer()
-                        Text("\(logEntries.count) 条")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(logEntries.prefix(3)) { entry in
-                        Text(entry.formatted)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Button {
-                        showLogSheet = true
-                    } label: {
-                        Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                    Button {
-                        Task {
-                            if let fileURL = await AppLogger.shared.writeExportFile() {
-                                GlassMusicSharePresenter.present(fileURL: fileURL)
-                            }
-                        }
-                    } label: {
-                        Label("分享日志 .txt 文件（支持微信 / 隔空投送）", systemImage: "square.and.arrow.up")
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                    Button {
-                        UIPasteboard.general.string = exportedLogText
-                    } label: {
-                        Label("复制日志文本到剪贴板", systemImage: "doc.on.doc")
-                            .foregroundStyle(.secondary)
-                    }
-                    if !logEntries.isEmpty {
-                        Button("清空诊断日志", role: .destructive) {
-                            Task {
-                                await AppLogger.shared.clear()
-                                await refreshLogs()
-                            }
-                        }
-                    }
-                }
-                Section("黑名单") {
+
+                // 4. 内容与屏蔽
+                Section("内容过滤") {
                     if library.blacklistedTrackIDs.isEmpty && library.blacklistedArtists.isEmpty {
-                        Text("黑名单是空的。长按一首歌选「加入黑名单」，自动切歌时会跳过它；也可以拉黑整个艺人。")
+                        Text("黑名单为空。长按任意歌曲选「加入黑名单」即可跳过。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(library.blacklistedTrackIDs, id: \.self) { id in
-                            HStack {
-                                Text(id)
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("移出") {
-                                    library.removeBlacklistedTrack(id: id)
+                        DisclosureGroup("黑名单（\(library.blacklistedTrackIDs.count + library.blacklistedArtists.count) 项）") {
+                            ForEach(library.blacklistedTrackIDs, id: \.self) { id in
+                                HStack {
+                                    Text(id).lineLimit(1)
+                                    Spacer()
+                                    Button("移出") { library.removeBlacklistedTrack(id: id) }
+                                        .foregroundStyle(Color.nowPlayingAccent)
                                 }
-                                .foregroundStyle(Color.appleMusicPink)
                             }
-                        }
-                        ForEach(library.blacklistedArtists, id: \.self) { artist in
-                            HStack {
-                                Text("艺人：\(artist)")
-                                    .lineLimit(1)
-                                Spacer()
-                                Button("移出") {
-                                    library.removeBlacklistedArtist(artist)
+                            ForEach(library.blacklistedArtists, id: \.self) { artist in
+                                HStack {
+                                    Text("艺人：\(artist)").lineLimit(1)
+                                    Spacer()
+                                    Button("移出") { library.removeBlacklistedArtist(artist) }
+                                        .foregroundStyle(Color.nowPlayingAccent)
                                 }
-                                .foregroundStyle(Color.appleMusicPink)
                             }
                         }
                     }
                 }
-                Section("演示模式") {
-                    Text("内置 9 首演示歌曲，无需登录即可播放。打开「首页」，点任意一首演示歌曲即可。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("歌词") {
-                    HStack {
-                        Text("同步偏移")
-                        Spacer()
-                        Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
-                        Text(String(format: "%+.1fs", player.lyricsOffset))
-                            .monospacedDigit()
-                            .frame(minWidth: 56)
-                        Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
+
+                // 5. 高级与诊断（折叠收纳，保持主设置页清爽）
+                Section("高级与诊断") {
+                    DisclosureGroup("音源状态与自建解析器") {
+                        HStack {
+                            Text("当前优先级")
+                            Spacer()
+                            Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        HStack {
+                            Text("当前这首在用")
+                            Spacer()
+                            Text(player.resolvedProviderDetail ?? player.resolvedSource?.label ?? "尚未播放")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        TextField("自建解析器地址（如 http://192.168.1.10:8787）", text: $customResolverURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        SecureField("访问令牌（Bearer Token，可选）", text: $customResolverToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !customResolverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("清除自建解析器", role: .destructive) {
+                                customResolverURL = ""
+                                customResolverToken = ""
+                            }
+                        }
                     }
-                    Text("歌词高亮的句子如果总是偏早或偏晚，在这里调整。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+
+                    DisclosureGroup("网络诊断与日志（\(logEntries.count) 条）") {
+                        if let detail = diagnostics.lastProviderDetail {
+                            HStack {
+                                Text("最近成功音源")
+                                Spacer()
+                                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        if let lastError = diagnostics.lastResolveError {
+                            Text("上次失败：\(lastError)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button {
+                            showLogSheet = true
+                        } label: {
+                            Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
+                        }
+                        Button {
+                            Task {
+                                if let fileURL = await AppLogger.shared.writeExportFile() {
+                                    GlassMusicSharePresenter.present(fileURL: fileURL)
+                                }
+                            }
+                        } label: {
+                            Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            UIPasteboard.general.string = exportedLogText
+                        } label: {
+                            Label("复制日志到剪贴板", systemImage: "doc.on.doc")
+                                .foregroundStyle(.secondary)
+                        }
+                        if !logEntries.isEmpty {
+                            Button("清空诊断日志", role: .destructive) {
+                                Task {
+                                    await AppLogger.shared.clear()
+                                    await refreshLogs()
+                                }
+                            }
+                        }
+                    }
                 }
+
                 Section("关于") {
-                    Text("GlassMusic 0.5.0——苹果音乐风格原生播放器。支持自定义首页展示模块、Spotify 均衡/智能随机算法、Apple Music 逐字流光歌词与多平台音源自动故障转移。未上架应用商店，仅可侧载安装（AltStore / Sideloadly / TrollStore）。")
+                    HStack {
+                        Text("GlassMusic")
+                        Spacer()
+                        Text("v0.5.0 · 侧载原生版")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("苹果音乐风格多平台聚合播放器：支持 Spotify / 网易云 / QQ / 汽水 / YouTube 发现、双层音源解耦与故障自动回退、逐字流光歌词。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("设置")
             .task {
                 diagnostics = await AudioDiagnosticsStore.shared.snapshot()
@@ -355,6 +367,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showLogSheet) {
                 LogViewerSheet()
+            }
+            .sheet(isPresented: $showHomeCustomize) {
+                HomeCustomizationSheet()
             }
         }
     }

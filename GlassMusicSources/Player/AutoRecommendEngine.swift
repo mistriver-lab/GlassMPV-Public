@@ -16,13 +16,20 @@ enum AutoRecommendEngine {
 
         // Run Spotify Seed-to-Playlist Radio (authentic Spotify algorithm), NetEase collaborative-filtering
         // similar songs, and same-artist discovery concurrently.
-        async let spotifyTask = fetchSpotifyAlgorithmTracks(for: seed)
-        async let simiTask = fetchNetEaseSimilarSongs(for: seed)
-        async let artistTask = fetchArtistDiscovery(for: seed)
+        // 给 Spotify 电台请求加 4.5s 上限，避免网络抖动拖慢整批电台/相似推荐加载。
+        async let spotifyTask: [Track]? = AudioService.withTimeout(seconds: 4.5) {
+            await fetchSpotifyAlgorithmTracks(for: seed)
+        }
+        async let simiTask: [Track]? = AudioService.withTimeout(seconds: 4.5) {
+            await fetchNetEaseSimilarSongs(for: seed)
+        }
+        async let artistTask: [Track]? = AudioService.withTimeout(seconds: 4.5) {
+            await fetchArtistDiscovery(for: seed)
+        }
 
-        let spotifyTracks = await spotifyTask
-        let simiTracks = await simiTask
-        let artistTracks = await artistTask
+        let spotifyTracks = (await spotifyTask) ?? []
+        let simiTracks = (await simiTask) ?? []
+        let artistTracks = (await artistTask) ?? []
 
         // Prioritize Spotify algorithmic radio tracks first when available, then NetEase collaborative filtering.
         pool.append(contentsOf: spotifyTracks)
@@ -137,7 +144,7 @@ enum AutoRecommendEngine {
               let url = URL(string: "https://api.spotify.com/v1/search?q=\(encoded)&type=track&limit=1") else {
             return nil
         }
-        var req = URLRequest(url: url, timeoutInterval: 6)
+        var req = URLRequest(url: url, timeoutInterval: 3.5)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
@@ -160,7 +167,7 @@ enum AutoRecommendEngine {
         guard let url = URL(string: "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/spotify:track:\(trackID)?response-format=json") else {
             return nil
         }
-        var req = URLRequest(url: url, timeoutInterval: 6)
+        var req = URLRequest(url: url, timeoutInterval: 3.5)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         do {

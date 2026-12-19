@@ -456,45 +456,124 @@ private struct LibraryPlaylistsSubView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var selectedPlatform: PlaylistPlatform = .all
 
+    enum SortMode: String, CaseIterable, Identifiable {
+        case recentAdded = "添加时间"
+        case recentSynced = "最近同步"
+        case name = "名称"
+        case count = "歌曲数"
+        var id: String { rawValue }
+    }
+
+    @AppStorage("GlassMusic.library.playlists.grid") private var useGrid = false
+    @AppStorage("GlassMusic.library.playlists.sort") private var sortRaw = SortMode.recentAdded.rawValue
+
+    private var sortMode: SortMode { SortMode(rawValue: sortRaw) ?? .recentAdded }
+
     private var filtered: [LocalPlaylist] {
-        if selectedPlatform == .all { return library.playlists }
-        return library.playlists.filter { $0.platform == selectedPlatform }
+        let base = selectedPlatform == .all ? library.playlists : library.playlists.filter { $0.platform == selectedPlatform }
+        switch sortMode {
+        case .recentAdded: return base.sorted { $0.createdAt > $1.createdAt }
+        case .recentSynced: return base.sorted { ($0.lastSyncedAt ?? $0.createdAt) > ($1.lastSyncedAt ?? $1.createdAt) }
+        case .name: return base.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .count: return base.sorted { $0.tracks.count > $1.tracks.count }
+        }
+    }
+
+    @ViewBuilder
+    private func detailLink(_ pl: LocalPlaylist) -> some View {
+        AppleMusicPlaylistDetailView(
+            playlistID: pl.id,
+            title: pl.name,
+            subtitle: pl.platform.rawValue,
+            artworkURL: pl.effectiveArtworkURL,
+            initialTracks: pl.tracks
+        )
+    }
+
+    private var gridView: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
+                ForEach(filtered) { pl in
+                    NavigationLink {
+                        detailLink(pl)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ArtworkView(url: pl.effectiveArtworkURL, size: 160, cornerRadius: 12)
+                                .frame(maxWidth: .infinity)
+                            Text(pl.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text("\(pl.platform.rawValue) · \(pl.tracks.count) 首")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) { library.deletePlaylist(pl) } label: {
+                            Label("删除歌单", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 110)
+        }
     }
 
     var body: some View {
-        List {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(PlaylistPlatform.allCases) { p in
-                        let sel = selectedPlatform == p
-                        Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                selectedPlatform = p
-                            }
-                        } label: {
-                            Text(p.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(sel ? Color.black : Color.primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .liquidGlassCapsule(selected: sel)
-                        }
-                        .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            platformFilterBar
+            if useGrid { gridView } else { listBody }
+        }
+        .navigationTitle("播放列表")
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Picker("排序", selection: $sortRaw) {
+                        ForEach(SortMode.allCases) { m in Text(m.rawValue).tag(m.rawValue) }
                     }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
                 }
-                .padding(.vertical, 4)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { useGrid.toggle() }
+                } label: {
+                    Image(systemName: useGrid ? "list.bullet" : "square.grid.2x2")
+                }
             }
-            .listRowSeparator(.hidden)
+        }
+    }
 
+    private var platformFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PlaylistPlatform.allCases) { p in
+                    let sel = selectedPlatform == p
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            selectedPlatform = p
+                        }
+                    } label: {
+                        Text(p.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(sel ? Color.black : Color.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .liquidGlassCapsule(selected: sel)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var listBody: some View {
+        List {
             ForEach(filtered) { pl in
                 NavigationLink {
-                    AppleMusicPlaylistDetailView(
-                        playlistID: pl.id,
-                        title: pl.name,
-                        subtitle: pl.platform.rawValue,
-                        artworkURL: pl.effectiveArtworkURL,
-                        initialTracks: pl.tracks
-                    )
+                    detailLink(pl)
                 } label: {
                     HStack(spacing: 12) {
                         ArtworkView(url: pl.effectiveArtworkURL, size: 54, cornerRadius: 9)
@@ -514,7 +593,6 @@ private struct LibraryPlaylistsSubView: View {
             }
         }
         .listStyle(.plain)
-        .navigationTitle("播放列表")
     }
 }
 

@@ -7,6 +7,24 @@ import Foundation
 // (Spotube v6.2.0 lesson: Spotify returned biography.text = null and its
 // Kotlin parser threw JsonDecodingException and killed the whole page.)
 
+// MARK: - 繁体转简体显示工具（仅影响展示，不改动原始搜索/匹配词）
+
+enum TextDisplayConverter {
+    static let storageKey = "GlassMusic.convertTraditionalToSimplified"
+
+    static var isEnabled: Bool {
+        if UserDefaults.standard.object(forKey: storageKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: storageKey)
+    }
+
+    static func display(_ text: String) -> String {
+        guard !text.isEmpty, isEnabled else { return text }
+        return text.applyingTransform(StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? text
+    }
+}
+
 struct Track: Identifiable, Hashable, Codable, Sendable {
     var id: String
     var title: String
@@ -47,9 +65,13 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
 
     var displayArtist: String {
         let normalized = ArtistNormalizer.normalize(artist: artist, title: title)
-        return normalized.isEmpty ? "未知艺人" : normalized
+        let base = normalized.isEmpty ? "未知艺人" : normalized
+        return TextDisplayConverter.display(base)
     }
-    var displayTitle: String { title.isEmpty ? "未知歌曲" : title }
+    var displayTitle: String {
+        let base = title.isEmpty ? "未知歌曲" : title
+        return TextDisplayConverter.display(base)
+    }
 }
 
 // MARK: - Spotify models (all decodeIfPresent, never force-unwrap)
