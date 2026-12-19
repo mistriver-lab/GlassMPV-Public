@@ -230,15 +230,27 @@ struct FullPlayerView: View {
             )
             .sheet(isPresented: $showQueue) {
                 QueueSheet()
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(32)
+                    .presentationBackground(.ultraThinMaterial)
             }
             .sheet(isPresented: $showAddSheet) {
                 if let track = player.currentTrack {
                     AddToPlaylistSheet(track: track)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                        .presentationBackground(.ultraThinMaterial)
                 }
             }
             .sheet(isPresented: $showSourcesSheet) {
                 if let track = player.currentTrack {
                     AlternativeSourcesSheet(track: track)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(28)
+                        .presentationBackground(.ultraThinMaterial)
                 }
             }
             .sheet(item: Binding(
@@ -935,132 +947,432 @@ struct AirPlayButtonView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - Queue sheet (Spotify Shuffle Algorithm Picker + Live Upcoming Order)
+// MARK: - Apple Music iOS 18/26 Playing Next Queue Sheet (Liquid Glass + Shuffle / Repeat / ∞ Autoplay + History)
 
 private struct QueueSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    @State private var showHistory = false
+    @State private var trackForPlaylist: Track?
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label("随机算法", systemImage: player.shuffleAlgorithm.iconName)
-                                .font(.subheadline.bold())
-                            Spacer()
-                            Toggle("", isOn: $player.shuffleEnabled)
-                                .labelsHidden()
-                                .tint(Color.appleMusicPink)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(ShuffleAlgorithm.allCases) { algo in
-                                    let active = player.shuffleAlgorithm == algo
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        player.setShuffleAlgorithm(algo)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: algo.iconName)
-                                                .font(.caption2.bold())
-                                            Text(algo.shortLabel)
-                                                .font(.caption.weight(.semibold))
-                                        }
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            active ? Color.appleMusicPink : Color.white.opacity(0.12),
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(Color.white)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        Text(player.shuffleAlgorithm.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    HStack {
-                        Text("播放模式与随机策略")
-                        Spacer()
-                        if player.shuffleEnabled {
-                            Button("重新洗牌") {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                player.reshuffleQueue()
-                            }
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.appleMusicPink)
-                            .textCase(nil)
-                        }
-                    }
-                }
-
-                if let current = player.currentTrack {
-                    Section("正在播放") {
-                        HStack {
-                            TrackRow(track: current)
-                            Image(systemName: "waveform")
-                                .foregroundStyle(Color.appleMusicPink)
-                        }
-                    }
-                }
-
-                let upcoming = player.upcomingQueueEntries
-                Section(player.shuffleEnabled ? "接下来播放（\(player.shuffleAlgorithm.shortLabel)序 · \(upcoming.count) 首）" : "接下来播放（\(upcoming.count) 首）") {
-                    if upcoming.isEmpty {
-                        Text("队列已到末尾，开启「循环」或「随机」可继续播放。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(upcoming, id: \.queueIndex) { entry in
-                            Button {
-                                Task {
-                                    await player.jumpToQueueIndex(entry.queueIndex)
-                                    dismiss()
-                                }
-                            } label: {
-                                TrackRow(track: entry.track)
-                            }
-                        }
-                    }
-                }
-
-                Section("全部队列（\(player.queue.count) 首 · 左滑移除）") {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, track in
-                        Button {
-                            Task {
-                                await player.jumpToQueueIndex(idx)
-                                dismiss()
-                            }
-                        } label: {
-                            HStack {
-                                TrackRow(track: track)
-                                if idx == player.currentIndex {
-                                    Image(systemName: "waveform")
-                                        .foregroundStyle(Color.appleMusicPink)
-                                }
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        player.removeFromQueue(at: offsets)
+        ZStack {
+            // Subtle ambient backdrop derived from current track artwork
+            if let artURL = player.currentTrack?.artworkURL {
+                AsyncImage(url: artURL) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: 65)
+                            .opacity(0.32)
+                            .ignoresSafeArea()
                     }
                 }
             }
-            .navigationTitle("播放队列")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+            Color.black.opacity(0.42).ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // 1. Compact Now Playing Header (Apple Music Playing Next style)
+                nowPlayingHeader
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 14)
+
+                // 2. Large 3-pill Transport Mode Row: Shuffle / Repeat / ∞ Autoplay
+                modeControlBar
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+
+                // 3. Queue / History Content
+                if showHistory {
+                    historyListView
+                } else {
+                    upcomingQueueListView
                 }
             }
         }
+        .preferredColorScheme(.dark)
+        .sheet(item: $trackForPlaylist) { track in
+            AddToPlaylistSheet(track: track)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .presentationBackground(.ultraThinMaterial)
+        }
+    }
+
+    private var nowPlayingHeader: some View {
+        HStack(spacing: 12) {
+            if let current = player.currentTrack {
+                ArtworkView(url: current.artworkURL, size: 50, cornerRadius: 10)
+                    .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(current.displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform")
+                            .font(.caption2.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                        Text(current.displayArtist)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                Text("待播清单")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+            }
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                    showHistory.toggle()
+                }
+            } label: {
+                Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(showHistory ? Color.appleMusicPink : .white.opacity(0.9))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(showHistory ? 0.22 : 0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showHistory ? "返回待播清单" : "播放历史")
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var modeControlBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                // Shuffle pill (tap toggles; long-press switches algorithm)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.shuffleEnabled.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(
+                        player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Section("随机算法") {
+                        ForEach(ShuffleAlgorithm.allCases) { algo in
+                            Button {
+                                player.setShuffleAlgorithm(algo)
+                            } label: {
+                                Label(algo.title, systemImage: player.shuffleAlgorithm == algo ? "checkmark" : algo.iconName)
+                            }
+                        }
+                    }
+                    if player.shuffleEnabled {
+                        Button {
+                            player.reshuffleQueue()
+                        } label: {
+                            Label("立即重新洗牌", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                }
+
+                // Repeat pill
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.cycleRepeat()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(player.repeatMode == .off ? "循环" : player.repeatMode.label)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(
+                        player.repeatMode != .off ? Color.appleMusicPink : Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                // ∞ Infinite Autoplay Radio pill
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.autoPlayEnabled.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "infinity")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("无限推荐")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(
+                        player.autoPlayEnabled ? Color.appleMusicPink : Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var upcomingQueueListView: some View {
+        let upcoming = player.upcomingQueueEntries
+        let manualUpcoming = upcoming.filter { !player.autoPlayAddedIDs.contains($0.track.id) }
+        let autoUpcoming = upcoming.filter { player.autoPlayAddedIDs.contains($0.track.id) }
+
+        return List {
+            // Section 1: Continue Playing (user / playlist queue)
+            Section {
+                if manualUpcoming.isEmpty && autoUpcoming.isEmpty {
+                    HStack(spacing: 10) {
+                        if player.isExtendingQueue {
+                            ProgressView().tint(.white)
+                            Text("正在根据当前曲风延伸推荐相似歌曲…")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.75))
+                        } else {
+                            Image(systemName: player.autoPlayEnabled ? "infinity" : "music.note.list")
+                                .foregroundStyle(Color.appleMusicPink)
+                            Text(player.autoPlayEnabled ? "已开启无限延伸，播完将自动接续相似曲目" : "待播清单为空，开启「无限推荐」可自动延伸播歌")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.72))
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                } else {
+                    ForEach(manualUpcoming, id: \.queueIndex) { entry in
+                        queueTrackRow(entry: entry, isAutoRecommended: false)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text(player.shuffleEnabled ? "继续播放 · \(player.shuffleAlgorithm.shortLabel)序" : "继续播放")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .textCase(nil)
+                    Spacer()
+                    if !manualUpcoming.isEmpty {
+                        Button("清除") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            player.clearUpcomingQueue()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.appleMusicPink)
+                        .textCase(nil)
+                    }
+                }
+            }
+
+            // Section 2: ∞ AutoPlay Similar Music
+            if player.autoPlayEnabled || !autoUpcoming.isEmpty {
+                Section {
+                    if autoUpcoming.isEmpty && player.isExtendingQueue {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(.white)
+                            Text("正在发现相似好歌…")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.72))
+                        }
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(autoUpcoming, id: \.queueIndex) { entry in
+                            queueTrackRow(entry: entry, isAutoRecommended: true)
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "infinity")
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.appleMusicPink)
+                        Text("自动播放 · 相似推荐")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .textCase(nil)
+                        Spacer()
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await player.refreshAutoPlayRecommendations() }
+                        } label: {
+                            Label("换一批", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.appleMusicPink)
+                                .textCase(nil)
+                        }
+                        .disabled(player.isExtendingQueue)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func queueTrackRow(entry: (queueIndex: Int, track: Track), isAutoRecommended: Bool) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task {
+                await player.jumpToQueueIndex(entry.queueIndex)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                ArtworkView(url: entry.track.artworkURL, size: 46, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.track.displayTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        if isAutoRecommended {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Color.appleMusicPink)
+                        }
+                        Text(entry.track.displayArtist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Menu {
+                    TrackMenuButtons(
+                        track: entry.track,
+                        onAddToPlaylist: { trackForPlaylist = entry.track }
+                    )
+                    Section {
+                        Button(role: .destructive) {
+                            player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
+                        } label: {
+                            Label("从待播清单移除", systemImage: "minus.circle")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+        .listRowSeparatorTint(.white.opacity(0.12))
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
+            } label: {
+                Label("移除", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.playNext(entry.track)
+            } label: {
+                Label("插播", systemImage: "text.insert")
+            }
+            .tint(Color.appleMusicPink)
+        }
+        .contextMenu {
+            TrackMenuButtons(
+                track: entry.track,
+                onAddToPlaylist: { trackForPlaylist = entry.track }
+            )
+            Section {
+                Button(role: .destructive) {
+                    player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
+                } label: {
+                    Label("从待播清单移除", systemImage: "minus.circle")
+                }
+            }
+        }
+    }
+
+    private var historyListView: some View {
+        List {
+            Section {
+                if library.recentTracks.isEmpty {
+                    Text("暂无最近播放记录")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .listRowBackground(Color.clear)
+                } else {
+                    ForEach(library.recentTracks.prefix(30)) { track in
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task {
+                                await player.play(track: track, in: library.recentTracks)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(track.displayTitle)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text(track.displayArtist)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.68))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(.white.opacity(0.12))
+                        .contextMenu {
+                            TrackMenuButtons(
+                                track: track,
+                                onAddToPlaylist: { trackForPlaylist = track }
+                            )
+                        }
+                    }
+                }
+            } header: {
+                Text("最近播放历史")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .textCase(nil)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 }
 

@@ -24,7 +24,16 @@ struct TrackMenuButtons: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.appendToQueue(track)
             } label: {
-                Label("最后播放（添加到队尾）", systemImage: "text.append")
+                Label("最后播放", systemImage: "text.append")
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                Task {
+                    await player.startRadio(from: track)
+                }
+            } label: {
+                Label("创建相似电台（无限推荐）", systemImage: "dot.radiowaves.left.and.right")
             }
         }
 
@@ -143,6 +152,7 @@ struct AddToPlaylistSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("添加到歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

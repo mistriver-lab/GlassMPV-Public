@@ -278,6 +278,7 @@ struct PluginsCenterView: View {
                     Task {
                         let ok = await spotify.applyWebSession(
                             accessToken: result.spotifyAccessToken,
+                            clientToken: result.spotifyClientToken,
                             expiresAtMs: result.spotifyExpiresAtMs,
                             spDcCookie: result.cookieHeader
                         )

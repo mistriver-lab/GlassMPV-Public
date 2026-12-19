@@ -108,46 +108,81 @@ enum NetEaseSyncPlugin {
         return trimmed
     }
 
-    /// Fetches a logged-in QQ Music user's created/collected playlist IDs via uin + cookie.
+    /// Fetches a QQ Music user's created/collected playlist IDs via uin + optional cookie.
+    /// Supports both logged-in cookie sessions and zero-login public QQ UIN sync (LX-Music / MusicFree style).
     static func fetchUserPlaylists(uin: String, cookie: String) async -> [(id: String, name: String)] {
-        guard let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") else {
-            return []
+        var results: [(String, String)] = []
+        var seen = Set<String>()
+
+        func appendIfValid(id: String, title: String) {
+            let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty, trimmedID != "0", !trimmedTitle.isEmpty, seen.insert(trimmedID).inserted else { return }
+            results.append((trimmedID, trimmedTitle))
         }
-        var req = AudioService.request(url: url, timeout: 10)
-        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        do {
-            let (data, _) = try await URLSession.shared.data(for: req)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let dataObj = json["data"] as? [String: Any] else { return [] }
-            var results: [(String, String)] = []
-            var seen = Set<String>()
-            if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
-                for item in mymusic {
-                    if let idVal = item["id"], let title = item["title"] as? String {
-                        let sid = "\(idVal)"
-                        if sid != "0", seen.insert(sid).inserted {
-                            results.append((sid, title))
+
+        // Endpoint 1: profile homepage (favorite + created playlists)
+        if let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any] {
+                if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
+                    for item in mymusic {
+                        if let idVal = item["id"], let title = item["title"] as? String {
+                            appendIfValid(id: "\(idVal)", title: title)
+                        }
+                    }
+                }
+                if let mydiss = dataObj["mydiss"] as? [String: Any],
+                   let list = mydiss["list"] as? [[String: Any]] {
+                    for item in list {
+                        if let idVal = item["dissid"], let title = item["title"] as? String {
+                            appendIfValid(id: "\(idVal)", title: title)
                         }
                     }
                 }
             }
-            if let mydiss = dataObj["mydiss"] as? [String: Any],
-               let list = mydiss["list"] as? [[String: Any]] {
-                for item in list {
-                    if let idVal = item["dissid"], let title = item["title"] as? String {
-                        let sid = "\(idVal)"
-                        if sid != "0", seen.insert(sid).inserted {
-                            results.append((sid, title))
-                        }
-                    }
+        }
+
+        // Endpoint 2: user created playlists (works with public QQ UIN even without full cookie)
+        if let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=\(uin)&sin=0&size=40&r=\(Int(Date().timeIntervalSince1970))&g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any],
+               let disslist = dataObj["disslist"] as? [[String: Any]] {
+                for item in disslist {
+                    let tid = item["tid"].map { "\($0)" } ?? ""
+                    let name = (item["diss_name"] as? String) ?? ""
+                    appendIfValid(id: tid, title: name)
                 }
             }
-            return results
-        } catch {
-            await AppLogger.shared.log(.metadata, "QQMusic user playlists fetch failed: \(error.localizedDescription)")
-            return []
         }
+
+        // Endpoint 3: user collected/fav playlists
+        if let url = URL(string: "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?g_tk=5381&loginUin=\(uin)&hostUin=\(uin)&format=json&inCharset=utf8&outCharset=utf-8&cid=205360956&userid=\(uin)&reqtype=3&sin=0&ein=30") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any],
+               let cdlist = dataObj["cdlist"] as? [[String: Any]] {
+                for item in cdlist {
+                    let dissid = item["dissid"].map { "\($0)" } ?? ""
+                    let name = (item["dissname"] as? String) ?? ""
+                    appendIfValid(id: dissid, title: name)
+                }
+            }
+        }
+
+        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(uin)")
+        return results
     }
 
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
@@ -242,46 +277,81 @@ enum QQMusicSyncPlugin {
         return trimmed
     }
 
-    /// Fetches a logged-in QQ Music user's created/collected playlist IDs via uin + cookie.
+    /// Fetches a QQ Music user's created/collected playlist IDs via uin + optional cookie.
+    /// Supports both logged-in cookie sessions and zero-login public QQ UIN sync (LX-Music / MusicFree style).
     static func fetchUserPlaylists(uin: String, cookie: String) async -> [(id: String, name: String)] {
-        guard let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") else {
-            return []
+        var results: [(String, String)] = []
+        var seen = Set<String>()
+
+        func appendIfValid(id: String, title: String) {
+            let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty, trimmedID != "0", !trimmedTitle.isEmpty, seen.insert(trimmedID).inserted else { return }
+            results.append((trimmedID, trimmedTitle))
         }
-        var req = AudioService.request(url: url, timeout: 10)
-        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        do {
-            let (data, _) = try await URLSession.shared.data(for: req)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let dataObj = json["data"] as? [String: Any] else { return [] }
-            var results: [(String, String)] = []
-            var seen = Set<String>()
-            if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
-                for item in mymusic {
-                    if let idVal = item["id"], let title = item["title"] as? String {
-                        let sid = "\(idVal)"
-                        if sid != "0", seen.insert(sid).inserted {
-                            results.append((sid, title))
+
+        // Endpoint 1: profile homepage (favorite + created playlists)
+        if let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(uin)&reqfrom=1&format=json") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any] {
+                if let mymusic = dataObj["mymusic"] as? [[String: Any]] {
+                    for item in mymusic {
+                        if let idVal = item["id"], let title = item["title"] as? String {
+                            appendIfValid(id: "\(idVal)", title: title)
+                        }
+                    }
+                }
+                if let mydiss = dataObj["mydiss"] as? [String: Any],
+                   let list = mydiss["list"] as? [[String: Any]] {
+                    for item in list {
+                        if let idVal = item["dissid"], let title = item["title"] as? String {
+                            appendIfValid(id: "\(idVal)", title: title)
                         }
                     }
                 }
             }
-            if let mydiss = dataObj["mydiss"] as? [String: Any],
-               let list = mydiss["list"] as? [[String: Any]] {
-                for item in list {
-                    if let idVal = item["dissid"], let title = item["title"] as? String {
-                        let sid = "\(idVal)"
-                        if sid != "0", seen.insert(sid).inserted {
-                            results.append((sid, title))
-                        }
-                    }
+        }
+
+        // Endpoint 2: user created playlists (works with public QQ UIN even without full cookie)
+        if let url = URL(string: "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=\(uin)&sin=0&size=40&r=\(Int(Date().timeIntervalSince1970))&g_tk=5381&format=json&inCharset=utf8&outCharset=utf-8") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any],
+               let disslist = dataObj["disslist"] as? [[String: Any]] {
+                for item in disslist {
+                    let tid = item["tid"].map { "\($0)" } ?? ""
+                    let name = (item["diss_name"] as? String) ?? ""
+                    appendIfValid(id: tid, title: name)
                 }
             }
-            return results
-        } catch {
-            await AppLogger.shared.log(.metadata, "QQMusic user playlists fetch failed: \(error.localizedDescription)")
-            return []
         }
+
+        // Endpoint 3: user collected/fav playlists
+        if let url = URL(string: "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?g_tk=5381&loginUin=\(uin)&hostUin=\(uin)&format=json&inCharset=utf8&outCharset=utf-8&cid=205360956&userid=\(uin)&reqtype=3&sin=0&ein=30") {
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dataObj = json["data"] as? [String: Any],
+               let cdlist = dataObj["cdlist"] as? [[String: Any]] {
+                for item in cdlist {
+                    let dissid = item["dissid"].map { "\($0)" } ?? ""
+                    let name = (item["dissname"] as? String) ?? ""
+                    appendIfValid(id: dissid, title: name)
+                }
+            }
+        }
+
+        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(uin)")
+        return results
     }
 
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
@@ -450,6 +520,50 @@ enum QishuiSyncPlugin {
             await AppLogger.shared.log(.metadata, "Qishui playlist fetch failed: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Attempts to fetch the signed-in user's personal Qishui / Douyin playlists via Luna PC endpoints.
+    static func fetchPersonalPlaylists(cookie: String) async -> [(id: String, name: String, tracks: [Track])] {
+        let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let endpoints = [
+            "https://api.qishui.com/luna/pc/me/playlist?count=30&cursor=0",
+            "https://beta-luna.douyin.com/luna/pc/me/playlist?count=30&cursor=0"
+        ]
+        var summaries: [(id: String, name: String)] = []
+        var seen = Set<String>()
+
+        for ep in endpoints {
+            guard let url = URL(string: ep) else { continue }
+            var req = AudioService.request(url: url, timeout: 10)
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://music.douyin.com/", forHTTPHeaderField: "Referer")
+            req.setValue(trimmed, forHTTPHeaderField: "Cookie")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            let candidates = (json["playlists"] as? [[String: Any]])
+                ?? ((json["data"] as? [String: Any])?["playlists"] as? [[String: Any]])
+                ?? []
+            for item in candidates {
+                let pid = (item["id"] as? String) ?? (item["playlist_id"] as? String) ?? (item["id"] as? Int).map(String.init) ?? ""
+                let title = (item["title"] as? String) ?? (item["name"] as? String) ?? ""
+                if !pid.isEmpty, !title.isEmpty, seen.insert(pid).inserted {
+                    summaries.append((pid, title))
+                }
+            }
+            if !summaries.isEmpty { break }
+        }
+
+        var results: [(id: String, name: String, tracks: [Track])] = []
+        for summary in summaries.prefix(10) {
+            if let share = await fetchPlaylistFromShareInput("https://music.douyin.com/qishui/share/playlist?playlist_id=\(summary.id)") {
+                results.append((summary.id, summary.name, share.tracks))
+            }
+        }
+        return results
     }
 
     /// Fetches Qishui / Douyin trending tracks for Home discovery (uses Douyin Hot Songs chart + iTunes fallback).

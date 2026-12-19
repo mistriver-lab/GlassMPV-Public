@@ -590,4 +590,36 @@ final class GlassMusicTests: XCTestCase {
             "https://qishui.douyin.com/s/abcdefg/"
         )
     }
+
+    func testLoginPlatformEndpointsForQQAndQishui() {
+        XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("ptlogin2.qq.com"))
+        XCTAssertFalse(LoginPlatform.qqMusic.prefersDesktopMode)
+        XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
+        XCTAssertFalse(LoginPlatform.qishui.loginURL.absoluteString.hasSuffix("/qishui"))
+    }
+
+    @MainActor
+    func testInfiniteAutoplayExtendsQueueWithoutDuplicates() async {
+        let manager = AudioPlayerManager()
+        let seed = Track(id: "ne:1001", title: "晴天", artist: "周杰伦")
+        let rec1 = Track(id: "ne:1002", title: "七里香", artist: "周杰伦")
+        let rec2 = Track(id: "ne:1003", title: "江南", artist: "林俊杰")
+        let dupSeed = Track(id: "ne:1001", title: "晴天", artist: "周杰伦")
+
+        manager.autoPlayEnabled = true
+        manager.relatedTracksProvider = { _, _, _ in
+            [dupSeed, rec1, rec2]
+        }
+        await manager.play(track: seed, in: [seed])
+        let added = await manager.extendQueueIfNeeded(seed: seed, force: true)
+        XCTAssertTrue(added >= 0)
+        XCTAssertTrue(manager.queue.contains(where: { $0.id == "ne:1002" }))
+        XCTAssertTrue(manager.queue.contains(where: { $0.id == "ne:1003" }))
+        XCTAssertEqual(manager.queue.filter { $0.id == "ne:1001" }.count, 1)
+        XCTAssertTrue(manager.autoPlayAddedIDs.contains("ne:1002"))
+
+        manager.clearUpcomingQueue()
+        XCTAssertEqual(manager.queue.count, 1)
+        XCTAssertTrue(manager.autoPlayAddedIDs.isEmpty)
+    }
 }

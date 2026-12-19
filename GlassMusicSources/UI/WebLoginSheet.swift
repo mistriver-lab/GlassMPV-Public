@@ -6,7 +6,20 @@ import WebKit
 struct WebLoginResult: Sendable {
     let cookieHeader: String
     let spotifyAccessToken: String?
+    let spotifyClientToken: String?
     let spotifyExpiresAtMs: Int64?
+
+    init(
+        cookieHeader: String,
+        spotifyAccessToken: String? = nil,
+        spotifyClientToken: String? = nil,
+        spotifyExpiresAtMs: Int64? = nil
+    ) {
+        self.cookieHeader = cookieHeader
+        self.spotifyAccessToken = spotifyAccessToken
+        self.spotifyClientToken = spotifyClientToken
+        self.spotifyExpiresAtMs = spotifyExpiresAtMs
+    }
 }
 
 struct WebLoginSheet: View {
@@ -36,8 +49,8 @@ struct WebLoginSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if platform == .spotify {
-                            Button(showManualCookieInput ? "收起" : "手动导入") {
+                        if platform == .spotify || platform == .qqMusic || platform == .qishui {
+                            Button(showManualCookieInput ? "收起" : manualImportButtonTitle) {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     showManualCookieInput.toggle()
                                 }
@@ -49,7 +62,7 @@ struct WebLoginSheet: View {
                     if showManualCookieInput {
                         HStack(spacing: 8) {
                             TextField(
-                                "粘贴 sp_dc Cookie 值（备选方案）",
+                                manualImportPlaceholder,
                                 text: $manualCookieText
                             )
                             .textFieldStyle(.roundedBorder)
@@ -59,10 +72,10 @@ struct WebLoginSheet: View {
                             Button("保存") {
                                 let raw = manualCookieText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !raw.isEmpty else { return }
-                                let formatted = raw.contains("sp_dc=") ? raw : "sp_dc=\(raw)"
+                                let formatted = formatManualCredential(raw)
                                 captured = true
                                 statusTip = "凭证已保存至 Keychain"
-                                onCaptured(WebLoginResult(cookieHeader: formatted, spotifyAccessToken: nil, spotifyExpiresAtMs: nil))
+                                onCaptured(WebLoginResult(cookieHeader: formatted))
                                 dismiss()
                             }
                             .buttonStyle(.borderedProminent)
@@ -109,6 +122,39 @@ struct WebLoginSheet: View {
                     .foregroundStyle(Color.appleMusicPink)
                 }
             }
+        }
+    }
+
+    private var manualImportButtonTitle: String {
+        switch platform {
+        case .qqMusic: return "QQ号同步"
+        default: return "手动导入"
+        }
+    }
+
+    private var manualImportPlaceholder: String {
+        switch platform {
+        case .spotify: return "粘贴 sp_dc Cookie 值（备选方案）"
+        case .qqMusic: return "输入 QQ 号（免密同步公开歌单）或粘贴 Cookie"
+        case .qishui: return "粘贴抖音/汽水 Cookie（含 sessionid=...）"
+        default: return "粘贴 Cookie"
+        }
+    }
+
+    private func formatManualCredential(_ raw: String) -> String {
+        switch platform {
+        case .spotify:
+            return raw.contains("sp_dc=") ? raw : "sp_dc=\(raw)"
+        case .qqMusic:
+            let digits = raw.filter(\.isNumber)
+            if raw.allSatisfy(\.isNumber), digits.count >= 5 {
+                return "uin=\(digits)"
+            }
+            return raw
+        case .qishui:
+            return raw.contains("=") ? raw : "sessionid=\(raw)"
+        default:
+            return raw
         }
     }
 }
@@ -179,6 +225,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         private var didCapture = false
         private var capturedSpotifyCookie: String?
         private var capturedSpotifyToken: String?
+        private var capturedSpotifyClientToken: String?
         private var capturedSpotifyExpiryMs: Int64?
         private var didKickOpenSpotify = false
         private var spotifyFallbackTask: Task<Void, Never>?
@@ -218,8 +265,11 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .allow }
             let scheme = (url.scheme ?? "").lowercased()
-            // Block deep-link app launches & App Store download redirects (bilibili://, spotify://, itms-apps://, etc.)
+            // Allow native QQ quick-auth handoff only during QQ Music login; block all other app deep-links.
             if scheme != "http" && scheme != "https" && scheme != "about" {
+                if platform == .qqMusic && (scheme == "wtloginmqq" || scheme == "mqqapi" || scheme == "mqq") {
+                    await UIApplication.shared.open(url)
+                }
                 return .cancel
             }
             let host = (url.host ?? "").lowercased()
@@ -244,6 +294,9 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                   let token = dict["accessToken"] as? String,
                   token.count > 40 else { return }
             capturedSpotifyToken = token
+            if let ct = dict["clientToken"] as? String, !ct.isEmpty {
+                capturedSpotifyClientToken = ct
+            }
             if let exp = dict["expiresAtMs"] as? Int64 {
                 capturedSpotifyExpiryMs = exp
             } else if let expNum = dict["expiresAtMs"] as? NSNumber {
@@ -264,6 +317,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             let result = WebLoginResult(
                 cookieHeader: cookie,
                 spotifyAccessToken: capturedSpotifyToken,
+                spotifyClientToken: capturedSpotifyClientToken,
                 spotifyExpiresAtMs: capturedSpotifyExpiryMs
             )
             let callback = onResultCaptured

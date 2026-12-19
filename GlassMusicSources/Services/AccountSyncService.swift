@@ -26,16 +26,16 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
-        case .qqMusic: return URL(string: "https://y.qq.com/")!
-        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
+        case .qqMusic: return URL(string: "https://ui.ptlogin2.qq.com/cgi-bin/login?style=9&appid=716027609&daid=383&pt_no_auth=1&s_url=https%3A%2F%2Fy.qq.com%2Fm%2Findex.html")!
+        case .qishui: return URL(string: "https://www.douyin.com/user/self")!
         }
     }
 
     /// Uses desktop browser mode only for platforms with mobile "Download App" landing walls.
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili, .qqMusic: return true
-        case .spotify, .netease, .qishui: return false
+        case .bilibili: return true
+        case .spotify, .netease, .qqMusic, .qishui: return false
         }
     }
 
@@ -48,9 +48,9 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .netease:
             return "完成登录后将自动安全保存凭证"
         case .qqMusic:
-            return "请在页面右上角点击登录 QQ / 微信，登录成功后自动保存凭证（也可点右上角检测凭证）"
+            return "直接用 QQ 账号密码登录；也可点右侧「QQ号同步」免密拉取公开歌单"
         case .qishui:
-            return "请登录抖音/汽水音乐账号，完成后自动保存凭证；亦可在资料库直接粘贴汽水歌单链接导入"
+            return "使用抖音手机号+验证码登录（与汽水音乐互通）；亦可点右侧手动导入"
         }
     }
 
@@ -69,8 +69,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify: return ["sp_dc"]
         case .bilibili: return ["SESSDATA"]
         case .netease: return ["MUSIC_U"]
-        case .qqMusic: return ["qm_keyst", "qqmusic_key", "p_skey"]
-        case .qishui: return ["sessionid", "sessionid_ss", "sid_guard"]
+        case .qqMusic: return ["qm_keyst", "qqmusic_key", "p_skey", "skey"]
+        case .qishui: return ["sessionid", "sessionid_ss", "sid_guard", "uid_tt"]
         }
     }
 
@@ -385,15 +385,34 @@ final class AccountSyncManager: ObservableObject {
         return msg
     }
 
-    // MARK: - Sync Qishui Music Hot / Personal Feed
+    // MARK: - Sync Qishui Music Personal & Hot Feed
 
     func syncQishuiPlaylists(into library: LibraryStore) async -> String {
         isSyncing = true
         defer { isSyncing = false }
-        let tracks = await QishuiSyncPlugin.fetchHotChartTracks(limit: 30)
-        if !tracks.isEmpty {
-            library.upsertSyncedPlaylist(id: "plugin:qishui:hot", name: "汽水音乐 · 热门歌单", tracks: tracks)
-            let msg = "已同步汽水音乐热门歌单（\(tracks.count) 首）· 支持在资料库粘贴任意汽水歌单链接导入"
+        let cookie = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey) ?? ""
+        var syncedCount = 0
+        var totalTracks = 0
+
+        if !cookie.isEmpty {
+            let personal = await QishuiSyncPlugin.fetchPersonalPlaylists(cookie: cookie)
+            for pl in personal.prefix(12) {
+                if !pl.tracks.isEmpty {
+                    library.upsertSyncedPlaylist(id: "plugin:qishui:\(pl.id)", name: "汽水 · \(pl.name)", tracks: pl.tracks)
+                    syncedCount += 1
+                    totalTracks += pl.tracks.count
+                }
+            }
+        }
+
+        let hotTracks = await QishuiSyncPlugin.fetchHotChartTracks(limit: 30)
+        if !hotTracks.isEmpty {
+            library.upsertSyncedPlaylist(id: "plugin:qishui:hot", name: "汽水音乐 · 热门歌单", tracks: hotTracks)
+            syncedCount += 1
+            totalTracks += hotTracks.count
+        }
+        if syncedCount > 0 {
+            let msg = "已同步 \(syncedCount) 个汽水音乐歌单（共 \(totalTracks) 首）· 支持在资料库粘贴任意汽水歌单链接导入"
             syncStatusMessage = msg
             return msg
         }

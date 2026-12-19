@@ -76,6 +76,27 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var shuffleOrder: [Int] = []
     @Published private(set) var shuffleCursor: Int = 0
     @Published var repeatMode: RepeatMode = .off
+    /// Apple Music style Infinite Autoplay (∞): automatically appends similar recommended tracks when queue runs low.
+    @Published var autoPlayEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "GlassMusic.autoPlayEnabled") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "GlassMusic.autoPlayEnabled")
+    }() {
+        didSet {
+            UserDefaults.standard.set(autoPlayEnabled, forKey: "GlassMusic.autoPlayEnabled")
+            if autoPlayEnabled, let seed = currentTrack {
+                Task { [weak self] in
+                    _ = await self?.extendQueueIfNeeded(seed: seed)
+                }
+            }
+        }
+    }
+    @Published private(set) var isExtendingQueue: Bool = false
+    /// Track IDs appended by Infinite Autoplay so the Playing Next UI can clearly separate them.
+    @Published private(set) var autoPlayAddedIDs: Set<String> = []
+    /// Optional override hook for tests; defaults to `AutoRecommendEngine.fetchRelatedTracks`.
+    var relatedTracksProvider: (@Sendable (Track, Set<String>, Set<String>) async -> [Track])?
 
     /// Lyrics sync offset in seconds, adjustable in +/-0.5s steps from the UI.
     @AppStorage("GlassMusic.lyricsOffset") var lyricsOffset: Double = 0
@@ -222,10 +243,107 @@ final class AudioPlayerManager: ObservableObject {
         let index = list.firstIndex(of: track) ?? 0
         queue = list
         currentIndex = index
+        autoPlayAddedIDs = []
         if shuffleEnabled {
             rebuildShuffleOrder(anchoring: index)
         }
         await startLoadCurrent()
+    }
+
+    var remainingUpcomingCount: Int {
+        guard !queue.isEmpty else { return 0 }
+        if shuffleEnabled, shuffleOrder.count == queue.count {
+            return max(0, shuffleOrder.count - 1 - shuffleCursor)
+        }
+        return max(0, queue.count - 1 - currentIndex)
+    }
+
+    /// Extends the playback queue with similar recommended tracks when approaching the end (or when forced).
+    @discardableResult
+    func extendQueueIfNeeded(seed: Track? = nil, force: Bool = false) async -> Int {
+        guard let seedTrack = seed ?? currentTrack else { return 0 }
+        guard force || (autoPlayEnabled && repeatMode != .one && remainingUpcomingCount <= 2) else { return 0 }
+        guard !isExtendingQueue else { return 0 }
+
+        isExtendingQueue = true
+        defer { isExtendingQueue = false }
+
+        let existingIDs = Set(queue.map(\.id))
+        let existingKeys = Set(queue.map { AutoRecommendEngine.titleKey(for: $0) })
+
+        let fetched: [Track]
+        if let provider = relatedTracksProvider {
+            fetched = await provider(seedTrack, existingIDs, existingKeys)
+        } else {
+            fetched = await AutoRecommendEngine.fetchRelatedTracks(
+                seed: seedTrack,
+                excludingIDs: existingIDs,
+                excludingTitleKeys: existingKeys,
+                limit: 8
+            )
+        }
+
+        let currentIDs = Set(queue.map(\.id))
+        let filtered = fetched.filter { track in
+            guard !currentIDs.contains(track.id) else { return false }
+            if let blocked = isTrackBlocked, blocked(track) { return false }
+            return true
+        }
+        guard !filtered.isEmpty else { return 0 }
+
+        let startIdx = queue.count
+        queue.append(contentsOf: filtered)
+        for t in filtered {
+            autoPlayAddedIDs.insert(t.id)
+        }
+        if shuffleEnabled {
+            if shuffleOrder.count == startIdx {
+                let newIndices = Array(startIdx..<queue.count)
+                shuffleOrder.append(contentsOf: newIndices)
+            } else {
+                rebuildShuffleOrder(anchoring: currentIndex)
+            }
+        }
+        await AppLogger.shared.log(.player, "Autoplay extended queue by +\(filtered.count) tracks (seed: \(seedTrack.displayTitle))")
+        return filtered.count
+    }
+
+    /// Clears all tracks after the currently playing song (Apple Music Playing Next "Clear" action).
+    func clearUpcomingQueue() {
+        guard let current = currentTrack, queue.indices.contains(currentIndex) else { return }
+        queue = [current]
+        currentIndex = 0
+        autoPlayAddedIDs = []
+        if shuffleEnabled {
+            shuffleOrder = [0]
+            shuffleCursor = 0
+        }
+        savePlaybackSession()
+        updateNowPlaying()
+    }
+
+    /// Starts an Apple Music-style infinite radio station seeded from a single track.
+    func startRadio(from seed: Track) async {
+        autoPlayEnabled = true
+        repeatMode = .off
+        await play(track: seed, in: [seed])
+        _ = await extendQueueIfNeeded(seed: seed, force: true)
+    }
+
+    /// Replaces auto-recommended tail tracks with a fresh batch seeded from the current track.
+    func refreshAutoPlayRecommendations() async {
+        guard let current = currentTrack else { return }
+        // Remove previously auto-appended upcoming items (never remove current track)
+        let keepIDs = Set([current.id])
+        var indicesToRemove = IndexSet()
+        for (idx, t) in queue.enumerated() where idx != currentIndex && autoPlayAddedIDs.contains(t.id) && !keepIDs.contains(t.id) {
+            indicesToRemove.insert(idx)
+        }
+        if !indicesToRemove.isEmpty {
+            removeFromQueue(at: indicesToRemove)
+        }
+        autoPlayAddedIDs = []
+        _ = await extendQueueIfNeeded(seed: current, force: true)
     }
 
     func setShuffleAlgorithm(_ algorithm: ShuffleAlgorithm) {
@@ -517,6 +635,17 @@ final class AudioPlayerManager: ObservableObject {
         guard !queue.isEmpty else { return }
         consecutiveFailedTracks = 0
         autoSkipTask?.cancel()
+        if remainingUpcomingCount == 0 && autoPlayEnabled && repeatMode != .one {
+            Task { [weak self] in
+                guard let self else { return }
+                let added = await self.extendQueueIfNeeded(seed: self.currentTrack, force: true)
+                if added > 0 || self.queue.count > 1 {
+                    self.advanceQueueIndex()
+                    await self.startLoadCurrent()
+                }
+            }
+            return
+        }
         advanceQueueIndex()
         Task { await startLoadCurrent() }
     }
@@ -739,6 +868,11 @@ final class AudioPlayerManager: ObservableObject {
             lyricsSourceName = ""
             lyricsHasTranslation = false
             onTrackStarted?(track)
+            if autoPlayEnabled && repeatMode != .one && remainingUpcomingCount <= 2 {
+                Task { [weak self] in
+                    _ = await self?.extendQueueIfNeeded(seed: track)
+                }
+            }
         }
         isResolving = true
         cancelAuxiliaryTasks()
@@ -954,11 +1088,27 @@ final class AudioPlayerManager: ObservableObject {
             if shuffleEnabled {
                 if shuffleOrder.count == queue.count, shuffleCursor + 1 < shuffleOrder.count {
                     next()
+                } else if autoPlayEnabled {
+                    let added = await extendQueueIfNeeded(seed: currentTrack, force: true)
+                    if added > 0 {
+                        advanceQueueIndex()
+                        await startLoadCurrent()
+                    } else {
+                        isPlaying = false
+                    }
                 } else {
                     isPlaying = false
                 }
             } else if currentIndex + 1 < queue.count {
                 next()
+            } else if autoPlayEnabled {
+                let added = await extendQueueIfNeeded(seed: currentTrack, force: true)
+                if added > 0 {
+                    advanceQueueIndex()
+                    await startLoadCurrent()
+                } else {
+                    isPlaying = false
+                }
             } else {
                 isPlaying = false
             }
