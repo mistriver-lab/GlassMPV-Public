@@ -288,7 +288,10 @@ final class SpotifyService: ObservableObject {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-            let refreshed = await refreshAccessToken() || await refreshFromWebCookieIfAvailable()
+            var refreshed = await refreshAccessToken()
+            if !refreshed {
+                refreshed = await refreshFromWebCookieIfAvailable()
+            }
             guard refreshed, let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
             request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
             let (retryData, _) = try await URLSession.shared.data(for: request)
