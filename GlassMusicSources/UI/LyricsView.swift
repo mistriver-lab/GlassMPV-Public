@@ -254,6 +254,7 @@ struct AppleMusicLyricsContent: View {
 
     // MARK: - 120Hz Smooth Apple Music Synced Lyrics Scroll (Zero ScrollView TimelineView Rebuilds)
 
+    @ViewBuilder
     private var lyricsScrollBody: some View {
         let lines = player.lyricLines
 
