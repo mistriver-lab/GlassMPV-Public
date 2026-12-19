@@ -692,23 +692,25 @@ final class GlassMusicTests: XCTestCase {
         let t1 = Track(id: "t1", title: "One", artist: "A")
         let t2 = Track(id: "t2", title: "Two", artist: "B")
         let t3 = Track(id: "t3", title: "Three", artist: "C")
+        let t4 = Track(id: "t4", title: "Four", artist: "E")
         let rec = Track(id: "rec1", title: "Recommended", artist: "D")
 
-        manager.autoPlayEnabled = true
+        manager.autoPlayEnabled = false
         manager.shuffleEnabled = false
+        await manager.play(track: t1, in: [t1, t2, t3, t4])
+
+        // Test drag-to-reorder upcoming tracks: move t3 before t2
+        let upcoming = manager.upcomingQueueEntries
+        XCTAssertEqual(upcoming.map(\.track.id), ["t2", "t3", "t4"])
+        manager.moveUpcomingTrack(entries: upcoming, fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        XCTAssertEqual(manager.upcomingQueueEntries.map(\.track.id), ["t3", "t2", "t4"])
+
+        // Enable autoplay and test concurrent extendQueueIfNeeded coalescing (must await in-flight task, never return 0 prematurely)
+        manager.autoPlayEnabled = true
         manager.relatedTracksProvider = { _, _, _ in
             try? await Task.sleep(nanoseconds: 120_000_000)
             return [rec]
         }
-
-        await manager.play(track: t1, in: [t1, t2, t3])
-        // Test drag-to-reorder upcoming tracks: move t3 before t2
-        let upcoming = manager.upcomingQueueEntries
-        XCTAssertEqual(upcoming.map(\.track.id), ["t2", "t3"])
-        manager.moveUpcomingTrack(entries: upcoming, fromOffsets: IndexSet(integer: 1), toOffset: 0)
-        XCTAssertEqual(manager.upcomingQueueEntries.map(\.track.id), ["t3", "t2"])
-
-        // Test concurrent extendQueueIfNeeded coalescing (must await in-flight task, never return 0 prematurely)
         async let first = manager.extendQueueIfNeeded(seed: t1, force: true)
         async let second = manager.extendQueueIfNeeded(seed: t1, force: true)
         let (r1, r2) = await (first, second)
