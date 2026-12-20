@@ -120,15 +120,17 @@ enum NetworkRegionDetector {
     private static func probeYouTube204() async -> Bool {
         guard let url = URL(string: "https://www.youtube.com/generate_204") else { return false }
         var req = URLRequest(url: url)
-        req.httpMethod = "HEAD"
-        req.timeoutInterval = 2.5
+        req.httpMethod = "GET"
+        req.timeoutInterval = 3.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else {
             return false
         }
-        // Strictly require 204 so Wi-Fi captive portals returning 200/302 don't fake overseas reachability.
-        return http.statusCode == 204
+        // Strictly accept 204 (or empty 200) so Wi-Fi captive portals returning HTML login pages don't fake overseas reachability.
+        if http.statusCode == 204 { return true }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        return http.statusCode == 200 && data.isEmpty && !contentType.contains("text/html")
     }
 
     private static func probeSpotifyEdge() async -> Bool {

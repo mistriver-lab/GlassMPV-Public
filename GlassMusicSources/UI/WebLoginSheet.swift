@@ -66,7 +66,7 @@ struct WebLoginSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if platform == .spotify || platform == .qqMusic || platform == .qishui {
+                        if platform == .spotify || platform == .youtube || platform == .qqMusic || platform == .qishui {
                             Button(showManualCookieInput ? "收起" : manualImportButtonTitle) {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     showManualCookieInput.toggle()
@@ -178,6 +178,7 @@ struct WebLoginSheet: View {
     private var manualImportPlaceholder: String {
         switch platform {
         case .spotify: return "粘贴 sp_dc Cookie 值（备选方案）"
+        case .youtube: return "粘贴 YouTube Cookie（含 SAPISID=...）"
         case .qqMusic: return "输入 QQ 号（免密同步公开歌单）或粘贴 Cookie"
         case .qishui: return "粘贴抖音/汽水 Cookie（含 sessionid=...）"
         default: return "粘贴 Cookie"

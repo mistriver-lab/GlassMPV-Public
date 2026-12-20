@@ -26,8 +26,32 @@ final class YouTubeWebExtractor: NSObject {
     private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
+    private var embedFallbackTask: Task<Void, Never>?
 
-    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 14.0) async -> ResolvedAudio? {
+    /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
+    /// so `AVPlayer` and HTTP Range probes stream the full audio track instead of a single chunk.
+    /// Rejects SABR/UMP control URLs that cannot be played directly by `AVPlayer`.
+    nonisolated static func sanitizeGoogleVideoURL(_ urlString: String) -> URL? {
+        guard urlString.hasPrefix("https://"),
+              let components = URLComponents(string: urlString) else {
+            return nil
+        }
+        let lower = urlString.lowercased()
+        if lower.contains("sabr=1") || lower.contains("ump=1") {
+            return nil
+        }
+        guard var comps = URLComponents(url: components.url!, resolvingAgainstBaseURL: false) else {
+            return components.url
+        }
+        if let items = comps.queryItems, !items.isEmpty {
+            let blockedKeys: Set<String> = ["range", "rn", "rbuf"]
+            let filtered = items.filter { !blockedKeys.contains($0.name.lowercased()) }
+            comps.queryItems = filtered.isEmpty ? nil : filtered
+        }
+        return comps.url
+    }
+
+    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 15.0) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
         // Cancel any previous in-flight extraction cleanly
         finish(with: nil)
@@ -67,20 +91,37 @@ final class YouTubeWebExtractor: NSObject {
             webView.customUserAgent = Self.mobileSafariUA
             webView.navigationDelegate = self
             self.activeWebView = webView
-            if let window = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .flatMap({ $0.windows })
-                .first(where: { $0.isKeyWindow }) {
+            let windows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+                .flatMap(\.windows)
+            if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) {
                 window.insertSubview(webView, at: 0)
             }
 
-            if let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en") {
+            if let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") {
                 var req = URLRequest(url: watchURL)
                 req.timeoutInterval = timeoutSeconds
                 webView.load(req)
             } else {
                 finish(with: nil)
                 return
+            }
+
+            // Stage-2 fallback: if mobile watch page hasn't yielded a stream halfway through,
+            // switch to the lightweight embed player (fewer consent/login overlays).
+            let fallbackDelay = max(5.5, timeoutSeconds * 0.5)
+            embedFallbackTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
+                await MainActor.run {
+                    guard let self, self.activeContinuation != nil, let webView = self.activeWebView else { return }
+                    if let embedURL = URL(string: "https://www.youtube.com/embed/\(videoID)?autoplay=1&playsinline=1&enablejsapi=1&hl=en") {
+                        var req = URLRequest(url: embedURL)
+                        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+                        req.timeoutInterval = max(4.0, timeoutSeconds - fallbackDelay)
+                        webView.load(req)
+                    }
+                }
             }
 
             timeoutTask = Task { [weak self] in
@@ -95,11 +136,11 @@ final class YouTubeWebExtractor: NSObject {
     private func handleCapturedPayload(_ payload: [String: Any]) {
         guard activeContinuation != nil else { return }
         guard let urlStr = payload["url"] as? String,
-              let streamURL = URL(string: urlStr),
-              urlStr.hasPrefix("https://") else { return }
+              let streamURL = Self.sanitizeGoogleVideoURL(urlStr) else { return }
 
+        let cleanedStr = streamURL.absoluteString.lowercased()
         let rawFmt = (payload["format"] as? String ?? "").lowercased()
-        let format: AudioStreamFormat = (rawFmt == "hls" || urlStr.contains(".m3u8") || urlStr.contains("manifest.googlevideo.com"))
+        let format: AudioStreamFormat = (rawFmt == "hls" || cleanedStr.contains(".m3u8") || cleanedStr.contains("manifest.googlevideo.com"))
             ? .hls
             : .aacMP4
         let kind = payload["kind"] as? String ?? "web"
@@ -126,6 +167,8 @@ final class YouTubeWebExtractor: NSObject {
     private func finish(with result: ResolvedAudio?) {
         timeoutTask?.cancel()
         timeoutTask = nil
+        embedFallbackTask?.cancel()
+        embedFallbackTask = nil
         if let webView = activeWebView {
             webView.stopLoading()
             webView.navigationDelegate = nil
@@ -149,7 +192,9 @@ final class YouTubeWebExtractor: NSObject {
       function emit(url, format, kind) {
         if (sent || !url || typeof url !== 'string') return;
         if (!url.startsWith('https://')) return;
-        if (url.indexOf('googlevideo.com') === -1 && url.indexOf('.m3u8') === -1) return;
+        var lower = url.toLowerCase();
+        if (lower.indexOf('googlevideo.com') === -1 && lower.indexOf('.m3u8') === -1) return;
+        if (lower.indexOf('sabr=1') !== -1 || lower.indexOf('ump=1') !== -1) return;
         sent = true;
         try {
           window.webkit.messageHandlers.ytAudio.postMessage({ url: url, format: format, kind: kind });
@@ -242,6 +287,9 @@ final class YouTubeWebExtractor: NSObject {
         try {
           if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
             pickFromStreamingData(window.ytInitialPlayerResponse.streamingData, 'initial');
+          }
+          if (!sent && window.ytplayer && window.ytplayer.config && window.ytplayer.config.args && window.ytplayer.config.args.raw_player_response && window.ytplayer.config.args.raw_player_response.streamingData) {
+            pickFromStreamingData(window.ytplayer.config.args.raw_player_response.streamingData, 'ytplayer');
           }
           var v = document.querySelector('video');
           if (v) {

@@ -519,7 +519,7 @@ enum AudioService {
             } ?? nil
         case .youtube:
             guard let vid = candidate.videoID else { return (nil, "缺少 YouTube 视频 ID") }
-            resolved = await withTimeout(seconds: 12.5) {
+            resolved = await withTimeout(seconds: 24.0) {
                 await innerTubeAudio(videoID: vid)
             } ?? nil
         case .piped:
@@ -823,42 +823,97 @@ enum AudioService {
 
     private static let innerTubeClients: [InnerTubeClientProfile] = [
         InnerTubeClientProfile(
-            name: "ANDROID_VR", clientID: "28", version: "1.62.27",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            name: "ANDROID_VR", clientID: "28", version: "1.65.10",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: "12L",
             androidSdkVersion: 32, embedURL: nil
         ),
         InnerTubeClientProfile(
-            name: "IOS", clientID: "5", version: "20.10.4",
-            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            name: "IOS", clientID: "5", version: "20.11.6",
+            userAgent: "com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
             androidSdkVersion: nil, embedURL: nil
         ),
         InnerTubeClientProfile(
-            name: "IOS_MUSIC", clientID: "26", version: "8.05.51",
-            userAgent: "com.google.ios.youtubemusic/8.05.51 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            name: "IOS_MUSIC", clientID: "26", version: "8.12.50",
+            userAgent: "com.google.ios.youtubemusic/8.12.50 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
-            androidSdkVersion: nil, embedURL: nil
-        ),
-        InnerTubeClientProfile(
-            name: "WEB_EMBEDDED_PLAYER", clientID: "56", version: "1.20250101.00.00",
-            userAgent: BilibiliAudioResolver.desktopUA,
-            deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
-            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
-        ),
-        InnerTubeClientProfile(
-            name: "MWEB", clientID: "2", version: "2.20250201.00.00",
-            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
-            deviceMake: "Apple", deviceModel: "iPhone", osName: "iOS", osVersion: "18.3",
             androidSdkVersion: nil, embedURL: nil
         ),
         InnerTubeClientProfile(
             name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientID: "85", version: "2.0",
+            userAgent: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
+            deviceMake: "", deviceModel: "", osName: "Tizen", osVersion: "7.0",
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+        ),
+        InnerTubeClientProfile(
+            name: "WEB_EMBEDDED_PLAYER", clientID: "56", version: "1.20250501.00.00",
             userAgent: BilibiliAudioResolver.desktopUA,
             deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
             androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
         ),
+        InnerTubeClientProfile(
+            name: "MWEB", clientID: "2", version: "2.20250501.00.00",
+            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+            deviceMake: "Apple", deviceModel: "iPhone", osName: "iOS", osVersion: "18.3",
+            androidSdkVersion: nil, embedURL: nil
+        ),
     ]
+
+    private actor VisitorDataCache {
+        private var value: String?
+        private var fetchedAt: Date = .distantPast
+
+        func getIfFresh(maxAge: TimeInterval = 1800) -> String? {
+            guard let value, !value.isEmpty, Date().timeIntervalSince(fetchedAt) < maxAge else {
+                return nil
+            }
+            return value
+        }
+
+        func set(_ newValue: String) {
+            self.value = newValue
+            self.fetchedAt = Date()
+        }
+    }
+
+    private static let visitorDataCache = VisitorDataCache()
+
+    /// Lightweight anonymous visitorData fetch (InnerTune / yt-dlp pattern) to reduce LOGIN_REQUIRED rejections.
+    static func fetchYouTubeVisitorData() async -> String? {
+        if let cached = await visitorDataCache.getIfFresh() {
+            return cached
+        }
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?key=\(innerTubeKey)&prettyPrint=false") else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250501.00.00",
+                    "hl": "en",
+                    "gl": "US",
+                ]
+            ]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let responseContext = json["responseContext"] as? [String: Any],
+              let visitorData = responseContext["visitorData"] as? String,
+              !visitorData.isEmpty else {
+            return nil
+        }
+        await visitorDataCache.set(visitorData)
+        return visitorData
+    }
 
     static func resolveViaInnerTube(
         query: String,
@@ -1030,23 +1085,33 @@ enum AudioService {
 
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
+        let visitorData = await fetchYouTubeVisitorData()
+        let ytAuthHeaders = YouTubeAuthHelper.authHeaders()
         let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
             for profile in innerTubeClients {
                 group.addTask {
                     var req = URLRequest(url: url)
                     req.httpMethod = "POST"
-                    req.timeoutInterval = 4.5
+                    req.timeoutInterval = 4.2
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                     req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
                     req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+                    req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+                    if let visitorData {
+                        req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+                    }
+                    for (k, v) in ytAuthHeaders {
+                        req.setValue(v, forHTTPHeaderField: k)
+                    }
                     var clientDict: [String: Any] = [
-                        "clientName": profile.name, "clientVersion": profile.version, "hl": "zh-CN", "gl": "US",
+                        "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",
                     ]
-                    if let v = profile.deviceMake { clientDict["deviceMake"] = v }
-                    if let v = profile.deviceModel { clientDict["deviceModel"] = v }
-                    if let v = profile.osName { clientDict["osName"] = v }
-                    if let v = profile.osVersion { clientDict["osVersion"] = v }
+                    if let visitorData { clientDict["visitorData"] = visitorData }
+                    if let v = profile.deviceMake, !v.isEmpty { clientDict["deviceMake"] = v }
+                    if let v = profile.deviceModel, !v.isEmpty { clientDict["deviceModel"] = v }
+                    if let v = profile.osName, !v.isEmpty { clientDict["osName"] = v }
+                    if let v = profile.osVersion, !v.isEmpty { clientDict["osVersion"] = v }
                     if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
                     var context: [String: Any] = ["client": clientDict]
                     if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
@@ -1058,9 +1123,10 @@ enum AudioService {
                             return (nil, "\(profile.name): 无效 JSON")
                         }
                         if let extracted = extractInnerTubeAudio(from: json) {
+                            let cleanURL = YouTubeWebExtractor.sanitizeGoogleVideoURL(extracted.url.absoluteString) ?? extracted.url
                             let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
                             let audio = ResolvedAudio(
-                                url: extracted.url,
+                                url: cleanURL,
                                 source: .youtube,
                                 format: extracted.format,
                                 providerDetail: detail,
@@ -1088,7 +1154,8 @@ enum AudioService {
                     reasons.append(r)
                 }
             }
-            return (nil, reasons.first ?? "未返回可用流")
+            let summary = reasons.prefix(3).joined(separator: " | ")
+            return (nil, summary.isEmpty ? "未返回可用流" : summary)
         }
 
         if let audio = outcome.audio {
@@ -1097,7 +1164,7 @@ enum AudioService {
             return audio
         }
         // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
-        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 14.0) {
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
             return webAudio
         }

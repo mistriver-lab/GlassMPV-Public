@@ -410,6 +410,35 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(line.translation, "你好")
     }
 
+    func testYouTubeGoogleVideoURLSanitizerStripsChunkParamsAndBlocksSABR() {
+        let chunked = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&itag=140&mime=audio%2Fmp4&range=0-65535&rn=2&rbuf=0&pot=abc123"
+        let cleaned = YouTubeWebExtractor.sanitizeGoogleVideoURL(chunked)
+        XCTAssertNotNil(cleaned)
+        let cleanedStr = cleaned?.absoluteString ?? ""
+        XCTAssertTrue(cleanedStr.contains("itag=140"))
+        XCTAssertTrue(cleanedStr.contains("pot=abc123"))
+        XCTAssertFalse(cleanedStr.contains("range="))
+        XCTAssertFalse(cleanedStr.contains("rn="))
+        XCTAssertFalse(cleanedStr.contains("rbuf="))
+
+        let sabr = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&sabr=1&itag=140"
+        XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(sabr))
+        let ump = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&ump=1&itag=140"
+        XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(ump))
+    }
+
+    func testYouTubeAuthHelperGeneratesSAPISIDHASH() {
+        let cookie = "VISITOR_INFO1_LIVE=xyz; SAPISID=abc123token; SID=sidval"
+        XCTAssertEqual(YouTubeAuthHelper.extractCookieValue(named: "SAPISID", from: cookie), "abc123token")
+        let header = YouTubeAuthHelper.sapisidHashHeader(
+            sapisid: "abc123token",
+            origin: "https://www.youtube.com",
+            timestamp: 1700000000
+        )
+        XCTAssertTrue(header.hasPrefix("SAPISIDHASH 1700000000_"))
+        XCTAssertEqual(header.count, "SAPISIDHASH 1700000000_".count + 40)
+    }
+
     func testOriginalityFilterPenalizesCoversAndRewardsOfficialAudio() {
         XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "华晨宇 - 烟火里的尘埃（钢琴翻唱版）", expectedTitle: "烟火里的尘埃"))
         XCTAssertTrue(AudioService.isLikelyNonOriginal(candidateTitle: "烟火里的尘埃 KTV伴奏", expectedTitle: "烟火里的尘埃"))

@@ -63,6 +63,8 @@ struct PluginsCenterView: View {
                                         statusBanner = await accounts.syncBilibiliFavorites(into: library)
                                     case .spotify:
                                         statusBanner = await spotify.syncPersonalPlaylists(into: library)
+                                    case .youtube:
+                                        statusBanner = "YouTube 登录态已就绪并用于解锁音频播放（同步歌单可在下方高级平台配置中粘贴链接）"
                                     case .qqMusic:
                                         statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
                                     case .qishui:
@@ -132,7 +134,11 @@ struct PluginsCenterView: View {
                                     AudioSourcePriorityStore.setEnabled(true, for: src)
                                     disabledSources = AudioSourcePriorityStore.disabledSources()
                                 }
-                                statusBanner = "已将「\(src.label)」设为首选音源并立即生效"
+                                if src == .youtube && !NetworkRegionStore.shared.isOverseasAvailable {
+                                    statusBanner = "已将 YouTube 置顶，但当前网络被识别为国内直连；请在设置→网络与地区中切换「强制开启海外源」或启用代理"
+                                } else {
+                                    statusBanner = "已将「\(src.label)」设为首选音源并立即生效"
+                                }
                                 player.reloadCurrentTrackWithNewPriority()
                             }
                             .buttonStyle(.bordered)
@@ -144,7 +150,11 @@ struct PluginsCenterView: View {
                             set: { newVal in
                                 AudioSourcePriorityStore.setEnabled(newVal, for: src)
                                 disabledSources = AudioSourcePriorityStore.disabledSources()
-                                statusBanner = newVal ? "已启用 \(src.label) 音源" : "已停用 \(src.label) 音源"
+                                if newVal && src == .youtube && !NetworkRegionStore.shared.isOverseasAvailable {
+                                    statusBanner = "已启用 YouTube，但当前网络被识别为国内直连；请在设置→网络与地区中切换「强制开启海外源」或启用代理"
+                                } else {
+                                    statusBanner = newVal ? "已启用 \(src.label) 音源" : "已停用 \(src.label) 音源"
+                                }
                             }
                         ))
                         .labelsHidden()
@@ -294,6 +304,7 @@ struct PluginsCenterView: View {
     private func isSignedIn(_ platform: LoginPlatform) -> Bool {
         switch platform {
         case .spotify: return accounts.isSpotifySignedIn || spotify.isLoggedIn
+        case .youtube: return accounts.isYouTubeSignedIn
         case .netease: return accounts.isNetEaseSignedIn
         case .bilibili: return accounts.isBilibiliSignedIn
         case .qqMusic: return accounts.isQQMusicSignedIn
@@ -307,6 +318,10 @@ struct PluginsCenterView: View {
             return (accounts.isSpotifySignedIn || spotify.isLoggedIn)
                 ? (spotify.userProfile?.displayName ?? accounts.spotifyAccountName ?? "已安全登录 Spotify 网页会话")
                 : "网页一键登录（无需 Client ID），同步首页口味与歌单"
+        case .youtube:
+            return accounts.isYouTubeSignedIn
+                ? (accounts.youtubeAccountName ?? "已安全登录 · 自动为 InnerTube 与 WebKit 解锁机器人风控")
+                : "海外代理必备 · 登录后突破「请登录以确认你不是机器人」拦截"
         case .netease:
             return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
         case .bilibili:
@@ -321,6 +336,7 @@ struct PluginsCenterView: View {
     private func platformColor(_ platform: LoginPlatform) -> Color {
         switch platform {
         case .spotify: return Color(red: 0.11, green: 0.72, blue: 0.33)
+        case .youtube: return Color(red: 0.94, green: 0.16, blue: 0.16)
         case .netease: return Color(red: 0.86, green: 0.16, blue: 0.20)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
         case .qqMusic: return Color(red: 0.14, green: 0.76, blue: 0.42)

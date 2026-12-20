@@ -49,7 +49,7 @@ enum PlatformQRLoginService {
     static func supportsNativeQR(_ platform: LoginPlatform) -> Bool {
         switch platform {
         case .qqMusic, .netease: return true
-        case .spotify, .bilibili, .qishui: return false
+        case .spotify, .youtube, .bilibili, .qishui: return false
         }
     }
 
@@ -58,7 +58,7 @@ enum PlatformQRLoginService {
         case .qqMusic: return await fetchQQChallenge()
         case .netease: return await fetchNetEaseChallenge()
         case .qishui: return await fetchQishuiChallenge()
-        case .spotify, .bilibili: return nil
+        case .spotify, .youtube, .bilibili: return nil
         }
     }
 
@@ -67,7 +67,7 @@ enum PlatformQRLoginService {
         case .qqMusic: return await pollQQ(qrsig: challenge.qrsig ?? challenge.token)
         case .netease: return await pollNetEase(unikey: challenge.token)
         case .qishui: return await pollQishui(token: challenge.token)
-        case .spotify, .bilibili: return .failed(message: "该平台不支持原生扫码登录")
+        case .spotify, .youtube, .bilibili: return .failed(message: "该平台不支持原生扫码登录")
         }
     }
 

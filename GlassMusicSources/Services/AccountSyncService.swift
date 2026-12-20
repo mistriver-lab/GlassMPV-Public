@@ -1,9 +1,11 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Unified Account Login, Incremental Playlist Sync & WebDAV Cloud Sync
 
 enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     case spotify = "spotify"
+    case youtube = "youtube"
     case bilibili = "bilibili"
     case netease = "netease"
     case qqMusic = "qq_music"
@@ -14,6 +16,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .spotify: return "Spotify"
+        case .youtube: return "YouTube"
         case .bilibili: return "Bilibili"
         case .netease: return "网易云音乐"
         case .qqMusic: return "QQ音乐"
@@ -24,6 +27,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var loginURL: URL {
         switch self {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
+        case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=zh-CN&continue=https%3A%2F%2Fm.youtube.com%2F")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qqMusic: return URL(string: "https://y.qq.com/")!
@@ -39,7 +43,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var prefersDesktopMode: Bool {
         switch self {
         case .bilibili, .qqMusic: return true
-        case .spotify, .netease, .qishui: return false
+        case .spotify, .youtube, .netease, .qishui: return false
         }
     }
 
@@ -47,6 +51,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .spotify:
             return "请使用 Spotify 邮箱/密码或验证码登录（登录成功后自动捕获会话与 Token）"
+        case .youtube:
+            return "登录 Google / YouTube 后共享给播放器与 InnerTube，可彻底突破「请登录以确认你不是机器人」风控；也可点右侧「手动导入」粘贴 Cookie"
         case .bilibili:
             return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
         case .netease:
@@ -61,6 +67,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var keychainKey: String {
         switch self {
         case .spotify: return "GlassMusic.spotify.cookie"
+        case .youtube: return "GlassMusic.youtube.cookie"
         case .bilibili: return BilibiliCookieStore.sessdataKeychainKey
         case .netease: return "GlassMusic.netease.cookie"
         case .qqMusic: return "GlassMusic.qqmusic.cookie"
@@ -71,6 +78,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var requiredCookieNames: [String] {
         switch self {
         case .spotify: return ["sp_dc"]
+        case .youtube: return ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"]
         case .bilibili: return ["SESSDATA"]
         case .netease: return ["MUSIC_U"]
         case .qqMusic: return ["qm_keyst", "qqmusic_key", "p_skey", "skey"]
@@ -81,6 +89,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var cookieDomains: [String] {
         switch self {
         case .spotify: return ["spotify.com"]
+        case .youtube: return ["youtube.com", "google.com"]
         case .bilibili: return ["bilibili.com"]
         case .netease: return ["163.com"]
         case .qqMusic: return ["qq.com"]
@@ -91,6 +100,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var iconName: String {
         switch self {
         case .spotify: return "dot.radiowaves.left.and.right"
+        case .youtube: return "play.rectangle.fill"
         case .bilibili: return "play.tv.fill"
         case .netease: return "cloud.fill"
         case .qqMusic: return "music.quarternote.3"
@@ -99,16 +109,69 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Builds Google standard `SAPISIDHASH` authorization headers from a YouTube cookie string
+/// so InnerTube `/youtubei/v1/player` requests authenticate cleanly and bypass `LOGIN_REQUIRED`.
+enum YouTubeAuthHelper {
+    nonisolated static func storedCookieHeader() -> String? {
+        let raw = KeychainStore.read(forKey: LoginPlatform.youtube.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    nonisolated static func extractCookieValue(named name: String, from cookieHeader: String) -> String? {
+        for part in cookieHeader.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let eq = trimmed.firstIndex(of: "=") {
+                let k = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                if k == name {
+                    let v = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                    return v.isEmpty ? nil : v
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func sapisidHashHeader(
+        sapisid: String,
+        origin: String = "https://www.youtube.com",
+        timestamp: Int = Int(Date().timeIntervalSince1970)
+    ) -> String {
+        let payload = "\(timestamp) \(sapisid) \(origin)"
+        let digest = Insecure.SHA1.hash(data: Data(payload.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "SAPISIDHASH \(timestamp)_\(hex)"
+    }
+
+    nonisolated static func authHeaders(origin: String = "https://www.youtube.com") -> [String: String] {
+        guard let cookie = storedCookieHeader() else { return [:] }
+        var headers: [String: String] = [
+            "Cookie": cookie,
+            "Origin": origin,
+            "X-Origin": origin,
+        ]
+        if let sapisid = extractCookieValue(named: "SAPISID", from: cookie)
+            ?? extractCookieValue(named: "__Secure-3PAPISID", from: cookie)
+            ?? extractCookieValue(named: "__Secure-1PAPISID", from: cookie) {
+            headers["Authorization"] = sapisidHashHeader(sapisid: sapisid, origin: origin)
+        }
+        return headers
+    }
+}
+
 @MainActor
 final class AccountSyncManager: ObservableObject {
     static let shared = AccountSyncManager()
 
     @Published var isSpotifySignedIn = false
+    @Published var isYouTubeSignedIn = false
     @Published var isNetEaseSignedIn = false
     @Published var isBilibiliSignedIn = false
     @Published var isQQMusicSignedIn = false
     @Published var isQishuiSignedIn = false
     @Published var spotifyAccountName: String?
+    @Published var youtubeAccountName: String?
     @Published var neteaseAccountName: String?
     @Published var bilibiliAccountName: String?
     @Published var qqAccountName: String?
@@ -138,6 +201,9 @@ final class AccountSyncManager: ObservableObject {
     func refreshAuthStates() {
         let sp = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)
         isSpotifySignedIn = !(sp ?? "").isEmpty
+
+        let yt = KeychainStore.read(forKey: LoginPlatform.youtube.keychainKey)
+        isYouTubeSignedIn = !(yt ?? "").isEmpty
 
         let ne = KeychainStore.readOrMigrate(
             keychainKey: LoginPlatform.netease.keychainKey,
@@ -200,6 +266,7 @@ final class AccountSyncManager: ObservableObject {
     func signOut(_ platform: LoginPlatform) {
         KeychainStore.delete(forKey: platform.keychainKey)
         if platform == .spotify { spotifyAccountName = nil }
+        if platform == .youtube { youtubeAccountName = nil }
         if platform == .netease { neteaseAccountName = nil }
         if platform == .qqMusic { qqAccountName = nil }
         if platform == .qishui { qishuiAccountName = nil }
