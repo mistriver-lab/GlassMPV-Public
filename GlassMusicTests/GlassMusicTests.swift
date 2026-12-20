@@ -1119,4 +1119,41 @@ final class GlassMusicTests: XCTestCase {
             )
         )
     }
+
+    func testYouTubeAuthRequiresLoginInfoAndBuildsMultiSchemeSAPISIDHash() {
+        // Must never capture .google.com cookies as YouTube cookies (causes premature sheet dismissal & missing LOGIN_INFO).
+        XCTAssertEqual(LoginPlatform.youtube.cookieDomains, ["youtube.com"])
+
+        // Premature .google.com-only cookie (missing LOGIN_INFO) must be flagged incomplete.
+        let incomplete = "SAPISID=abc123; __Secure-1PSID=psid1"
+        XCTAssertFalse(YouTubeAuthHelper.hasCompleteSession(in: incomplete))
+        XCTAssertEqual(YouTubeAuthHelper.cookieAuthSummary(in: incomplete), "sapisid=1,login=0,psid=1")
+
+        // Full .youtube.com cookie with LOGIN_INFO + SAPISID family keys.
+        let full = "SAPISID=s0; __Secure-1PAPISID=s1; __Secure-3PAPISID=s3; LOGIN_INFO=AFmmF2sw; __Secure-1PSID=psid1"
+        XCTAssertTrue(YouTubeAuthHelper.hasCompleteSession(in: full))
+        XCTAssertEqual(YouTubeAuthHelper.cookieAuthSummary(in: full), "sapisid=1,login=1,psid=1")
+
+        let headers = YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com", cookieHeader: full, timestamp: 1700000000)
+        let auth = headers["Authorization"] ?? ""
+        XCTAssertTrue(auth.contains("SAPISIDHASH 1700000000_"))
+        XCTAssertTrue(auth.contains("SAPISID1PHASH 1700000000_"))
+        XCTAssertTrue(auth.contains("SAPISID3PHASH 1700000000_"))
+        XCTAssertEqual(headers["X-Goog-AuthUser"], "0")
+        XCTAssertEqual(headers["Origin"], "https://m.youtube.com")
+        XCTAssertEqual(headers["Referer"], "https://m.youtube.com/")
+    }
+
+    func testInnerTubeRejectionSurfacesAPIError() {
+        let errJSON: [String: Any] = [
+            "error": [
+                "code": 401,
+                "status": "UNAUTHENTICATED",
+                "message": "Request had invalid authentication credentials."
+            ]
+        ]
+        let summary = AudioService.summarizeInnerTubeRejection(from: errJSON)
+        XCTAssertTrue(summary.contains("401"))
+        XCTAssertTrue(summary.contains("UNAUTHENTICATED"))
+    }
 }

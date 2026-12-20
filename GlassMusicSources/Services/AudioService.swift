@@ -842,6 +842,12 @@ enum AudioService {
             androidSdkVersion: nil, embedURL: nil, supportsWebAuth: false
         ),
         InnerTubeClientProfile(
+            name: "TVHTML5", clientID: "7", version: "7.20250501.10.00",
+            userAgent: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
+            deviceMake: "", deviceModel: "", osName: "Tizen", osVersion: "7.0",
+            androidSdkVersion: nil, embedURL: nil, supportsWebAuth: true
+        ),
+        InnerTubeClientProfile(
             name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientID: "85", version: "2.0",
             userAgent: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
             deviceMake: "", deviceModel: "", osName: "Tizen", osVersion: "7.0",
@@ -1086,6 +1092,13 @@ enum AudioService {
 
     /// Testable diagnostic helper explaining why an InnerTube player JSON yielded no direct playable URL.
     static func summarizeInnerTubeRejection(from json: [String: Any]) -> String {
+        if let err = json["error"] as? [String: Any] {
+            let code = err["code"] as? Int ?? 0
+            let status = err["status"] as? String ?? "ERROR"
+            let msg = err["message"] as? String ?? ""
+            let shortMsg = String(msg.prefix(80))
+            return shortMsg.isEmpty ? "HTTP \(code) \(status)" : "HTTP \(code) \(status): \(shortMsg)"
+        }
         if let status = json["playabilityStatus"] as? [String: Any],
            let reason = status["reason"] as? String, !reason.isEmpty {
             return reason
@@ -1103,27 +1116,32 @@ enum AudioService {
     }
 
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
+        guard let wwwURL = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false"),
+              let mwebURL = URL(string: "https://m.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
         let visitorData = await fetchYouTubeVisitorData()
         let ytAuthSummary = YouTubeAuthHelper.cookieAuthSummary()
-        let ytWebAuthHeaders = YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com")
-        let ytMWebAuthHeaders = YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com")
+        let hasCompleteAuth = YouTubeAuthHelper.hasCompleteSession()
+        let ytWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") : [:]
+        let ytMWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com") : [:]
         let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
             for profile in innerTubeClients {
                 group.addTask {
-                    var req = URLRequest(url: url)
+                    let isMWeb = profile.name == "MWEB"
+                    let useWebAuth = profile.supportsWebAuth && hasCompleteAuth
+                    var req = URLRequest(url: isMWeb ? mwebURL : wwwURL)
                     req.httpMethod = "POST"
-                    req.timeoutInterval = 4.2
+                    req.timeoutInterval = 4.5
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                     req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
                     req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
                     req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
-                    if let visitorData {
+                    // Do not mix an anonymous logged-out visitorData with an authenticated YouTube session.
+                    if !useWebAuth, let visitorData {
                         req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
                     }
-                    if profile.supportsWebAuth {
-                        let headers = profile.name == "MWEB" ? ytMWebAuthHeaders : ytWebAuthHeaders
+                    if useWebAuth {
+                        let headers = isMWeb ? ytMWebAuthHeaders : ytWebAuthHeaders
                         for (k, v) in headers {
                             req.setValue(v, forHTTPHeaderField: k)
                         }
@@ -1131,7 +1149,7 @@ enum AudioService {
                     var clientDict: [String: Any] = [
                         "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",
                     ]
-                    if let visitorData { clientDict["visitorData"] = visitorData }
+                    if !useWebAuth, let visitorData { clientDict["visitorData"] = visitorData }
                     if let v = profile.deviceMake, !v.isEmpty { clientDict["deviceMake"] = v }
                     if let v = profile.deviceModel, !v.isEmpty { clientDict["deviceModel"] = v }
                     if let v = profile.osName, !v.isEmpty { clientDict["osName"] = v }
@@ -1149,12 +1167,18 @@ enum AudioService {
                         if let extracted = extractInnerTubeAudio(from: json) {
                             let cleanURL = YouTubeWebExtractor.sanitizeGoogleVideoURL(extracted.url.absoluteString) ?? extracted.url
                             let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
+                            var streamHeaders: [String: String] = ["User-Agent": profile.userAgent]
+                            if profile.supportsWebAuth {
+                                let origin = isMWeb ? "https://m.youtube.com" : "https://www.youtube.com"
+                                streamHeaders["Origin"] = origin
+                                streamHeaders["Referer"] = "\(origin)/"
+                            }
                             let audio = ResolvedAudio(
                                 url: cleanURL,
                                 source: .youtube,
                                 format: extracted.format,
                                 providerDetail: detail,
-                                headers: ["User-Agent": profile.userAgent]
+                                headers: streamHeaders
                             )
                             return (audio, nil)
                         }

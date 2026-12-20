@@ -273,6 +273,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         private var capturedSpotifyClientToken: String?
         private var capturedSpotifyExpiryMs: Int64?
         private var didKickOpenSpotify = false
+        private var didKickYouTubeHome = false
         private var spotifyFallbackTask: Task<Void, Never>?
         private var cookiePollTask: Task<Void, Never>?
         var lastCheckToken = 0
@@ -393,16 +394,61 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             guard !didCapture else { return }
             let required = platform.requiredCookieNames
             let allowedDomains = platform.cookieDomains
+            let targetPlatform = platform
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                let matchedPairs: [(String, String)] = cookies.compactMap { cookie in
-                    guard !cookie.value.isEmpty else { return nil }
+                var deduped: [String: String] = [:]
+                var orderedNames: [String] = []
+                var hasGoogleAuthCookie = false
+                for cookie in cookies {
+                    guard !cookie.value.isEmpty else { continue }
                     let domain = cookie.domain.lowercased()
-                    guard allowedDomains.contains(where: { domain.contains($0) }) else { return nil }
-                    return (cookie.name, cookie.value)
+                    if targetPlatform == .youtube && domain.contains("google.com") {
+                        if cookie.name == "SAPISID" || cookie.name == "__Secure-1PSID" || cookie.name == "SID" {
+                            hasGoogleAuthCookie = true
+                        }
+                    }
+                    guard allowedDomains.contains(where: { domain.contains($0) }) else { continue }
+                    if deduped[cookie.name] == nil {
+                        orderedNames.append(cookie.name)
+                    }
+                    // Prefer root domain cookie (e.g. `.youtube.com`) when duplicates exist across subdomains.
+                    if deduped[cookie.name] == nil || domain == ".youtube.com" || domain == "youtube.com" {
+                        deduped[cookie.name] = cookie.value
+                    }
                 }
-                let hasRequired = matchedPairs.contains { required.contains($0.0) }
-                guard hasRequired else { return }
-                let header = matchedPairs.map { "\($0.0)=\($0.1)" }.joined(separator: "; ")
+                let hasRequired = orderedNames.contains { required.contains($0) }
+
+                if targetPlatform == .youtube {
+                    let hasLoginInfo = deduped["LOGIN_INFO"] != nil
+                    let hasPSID = deduped["__Secure-1PSID"] != nil || deduped["__Secure-3PSID"] != nil || deduped["SID"] != nil
+                    let ready = hasRequired && (hasLoginInfo || (forceComplete && hasPSID))
+                    if !ready {
+                        if hasGoogleAuthCookie {
+                            Task { @MainActor [weak self, weak webView] in
+                                guard let self, !self.didCapture else { return }
+                                self.onStatusUpdate("Google 已登录，正在跳转 YouTube 完成会话同步…")
+                                let host = (webView?.url?.host ?? "").lowercased()
+                                // If Google landed on myaccount/www.google.com instead of redirecting to m.youtube.com,
+                                // navigate to m.youtube.com so YouTube issues its own LOGIN_INFO + SAPISID cookies.
+                                if !host.contains("youtube.com"),
+                                   !host.contains("accounts.google.com"),
+                                   !self.didKickYouTubeHome,
+                                   let ytURL = URL(string: "https://m.youtube.com/") {
+                                    self.didKickYouTubeHome = true
+                                    webView?.load(URLRequest(url: ytURL))
+                                }
+                            }
+                        }
+                        return
+                    }
+                } else {
+                    guard hasRequired else { return }
+                }
+
+                let header = orderedNames.compactMap { name -> String? in
+                    guard let val = deduped[name] else { return nil }
+                    return "\(name)=\(val)"
+                }.joined(separator: "; ")
 
                 Task { @MainActor [weak self, weak webView] in
                     guard let self, !self.didCapture else { return }

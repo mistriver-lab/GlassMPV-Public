@@ -134,13 +134,16 @@ final class YouTubeWebExtractor: NSObject {
                 }
             }
 
-            // Stage-2 fallback: if mobile watch page hasn't yielded a stream halfway through,
-            // switch to the lightweight embed player (fewer consent/login overlays).
-            let fallbackDelay = max(5.5, timeoutSeconds * 0.5)
+            // Stage-2 fallback: if mobile watch page hasn't yielded a stream (and didn't report OK playability),
+            // switch to the lightweight embed player. If watchPlayability is already OK, let m.youtube.com finish loading.
+            let fallbackDelay = max(8.5, timeoutSeconds * 0.58)
             embedFallbackTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
                 await MainActor.run {
                     guard let self, self.activeContinuation != nil, let webView = self.activeWebView else { return }
+                    if let wp = self.watchPlayability, wp.hasPrefix("OK") {
+                        return
+                    }
                     if let embedURL = URL(string: "https://www.youtube.com/embed/\(videoID)?autoplay=1&playsinline=1&enablejsapi=1&hl=en") {
                         self.didSwitchToEmbed = true
                         self.lastLoadedURL = embedURL.absoluteString
@@ -248,54 +251,75 @@ final class YouTubeWebExtractor: NSObject {
         }
     }
 
+    /// Removes all `.youtube.com` cookies from the shared WKWebView store so stale or incomplete sessions never linger.
+    static func clearStoredWebCookies() {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
+            for cookie in cookies where cookie.domain.lowercased().contains("youtube.com") {
+                store.delete(cookie, completionHandler: nil)
+            }
+        }
+    }
+
     private static func injectStoredCookies(into cookieStore: WKHTTPCookieStore, completion: @escaping @Sendable (Int) -> Void) {
-        guard let raw = YouTubeAuthHelper.storedCookieHeader(), !raw.isEmpty else {
-            completion(0)
-            return
-        }
-        var deduped: [String: String] = [:]
-        var orderedNames: [String] = []
-        for part in raw.split(separator: ";") {
-            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let eq = trimmed.firstIndex(of: "=") else { continue }
-            let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
-            let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty, !value.isEmpty else { continue }
-            if deduped[name] == nil {
-                orderedNames.append(name)
+        cookieStore.getAllCookies { existing in
+            let deleteGroup = DispatchGroup()
+            for cookie in existing where cookie.domain.lowercased().contains("youtube.com") {
+                deleteGroup.enter()
+                cookieStore.delete(cookie) {
+                    deleteGroup.leave()
+                }
             }
-            deduped[name] = value
-        }
-        let expiry = Date().addingTimeInterval(86_400 * 30)
-        var cookies: [HTTPCookie] = []
-        for name in orderedNames {
-            guard let value = deduped[name] else { continue }
-            let props: [HTTPCookiePropertyKey: Any] = [
-                .name: name,
-                .value: value,
-                .domain: ".youtube.com",
-                .path: "/",
-                .secure: "TRUE",
-                .expires: expiry,
-            ]
-            if let cookie = HTTPCookie(properties: props) {
-                cookies.append(cookie)
+            deleteGroup.notify(queue: .main) {
+                guard let raw = YouTubeAuthHelper.storedCookieHeader(), !raw.isEmpty else {
+                    completion(0)
+                    return
+                }
+                var deduped: [String: String] = [:]
+                var orderedNames: [String] = []
+                for part in raw.split(separator: ";") {
+                    let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let eq = trimmed.firstIndex(of: "=") else { continue }
+                    let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                    let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                    guard !name.isEmpty, !value.isEmpty, !name.hasPrefix("__Host-") else { continue }
+                    if deduped[name] == nil {
+                        orderedNames.append(name)
+                    }
+                    deduped[name] = value
+                }
+                let expiry = Date().addingTimeInterval(86_400 * 30)
+                var cookies: [HTTPCookie] = []
+                for name in orderedNames {
+                    guard let value = deduped[name] else { continue }
+                    let props: [HTTPCookiePropertyKey: Any] = [
+                        .name: name,
+                        .value: value,
+                        .domain: ".youtube.com",
+                        .path: "/",
+                        .secure: "TRUE",
+                        .expires: expiry,
+                    ]
+                    if let cookie = HTTPCookie(properties: props) {
+                        cookies.append(cookie)
+                    }
+                }
+                guard !cookies.isEmpty else {
+                    completion(0)
+                    return
+                }
+                let setGroup = DispatchGroup()
+                for cookie in cookies {
+                    setGroup.enter()
+                    cookieStore.setCookie(cookie) {
+                        setGroup.leave()
+                    }
+                }
+                let count = cookies.count
+                setGroup.notify(queue: .main) {
+                    completion(count)
+                }
             }
-        }
-        guard !cookies.isEmpty else {
-            completion(0)
-            return
-        }
-        let group = DispatchGroup()
-        for cookie in cookies {
-            group.enter()
-            cookieStore.setCookie(cookie) {
-                group.leave()
-            }
-        }
-        let count = cookies.count
-        group.notify(queue: .main) {
-            completion(count)
         }
     }
 
@@ -303,6 +327,10 @@ final class YouTubeWebExtractor: NSObject {
     (function() {
       if (window.__gmYTHooked) return;
       window.__gmYTHooked = true;
+      // Disable ManagedMediaSource / MediaSource so m.youtube.com uses native iOS HLS (.m3u8) / progressive MP4
+      // instead of SABR/UMP chunks that AVPlayer cannot play directly.
+      try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true }); } catch (e) {}
+      try { Object.defineProperty(window, 'MediaSource', { value: undefined, configurable: true }); } catch (e) {}
       var sent = false;
       function postDiag(msg) {
         try { window.webkit.messageHandlers.ytAudio.postMessage(msg); } catch (e) {}
@@ -383,7 +411,7 @@ final class YouTubeWebExtractor: NSObject {
         window.fetch = function(input, init) {
           var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
           var lowerReq = reqUrl.toLowerCase();
-          if (lowerReq.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerReq.indexOf('mime=audio%2fmp4') !== -1 || lowerReq.indexOf('mime=audio/mp4') !== -1 || lowerReq.indexOf('itag=140') !== -1)) {
+          if (lowerReq.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerReq.indexOf('mime=audio%2fmp4') !== -1 || lowerReq.indexOf('mime=audio/mp4') !== -1 || lowerReq.indexOf('itag=140') !== -1 || lowerReq.indexOf('itag=18') !== -1)) {
             emit(reqUrl, 'aacMP4', 'fetch-gv');
           } else if (lowerReq.indexOf('manifest.googlevideo.com') !== -1 || (lowerReq.indexOf('googlevideo.com') !== -1 && lowerReq.indexOf('.m3u8') !== -1)) {
             emit(reqUrl, 'hls', 'fetch-hls');
@@ -410,7 +438,7 @@ final class YouTubeWebExtractor: NSObject {
       XMLHttpRequest.prototype.open = function(method, url) {
         this.__gmURL = (typeof url === 'string') ? url : '';
         var lowerXHR = this.__gmURL.toLowerCase();
-        if (lowerXHR.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerXHR.indexOf('mime=audio%2fmp4') !== -1 || lowerXHR.indexOf('mime=audio/mp4') !== -1 || lowerXHR.indexOf('itag=140') !== -1)) {
+        if (lowerXHR.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerXHR.indexOf('mime=audio%2fmp4') !== -1 || lowerXHR.indexOf('mime=audio/mp4') !== -1 || lowerXHR.indexOf('itag=140') !== -1 || lowerXHR.indexOf('itag=18') !== -1)) {
           emit(this.__gmURL, 'aacMP4', 'xhr-gv');
         } else if (lowerXHR.indexOf('manifest.googlevideo.com') !== -1 || (lowerXHR.indexOf('googlevideo.com') !== -1 && lowerXHR.indexOf('.m3u8') !== -1)) {
           emit(this.__gmURL, 'hls', 'xhr-hls');

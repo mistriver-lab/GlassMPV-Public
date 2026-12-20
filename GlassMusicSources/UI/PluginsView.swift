@@ -54,27 +54,36 @@ struct PluginsCenterView: View {
                         }
                         Spacer()
                         if signedIn {
-                            Button("同步歌单") {
-                                Task {
-                                    switch platform {
-                                    case .netease:
-                                        statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
-                                    case .bilibili:
-                                        statusBanner = await accounts.syncBilibiliFavorites(into: library)
-                                    case .spotify:
-                                        statusBanner = await spotify.syncPersonalPlaylists(into: library)
-                                    case .youtube:
-                                        statusBanner = "YouTube 登录态已就绪并用于解锁音频播放（同步歌单可在下方高级平台配置中粘贴链接）"
-                                    case .qqMusic:
-                                        statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
-                                    case .qishui:
-                                        statusBanner = await accounts.syncQishuiPlaylists(into: library)
+                            if platform == .youtube && accounts.isYouTubeSessionIncomplete {
+                                Button("重新登录") {
+                                    loginPlatform = .youtube
+                                }
+                                .buttonStyle(WhitePillButtonStyle())
+                                .controlSize(.small)
+                                .tint(.orange)
+                            } else {
+                                Button("同步歌单") {
+                                    Task {
+                                        switch platform {
+                                        case .netease:
+                                            statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
+                                        case .bilibili:
+                                            statusBanner = await accounts.syncBilibiliFavorites(into: library)
+                                        case .spotify:
+                                            statusBanner = await spotify.syncPersonalPlaylists(into: library)
+                                        case .youtube:
+                                            statusBanner = "YouTube 完整会话已就绪（含 LOGIN_INFO + SAPISID），已用于解锁音频播放"
+                                        case .qqMusic:
+                                            statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
+                                        case .qishui:
+                                            statusBanner = await accounts.syncQishuiPlaylists(into: library)
+                                        }
                                     }
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(Color.appleMusicPink)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(Color.appleMusicPink)
                             Button("退出", role: .destructive) {
                                 accounts.signOut(platform)
                                 if platform == .spotify {
@@ -290,6 +299,12 @@ struct PluginsCenterView: View {
                             statusBanner = "已保存 Spotify 会话，正在后台重试令牌同步"
                         }
                     }
+                } else if platform == .youtube {
+                    if YouTubeAuthHelper.hasCompleteSession(in: result.cookieHeader) {
+                        statusBanner = "YouTube 完整会话已验证保存（含 LOGIN_INFO + SAPISID）"
+                    } else {
+                        statusBanner = "已保存 YouTube Cookie，但缺少 LOGIN_INFO，若播放仍受限请重新网页登录至 YouTube 首页"
+                    }
                 } else {
                     statusBanner = "\(platform.title) 登录成功，凭证已安全保存至 Keychain"
                 }
@@ -319,9 +334,13 @@ struct PluginsCenterView: View {
                 ? (spotify.userProfile?.displayName ?? accounts.spotifyAccountName ?? "已安全登录 Spotify 网页会话")
                 : "网页一键登录（无需 Client ID），同步首页口味与歌单"
         case .youtube:
-            return accounts.isYouTubeSignedIn
-                ? (accounts.youtubeAccountName ?? "已安全登录 · 自动为 InnerTube 与 WebKit 解锁机器人风控")
-                : "海外代理必备 · 登录后突破「请登录以确认你不是机器人」拦截"
+            if accounts.isYouTubeSignedIn {
+                if accounts.isYouTubeSessionIncomplete {
+                    return "⚠️ 旧版凭证缺少 YouTube LOGIN_INFO，请点右侧「重新登录」完成跳转"
+                }
+                return accounts.youtubeAccountName ?? "已验证完整会话 · 自动为 InnerTube 与 WebKit 解锁风控"
+            }
+            return "海外代理必备 · 登录后突破「请登录以确认你不是机器人」拦截"
         case .netease:
             return accounts.isNetEaseSignedIn ? (accounts.neteaseAccountName ?? "已安全登录 · 可同步个人歌单") : "登录后可一键同步红心与自建歌单"
         case .bilibili:

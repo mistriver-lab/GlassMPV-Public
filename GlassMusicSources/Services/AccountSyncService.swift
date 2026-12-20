@@ -89,7 +89,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var cookieDomains: [String] {
         switch self {
         case .spotify: return ["spotify.com"]
-        case .youtube: return ["youtube.com", "google.com"]
+        // 严格只采集 .youtube.com 域 Cookie（含 LOGIN_INFO + SAPISID），严禁混入 .google.com Cookie 导致过早关窗与 401
+        case .youtube: return ["youtube.com"]
         case .bilibili: return ["bilibili.com"]
         case .netease: return ["163.com"]
         case .qqMusic: return ["qq.com"]
@@ -136,12 +137,13 @@ enum YouTubeAuthHelper {
     nonisolated static func sapisidHashHeader(
         sapisid: String,
         origin: String = "https://www.youtube.com",
-        timestamp: Int = Int(Date().timeIntervalSince1970)
+        timestamp: Int = Int(Date().timeIntervalSince1970),
+        scheme: String = "SAPISIDHASH"
     ) -> String {
         let payload = "\(timestamp) \(sapisid) \(origin)"
         let digest = Insecure.SHA1.hash(data: Data(payload.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return "SAPISIDHASH \(timestamp)_\(hex)"
+        return "\(scheme) \(timestamp)_\(hex)"
     }
 
     nonisolated static func hasSAPISID(in cookieHeader: String? = storedCookieHeader()) -> Bool {
@@ -149,6 +151,13 @@ enum YouTubeAuthHelper {
         return extractCookieValue(named: "SAPISID", from: cookie) != nil
             || extractCookieValue(named: "__Secure-3PAPISID", from: cookie) != nil
             || extractCookieValue(named: "__Secure-1PAPISID", from: cookie) != nil
+    }
+
+    /// True only when the stored YouTube cookie header contains a real `.youtube.com` signed-in session
+    /// (both SAPISID-family key AND YouTube's `LOGIN_INFO` cookie — not premature `.google.com`-only cookies).
+    nonisolated static func hasCompleteSession(in cookieHeader: String? = storedCookieHeader()) -> Bool {
+        guard let cookie = cookieHeader, !cookie.isEmpty else { return false }
+        return hasSAPISID(in: cookie) && extractCookieValue(named: "LOGIN_INFO", from: cookie) != nil
     }
 
     /// Safe cookie-key presence summary for diagnostics (never logs cookie values).
@@ -162,17 +171,30 @@ enum YouTubeAuthHelper {
         return "sapisid=\(sapisid),login=\(loginInfo),psid=\(psid)"
     }
 
-    nonisolated static func authHeaders(origin: String = "https://www.youtube.com") -> [String: String] {
-        guard let cookie = storedCookieHeader() else { return [:] }
+    nonisolated static func authHeaders(
+        origin: String = "https://www.youtube.com",
+        cookieHeader: String? = storedCookieHeader(),
+        timestamp: Int = Int(Date().timeIntervalSince1970)
+    ) -> [String: String] {
+        guard let cookie = cookieHeader, !cookie.isEmpty else { return [:] }
         var headers: [String: String] = [
             "Cookie": cookie,
             "Origin": origin,
             "X-Origin": origin,
+            "Referer": "\(origin)/",
         ]
-        if let sapisid = extractCookieValue(named: "SAPISID", from: cookie)
-            ?? extractCookieValue(named: "__Secure-3PAPISID", from: cookie)
-            ?? extractCookieValue(named: "__Secure-1PAPISID", from: cookie) {
-            headers["Authorization"] = sapisidHashHeader(sapisid: sapisid, origin: origin)
+        var authParts: [String] = []
+        if let sapisid = extractCookieValue(named: "SAPISID", from: cookie) {
+            authParts.append(sapisidHashHeader(sapisid: sapisid, origin: origin, timestamp: timestamp, scheme: "SAPISIDHASH"))
+        }
+        if let p1 = extractCookieValue(named: "__Secure-1PAPISID", from: cookie) {
+            authParts.append(sapisidHashHeader(sapisid: p1, origin: origin, timestamp: timestamp, scheme: "SAPISID1PHASH"))
+        }
+        if let p3 = extractCookieValue(named: "__Secure-3PAPISID", from: cookie) {
+            authParts.append(sapisidHashHeader(sapisid: p3, origin: origin, timestamp: timestamp, scheme: "SAPISID3PHASH"))
+        }
+        if !authParts.isEmpty {
+            headers["Authorization"] = authParts.joined(separator: " ")
             headers["X-Goog-AuthUser"] = "0"
         }
         return headers
@@ -185,6 +207,7 @@ final class AccountSyncManager: ObservableObject {
 
     @Published var isSpotifySignedIn = false
     @Published var isYouTubeSignedIn = false
+    @Published var isYouTubeSessionIncomplete = false
     @Published var isNetEaseSignedIn = false
     @Published var isBilibiliSignedIn = false
     @Published var isQQMusicSignedIn = false
@@ -222,7 +245,9 @@ final class AccountSyncManager: ObservableObject {
         isSpotifySignedIn = !(sp ?? "").isEmpty
 
         let yt = KeychainStore.read(forKey: LoginPlatform.youtube.keychainKey)
-        isYouTubeSignedIn = !(yt ?? "").isEmpty
+        let ytNonEmpty = !(yt ?? "").isEmpty
+        isYouTubeSignedIn = ytNonEmpty
+        isYouTubeSessionIncomplete = ytNonEmpty && !YouTubeAuthHelper.hasCompleteSession(in: yt)
 
         let ne = KeychainStore.readOrMigrate(
             keychainKey: LoginPlatform.netease.keychainKey,
@@ -242,7 +267,9 @@ final class AccountSyncManager: ObservableObject {
 
     func saveCookie(_ cookie: String, for platform: LoginPlatform) {
         KeychainStore.save(cookie, forKey: platform.keychainKey)
-        if platform == .bilibili {
+        if platform == .youtube {
+            YouTubeWebExtractor.clearStoredWebCookies()
+        } else if platform == .bilibili {
             Task {
                 await BilibiliCookieStore.shared.invalidate()
                 await verifyBilibiliSession()
@@ -285,7 +312,10 @@ final class AccountSyncManager: ObservableObject {
     func signOut(_ platform: LoginPlatform) {
         KeychainStore.delete(forKey: platform.keychainKey)
         if platform == .spotify { spotifyAccountName = nil }
-        if platform == .youtube { youtubeAccountName = nil }
+        if platform == .youtube {
+            youtubeAccountName = nil
+            YouTubeWebExtractor.clearStoredWebCookies()
+        }
         if platform == .netease { neteaseAccountName = nil }
         if platform == .qqMusic { qqAccountName = nil }
         if platform == .qishui { qishuiAccountName = nil }
