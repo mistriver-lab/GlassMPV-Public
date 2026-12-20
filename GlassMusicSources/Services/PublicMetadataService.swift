@@ -86,8 +86,11 @@ enum PublicMetadataService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let primary = await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: country)
-        if primary.isEmpty && country == "cn" && !(await ITunesRateLimiter.shared.isCoolingDown()) {
-            return await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "us")
+        if primary.isEmpty && country == "cn" {
+            let cooling = await ITunesRateLimiter.shared.isCoolingDown()
+            if !cooling {
+                return await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "us")
+            }
         }
         return primary
     }
