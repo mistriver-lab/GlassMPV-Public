@@ -16,7 +16,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .spotify: return "Spotify"
-        case .youtube: return "YouTube"
+        case .youtube: return "YouTube Music"
         case .bilibili: return "Bilibili"
         case .netease: return "网易云音乐"
         case .qqMusic: return "QQ音乐"
@@ -27,7 +27,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var loginURL: URL {
         switch self {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
-        case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=mobile&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fm.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dzh-CN%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F%26noapp%3D1&hl=zh-CN")!
+        case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dzh-CN%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F%26noapp%3D1&hl=zh-CN")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qqMusic: return URL(string: "https://y.qq.com/")!
@@ -52,7 +52,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .spotify:
             return "请使用 Spotify 邮箱/密码或验证码登录（登录成功后自动捕获会话与 Token）"
         case .youtube:
-            return "登录 Google / YouTube 后共享给播放器与 InnerTube，可彻底突破「请登录以确认你不是机器人」风控；也可点右侧「手动导入」粘贴 Cookie"
+            return "登录 YouTube Music 后自动共享给 WEB_REMIX 与播放器，突破风控拉取高码率纯音频流；也可点右侧「手动导入」粘贴 Cookie"
         case .bilibili:
             return "已启用桌面登录页，可使用密码或短信登录，完成后自动保存凭证"
         case .netease:

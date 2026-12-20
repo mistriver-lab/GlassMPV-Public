@@ -178,7 +178,7 @@ struct WebLoginSheet: View {
     private var manualImportPlaceholder: String {
         switch platform {
         case .spotify: return "粘贴 sp_dc Cookie 值（备选方案）"
-        case .youtube: return "粘贴 YouTube Cookie（含 SAPISID=...）"
+        case .youtube: return "粘贴 YouTube Music Cookie（含 SAPISID=... 与 LOGIN_INFO=...）"
         case .qqMusic: return "输入 QQ 号（免密同步公开歌单）或粘贴 Cookie"
         case .qishui: return "粘贴抖音/汽水 Cookie（含 sessionid=...）"
         default: return "粘贴 Cookie"
@@ -443,15 +443,15 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                                     self.didKickYouTubeHome = true
                                     self.onStatusUpdate(
                                         forceComplete
-                                            ? "正在重新触发 YouTube 会话同步（SetSID）…"
-                                            : "Google 已登录，正在同步 YouTube 会话（SetSID）…"
+                                            ? "正在重新触发 YouTube Music 会话同步（SetSID）…"
+                                            : "Google 已登录，正在同步 YouTube Music 会话（SetSID）…"
                                     )
                                     webView?.load(URLRequest(url: LoginPlatform.youtube.loginURL))
                                 } else {
-                                    self.onStatusUpdate("Google 已登录，正在等待 YouTube 下发会话凭证…")
+                                    self.onStatusUpdate("Google 已登录，正在等待 YouTube Music 下发会话凭证…")
                                 }
                             } else if forceComplete {
-                                self.onStatusUpdate("尚未检测到 Google/YouTube 登录态，请先完成账号登录")
+                                self.onStatusUpdate("尚未检测到 Google/YouTube Music 登录态，请先完成账号登录")
                             }
                         }
                         return

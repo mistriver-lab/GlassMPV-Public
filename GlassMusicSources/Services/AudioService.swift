@@ -842,6 +842,12 @@ enum AudioService {
             androidSdkVersion: nil, embedURL: nil, supportsWebAuth: false
         ),
         InnerTubeClientProfile(
+            name: "WEB_REMIX", clientID: "67", version: "1.20250501.01.00",
+            userAgent: BilibiliAudioResolver.desktopUA,
+            deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
+            androidSdkVersion: nil, embedURL: nil, supportsWebAuth: true
+        ),
+        InnerTubeClientProfile(
             name: "TVHTML5", clientID: "7", version: "7.20250501.10.00",
             userAgent: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
             deviceMake: "", deviceModel: "", osName: "Tizen", osVersion: "7.0",
@@ -1117,18 +1123,21 @@ enum AudioService {
 
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
         guard let wwwURL = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false"),
-              let mwebURL = URL(string: "https://m.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
+              let mwebURL = URL(string: "https://m.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false"),
+              let musicURL = URL(string: "https://music.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
         let visitorData = await fetchYouTubeVisitorData()
         let ytAuthSummary = YouTubeAuthHelper.cookieAuthSummary()
         let hasCompleteAuth = YouTubeAuthHelper.hasCompleteSession()
         let ytWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") : [:]
         let ytMWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com") : [:]
+        let ytMusicAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com") : [:]
         let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
             for profile in innerTubeClients {
                 group.addTask {
                     let isMWeb = profile.name == "MWEB"
+                    let isMusic = profile.name == "WEB_REMIX"
                     let useWebAuth = profile.supportsWebAuth && hasCompleteAuth
-                    var req = URLRequest(url: isMWeb ? mwebURL : wwwURL)
+                    var req = URLRequest(url: isMusic ? musicURL : (isMWeb ? mwebURL : wwwURL))
                     req.httpMethod = "POST"
                     req.timeoutInterval = 4.5
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1141,7 +1150,7 @@ enum AudioService {
                         req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
                     }
                     if useWebAuth {
-                        let headers = isMWeb ? ytMWebAuthHeaders : ytWebAuthHeaders
+                        let headers = isMusic ? ytMusicAuthHeaders : (isMWeb ? ytMWebAuthHeaders : ytWebAuthHeaders)
                         for (k, v) in headers {
                             req.setValue(v, forHTTPHeaderField: k)
                         }
@@ -1169,7 +1178,7 @@ enum AudioService {
                             let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
                             var streamHeaders: [String: String] = ["User-Agent": profile.userAgent]
                             if profile.supportsWebAuth {
-                                let origin = isMWeb ? "https://m.youtube.com" : "https://www.youtube.com"
+                                let origin = isMusic ? "https://music.youtube.com" : (isMWeb ? "https://m.youtube.com" : "https://www.youtube.com")
                                 streamHeaders["Origin"] = origin
                                 streamHeaders["Referer"] = "\(origin)/"
                             }
