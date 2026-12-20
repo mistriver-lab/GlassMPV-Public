@@ -1084,10 +1084,30 @@ enum AudioService {
         return results
     }
 
+    /// Testable diagnostic helper explaining why an InnerTube player JSON yielded no direct playable URL.
+    static func summarizeInnerTubeRejection(from json: [String: Any]) -> String {
+        if let status = json["playabilityStatus"] as? [String: Any],
+           let reason = status["reason"] as? String, !reason.isEmpty {
+            return reason
+        }
+        let statusStr = (json["playabilityStatus"] as? [String: Any])?["status"] as? String ?? "NONE"
+        guard let sd = json["streamingData"] as? [String: Any] else {
+            return "\(statusStr): 无 streamingData"
+        }
+        let af = sd["adaptiveFormats"] as? [[String: Any]] ?? []
+        let fmts = sd["formats"] as? [[String: Any]] ?? []
+        let hasCipher = (af + fmts).contains { $0["signatureCipher"] != nil || $0["cipher"] != nil }
+        let hasSABR = sd["serverAbrStreamingUrl"] != nil
+        let hasHLS = sd["hlsManifestUrl"] != nil
+        return "\(statusStr)(af=\(af.count),fmt=\(fmts.count),cipher=\(hasCipher ? 1 : 0),sabr=\(hasSABR ? 1 : 0),hls=\(hasHLS ? 1 : 0))"
+    }
+
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
         let visitorData = await fetchYouTubeVisitorData()
-        let ytAuthHeaders = YouTubeAuthHelper.authHeaders()
+        let ytAuthSummary = YouTubeAuthHelper.cookieAuthSummary()
+        let ytWebAuthHeaders = YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com")
+        let ytMWebAuthHeaders = YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com")
         let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
             for profile in innerTubeClients {
                 group.addTask {
@@ -1103,7 +1123,8 @@ enum AudioService {
                         req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
                     }
                     if profile.supportsWebAuth {
-                        for (k, v) in ytAuthHeaders {
+                        let headers = profile.name == "MWEB" ? ytMWebAuthHeaders : ytWebAuthHeaders
+                        for (k, v) in headers {
                             req.setValue(v, forHTTPHeaderField: k)
                         }
                     }
@@ -1137,11 +1158,7 @@ enum AudioService {
                             )
                             return (audio, nil)
                         }
-                        if let status = json["playabilityStatus"] as? [String: Any],
-                           let reason = status["reason"] as? String, !reason.isEmpty {
-                            return (nil, "\(profile.name): \(reason)")
-                        }
-                        return (nil, "\(profile.name): 无直链流(SABR/受限)")
+                        return (nil, "\(profile.name): \(summarizeInnerTubeRejection(from: json))")
                     } catch {
                         return (nil, "\(profile.name): \(error.localizedDescription)")
                     }
@@ -1161,7 +1178,7 @@ enum AudioService {
             return (nil, summary.isEmpty ? "未返回可用流" : summary)
         }
 
-        let authTag = ytAuthHeaders.isEmpty ? "auth=no" : "auth=yes"
+        let authTag = "auth(\(ytAuthSummary))"
         let visitorTag = (visitorData?.isEmpty == false) ? "visitor=yes" : "visitor=no"
 
         if let audio = outcome.audio {

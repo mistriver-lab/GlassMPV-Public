@@ -144,6 +144,24 @@ enum YouTubeAuthHelper {
         return "SAPISIDHASH \(timestamp)_\(hex)"
     }
 
+    nonisolated static func hasSAPISID(in cookieHeader: String? = storedCookieHeader()) -> Bool {
+        guard let cookie = cookieHeader else { return false }
+        return extractCookieValue(named: "SAPISID", from: cookie) != nil
+            || extractCookieValue(named: "__Secure-3PAPISID", from: cookie) != nil
+            || extractCookieValue(named: "__Secure-1PAPISID", from: cookie) != nil
+    }
+
+    /// Safe cookie-key presence summary for diagnostics (never logs cookie values).
+    nonisolated static func cookieAuthSummary(in cookieHeader: String? = storedCookieHeader()) -> String {
+        guard let cookie = cookieHeader, !cookie.isEmpty else { return "empty" }
+        let sapisid = hasSAPISID(in: cookie) ? "1" : "0"
+        let loginInfo = extractCookieValue(named: "LOGIN_INFO", from: cookie) != nil ? "1" : "0"
+        let psid = (extractCookieValue(named: "__Secure-1PSID", from: cookie) != nil
+            || extractCookieValue(named: "__Secure-3PSID", from: cookie) != nil
+            || extractCookieValue(named: "SID", from: cookie) != nil) ? "1" : "0"
+        return "sapisid=\(sapisid),login=\(loginInfo),psid=\(psid)"
+    }
+
     nonisolated static func authHeaders(origin: String = "https://www.youtube.com") -> [String: String] {
         guard let cookie = storedCookieHeader() else { return [:] }
         var headers: [String: String] = [
@@ -155,6 +173,7 @@ enum YouTubeAuthHelper {
             ?? extractCookieValue(named: "__Secure-3PAPISID", from: cookie)
             ?? extractCookieValue(named: "__Secure-1PAPISID", from: cookie) {
             headers["Authorization"] = sapisidHashHeader(sapisid: sapisid, origin: origin)
+            headers["X-Goog-AuthUser"] = "0"
         }
         return headers
     }

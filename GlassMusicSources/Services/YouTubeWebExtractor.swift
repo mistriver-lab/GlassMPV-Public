@@ -31,7 +31,8 @@ final class YouTubeWebExtractor: NSObject {
     private var didSwitchToEmbed = false
     private var sawSABR = false
     private var sawCipher = false
-    private var lastPlayability: String?
+    private var watchPlayability: String?
+    private var embedPlayability: String?
     private var lastNavError: String?
     private var lastLoadedURL: String?
     private var injectedCookieCount = 0
@@ -71,7 +72,8 @@ final class YouTubeWebExtractor: NSObject {
             self.didSwitchToEmbed = false
             self.sawSABR = false
             self.sawCipher = false
-            self.lastPlayability = nil
+            self.watchPlayability = nil
+            self.embedPlayability = nil
             self.lastNavError = nil
             self.lastLoadedURL = "https://m.youtube.com/watch?v=\(videoID)"
             self.injectedCookieCount = 0
@@ -157,14 +159,16 @@ final class YouTubeWebExtractor: NSObject {
                     let vid = self.activeVideoID
                     let elapsed = String(format: "%.1fs", Date().timeIntervalSince(self.startedAt))
                     let urlStr = self.activeWebView?.url?.absoluteString ?? self.lastLoadedURL ?? "none"
-                    let playability = self.lastPlayability ?? "none"
+                    let watchP = self.watchPlayability ?? "none"
+                    let embedP = self.embedPlayability ?? "none"
                     let sabr = self.sawSABR ? "yes" : "no"
                     let cipher = self.sawCipher ? "yes" : "no"
                     let embed = self.didSwitchToEmbed ? "yes" : "no"
                     let navErr = self.lastNavError ?? "none"
                     let cookieCount = self.injectedCookieCount
+                    let authSummary = YouTubeAuthHelper.cookieAuthSummary()
                     Task {
-                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): cookies=\(cookieCount) url=\(urlStr) playability=\(playability) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
+                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): cookies=\(cookieCount)(\(authSummary)) url=\(urlStr) watchPlay=\(watchP) embedPlay=\(embedP) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
                     }
                     self.finish(with: nil)
                 }
@@ -184,7 +188,12 @@ final class YouTubeWebExtractor: NSObject {
                 let status = payload["status"] as? String ?? "?"
                 let reason = payload["reason"] as? String ?? ""
                 let combined = reason.isEmpty ? status : "\(status):\(reason)"
-                lastPlayability = String(combined.prefix(120))
+                let clipped = String(combined.prefix(120))
+                if didSwitchToEmbed {
+                    embedPlayability = clipped
+                } else {
+                    watchPlayability = clipped
+                }
             default:
                 break
             }
