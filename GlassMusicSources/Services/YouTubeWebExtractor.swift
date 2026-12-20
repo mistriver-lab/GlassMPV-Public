@@ -27,6 +27,13 @@ final class YouTubeWebExtractor: NSObject {
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
     private var embedFallbackTask: Task<Void, Never>?
+    private var startedAt: Date = .distantPast
+    private var didSwitchToEmbed = false
+    private var sawSABR = false
+    private var sawCipher = false
+    private var lastPlayability: String?
+    private var lastNavError: String?
+    private var lastLoadedURL: String?
 
     /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
     /// so `AVPlayer` and HTTP Range probes stream the full audio track instead of a single chunk.
@@ -59,6 +66,13 @@ final class YouTubeWebExtractor: NSObject {
         return await withCheckedContinuation { continuation in
             self.activeContinuation = continuation
             self.activeVideoID = videoID
+            self.startedAt = Date()
+            self.didSwitchToEmbed = false
+            self.sawSABR = false
+            self.sawCipher = false
+            self.lastPlayability = nil
+            self.lastNavError = nil
+            self.lastLoadedURL = "https://m.youtube.com/watch?v=\(videoID)"
 
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .default()
@@ -116,6 +130,8 @@ final class YouTubeWebExtractor: NSObject {
                 await MainActor.run {
                     guard let self, self.activeContinuation != nil, let webView = self.activeWebView else { return }
                     if let embedURL = URL(string: "https://www.youtube.com/embed/\(videoID)?autoplay=1&playsinline=1&enablejsapi=1&hl=en") {
+                        self.didSwitchToEmbed = true
+                        self.lastLoadedURL = embedURL.absoluteString
                         var req = URLRequest(url: embedURL)
                         req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
                         req.timeoutInterval = max(4.0, timeoutSeconds - fallbackDelay)
@@ -127,7 +143,19 @@ final class YouTubeWebExtractor: NSObject {
             timeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
                 await MainActor.run {
-                    self?.finish(with: nil)
+                    guard let self, self.activeContinuation != nil else { return }
+                    let vid = self.activeVideoID
+                    let elapsed = String(format: "%.1fs", Date().timeIntervalSince(self.startedAt))
+                    let urlStr = self.activeWebView?.url?.absoluteString ?? self.lastLoadedURL ?? "none"
+                    let playability = self.lastPlayability ?? "none"
+                    let sabr = self.sawSABR ? "yes" : "no"
+                    let cipher = self.sawCipher ? "yes" : "no"
+                    let embed = self.didSwitchToEmbed ? "yes" : "no"
+                    let navErr = self.lastNavError ?? "none"
+                    Task {
+                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): url=\(urlStr) playability=\(playability) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
+                    }
+                    self.finish(with: nil)
                 }
             }
         }
@@ -135,6 +163,22 @@ final class YouTubeWebExtractor: NSObject {
 
     private func handleCapturedPayload(_ payload: [String: Any]) {
         guard activeContinuation != nil else { return }
+        if let diag = payload["diag"] as? String {
+            switch diag {
+            case "sabr":
+                sawSABR = true
+            case "cipher":
+                sawCipher = true
+            case "playability":
+                let status = payload["status"] as? String ?? "?"
+                let reason = payload["reason"] as? String ?? ""
+                let combined = reason.isEmpty ? status : "\(status):\(reason)"
+                lastPlayability = String(combined.prefix(120))
+            default:
+                break
+            }
+            return
+        }
         guard let urlStr = payload["url"] as? String,
               let streamURL = Self.sanitizeGoogleVideoURL(urlStr) else { return }
 
@@ -189,12 +233,27 @@ final class YouTubeWebExtractor: NSObject {
       if (window.__gmYTHooked) return;
       window.__gmYTHooked = true;
       var sent = false;
+      function postDiag(msg) {
+        try { window.webkit.messageHandlers.ytAudio.postMessage(msg); } catch (e) {}
+      }
+      var diagSent = {};
+      function reportPlayability(resp) {
+        if (!resp || !resp.playabilityStatus) return;
+        var ps = resp.playabilityStatus;
+        var key = 'p:' + (ps.status || '') + ':' + (ps.reason || '');
+        if (diagSent[key]) return;
+        diagSent[key] = true;
+        postDiag({ diag: 'playability', status: String(ps.status || ''), reason: String(ps.reason || '') });
+      }
       function emit(url, format, kind) {
         if (sent || !url || typeof url !== 'string') return;
         if (!url.startsWith('https://')) return;
         var lower = url.toLowerCase();
         if (lower.indexOf('googlevideo.com') === -1 && lower.indexOf('.m3u8') === -1) return;
-        if (lower.indexOf('sabr=1') !== -1 || lower.indexOf('ump=1') !== -1) return;
+        if (lower.indexOf('sabr=1') !== -1 || lower.indexOf('ump=1') !== -1) {
+          if (!diagSent.sabr) { diagSent.sabr = true; postDiag({ diag: 'sabr' }); }
+          return;
+        }
         sent = true;
         try {
           window.webkit.messageHandlers.ytAudio.postMessage({ url: url, format: format, kind: kind });
@@ -203,6 +262,18 @@ final class YouTubeWebExtractor: NSObject {
 
       function pickFromStreamingData(sd, kind) {
         if (!sd || sent) return;
+        var checkCipher = function(arr) {
+          if (diagSent.cipher || !Array.isArray(arr)) return;
+          for (var i = 0; i < arr.length; i++) {
+            if (arr[i] && (arr[i].signatureCipher || arr[i].cipher)) {
+              diagSent.cipher = true;
+              postDiag({ diag: 'cipher' });
+              return;
+            }
+          }
+        };
+        checkCipher(sd.adaptiveFormats);
+        checkCipher(sd.formats);
         // 1. Prefer direct audio/mp4 (itag 140)
         if (Array.isArray(sd.adaptiveFormats)) {
           var mp4Audios = sd.adaptiveFormats.filter(function(f) {
@@ -251,7 +322,10 @@ final class YouTubeWebExtractor: NSObject {
             p.then(function(res) {
               try {
                 res.clone().json().then(function(data) {
-                  if (data && data.streamingData) pickFromStreamingData(data.streamingData, 'fetch-player');
+                  if (data) {
+                    reportPlayability(data);
+                    if (data.streamingData) pickFromStreamingData(data.streamingData, 'fetch-player');
+                  }
                 }).catch(function(){});
               } catch (e) {}
             }).catch(function(){});
@@ -274,7 +348,10 @@ final class YouTubeWebExtractor: NSObject {
           if (this.__gmURL && this.__gmURL.indexOf('/youtubei/v1/player') !== -1) {
             try {
               var data = JSON.parse(this.responseText);
-              if (data && data.streamingData) pickFromStreamingData(data.streamingData, 'xhr-player');
+              if (data) {
+                reportPlayability(data);
+                if (data.streamingData) pickFromStreamingData(data.streamingData, 'xhr-player');
+              }
             } catch (e) {}
           }
         });
@@ -285,11 +362,17 @@ final class YouTubeWebExtractor: NSObject {
       function scanDOM() {
         if (sent) return;
         try {
-          if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
-            pickFromStreamingData(window.ytInitialPlayerResponse.streamingData, 'initial');
+          if (window.ytInitialPlayerResponse) {
+            reportPlayability(window.ytInitialPlayerResponse);
+            if (window.ytInitialPlayerResponse.streamingData) {
+              pickFromStreamingData(window.ytInitialPlayerResponse.streamingData, 'initial');
+            }
           }
-          if (!sent && window.ytplayer && window.ytplayer.config && window.ytplayer.config.args && window.ytplayer.config.args.raw_player_response && window.ytplayer.config.args.raw_player_response.streamingData) {
-            pickFromStreamingData(window.ytplayer.config.args.raw_player_response.streamingData, 'ytplayer');
+          if (!sent && window.ytplayer && window.ytplayer.config && window.ytplayer.config.args && window.ytplayer.config.args.raw_player_response) {
+            reportPlayability(window.ytplayer.config.args.raw_player_response);
+            if (window.ytplayer.config.args.raw_player_response.streamingData) {
+              pickFromStreamingData(window.ytplayer.config.args.raw_player_response.streamingData, 'ytplayer');
+            }
           }
           var v = document.querySelector('video');
           if (v) {
@@ -316,6 +399,7 @@ final class YouTubeWebExtractor: NSObject {
 extension YouTubeWebExtractor: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
+            if let u = webView.url?.absoluteString { self.lastLoadedURL = u }
             _ = try? await webView.evaluateJavaScript("""
             (function(){
               var v = document.querySelector('video');
@@ -324,6 +408,20 @@ extension YouTubeWebExtractor: WKNavigationDelegate {
               if (btn) { try { btn.click(); } catch(e){} }
             })();
             """)
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let msg = error.localizedDescription
+        Task { @MainActor in
+            self.lastNavError = String(msg.prefix(120))
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let msg = error.localizedDescription
+        Task { @MainActor in
+            self.lastNavError = String(msg.prefix(120))
         }
     }
 }
