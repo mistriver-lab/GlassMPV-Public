@@ -423,20 +423,35 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                     let hasPSID = deduped["__Secure-1PSID"] != nil || deduped["__Secure-3PSID"] != nil || deduped["SID"] != nil
                     let ready = hasRequired && (hasLoginInfo || (forceComplete && hasPSID))
                     if !ready {
-                        if hasGoogleAuthCookie {
-                            Task { @MainActor [weak self, weak webView] in
-                                guard let self, !self.didCapture else { return }
-                                self.onStatusUpdate("Google 已登录，正在跳转 YouTube 完成会话同步…")
-                                let host = (webView?.url?.host ?? "").lowercased()
-                                // If Google landed on myaccount/www.google.com instead of redirecting to m.youtube.com,
-                                // navigate to m.youtube.com so YouTube issues its own LOGIN_INFO + SAPISID cookies.
-                                if !host.contains("youtube.com"),
-                                   !host.contains("accounts.google.com"),
-                                   !self.didKickYouTubeHome,
-                                   let ytURL = URL(string: "https://m.youtube.com/") {
+                        let ytCount = orderedNames.count
+                        Task { @MainActor [weak self, weak webView] in
+                            guard let self, !self.didCapture else { return }
+                            let currentHost = (webView?.url?.host ?? "").lowercased()
+                            let currentPath = (webView?.url?.path ?? "").lowercased()
+                            if forceComplete {
+                                let diag = "YouTube login check: host=\(currentHost) googleAuth=\(hasGoogleAuthCookie ? 1 : 0) ytCookies=\(ytCount) sapisid=\(hasRequired ? 1 : 0) login=\(hasLoginInfo ? 1 : 0) psid=\(hasPSID ? 1 : 0)"
+                                Task { await AppLogger.shared.log(.audio, diag) }
+                            }
+                            if hasGoogleAuthCookie {
+                                let isAuthFlow = currentHost.contains("accounts.google.com")
+                                    || currentHost.contains("accounts.youtube.com")
+                                    || currentPath.contains("/signin")
+                                // Google is signed in, but .youtube.com still lacks LOGIN_INFO / SAPISID.
+                                // Kick YouTube's official passive ServiceLogin -> SetSID -> /signin?action_handle_signin=true
+                                // handshake (even if already landed on unauthenticated m.youtube.com/).
+                                if !isAuthFlow && (!self.didKickYouTubeHome || forceComplete) {
                                     self.didKickYouTubeHome = true
-                                    webView?.load(URLRequest(url: ytURL))
+                                    self.onStatusUpdate(
+                                        forceComplete
+                                            ? "正在重新触发 YouTube 会话同步（SetSID）…"
+                                            : "Google 已登录，正在同步 YouTube 会话（SetSID）…"
+                                    )
+                                    webView?.load(URLRequest(url: LoginPlatform.youtube.loginURL))
+                                } else {
+                                    self.onStatusUpdate("Google 已登录，正在等待 YouTube 下发会话凭证…")
                                 }
+                            } else if forceComplete {
+                                self.onStatusUpdate("尚未检测到 Google/YouTube 登录态，请先完成账号登录")
                             }
                         }
                         return

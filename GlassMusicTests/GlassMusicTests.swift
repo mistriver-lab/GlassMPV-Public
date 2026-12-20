@@ -1123,6 +1123,11 @@ final class GlassMusicTests: XCTestCase {
     func testYouTubeAuthRequiresLoginInfoAndBuildsMultiSchemeSAPISIDHash() {
         // Must never capture .google.com cookies as YouTube cookies (causes premature sheet dismissal & missing LOGIN_INFO).
         XCTAssertEqual(LoginPlatform.youtube.cookieDomains, ["youtube.com"])
+        // YouTube ServiceLogin continue URL must route through /signin?action_handle_signin=true so SetSID writes .youtube.com LOGIN_INFO.
+        let ytLogin = LoginPlatform.youtube.loginURL.absoluteString
+        XCTAssertTrue(ytLogin.contains("action_handle_signin"))
+        XCTAssertTrue(ytLogin.contains("m.youtube.com"))
+        XCTAssertTrue(ytLogin.contains("noapp%3D1"))
 
         // Premature .google.com-only cookie (missing LOGIN_INFO) must be flagged incomplete.
         let incomplete = "SAPISID=abc123; __Secure-1PSID=psid1"

@@ -27,7 +27,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     var loginURL: URL {
         switch self {
         case .spotify: return URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
-        case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&hl=zh-CN&continue=https%3A%2F%2Fm.youtube.com%2F")!
+        case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=mobile&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fm.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dzh-CN%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F%26noapp%3D1&hl=zh-CN")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qqMusic: return URL(string: "https://y.qq.com/")!
