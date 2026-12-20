@@ -70,6 +70,8 @@ actor ArtworkImageCache {
     private let memory = NSCache<NSURL, UIImage>()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
     private var backfillCache: [String: URL] = [:]
+    private var inFlightBackfill: [String: Task<URL?, Never>] = [:]
+    private var failedBackfillAt: [String: Date] = [:]
 
     private let diskDirectory: URL? = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
@@ -144,18 +146,34 @@ actor ArtworkImageCache {
         if let hit = backfillCache[key] {
             return hit
         }
+        if let failedAt = failedBackfillAt[key], Date().timeIntervalSince(failedAt) < 300 {
+            return nil
+        }
+        if let existing = inFlightBackfill[key] {
+            return await existing.value
+        }
         let query = primaryArtist.isEmpty || primaryArtist == "SoundHelix" || primaryArtist == "未知艺人"
             ? cleanTitle
             : "\(cleanTitle) \(primaryArtist)"
-        let results = await PublicMetadataService.searchTracks(query: query, limit: 6)
-        let best = results.first { !AudioService.isLikelyNonOriginal(candidateTitle: $0.title, expectedTitle: cleanTitle) }
-            ?? results.first
-        if let art = best?.artworkURL {
-            let upgraded = ArtworkURLUpgrader.upgrade(art) ?? art
-            backfillCache[key] = upgraded
-            return upgraded
+        let task = Task<URL?, Never> {
+            let results = await PublicMetadataService.searchTracks(query: query, limit: 6)
+            let best = results.first { !AudioService.isLikelyNonOriginal(candidateTitle: $0.title, expectedTitle: cleanTitle) }
+                ?? results.first
+            if let art = best?.artworkURL {
+                return ArtworkURLUpgrader.upgrade(art) ?? art
+            }
+            return nil
         }
-        return nil
+        inFlightBackfill[key] = task
+        let result = await task.value
+        inFlightBackfill[key] = nil
+        if let result {
+            backfillCache[key] = result
+            failedBackfillAt[key] = nil
+        } else {
+            failedBackfillAt[key] = Date()
+        }
+        return result
     }
 
     private func diskFileURL(for url: URL) -> URL? {

@@ -5,12 +5,97 @@ import Foundation
 // Gives GlassMusic real album artwork (600x600), trending charts, genre discovery,
 // and Spotube-style recommendation mixes even WITHOUT a Spotify Developer Client ID.
 
+private actor ITunesRateLimiter {
+    static let shared = ITunesRateLimiter()
+
+    private let maxConcurrent = 2
+    private let minInterval: TimeInterval = 0.35
+    private var activeCount = 0
+    private var waiters: [CheckedContinuation<Bool, Never>] = []
+    private var nextAllowedAt: Date = .distantPast
+    private var cooldownUntil: Date = .distantPast
+
+    func isCoolingDown() -> Bool {
+        Date() < cooldownUntil
+    }
+
+    func acquire() async -> Bool {
+        if Date() < cooldownUntil { return false }
+        if activeCount >= maxConcurrent {
+            let granted = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                if Date() < cooldownUntil {
+                    cont.resume(returning: false)
+                } else {
+                    waiters.append(cont)
+                }
+            }
+            if !granted || Date() < cooldownUntil { return false }
+        } else {
+            activeCount += 1
+        }
+
+        let now = Date()
+        let scheduled = max(now, nextAllowedAt)
+        nextAllowedAt = scheduled.addingTimeInterval(minInterval)
+        let delay = scheduled.timeIntervalSince(now)
+        if delay > 0.01 {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+        if Date() < cooldownUntil || Task.isCancelled {
+            release()
+            return false
+        }
+        return true
+    }
+
+    func release() {
+        if Date() < cooldownUntil {
+            activeCount = max(0, activeCount - 1)
+            let pending = waiters
+            waiters.removeAll()
+            for cont in pending { cont.resume(returning: false) }
+            return
+        }
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume(returning: true)
+        } else {
+            activeCount = max(0, activeCount - 1)
+        }
+    }
+
+    /// Marks iTunes API as rate-limited and returns true if this call initiated a new cooldown window.
+    func triggerCooldown(seconds: TimeInterval = 35) -> Bool {
+        let now = Date()
+        let wasCooling = now < cooldownUntil
+        let proposed = now.addingTimeInterval(seconds)
+        if proposed > cooldownUntil {
+            cooldownUntil = proposed
+        }
+        let pending = waiters
+        waiters.removeAll()
+        for cont in pending { cont.resume(returning: false) }
+        return !wasCooling
+    }
+}
+
 enum PublicMetadataService {
     // MARK: - iTunes Search API (tracks, albums, artists)
 
     static func searchTracks(query: String, limit: Int = 25, country: String = "cn") async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        let primary = await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: country)
+        if primary.isEmpty && country == "cn" && !(await ITunesRateLimiter.shared.isCoolingDown()) {
+            return await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "us")
+        }
+        return primary
+    }
+
+    private static func performSearchTracksRequest(trimmed: String, limit: Int, country: String) async -> [Track] {
+        guard await ITunesRateLimiter.shared.acquire() else { return [] }
+        defer { Task { await ITunesRateLimiter.shared.release() } }
+
         var components = URLComponents(string: "https://itunes.apple.com/search")
         components?.queryItems = [
             URLQueryItem(name: "term", value: trimmed),
@@ -22,16 +107,29 @@ enum PublicMetadataService {
         ]
         guard let url = components?.url else { return [] }
         do {
-            let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
+            let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
+            if let http = response as? HTTPURLResponse, http.statusCode == 403 || http.statusCode == 429 || http.statusCode == 503 {
+                if await ITunesRateLimiter.shared.triggerCooldown(seconds: 40) {
+                    await AppLogger.shared.log(.metadata, "iTunes search rate-limited (HTTP \(http.statusCode)) — cooling down for 40s")
+                }
+                return []
+            }
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                return []
+            }
             let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
             let tracks = (decoded.results ?? []).compactMap { $0.asTrack() }
-            if tracks.isEmpty && country == "cn" {
-                return await searchTracks(query: query, limit: limit, country: "us")
-            }
             await AppLogger.shared.log(.metadata, "iTunes search '\(trimmed)' (\(country)) -> \(tracks.count) tracks")
             return tracks
+        } catch is DecodingError {
+            if await ITunesRateLimiter.shared.triggerCooldown(seconds: 35) {
+                await AppLogger.shared.log(.metadata, "iTunes search returned non-JSON (likely rate-limited) — cooling down for 35s")
+            }
+            return []
         } catch {
-            await AppLogger.shared.log(.metadata, "iTunes search failed: \(error.localizedDescription)")
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                await AppLogger.shared.log(.metadata, "iTunes search failed: \(error.localizedDescription)")
+            }
             return []
         }
     }

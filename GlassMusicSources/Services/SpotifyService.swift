@@ -181,10 +181,7 @@ final class SpotifyService: ObservableObject {
         if let token = accessToken, let expiry = tokenExpiry, Date() < expiry {
             return token
         }
-        if let refresh = refreshToken, await refreshAccessToken() {
-            return accessToken
-        }
-        if await refreshFromWebCookieIfAvailable() {
+        if await refreshTokenSingleFlight() {
             return accessToken
         }
         return accessToken
@@ -305,7 +302,10 @@ final class SpotifyService: ObservableObject {
     }
 
     private var isRefreshingWebToken = false
+    private var activeTokenRefreshTask: Task<Bool, Never>?
+    private var activeHomeFeedTask: Task<SpotifyNativeHomeFeed, Never>?
     private var webAPIRateLimitedUntil: Date?
+    private var webAPIConsecutive429Count: Int = 0
     private var playlistTracksCache: [String: [Track]] = [:]
 
     private var isWebAPIRateLimited: Bool {
@@ -313,6 +313,51 @@ final class SpotifyService: ObservableObject {
             return true
         }
         return false
+    }
+
+    private func recordWebAPIRateLimit(response: HTTPURLResponse, path: String, isRetry: Bool = false) async {
+        let now = Date()
+        let alreadyCooling = isWebAPIRateLimited
+        let headerSeconds = response.value(forHTTPHeaderField: "Retry-After")
+            .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let backoffSeconds: TimeInterval
+        if let headerSeconds, headerSeconds > 0 {
+            backoffSeconds = min(max(headerSeconds, 60), 900)
+        } else {
+            let shift = min(webAPIConsecutive429Count, 3)
+            backoffSeconds = min(600, 60 * TimeInterval(1 << shift))
+        }
+        let proposedUntil = now.addingTimeInterval(backoffSeconds)
+        if !alreadyCooling {
+            webAPIConsecutive429Count += 1
+            webAPIRateLimitedUntil = proposedUntil
+            let retryTag = isRetry ? " retry" : ""
+            await AppLogger.shared.log(
+                .spotify,
+                "GET \(path)\(retryTag) returned HTTP 429 — cooling down Web API for \(Int(backoffSeconds))s (header=\(headerSeconds.map { "\(Int($0))s" } ?? "none"), streak=\(webAPIConsecutive429Count))"
+            )
+        } else if let currentUntil = webAPIRateLimitedUntil, proposedUntil > currentUntil.addingTimeInterval(10) {
+            webAPIRateLimitedUntil = proposedUntil
+        }
+    }
+
+    private func refreshTokenSingleFlight() async -> Bool {
+        if let existing = activeTokenRefreshTask {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor in
+            var refreshed = await self.refreshAccessToken()
+            if !refreshed && !self.isRefreshingWebToken {
+                self.isRefreshingWebToken = true
+                refreshed = await self.refreshFromWebCookieIfAvailable()
+                self.isRefreshingWebToken = false
+            }
+            return refreshed
+        }
+        activeTokenRefreshTask = task
+        let result = await task.value
+        activeTokenRefreshTask = nil
+        return result
     }
 
     private func authorizedGET<T: Decodable>(_ path: String) async throws -> T {
@@ -338,39 +383,40 @@ final class SpotifyService: ObservableObject {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 429 {
-            webAPIRateLimitedUntil = Date().addingTimeInterval(60)
-            await AppLogger.shared.log(.spotify, "GET \(path) returned HTTP 429 — cooling down Web API for 60s")
+            await recordWebAPIRateLimit(response: http, path: path)
             throw URLError(.resourceUnavailable)
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
-            await AppLogger.shared.log(.spotify, "GET \(path) returned \(http.statusCode), refreshing token")
-            var refreshed = await refreshAccessToken()
-            if !refreshed && !isRefreshingWebToken {
-                isRefreshingWebToken = true
-                refreshed = await refreshFromWebCookieIfAvailable()
-                isRefreshingWebToken = false
+            let hadInFlightRefresh = activeTokenRefreshTask != nil
+            if !hadInFlightRefresh {
+                await AppLogger.shared.log(.spotify, "GET \(path) returned \(http.statusCode), refreshing token (single-flight)")
             }
+            let refreshed = await refreshTokenSingleFlight()
             guard refreshed, let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
+            if isWebAPIRateLimited {
+                throw URLError(.resourceUnavailable)
+            }
             request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
             if let ct = clientToken, !ct.isEmpty {
                 request.setValue(ct, forHTTPHeaderField: "client-token")
             }
             let (retryData, retryResp) = try await URLSession.shared.data(for: request)
             if let retryHTTP = retryResp as? HTTPURLResponse, retryHTTP.statusCode == 429 {
-                webAPIRateLimitedUntil = Date().addingTimeInterval(60)
-                await AppLogger.shared.log(.spotify, "GET \(path) retry returned HTTP 429 — cooling down Web API for 60s")
+                await recordWebAPIRateLimit(response: retryHTTP, path: path, isRetry: true)
                 throw URLError(.resourceUnavailable)
             }
             if let retryHTTP = retryResp as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
                 await AppLogger.shared.log(.spotify, "GET \(path) retry failed HTTP \(retryHTTP.statusCode)")
                 throw URLError(.badServerResponse)
             }
+            webAPIConsecutive429Count = 0
             return try JSONDecoder().decode(T.self, from: retryData)
         }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             await AppLogger.shared.log(.spotify, "GET \(path) failed HTTP \(http.statusCode)")
             throw URLError(.badServerResponse)
         }
+        webAPIConsecutive429Count = 0
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -894,9 +940,62 @@ final class SpotifyService: ObservableObject {
         }
     }
 
+    /// Fetches Web API home shelves sequentially with immediate 429 circuit-breaking
+    /// so a rate-limited session stops on the first 429 instead of firing 7 concurrent 429s.
+    private func fetchHomeWebAPIShelves() async -> (
+        playlists: [SpotifyPlaylist],
+        liked: [Track],
+        recent: [Track],
+        topArtists: [SpotifyArtist],
+        topTracks: [Track],
+        savedAlbums: [SpotifyAlbum],
+        newReleases: [SpotifyAlbum]
+    ) {
+        if isWebAPIRateLimited {
+            let liked = await fetchLikedTracks()
+            return ([], liked, [], [], [], [], [])
+        }
+        let allPlaylists = await fetchPlaylists()
+        let likedTracks = await fetchLikedTracks()
+        if isWebAPIRateLimited {
+            return (allPlaylists, likedTracks, [], [], [], [], [])
+        }
+        let recentTracks = await fetchRecentlyPlayed()
+        if isWebAPIRateLimited {
+            return (allPlaylists, likedTracks, recentTracks, [], [], [], [])
+        }
+        let topArtists = await fetchTopArtists()
+        if isWebAPIRateLimited {
+            return (allPlaylists, likedTracks, recentTracks, topArtists, [], [], [])
+        }
+        let topTracks = await fetchTopTracks()
+        if isWebAPIRateLimited {
+            return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, [], [])
+        }
+        let savedAlbums = await fetchSavedAlbums()
+        if isWebAPIRateLimited {
+            return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, savedAlbums, [])
+        }
+        let newReleases = await fetchNewReleases()
+        return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, savedAlbums, newReleases)
+    }
+
     /// Fetches authentic Spotify native Home feed (Spotube-style Pathfinder home sections + real Spotify Web API),
     /// without mixing Apple RSS / iTunes fallback data.
     func fetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
+        if let existing = activeHomeFeedTask {
+            return await existing.value
+        }
+        let task = Task<SpotifyNativeHomeFeed, Never> { @MainActor in
+            await self.performFetchNativeHomeFeed()
+        }
+        activeHomeFeedTask = task
+        let feed = await task.value
+        activeHomeFeedTask = nil
+        return feed
+    }
+
+    private func performFetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cookieHeader: String? = (rawCookie?.isEmpty == false)
@@ -924,21 +1023,14 @@ final class SpotifyService: ObservableObject {
         var newReleases: [SpotifyAlbum] = []
 
         if hasValidToken {
-            async let playlistsTask = fetchPlaylists()
-            async let likedTask = fetchLikedTracks()
-            async let recentTask = fetchRecentlyPlayed()
-            async let topArtistsTask = fetchTopArtists()
-            async let topTracksTask = fetchTopTracks()
-            async let savedAlbumsTask = fetchSavedAlbums()
-            async let newReleasesTask = fetchNewReleases()
-
-            allPlaylists = await playlistsTask
-            likedTracks = await likedTask
-            recentTracks = await recentTask
-            topArtists = await topArtistsTask
-            topTracks = await topTracksTask
-            savedAlbums = await savedAlbumsTask
-            newReleases = await newReleasesTask
+            let shelves = await fetchHomeWebAPIShelves()
+            allPlaylists = shelves.playlists
+            likedTracks = shelves.liked
+            recentTracks = shelves.recent
+            topArtists = shelves.topArtists
+            topTracks = shelves.topTracks
+            savedAlbums = shelves.savedAlbums
+            newReleases = shelves.newReleases
         }
 
         let homeCapture = await pathfinderTask
@@ -955,21 +1047,14 @@ final class SpotifyService: ObservableObject {
         }
 
         if !hasValidToken, isLoggedIn, let token = accessToken, !token.isEmpty {
-            async let playlistsTask = fetchPlaylists()
-            async let likedTask = fetchLikedTracks()
-            async let recentTask = fetchRecentlyPlayed()
-            async let topArtistsTask = fetchTopArtists()
-            async let topTracksTask = fetchTopTracks()
-            async let savedAlbumsTask = fetchSavedAlbums()
-            async let newReleasesTask = fetchNewReleases()
-
-            allPlaylists = await playlistsTask
-            likedTracks = await likedTask
-            recentTracks = await recentTask
-            topArtists = await topArtistsTask
-            topTracks = await topTracksTask
-            savedAlbums = await savedAlbumsTask
-            newReleases = await newReleasesTask
+            let shelves = await fetchHomeWebAPIShelves()
+            allPlaylists = shelves.playlists
+            likedTracks = shelves.liked
+            recentTracks = shelves.recent
+            topArtists = shelves.topArtists
+            topTracks = shelves.topTracks
+            savedAlbums = shelves.savedAlbums
+            newReleases = shelves.newReleases
         }
 
         await AppLogger.shared.log(.spotify, "Native Home feed: pathfinder=\(pathfinderSections.count) sections, playlists=\(allPlaylists.count), liked=\(likedTracks.count), recent=\(recentTracks.count)")
@@ -2593,14 +2678,28 @@ extension SpotifyService {
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
         guard let (_, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse else { return (false, -1) }
+              var http = response as? HTTPURLResponse else { return (false, -1) }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            if await refreshTokenSingleFlight(), let retryToken = accessToken, !isWebAPIRateLimited {
+                request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
+                if let ct = clientToken, !ct.isEmpty {
+                    request.setValue(ct, forHTTPHeaderField: "client-token")
+                }
+                if let (_, retryResp) = try? await URLSession.shared.data(for: request),
+                   let retryHTTP = retryResp as? HTTPURLResponse {
+                    http = retryHTTP
+                }
+            }
+        }
         if http.statusCode == 429 {
-            webAPIRateLimitedUntil = Date().addingTimeInterval(60)
+            await recordWebAPIRateLimit(response: http, path: path)
         }
-        if !(200..<300).contains(http.statusCode) {
-            await AppLogger.shared.log(.spotify, "\(method) \(path) failed: HTTP \(http.statusCode)")
+        if (200..<300).contains(http.statusCode) {
+            webAPIConsecutive429Count = 0
+            return (true, http.statusCode)
         }
-        return ((200..<300).contains(http.statusCode), http.statusCode)
+        await AppLogger.shared.log(.spotify, "\(method) \(path) failed: HTTP \(http.statusCode)")
+        return (false, http.statusCode)
     }
 
     nonisolated static func extractSpotifyTrackID(from rawID: String) -> String? {

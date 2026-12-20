@@ -169,6 +169,7 @@ final class NetworkRegionStore: ObservableObject {
 
     private let monitor = NWPathMonitor()
     private var lastRefreshTime: Date = .distantPast
+    private var lastPathSignature: String?
 
     private init() {
         let modeRaw = UserDefaults.standard.string(forKey: NetworkRegionDetector.overrideKey) ?? RegionOverrideMode.auto.rawValue
@@ -201,7 +202,7 @@ final class NetworkRegionStore: ObservableObject {
 
     func refresh(force: Bool = true) async {
         guard !isChecking else { return }
-        if !force, Date().timeIntervalSince(lastRefreshTime) < 15 { return }
+        if !force, Date().timeIntervalSince(lastRefreshTime) < 60 { return }
         isChecking = true
         let result = await NetworkRegionDetector.probe()
         lastRefreshTime = Date()
@@ -229,9 +230,13 @@ final class NetworkRegionStore: ObservableObject {
     }
 
     private func startPathMonitoring() {
-        monitor.pathUpdateHandler = { [weak self] _ in
+        monitor.pathUpdateHandler = { [weak self] path in
+            let ifaceNames = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
+            let signature = "\(path.status)|\(ifaceNames)|\(path.isExpensive)|\(path.isConstrained)"
             Task { @MainActor [weak self] in
                 guard let self, self.overrideMode == .auto else { return }
+                if self.lastPathSignature == signature { return }
+                self.lastPathSignature = signature
                 await self.refresh(force: false)
             }
         }
