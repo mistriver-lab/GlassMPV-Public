@@ -819,6 +819,7 @@ enum AudioService {
         let osVersion: String?
         let androidSdkVersion: Int?
         let embedURL: String?
+        let supportsWebAuth: Bool
     }
 
     private static let innerTubeClients: [InnerTubeClientProfile] = [
@@ -826,37 +827,37 @@ enum AudioService {
             name: "ANDROID_VR", clientID: "28", version: "1.65.10",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             deviceMake: "Oculus", deviceModel: "Quest 3", osName: "Android", osVersion: "12L",
-            androidSdkVersion: 32, embedURL: nil
+            androidSdkVersion: 32, embedURL: nil, supportsWebAuth: false
         ),
         InnerTubeClientProfile(
             name: "IOS", clientID: "5", version: "20.11.6",
             userAgent: "com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
-            androidSdkVersion: nil, embedURL: nil
+            androidSdkVersion: nil, embedURL: nil, supportsWebAuth: false
         ),
         InnerTubeClientProfile(
             name: "IOS_MUSIC", clientID: "26", version: "8.12.50",
             userAgent: "com.google.ios.youtubemusic/8.12.50 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2",
-            androidSdkVersion: nil, embedURL: nil
+            androidSdkVersion: nil, embedURL: nil, supportsWebAuth: false
         ),
         InnerTubeClientProfile(
             name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientID: "85", version: "2.0",
             userAgent: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
             deviceMake: "", deviceModel: "", osName: "Tizen", osVersion: "7.0",
-            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/", supportsWebAuth: true
         ),
         InnerTubeClientProfile(
             name: "WEB_EMBEDDED_PLAYER", clientID: "56", version: "1.20250501.00.00",
             userAgent: BilibiliAudioResolver.desktopUA,
             deviceMake: "", deviceModel: "", osName: "Mac", osVersion: "14",
-            androidSdkVersion: nil, embedURL: "https://www.youtube.com/"
+            androidSdkVersion: nil, embedURL: "https://www.youtube.com/", supportsWebAuth: true
         ),
         InnerTubeClientProfile(
             name: "MWEB", clientID: "2", version: "2.20250501.00.00",
             userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
             deviceMake: "Apple", deviceModel: "iPhone", osName: "iOS", osVersion: "18.3",
-            androidSdkVersion: nil, embedURL: nil
+            androidSdkVersion: nil, embedURL: nil, supportsWebAuth: true
         ),
     ]
 
@@ -1101,8 +1102,10 @@ enum AudioService {
                     if let visitorData {
                         req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
                     }
-                    for (k, v) in ytAuthHeaders {
-                        req.setValue(v, forHTTPHeaderField: k)
+                    if profile.supportsWebAuth {
+                        for (k, v) in ytAuthHeaders {
+                            req.setValue(v, forHTTPHeaderField: k)
+                        }
                     }
                     var clientDict: [String: Any] = [
                         "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",

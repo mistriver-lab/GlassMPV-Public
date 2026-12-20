@@ -34,6 +34,7 @@ final class YouTubeWebExtractor: NSObject {
     private var lastPlayability: String?
     private var lastNavError: String?
     private var lastLoadedURL: String?
+    private var injectedCookieCount = 0
 
     /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
     /// so `AVPlayer` and HTTP Range probes stream the full audio track instead of a single chunk.
@@ -73,6 +74,7 @@ final class YouTubeWebExtractor: NSObject {
             self.lastPlayability = nil
             self.lastNavError = nil
             self.lastLoadedURL = "https://m.youtube.com/watch?v=\(videoID)"
+            self.injectedCookieCount = 0
 
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .default()
@@ -113,13 +115,21 @@ final class YouTubeWebExtractor: NSObject {
                 window.insertSubview(webView, at: 0)
             }
 
-            if let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") {
-                var req = URLRequest(url: watchURL)
-                req.timeoutInterval = timeoutSeconds
-                webView.load(req)
-            } else {
+            guard let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") else {
                 finish(with: nil)
                 return
+            }
+            var req = URLRequest(url: watchURL)
+            req.timeoutInterval = timeoutSeconds
+            let initialRequest = req
+            // WebLoginSheet uses `.nonPersistent()` so YouTube cookies only live in Keychain.
+            // Inject them into this WKWebView's cookie store before loading so BotGuard sees the signed-in session.
+            Self.injectStoredCookies(into: config.websiteDataStore.httpCookieStore) { [weak self, weak webView] count in
+                Task { @MainActor in
+                    guard let self, self.activeContinuation != nil, let webView else { return }
+                    self.injectedCookieCount = count
+                    webView.load(initialRequest)
+                }
             }
 
             // Stage-2 fallback: if mobile watch page hasn't yielded a stream halfway through,
@@ -152,8 +162,9 @@ final class YouTubeWebExtractor: NSObject {
                     let cipher = self.sawCipher ? "yes" : "no"
                     let embed = self.didSwitchToEmbed ? "yes" : "no"
                     let navErr = self.lastNavError ?? "none"
+                    let cookieCount = self.injectedCookieCount
                     Task {
-                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): url=\(urlStr) playability=\(playability) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
+                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): cookies=\(cookieCount) url=\(urlStr) playability=\(playability) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
                     }
                     self.finish(with: nil)
                 }
@@ -225,6 +236,57 @@ final class YouTubeWebExtractor: NSObject {
         if let cont = activeContinuation {
             activeContinuation = nil
             cont.resume(returning: result)
+        }
+    }
+
+    private static func injectStoredCookies(into cookieStore: WKHTTPCookieStore, completion: @escaping @Sendable (Int) -> Void) {
+        guard let raw = YouTubeAuthHelper.storedCookieHeader(), !raw.isEmpty else {
+            completion(0)
+            return
+        }
+        var deduped: [String: String] = [:]
+        var orderedNames: [String] = []
+        for part in raw.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+            let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            if deduped[name] == nil {
+                orderedNames.append(name)
+            }
+            deduped[name] = value
+        }
+        let expiry = Date().addingTimeInterval(86_400 * 30)
+        var cookies: [HTTPCookie] = []
+        for name in orderedNames {
+            guard let value = deduped[name] else { continue }
+            let props: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: ".youtube.com",
+                .path: "/",
+                .secure: "TRUE",
+                .expires: expiry,
+            ]
+            if let cookie = HTTPCookie(properties: props) {
+                cookies.append(cookie)
+            }
+        }
+        guard !cookies.isEmpty else {
+            completion(0)
+            return
+        }
+        let group = DispatchGroup()
+        for cookie in cookies {
+            group.enter()
+            cookieStore.setCookie(cookie) {
+                group.leave()
+            }
+        }
+        let count = cookies.count
+        group.notify(queue: .main) {
+            completion(count)
         }
     }
 
