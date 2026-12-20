@@ -425,6 +425,29 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(sabr))
         let ump = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&ump=1&itag=140"
         XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(ump))
+        let webm = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&itag=251&mime=audio%2Fwebm"
+        XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(webm))
+        let adStream = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=1760000000&itag=18&adformat=2_2_1"
+        XCTAssertNil(YouTubeWebExtractor.sanitizeGoogleVideoURL(adStream))
+
+        if let cleaned {
+            let meta = YouTubeWebExtractor.summarizeStreamURL(cleaned)
+            XCTAssertTrue(meta.contains("itag=140"))
+            XCTAssertTrue(meta.contains("mime=audio/mp4"))
+        }
+    }
+
+    func testAudioServiceDetectsTransientNetworkErrors() {
+        let connLost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+        XCTAssertTrue(AudioService.isTransientNetworkError(connLost))
+        let wrapped = NSError(
+            domain: "AVFoundationErrorDomain",
+            code: -11800,
+            userInfo: [NSUnderlyingErrorKey: connLost]
+        )
+        XCTAssertTrue(AudioService.isTransientNetworkError(wrapped))
+        let nonTransient = NSError(domain: "AVFoundationErrorDomain", code: -11828)
+        XCTAssertFalse(AudioService.isTransientNetworkError(nonTransient))
     }
 
     func testYouTubeAuthHelperGeneratesSAPISIDHASH() {

@@ -307,6 +307,25 @@ enum AudioService {
     }
 
     /// Lightweight HTTP Range probe (`bytes=0-1023`) to verify a stream URL is actually playable before handing it to AVPlayer.
+    /// Identifies transient connection resets / timeouts (e.g. `-1005 NSURLErrorNetworkConnectionLost`)
+    /// commonly triggered by proxy keep-alive socket drops against `googlevideo.com`.
+    static func isTransientNetworkError(_ error: Error?) -> Bool {
+        guard let error else { return false }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet:
+                return true
+            default:
+                break
+            }
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isTransientNetworkError(underlying)
+        }
+        return false
+    }
+
     static func probePlayable(_ audio: ResolvedAudio, expectedDuration: TimeInterval? = nil) async -> StreamValidationVerdict {
         if audio.source == .local || audio.source == .demo {
             return .valid()
@@ -319,41 +338,66 @@ enum AudioService {
         for (k, v) in audio.headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return .invalid("非 HTTP 响应")
+        for attempt in 0..<2 {
+            let session: URLSession
+            let shouldInvalidate: Bool
+            if attempt == 0 {
+                session = .shared
+                shouldInvalidate = false
+            } else {
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.timeoutIntervalForRequest = 4.5
+                cfg.timeoutIntervalForResource = 6.0
+                cfg.httpShouldUsePipelining = false
+                session = URLSession(configuration: cfg)
+                shouldInvalidate = true
             }
-            guard http.statusCode == 200 || http.statusCode == 206 else {
-                return .invalid("HTTP \(http.statusCode)")
-            }
-            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            if contentType.contains("text/html") || contentType.contains("application/json") {
-                return .invalid("返回了错误页(\(contentType))")
-            }
-            if audio.format == .hls {
-                let prefix = String(data: data.prefix(64), encoding: .utf8) ?? ""
-                if !prefix.contains("#EXTM3U") && !contentType.contains("mpegurl") {
-                    return .invalid("无效的 HLS 索引")
+            defer {
+                if shouldInvalidate {
+                    session.finishTasksAndInvalidate()
                 }
-                return .valid()
             }
-            if data.isEmpty {
-                return .invalid("空音频流")
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    return .invalid("非 HTTP 响应")
+                }
+                guard http.statusCode == 200 || http.statusCode == 206 else {
+                    return .invalid("HTTP \(http.statusCode)")
+                }
+                let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if contentType.contains("text/html") || contentType.contains("application/json") {
+                    return .invalid("返回了错误页(\(contentType))")
+                }
+                if audio.format == .hls {
+                    let prefix = String(data: data.prefix(64), encoding: .utf8) ?? ""
+                    if !prefix.contains("#EXTM3U") && !contentType.contains("mpegurl") {
+                        return .invalid("无效的 HLS 索引")
+                    }
+                    return .valid()
+                }
+                if data.isEmpty {
+                    return .invalid("空音频流")
+                }
+                let totalBytes = parseTotalLength(from: http)
+                let expectedSec = expectedDuration ?? 180
+                let isLongSong = expectedSec >= 75
+                // 30s VIP preview MP3 @ 128kbps is ~480KB; require at least ~48kbps * expectedDuration (min 600KB)
+                // so legal 64kbps AAC (Bilibili 30216) passes while 30s previews are still rejected.
+                let minFullBytes = max(Int64(600_000), Int64(expectedSec * 6_000))
+                if isLongSong, let totalBytes, totalBytes > 0, totalBytes < minFullBytes {
+                    return .invalid("疑似 VIP 试听片段（仅 \(totalBytes / 1024) KB）")
+                }
+                return .valid(contentLength: totalBytes)
+            } catch {
+                if attempt == 0 && isTransientNetworkError(error) {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    continue
+                }
+                return .invalid(error.localizedDescription)
             }
-            let totalBytes = parseTotalLength(from: http)
-            let expectedSec = expectedDuration ?? 180
-            let isLongSong = expectedSec >= 75
-            // 30s VIP preview MP3 @ 128kbps is ~480KB; require at least ~48kbps * expectedDuration (min 600KB)
-            // so legal 64kbps AAC (Bilibili 30216) passes while 30s previews are still rejected.
-            let minFullBytes = max(Int64(600_000), Int64(expectedSec * 6_000))
-            if isLongSong, let totalBytes, totalBytes > 0, totalBytes < minFullBytes {
-                return .invalid("疑似 VIP 试听片段（仅 \(totalBytes / 1024) KB）")
-            }
-            return .valid(contentLength: totalBytes)
-        } catch {
-            return .invalid(error.localizedDescription)
         }
+        return .invalid("探测失败")
     }
 
     private static func parseTotalLength(from http: HTTPURLResponse) -> Int64? {

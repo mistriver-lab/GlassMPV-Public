@@ -39,7 +39,7 @@ final class YouTubeWebExtractor: NSObject {
 
     /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
     /// so `AVPlayer` and HTTP Range probes stream the full audio track instead of a single chunk.
-    /// Rejects SABR/UMP control URLs that cannot be played directly by `AVPlayer`.
+    /// Rejects SABR/UMP control URLs, WebM/Opus streams unsupported by native `AVPlayer`, and ad streams.
     nonisolated static func sanitizeGoogleVideoURL(_ urlString: String) -> URL? {
         guard urlString.hasPrefix("https://"),
               let components = URLComponents(string: urlString) else {
@@ -49,15 +49,45 @@ final class YouTubeWebExtractor: NSObject {
         if lower.contains("sabr=1") || lower.contains("ump=1") {
             return nil
         }
+        if lower.contains("mime=audio/webm") || lower.contains("mime=audio%2fwebm")
+            || lower.contains("mime=video/webm") || lower.contains("mime=video%2fwebm")
+            || lower.contains("adformat=") || lower.contains("source=yt_ad") {
+            return nil
+        }
         guard var comps = URLComponents(url: components.url!, resolvingAgainstBaseURL: false) else {
             return components.url
         }
         if let items = comps.queryItems, !items.isEmpty {
+            let blockedWebMItags: Set<String> = ["249", "250", "251", "242", "243", "244", "247", "248", "271", "313"]
+            if let itag = items.first(where: { $0.name.lowercased() == "itag" })?.value,
+               blockedWebMItags.contains(itag) {
+                return nil
+            }
             let blockedKeys: Set<String> = ["range", "rn", "rbuf"]
             let filtered = items.filter { !blockedKeys.contains($0.name.lowercased()) }
             comps.queryItems = filtered.isEmpty ? nil : filtered
         }
         return comps.url
+    }
+
+    /// Extracts concise diagnostic metadata (`itag`, `mime`, `c`, `host`) from a googlevideo/HLS URL for logs.
+    nonisolated static func summarizeStreamURL(_ url: URL) -> String {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.host ?? "unknown"
+        }
+        let items = comps.queryItems ?? []
+        func val(_ name: String) -> String? {
+            items.first(where: { $0.name.lowercased() == name })?.value
+        }
+        var parts: [String] = []
+        if let itag = val("itag") { parts.append("itag=\(itag)") }
+        if let mime = val("mime") { parts.append("mime=\(mime)") }
+        if let client = val("c") { parts.append("c=\(client)") }
+        if let host = url.host {
+            let shortHost = host.split(separator: ".").first.map(String.init) ?? host
+            parts.append("host=\(shortHost)")
+        }
+        return parts.isEmpty ? (url.host ?? "stream") : parts.joined(separator: " ")
     }
 
     func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 15.0) async -> ResolvedAudio? {
@@ -215,9 +245,9 @@ final class YouTubeWebExtractor: NSObject {
 
         let headers: [String: String] = [
             "User-Agent": Self.mobileSafariUA,
-            "Origin": "https://m.youtube.com",
             "Referer": "https://m.youtube.com/",
         ]
+        let streamMeta = Self.summarizeStreamURL(streamURL)
         let resolved = ResolvedAudio(
             url: streamURL,
             source: .youtube,
@@ -226,7 +256,7 @@ final class YouTubeWebExtractor: NSObject {
             headers: headers
         )
         Task {
-            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue))")
+            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta)]")
         }
         finish(with: resolved)
     }
@@ -473,12 +503,25 @@ final class YouTubeWebExtractor: NSObject {
               pickFromStreamingData(window.ytplayer.config.args.raw_player_response.streamingData, 'ytplayer');
             }
           }
+          var isAdPlaying = !!document.querySelector('.ad-showing, .ad-interrupting, .ytp-ad-player-overlay');
+          if (isAdPlaying) {
+            var skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+            if (skipBtn) { try { skipBtn.click(); } catch(e) {} }
+            return;
+          }
           var v = document.querySelector('video');
           if (v) {
             v.muted = true;
             var src = v.currentSrc || v.src || '';
-            if (src && src.startsWith('https://')) {
-              var isHls = src.indexOf('.m3u8') !== -1 || src.indexOf('manifest.googlevideo.com') !== -1;
+            var lowerSrc = src.toLowerCase();
+            var isUnsupported = lowerSrc.indexOf('mime=audio/webm') !== -1
+              || lowerSrc.indexOf('mime=audio%2fwebm') !== -1
+              || lowerSrc.indexOf('mime=video/webm') !== -1
+              || lowerSrc.indexOf('mime=video%2fwebm') !== -1
+              || lowerSrc.indexOf('adformat=') !== -1
+              || lowerSrc.indexOf('source=yt_ad') !== -1;
+            if (src && src.startsWith('https://') && !isUnsupported) {
+              var isHls = lowerSrc.indexOf('.m3u8') !== -1 || lowerSrc.indexOf('manifest.googlevideo.com') !== -1;
               emit(src, isHls ? 'hls' : 'aacMP4', 'video-src');
             } else if (v.paused) {
               try { v.play().catch(function(){}); } catch(e) {}

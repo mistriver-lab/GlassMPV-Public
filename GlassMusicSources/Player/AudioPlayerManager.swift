@@ -149,6 +149,7 @@ final class AudioPlayerManager: ObservableObject {
     private static let lyricsOffsetStoreKey = "GlassMusic.lyricsOffsetByTrack"
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
     private var consecutiveFailedTracks: Int = 0
+    private var currentItemTransientRetryCount: Int = 0
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var nowPlayingAnimatedArtwork: Any?
     private var nowPlayingArtworkTrackID: String?
@@ -634,13 +635,34 @@ final class AudioPlayerManager: ObservableObject {
         )
     }
 
+    nonisolated private static func describePlaybackError(_ error: Error?, item: AVPlayerItem?) -> String {
+        guard let error else { return "音频流加载失败" }
+        let ns = error as NSError
+        var detailParts: [String] = ["\(ns.domain):\(ns.code)"]
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            detailParts.append("under=\(underlying.domain):\(underlying.code)")
+        }
+        if let lastEvent = item?.errorLog()?.events.last {
+            var ev = "log=\(lastEvent.errorDomain):\(lastEvent.errorStatusCode)"
+            if let comment = lastEvent.errorComment, !comment.isEmpty {
+                ev += "(\(String(comment.prefix(60))))"
+            }
+            detailParts.append(ev)
+        }
+        return "\(error.localizedDescription) [\(detailParts.joined(separator: ", "))]"
+    }
+
     private func attachAndPlay(
         resolved: ResolvedAudio,
         generation: Int,
         resumeAt: TimeInterval?,
-        allowAutoFallback: Bool
+        allowAutoFallback: Bool,
+        isTransientRetry: Bool = false
     ) {
         guard generation == loadGeneration else { return }
+        if !isTransientRetry {
+            currentItemTransientRetryCount = 0
+        }
         activateAudioSession()
         userDidSeekNearEnd = false
         resolvedSource = resolved.source
@@ -680,9 +702,27 @@ final class AudioPlayerManager: ObservableObject {
                     }
                 }
             } else if observedItem.status == .failed {
-                let errMsg = observedItem.error?.localizedDescription ?? "音频流加载失败"
+                let rawError = observedItem.error
+                let isTransient = AudioService.isTransientNetworkError(rawError)
                 Task { @MainActor [weak self] in
-                    await self?.handleItemFailed(
+                    guard let self, self.loadGeneration == generation else { return }
+                    let errMsg = Self.describePlaybackError(rawError, item: self.player.currentItem)
+                    if isTransient && resolved.source != .local && resolved.source != .demo && self.currentItemTransientRetryCount < 1 {
+                        self.currentItemTransientRetryCount += 1
+                        let resumePos = self.pendingResumeAt ?? (self.currentTime() > 1 ? self.currentTime() : nil)
+                        await AppLogger.shared.log(.player, "Transient playback error (\(resolved.source.label)): \(errMsg) — retrying once")
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        guard self.loadGeneration == generation else { return }
+                        self.attachAndPlay(
+                            resolved: resolved,
+                            generation: generation,
+                            resumeAt: resumePos,
+                            allowAutoFallback: allowAutoFallback,
+                            isTransientRetry: true
+                        )
+                        return
+                    }
+                    await self.handleItemFailed(
                         generation: generation,
                         source: resolved.source,
                         reason: errMsg,
@@ -698,9 +738,26 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         failToEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
-            let errMsg = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中途断流"
+            let rawError = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            let isTransient = AudioService.isTransientNetworkError(rawError)
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
+                let errMsg = rawError != nil ? Self.describePlaybackError(rawError, item: self.player.currentItem) : "播放中途断流"
+                if isTransient && resolved.source != .local && resolved.source != .demo && self.currentItemTransientRetryCount < 1 {
+                    self.currentItemTransientRetryCount += 1
+                    let resumePos = self.currentTime() > 1 ? self.currentTime() : self.pendingResumeAt
+                    await AppLogger.shared.log(.player, "Transient mid-stream error (\(resolved.source.label)): \(errMsg) — retrying once")
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard self.loadGeneration == generation else { return }
+                    self.attachAndPlay(
+                        resolved: resolved,
+                        generation: generation,
+                        resumeAt: resumePos,
+                        allowAutoFallback: allowAutoFallback,
+                        isTransientRetry: true
+                    )
+                    return
+                }
                 await self.handleItemFailed(
                     generation: generation,
                     source: resolved.source,
