@@ -27,15 +27,25 @@ final class YouTubeWebExtractor: NSObject {
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
     private var embedFallbackTask: Task<Void, Never>?
+    private var pureAudioFallbackTask: Task<Void, Never>?
     private var startedAt: Date = .distantPast
+    private var totalTimeoutSeconds: TimeInterval = 15.0
+    private var isPureAudioStage = false
     private var didSwitchToEmbed = false
     private var sawSABR = false
     private var sawCipher = false
     private var watchPlayability: String?
     private var embedPlayability: String?
+    private var lastStreamingSummary: String?
     private var lastNavError: String?
     private var lastLoadedURL: String?
     private var injectedCookieCount = 0
+    /// Cooldown when YouTube enforces SABR or rejects probed pure-audio URLs for the current session.
+    private var pureAudioCooldownUntil: Date = .distantPast
+
+    func notePureAudioFailure(cooldownSeconds: TimeInterval = 600) {
+        pureAudioCooldownUntil = Date().addingTimeInterval(cooldownSeconds)
+    }
 
     /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
     /// so `AVPlayer` and HTTP Range probes stream the full audio track instead of a single chunk.
@@ -90,83 +100,138 @@ final class YouTubeWebExtractor: NSObject {
         return parts.isEmpty ? (url.host ?? "stream") : parts.joined(separator: " ")
     }
 
-    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 15.0) async -> ResolvedAudio? {
+    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 15.0, preferPureAudio: Bool = true) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
         // Cancel any previous in-flight extraction cleanly
         finish(with: nil)
 
+        let tryPureAudio = preferPureAudio && Date() >= pureAudioCooldownUntil
         return await withCheckedContinuation { continuation in
             self.activeContinuation = continuation
             self.activeVideoID = videoID
             self.startedAt = Date()
+            self.totalTimeoutSeconds = timeoutSeconds
+            self.isPureAudioStage = tryPureAudio
             self.didSwitchToEmbed = false
             self.sawSABR = false
             self.sawCipher = false
             self.watchPlayability = nil
             self.embedPlayability = nil
+            self.lastStreamingSummary = nil
             self.lastNavError = nil
             self.lastLoadedURL = "https://m.youtube.com/watch?v=\(videoID)"
             self.injectedCookieCount = 0
 
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .default()
-            config.allowsInlineMediaPlayback = true
-            config.mediaTypesRequiringUserActionForPlayback = []
-            let prefs = WKWebpagePreferences()
-            prefs.preferredContentMode = .mobile
-            config.defaultWebpagePreferences = prefs
+            self.startWebViewLoad(
+                videoID: videoID,
+                disableMSE: !tryPureAudio,
+                injectCookies: true,
+                timeoutSeconds: timeoutSeconds
+            )
 
-            let bridge = MessageBridge { [weak self] payload in
-                self?.handleCapturedPayload(payload)
+            timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                await MainActor.run {
+                    guard let self, self.activeContinuation != nil else { return }
+                    let vid = self.activeVideoID
+                    let elapsed = String(format: "%.1fs", Date().timeIntervalSince(self.startedAt))
+                    let urlStr = self.activeWebView?.url?.absoluteString ?? self.lastLoadedURL ?? "none"
+                    let watchP = self.watchPlayability ?? "none"
+                    let embedP = self.embedPlayability ?? "none"
+                    let sdInfo = self.lastStreamingSummary ?? "none"
+                    let sabr = self.sawSABR ? "yes" : "no"
+                    let cipher = self.sawCipher ? "yes" : "no"
+                    let embed = self.didSwitchToEmbed ? "yes" : "no"
+                    let navErr = self.lastNavError ?? "none"
+                    let cookieCount = self.injectedCookieCount
+                    let authSummary = YouTubeAuthHelper.cookieAuthSummary()
+                    Task {
+                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): cookies=\(cookieCount)(\(authSummary)) url=\(urlStr) watchPlay=\(watchP) embedPlay=\(embedP) sd=\(sdInfo) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
+                    }
+                    self.finish(with: nil)
+                }
             }
-            self.activeHandler = bridge
+        }
+    }
 
-            let ucc = WKUserContentController()
-            ucc.add(bridge, name: "ytAudio")
-            ucc.addUserScript(WKUserScript(
-                source: Self.hookScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            ))
-            config.userContentController = ucc
+    private func startWebViewLoad(videoID: String, disableMSE: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
+        teardownWebView()
 
-            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
-            // 未挂载到窗口层级的 WKWebView 在 iOS 上会被节流（定时器/自动播放不执行），导致提取超时；
-            // 这里以近乎透明的 1x1 视图挂到 key window，提取完成后移除。
-            webView.alpha = 0.01
-            webView.isUserInteractionEnabled = false
-            webView.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
-            webView.customUserAgent = Self.mobileSafariUA
-            webView.navigationDelegate = self
-            self.activeWebView = webView
-            let windows = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
-                .flatMap(\.windows)
-            if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) {
-                window.insertSubview(webView, at: 0)
-            }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let prefs = WKWebpagePreferences()
+        prefs.preferredContentMode = .mobile
+        config.defaultWebpagePreferences = prefs
 
-            guard let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") else {
-                finish(with: nil)
-                return
-            }
-            var req = URLRequest(url: watchURL)
-            req.timeoutInterval = timeoutSeconds
-            let initialRequest = req
+        let bridge = MessageBridge { [weak self] payload in
+            self?.handleCapturedPayload(payload)
+        }
+        self.activeHandler = bridge
+
+        let ucc = WKUserContentController()
+        ucc.add(bridge, name: "ytAudio")
+        ucc.addUserScript(WKUserScript(
+            source: Self.makeHookScript(disableMSE: disableMSE),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
+        config.userContentController = ucc
+
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
+        // 未挂载到窗口层级的 WKWebView 在 iOS 上会被节流（定时器/自动播放不执行），导致提取超时；
+        // 这里以近乎透明的视图挂到 key window，提取完成后移除。
+        webView.alpha = 0.01
+        webView.isUserInteractionEnabled = false
+        webView.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        webView.customUserAgent = Self.mobileSafariUA
+        webView.navigationDelegate = self
+        self.activeWebView = webView
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+            .flatMap(\.windows)
+        if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) {
+            window.insertSubview(webView, at: 0)
+        }
+
+        guard let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") else {
+            finish(with: nil)
+            return
+        }
+        var req = URLRequest(url: watchURL)
+        req.timeoutInterval = max(4.0, timeoutSeconds)
+        let initialRequest = req
+        if injectCookies {
             // WebLoginSheet uses `.nonPersistent()` so YouTube cookies only live in Keychain.
             // Inject them into this WKWebView's cookie store before loading so BotGuard sees the signed-in session.
             Self.injectStoredCookies(into: config.websiteDataStore.httpCookieStore) { [weak self, weak webView] count in
                 Task { @MainActor in
-                    guard let self, self.activeContinuation != nil, let webView else { return }
+                    guard let self, self.activeContinuation != nil, let webView, self.activeWebView === webView else { return }
                     self.injectedCookieCount = count
                     webView.load(initialRequest)
                 }
             }
+        } else {
+            webView.load(initialRequest)
+        }
 
-            // Stage-2 fallback: if mobile watch page hasn't yielded a stream (and didn't report OK playability),
+        if !disableMSE {
+            // Stage 1 (pure-audio MSE probe): give YouTube's player up to 2.8s to request audio/mp4 (itag 140/141).
+            // If SABR is seen earlier or 2.8s elapses without pure audio, seamlessly switch to Stage 2 (progressive fallback).
+            pureAudioFallbackTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_800_000_000)
+                await MainActor.run {
+                    guard let self, self.activeContinuation != nil, self.isPureAudioStage else { return }
+                    self.switchToProgressiveStage(reason: "pure-audio timeout (2.8s)")
+                }
+            }
+        } else {
+            // Stage 2 fallback: if mobile watch page hasn't yielded a stream (and didn't report OK playability),
             // switch to the lightweight embed player. If watchPlayability is already OK, let m.youtube.com finish loading.
-            let fallbackDelay = max(8.5, timeoutSeconds * 0.58)
+            let remaining = max(4.0, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
+            let fallbackDelay = max(6.5, remaining * 0.58)
             embedFallbackTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
                 await MainActor.run {
@@ -179,34 +244,24 @@ final class YouTubeWebExtractor: NSObject {
                         self.lastLoadedURL = embedURL.absoluteString
                         var req = URLRequest(url: embedURL)
                         req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
-                        req.timeoutInterval = max(4.0, timeoutSeconds - fallbackDelay)
+                        req.timeoutInterval = max(4.0, remaining - fallbackDelay)
                         webView.load(req)
                     }
                 }
             }
-
-            timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                await MainActor.run {
-                    guard let self, self.activeContinuation != nil else { return }
-                    let vid = self.activeVideoID
-                    let elapsed = String(format: "%.1fs", Date().timeIntervalSince(self.startedAt))
-                    let urlStr = self.activeWebView?.url?.absoluteString ?? self.lastLoadedURL ?? "none"
-                    let watchP = self.watchPlayability ?? "none"
-                    let embedP = self.embedPlayability ?? "none"
-                    let sabr = self.sawSABR ? "yes" : "no"
-                    let cipher = self.sawCipher ? "yes" : "no"
-                    let embed = self.didSwitchToEmbed ? "yes" : "no"
-                    let navErr = self.lastNavError ?? "none"
-                    let cookieCount = self.injectedCookieCount
-                    let authSummary = YouTubeAuthHelper.cookieAuthSummary()
-                    Task {
-                        await AppLogger.shared.log(.audio, "YouTube WebKit timeout \(vid) (\(elapsed)): cookies=\(cookieCount)(\(authSummary)) url=\(urlStr) watchPlay=\(watchP) embedPlay=\(embedP) sabr=\(sabr) cipher=\(cipher) embed=\(embed) navErr=\(navErr)")
-                    }
-                    self.finish(with: nil)
-                }
-            }
         }
+    }
+
+    private func switchToProgressiveStage(reason: String) {
+        guard activeContinuation != nil, isPureAudioStage else { return }
+        isPureAudioStage = false
+        let vid = activeVideoID
+        let sdInfo = lastStreamingSummary ?? "none"
+        let remaining = max(4.0, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
+        Task {
+            await AppLogger.shared.log(.audio, "YouTube WebKit \(reason) for \(vid) [sd=\(sdInfo)] -> switching to progressive fallback")
+        }
+        startWebViewLoad(videoID: vid, disableMSE: true, injectCookies: false, timeoutSeconds: remaining)
     }
 
     private func handleCapturedPayload(_ payload: [String: Any]) {
@@ -215,8 +270,16 @@ final class YouTubeWebExtractor: NSObject {
             switch diag {
             case "sabr":
                 sawSABR = true
+                if isPureAudioStage {
+                    notePureAudioFailure()
+                    switchToProgressiveStage(reason: "pure-audio saw SABR")
+                }
             case "cipher":
                 sawCipher = true
+            case "sd":
+                if let summary = payload["summary"] as? String, !summary.isEmpty {
+                    lastStreamingSummary = summary
+                }
             case "playability":
                 let status = payload["status"] as? String ?? "?"
                 let reason = payload["reason"] as? String ?? ""
@@ -248,6 +311,7 @@ final class YouTubeWebExtractor: NSObject {
             "Referer": "https://m.youtube.com/",
         ]
         let streamMeta = Self.summarizeStreamURL(streamURL)
+        let sdTag = lastStreamingSummary.map { " sd=\($0)" } ?? ""
         let resolved = ResolvedAudio(
             url: streamURL,
             source: .youtube,
@@ -257,16 +321,16 @@ final class YouTubeWebExtractor: NSObject {
             candidateID: "yt:\(vid)"
         )
         Task {
-            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta)]")
+            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta)\(sdTag)]")
         }
         finish(with: resolved)
     }
 
-    private func finish(with result: ResolvedAudio?) {
-        timeoutTask?.cancel()
-        timeoutTask = nil
+    private func teardownWebView() {
         embedFallbackTask?.cancel()
         embedFallbackTask = nil
+        pureAudioFallbackTask?.cancel()
+        pureAudioFallbackTask = nil
         if let webView = activeWebView {
             webView.stopLoading()
             webView.navigationDelegate = nil
@@ -276,6 +340,12 @@ final class YouTubeWebExtractor: NSObject {
         }
         activeWebView = nil
         activeHandler = nil
+    }
+
+    private func finish(with result: ResolvedAudio?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        teardownWebView()
         if let cont = activeContinuation {
             activeContinuation = nil
             cont.resume(returning: result)
@@ -354,14 +424,24 @@ final class YouTubeWebExtractor: NSObject {
         }
     }
 
-    private static let hookScript = """
+    private static func makeHookScript(disableMSE: Bool) -> String {
+        let mseDisableBlock = disableMSE
+            ? """
+              // Disable ManagedMediaSource / MediaSource so m.youtube.com uses native iOS HLS (.m3u8) / progressive MP4
+              // instead of SABR/UMP chunks that AVPlayer cannot play directly.
+              try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true }); } catch (e) {}
+              try { Object.defineProperty(window, 'MediaSource', { value: undefined, configurable: true }); } catch (e) {}
+              """
+            : """
+              // Stage 1: Keep MediaSource enabled briefly so YouTube's player fetches pure audio/mp4 (itag 140/141).
+              """
+        let allowMuxedJS = disableMSE ? "true" : "false"
+        return """
     (function() {
       if (window.__gmYTHooked) return;
       window.__gmYTHooked = true;
-      // Disable ManagedMediaSource / MediaSource so m.youtube.com uses native iOS HLS (.m3u8) / progressive MP4
-      // instead of SABR/UMP chunks that AVPlayer cannot play directly.
-      try { Object.defineProperty(window, 'ManagedMediaSource', { value: undefined, configurable: true }); } catch (e) {}
-      try { Object.defineProperty(window, 'MediaSource', { value: undefined, configurable: true }); } catch (e) {}
+      var allowMuxed = \(allowMuxedJS);
+    \(mseDisableBlock)
       var sent = false;
       function postDiag(msg) {
         try { window.webkit.messageHandlers.ytAudio.postMessage(msg); } catch (e) {}
@@ -392,24 +472,36 @@ final class YouTubeWebExtractor: NSObject {
 
       function pickFromStreamingData(sd, kind) {
         if (!sd || sent) return;
-        var checkCipher = function(arr) {
-          if (diagSent.cipher || !Array.isArray(arr)) return;
-          for (var i = 0; i < arr.length; i++) {
-            if (arr[i] && (arr[i].signatureCipher || arr[i].cipher)) {
-              diagSent.cipher = true;
-              postDiag({ diag: 'cipher' });
-              return;
-            }
-          }
-        };
-        checkCipher(sd.adaptiveFormats);
-        checkCipher(sd.formats);
-        // 1. Prefer direct audio/mp4 (itag 140)
-        if (Array.isArray(sd.adaptiveFormats)) {
-          var mp4Audios = sd.adaptiveFormats.filter(function(f) {
+        var af = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : [];
+        var fmts = Array.isArray(sd.formats) ? sd.formats : [];
+        var hasCipher = false;
+        var directAudio = 0;
+        for (var i = 0; i < af.length; i++) {
+          var f = af[i];
+          if (!f) continue;
+          if (f.signatureCipher || f.cipher) hasCipher = true;
+          if (f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('audio/mp4') !== -1) directAudio++;
+        }
+        for (var j = 0; j < fmts.length; j++) {
+          if (fmts[j] && (fmts[j].signatureCipher || fmts[j].cipher)) hasCipher = true;
+        }
+        if (hasCipher && !diagSent.cipher) {
+          diagSent.cipher = true;
+          postDiag({ diag: 'cipher' });
+        }
+        if (!diagSent.sd) {
+          diagSent.sd = true;
+          var summary = 'af=' + af.length + ',dirA=' + directAudio + ',fmt=' + fmts.length + ',cipher=' + (hasCipher ? 1 : 0) + ',hls=' + (sd.hlsManifestUrl ? 1 : 0) + ',sabr=' + (sd.serverAbrStreamingUrl ? 1 : 0);
+          postDiag({ diag: 'sd', summary: summary });
+        }
+        // 1. Prefer direct audio/mp4 (itag 141/140)
+        if (af.length > 0) {
+          var mp4Audios = af.filter(function(f) {
             return f && f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('audio/mp4') !== -1;
           });
           mp4Audios.sort(function(a, b) {
+            if (a.itag === 141 && b.itag !== 141) return -1;
+            if (b.itag === 141 && a.itag !== 141) return 1;
             if (a.itag === 140 && b.itag !== 140) return -1;
             if (b.itag === 140 && a.itag !== 140) return 1;
             return (b.bitrate || 0) - (a.bitrate || 0);
@@ -424,9 +516,9 @@ final class YouTubeWebExtractor: NSObject {
           emit(sd.hlsManifestUrl, 'hls', kind + '-hls');
           return;
         }
-        // 3. Progressive MP4 (itag 18 etc.)
-        if (Array.isArray(sd.formats)) {
-          var muxed = sd.formats.filter(function(f) {
+        // 3. Progressive MP4 (itag 18 etc.) — only when muxed fallback is allowed
+        if (allowMuxed && fmts.length > 0) {
+          var muxed = fmts.filter(function(f) {
             return f && f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('mp4') !== -1;
           });
           if (muxed.length > 0) {
@@ -436,13 +528,27 @@ final class YouTubeWebExtractor: NSObject {
         }
       }
 
+      function matchesCapturedVideoPlayback(lowerUrl) {
+        if (lowerUrl.indexOf('googlevideo.com/videoplayback') === -1) return false;
+        if (lowerUrl.indexOf('sabr=1') !== -1 || lowerUrl.indexOf('ump=1') !== -1) {
+          if (!diagSent.sabr) { diagSent.sabr = true; postDiag({ diag: 'sabr' }); }
+          return false;
+        }
+        var isPureAudio = lowerUrl.indexOf('mime=audio%2fmp4') !== -1
+          || lowerUrl.indexOf('mime=audio/mp4') !== -1
+          || lowerUrl.indexOf('itag=140') !== -1
+          || lowerUrl.indexOf('itag=141') !== -1;
+        if (isPureAudio) return true;
+        return allowMuxed && lowerUrl.indexOf('itag=18') !== -1;
+      }
+
       // Hook fetch to intercept /youtubei/v1/player responses and direct videoplayback requests
       var origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = function(input, init) {
           var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
           var lowerReq = reqUrl.toLowerCase();
-          if (lowerReq.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerReq.indexOf('mime=audio%2fmp4') !== -1 || lowerReq.indexOf('mime=audio/mp4') !== -1 || lowerReq.indexOf('itag=140') !== -1 || lowerReq.indexOf('itag=18') !== -1)) {
+          if (matchesCapturedVideoPlayback(lowerReq)) {
             emit(reqUrl, 'aacMP4', 'fetch-gv');
           } else if (lowerReq.indexOf('manifest.googlevideo.com') !== -1 || (lowerReq.indexOf('googlevideo.com') !== -1 && lowerReq.indexOf('.m3u8') !== -1)) {
             emit(reqUrl, 'hls', 'fetch-hls');
@@ -469,7 +575,7 @@ final class YouTubeWebExtractor: NSObject {
       XMLHttpRequest.prototype.open = function(method, url) {
         this.__gmURL = (typeof url === 'string') ? url : '';
         var lowerXHR = this.__gmURL.toLowerCase();
-        if (lowerXHR.indexOf('googlevideo.com/videoplayback') !== -1 && (lowerXHR.indexOf('mime=audio%2fmp4') !== -1 || lowerXHR.indexOf('mime=audio/mp4') !== -1 || lowerXHR.indexOf('itag=140') !== -1 || lowerXHR.indexOf('itag=18') !== -1)) {
+        if (matchesCapturedVideoPlayback(lowerXHR)) {
           emit(this.__gmURL, 'aacMP4', 'xhr-gv');
         } else if (lowerXHR.indexOf('manifest.googlevideo.com') !== -1 || (lowerXHR.indexOf('googlevideo.com') !== -1 && lowerXHR.indexOf('.m3u8') !== -1)) {
           emit(this.__gmURL, 'hls', 'xhr-hls');
@@ -523,7 +629,9 @@ final class YouTubeWebExtractor: NSObject {
               || lowerSrc.indexOf('source=yt_ad') !== -1;
             if (src && src.startsWith('https://') && !isUnsupported) {
               var isHls = lowerSrc.indexOf('.m3u8') !== -1 || lowerSrc.indexOf('manifest.googlevideo.com') !== -1;
-              emit(src, isHls ? 'hls' : 'aacMP4', 'video-src');
+              if (isHls || allowMuxed) {
+                emit(src, isHls ? 'hls' : 'aacMP4', 'video-src');
+              }
             } else if (v.paused) {
               try { v.play().catch(function(){}); } catch(e) {}
             }
@@ -537,6 +645,7 @@ final class YouTubeWebExtractor: NSObject {
       setTimeout(function() { clearInterval(timer); }, 13500);
     })();
     """
+    }
 }
 
 extension YouTubeWebExtractor: WKNavigationDelegate {

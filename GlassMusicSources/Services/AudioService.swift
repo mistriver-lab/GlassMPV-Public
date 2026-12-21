@@ -1444,11 +1444,67 @@ enum AudioService {
     }
 
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
+        // Primary: native iOS silent WKWebView extractor (runs real YouTube JS / BotGuard / PoToken).
+        // Real-device logs confirmed naked InnerTube clients fail 100% behind proxy IPs ("The page needs to be reloaded" / bot check),
+        // wasting 1.5~2.9s before WebKit succeeds in ~1.1s. Running WebKit first eliminates that startup penalty.
+        let webStart = Date()
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0, preferPureAudio: true) {
+            if !shouldSkipStreamProbe(for: webAudio) {
+                let verdict = await probePlayable(webAudio, expectedDuration: nil)
+                if verdict.isValid {
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
+                    return webAudio
+                }
+                await AppLogger.shared.log(.audio, "YouTube WebKit pure-audio probe failed \(videoID): \(verdict.reason) -> retrying progressive fallback")
+                await YouTubeWebExtractor.shared.notePureAudioFailure()
+                if let fallbackAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 12.0, preferPureAudio: false) {
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: fallbackAudio.providerDetail)
+                    return fallbackAudio
+                }
+            } else {
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
+                return webAudio
+            }
+        }
+        let webElapsed = String(format: "%.1fs", Date().timeIntervalSince(webStart))
+        // Fallback 2: Piped public proxy nodes (bypasses proxy IP LOGIN_REQUIRED)
+        let pipedStart = Date()
+        let dummyTrack = Track(id: "piped:\(videoID)", title: videoID, artist: "", youtubeVideoID: videoID)
+        if let pipedAudio = await RealAudioService.resolveReal(track: dummyTrack, overrideVideoID: videoID) {
+            await AppLogger.shared.log(.audio, "YouTube Piped fallback hit \(videoID): \(pipedAudio.providerDetail)")
+            return pipedAudio
+        }
+        let pipedElapsed = String(format: "%.1fs", Date().timeIntervalSince(pipedStart))
+        // Fallback 3: Invidious public audio proxy nodes
+        let invStart = Date()
+        if let invAudio = await Self.resolveViaInvidious(videoID: videoID) {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: invAudio.providerDetail)
+            await AppLogger.shared.log(.audio, "YouTube Invidious fallback hit \(videoID): \(invAudio.providerDetail)")
+            return invAudio
+        }
+        let invElapsed = String(format: "%.1fs", Date().timeIntervalSince(invStart))
+        // Fallback 4: Direct InnerTube API (kept as last resort when WebKit/Piped/Invidious all fail)
+        let (directAudio, directReason, authTag, visitorTag) = await directInnerTubeAudio(videoID: videoID)
+        if let directAudio {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: directAudio.providerDetail)
+            await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(directAudio.providerDetail) (\(authTag), \(visitorTag))")
+            return directAudio
+        }
+        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: directReason)
+        await AppLogger.shared.log(.audio, "YouTube WebKit + Piped + Invidious + InnerTube failed \(videoID) (\(authTag), \(visitorTag), webkit=\(webElapsed), piped=\(pipedElapsed), inv=\(invElapsed)): \(directReason)")
+        return nil
+    }
+
+    private static func directInnerTubeAudio(videoID: String) async -> (audio: ResolvedAudio?, reason: String, authTag: String, visitorTag: String) {
+        let ytAuthSummary = YouTubeAuthHelper.cookieAuthSummary()
+        let authTag = "auth(\(ytAuthSummary))"
         guard let wwwURL = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false"),
               let mwebURL = URL(string: "https://m.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false"),
-              let musicURL = URL(string: "https://music.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else { return nil }
+              let musicURL = URL(string: "https://music.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else {
+            return (nil, "无效 InnerTube URL", authTag, "visitor=no")
+        }
         let visitorData = await fetchYouTubeVisitorData()
-        let ytAuthSummary = YouTubeAuthHelper.cookieAuthSummary()
+        let visitorTag = (visitorData?.isEmpty == false) ? "visitor=yes" : "visitor=no"
         let hasCompleteAuth = YouTubeAuthHelper.hasCompleteSession()
         let ytWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") : [:]
         let ytMWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com") : [:]
@@ -1534,43 +1590,8 @@ enum AudioService {
                 let summary = reasons.joined(separator: " | ")
                 return (nil, summary.isEmpty ? "未返回可用流" : summary)
             }
-        } ?? (nil, "InnerTube 2.8s 快速超时，切换 WebKit")
-
-        let authTag = "auth(\(ytAuthSummary))"
-        let visitorTag = (visitorData?.isEmpty == false) ? "visitor=yes" : "visitor=no"
-
-        if let audio = outcome.audio {
-            await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
-            await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(audio.providerDetail) (\(authTag), \(visitorTag))")
-            return audio
-        }
-        await AppLogger.shared.log(.audio, "YouTube InnerTube miss \(videoID) (\(authTag), \(visitorTag)) -> WebKit: \(outcome.reason)")
-        // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
-        let webStart = Date()
-        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0) {
-            await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
-            return webAudio
-        }
-        let webElapsed = String(format: "%.1fs", Date().timeIntervalSince(webStart))
-        // Fallback 3: Piped public proxy nodes (bypasses proxy IP LOGIN_REQUIRED)
-        let pipedStart = Date()
-        let dummyTrack = Track(id: "piped:\(videoID)", title: videoID, artist: "", youtubeVideoID: videoID)
-        if let pipedAudio = await RealAudioService.resolveReal(track: dummyTrack, overrideVideoID: videoID) {
-            await AppLogger.shared.log(.audio, "YouTube Piped fallback hit \(videoID): \(pipedAudio.providerDetail)")
-            return pipedAudio
-        }
-        let pipedElapsed = String(format: "%.1fs", Date().timeIntervalSince(pipedStart))
-        // Fallback 4: Invidious public audio proxy nodes
-        let invStart = Date()
-        if let invAudio = await Self.resolveViaInvidious(videoID: videoID) {
-            await AudioDiagnosticsStore.shared.recordSuccess(provider: invAudio.providerDetail)
-            await AppLogger.shared.log(.audio, "YouTube Invidious fallback hit \(videoID): \(invAudio.providerDetail)")
-            return invAudio
-        }
-        let invElapsed = String(format: "%.1fs", Date().timeIntervalSince(invStart))
-        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: outcome.reason)
-        await AppLogger.shared.log(.audio, "YouTube InnerTube + WebKit + Piped + Invidious failed \(videoID) (\(authTag), \(visitorTag), webkit=\(webElapsed), piped=\(pipedElapsed), inv=\(invElapsed)): \(outcome.reason)")
-        return nil
+        } ?? (nil, "InnerTube 2.8s 快速超时")
+        return (outcome.audio, outcome.reason, authTag, visitorTag)
     }
 
     private static let invidiousInstances: [String] = [
