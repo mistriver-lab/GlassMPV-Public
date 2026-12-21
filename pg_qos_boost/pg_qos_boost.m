@@ -1,8 +1,11 @@
 #import <Foundation/Foundation.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "fishhook.h"
@@ -10,11 +13,26 @@
 /* Note: fishhook skips pg_qos_boost itself, so direct calls to pthread_*
  * inside this dylib always invoke the real libSystem implementations. */
 
+typedef enum {
+    PG_MODE_TIER3 = 0,   /* main/metal=UI(0), Render=UI(-4), Dependency=USER_INITIATED(0) */
+    PG_MODE_METAL2 = 1,  /* main/metal=UI(0), Render/Dependency=USER_INITIATED(0) */
+    PG_MODE_STRICT4 = 2  /* v1.1 baseline: all 4 threads=UI(0) */
+} pg_boost_mode_t;
+
+typedef enum {
+    PG_ROLE_NEUTRAL = 0,
+    PG_ROLE_TIER1_MAIN_METAL = 1,
+    PG_ROLE_TIER2_RENDER = 2,
+    PG_ROLE_TIER3_DEPENDENCY = 3,
+    PG_ROLE_DEMOTE_E_CORE = 4
+} pg_thread_role_t;
+
 static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_log_path[1024] = {0};
 static int g_log_lines = 0;
-static const int kMaxLogLines = 240;
+static const int kMaxLogLines = 300;
 static id g_latency_activity = nil;
+static pg_boost_mode_t g_mode = PG_MODE_TIER3;
 
 static void pg_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void pg_log_line(const char *fmt, ...) {
@@ -36,6 +54,15 @@ static void pg_log_line(const char *fmt, ...) {
     pthread_mutex_unlock(&g_log_lock);
 }
 
+static const char *mode_name(pg_boost_mode_t m) {
+    switch (m) {
+        case PG_MODE_TIER3:   return "tier3";
+        case PG_MODE_METAL2:  return "metal2";
+        case PG_MODE_STRICT4: return "strict4";
+        default:              return "tier3";
+    }
+}
+
 static const char *qos_name(qos_class_t q) {
     switch (q) {
         case QOS_CLASS_USER_INTERACTIVE: return "USER_INTERACTIVE";
@@ -47,48 +74,178 @@ static const char *qos_name(qos_class_t q) {
     }
 }
 
-/* Classify engine thread names observed in GTA V Port v1.5.2 logs */
-typedef enum {
-    PG_THREAD_NEUTRAL = 0,
-    PG_THREAD_BOOST_P_CORE = 1,
-    PG_THREAD_DEMOTE_E_CORE = 2
-} pg_thread_role_t;
+static BOOL parse_mode_string(const char *val, pg_boost_mode_t *out_mode) {
+    if (!val || !out_mode) return NO;
+    if (strcasecmp(val, "tier3") == 0) {
+        *out_mode = PG_MODE_TIER3;
+        return YES;
+    }
+    if (strcasecmp(val, "metal2") == 0) {
+        *out_mode = PG_MODE_METAL2;
+        return YES;
+    }
+    if (strcasecmp(val, "strict4") == 0) {
+        *out_mode = PG_MODE_STRICT4;
+        return YES;
+    }
+    return NO;
+}
 
-static pg_thread_role_t classify_thread_name(const char *name) {
-    if (!name || name[0] == '\0') return PG_THREAD_NEUTRAL;
+static void trim_whitespace(char *s) {
+    if (!s) return;
+    char *start = s;
+    while (*start && isspace((unsigned char)*start)) start++;
+    if (start != s) memmove(s, start, strlen(start) + 1);
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        s[--len] = '\0';
+    }
+}
 
-    /* Only the 4 frame-critical pipeline threads -> QOS_CLASS_USER_INTERACTIVE (A17 Pro has 2 P-cores) */
-    if (strcmp(name, "gta.engine.main") == 0 ||
-        strncmp(name, "gta5port.metal", 14) == 0 ||
-        strstr(name, "RenderThread") != NULL ||
-        strstr(name, "Dependency") != NULL) {
-        return PG_THREAD_BOOST_P_CORE;
+static void load_or_create_config(NSString *docs, char *source_buf, size_t source_size) {
+    snprintf(source_buf, source_size, "default");
+
+    if (docs.length > 0) {
+        NSString *iniPath = [docs stringByAppendingPathComponent:@"pg_qos_boost.ini"];
+        FILE *fp = fopen(iniPath.UTF8String, "r");
+        if (!fp) {
+            FILE *wfp = fopen(iniPath.UTF8String, "w");
+            if (wfp) {
+                fprintf(wfp, "# pg_qos_boost v1.2 config (edit and restart game to A/B test)\n");
+                fprintf(wfp, "# mode=tier3   : main/metal=UI(0), Render=UI(-4), Dependency=USER_INITIATED(0) [default]\n");
+                fprintf(wfp, "# mode=metal2  : main/metal=UI(0), Render/Dependency=USER_INITIATED(0)\n");
+                fprintf(wfp, "# mode=strict4 : v1.1 baseline, all 4 threads=UI(0)\n");
+                fprintf(wfp, "mode=tier3\n");
+                fclose(wfp);
+                snprintf(source_buf, source_size, "created-default-ini");
+            }
+        } else {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                char *hash = strchr(line, '#');
+                if (hash) *hash = '\0';
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                char *k = line;
+                char *v = eq + 1;
+                trim_whitespace(k);
+                trim_whitespace(v);
+                if (strcasecmp(k, "mode") == 0) {
+                    pg_boost_mode_t parsed = PG_MODE_TIER3;
+                    if (parse_mode_string(v, &parsed)) {
+                        g_mode = parsed;
+                        snprintf(source_buf, source_size, "pg_qos_boost.ini");
+                    }
+                }
+            }
+            fclose(fp);
+        }
     }
 
-    /* Audio / disk streaming threads -> QOS_CLASS_UTILITY (E-cores, frees P-core headroom) */
+    const char *env_mode = getenv("PG_QOS_MODE");
+    if (env_mode && env_mode[0] != '\0') {
+        pg_boost_mode_t parsed = PG_MODE_TIER3;
+        if (parse_mode_string(env_mode, &parsed)) {
+            g_mode = parsed;
+            snprintf(source_buf, source_size, "env:PG_QOS_MODE");
+        }
+    }
+}
+
+/* Classify engine thread names observed in GTA V Port v1.5.2 logs */
+static pg_thread_role_t classify_thread_name(const char *name) {
+    if (!name || name[0] == '\0') return PG_ROLE_NEUTRAL;
+
+    /* Tier 1: Primary frame submission & game loop -> locked to A17 Pro 2 P-cores */
+    if (strcmp(name, "gta.engine.main") == 0 ||
+        strncmp(name, "gta5port.metal", 14) == 0) {
+        return PG_ROLE_TIER1_MAIN_METAL;
+    }
+
+    /* Tier 2: RenderThread */
+    if (strstr(name, "RenderThread") != NULL) {
+        return PG_ROLE_TIER2_RENDER;
+    }
+
+    /* Tier 3: Dependency worker */
+    if (strstr(name, "Dependency") != NULL) {
+        return PG_ROLE_TIER3_DEPENDENCY;
+    }
+
+    /* Audio, disk streaming, and auxiliary non-frame-critical threads -> E-cores */
     if (strstr(name, "RAGE Audio") != NULL ||
         strstr(name, "Headless mixer") != NULL ||
         strstr(name, "North Audio") != NULL ||
+        strncmp(name, "AudSched:", 9) == 0 ||
+        strstr(name, "User Music Scan") != NULL ||
         strstr(name, "HDD Streamer") != NULL ||
         strstr(name, "HDD Reader") != NULL ||
         strstr(name, "DVD Streamer") != NULL ||
         strstr(name, "DVD Reader") != NULL ||
-        strncmp(name, "gta.asset.", 10) == 0) {
-        return PG_THREAD_DEMOTE_E_CORE;
+        strncmp(name, "gta.asset.", 10) == 0 ||
+        strstr(name, "ReplayFileManager") != NULL ||
+        strstr(name, "fiWriteAsyncDataWorker") != NULL ||
+        strcmp(name, "gta.perf") == 0 ||
+        strcmp(name, "gta.profiler") == 0) {
+        return PG_ROLE_DEMOTE_E_CORE;
     }
 
-    return PG_THREAD_NEUTRAL;
+    return PG_ROLE_NEUTRAL;
+}
+
+static BOOL resolve_target_qos(pg_thread_role_t role, qos_class_t *out_qos, int *out_prio) {
+    switch (role) {
+        case PG_ROLE_TIER1_MAIN_METAL:
+            *out_qos = QOS_CLASS_USER_INTERACTIVE;
+            *out_prio = 0;
+            return YES;
+
+        case PG_ROLE_TIER2_RENDER:
+            if (g_mode == PG_MODE_STRICT4) {
+                *out_qos = QOS_CLASS_USER_INTERACTIVE;
+                *out_prio = 0;
+            } else if (g_mode == PG_MODE_TIER3) {
+                *out_qos = QOS_CLASS_USER_INTERACTIVE;
+                *out_prio = -4;
+            } else {
+                *out_qos = QOS_CLASS_USER_INITIATED;
+                *out_prio = 0;
+            }
+            return YES;
+
+        case PG_ROLE_TIER3_DEPENDENCY:
+            if (g_mode == PG_MODE_STRICT4) {
+                *out_qos = QOS_CLASS_USER_INTERACTIVE;
+                *out_prio = 0;
+            } else {
+                *out_qos = QOS_CLASS_USER_INITIATED;
+                *out_prio = 0;
+            }
+            return YES;
+
+        case PG_ROLE_DEMOTE_E_CORE:
+            *out_qos = QOS_CLASS_UTILITY;
+            *out_prio = 0;
+            return YES;
+
+        case PG_ROLE_NEUTRAL:
+        default:
+            return NO;
+    }
 }
 
 static int hooked_pthread_setname_np(const char *name) {
     int rc = pthread_setname_np(name);
     pg_thread_role_t role = classify_thread_name(name);
-    if (role == PG_THREAD_BOOST_P_CORE) {
-        int qrc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        pg_log_line("[BOOST]   thread='%s' -> USER_INTERACTIVE (rc=%d)", name ? name : "", qrc);
-    } else if (role == PG_THREAD_DEMOTE_E_CORE) {
-        int qrc = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-        pg_log_line("[DEMOTE]  thread='%s' -> UTILITY/E-core (rc=%d)", name ? name : "", qrc);
+    qos_class_t target_qos = QOS_CLASS_DEFAULT;
+    int target_prio = 0;
+
+    if (resolve_target_qos(role, &target_qos, &target_prio)) {
+        int qrc = pthread_set_qos_class_self_np(target_qos, target_prio);
+        const char *tag = (role == PG_ROLE_DEMOTE_E_CORE) ? "[DEMOTE]" : "[BOOST] ";
+        pg_log_line("%s thread='%s' -> %s(prio=%d) (rc=%d)",
+                    tag, name ? name : "", qos_name(target_qos), target_prio, qrc);
     } else if (name && name[0] != '\0') {
         pg_log_line("[NEUTRAL] thread='%s' (kept default QoS)", name);
     }
@@ -102,21 +259,20 @@ static int hooked_pthread_set_qos_class_self_np(qos_class_t qos_class, int relat
 
     qos_class_t target = qos_class;
     int target_prio = relative_priority;
+    qos_class_t resolved_qos = QOS_CLASS_DEFAULT;
+    int resolved_prio = 0;
 
-    /* Strict allowlist: never blindly promote unnamed/neutral threads to USER_INTERACTIVE */
-    if (role == PG_THREAD_BOOST_P_CORE) {
-        target = QOS_CLASS_USER_INTERACTIVE;
-        target_prio = 0;
-    } else if (role == PG_THREAD_DEMOTE_E_CORE) {
-        target = QOS_CLASS_UTILITY;
-        target_prio = 0;
+    /* Strict allowlist: never blindly promote unnamed/neutral threads */
+    if (resolve_target_qos(role, &resolved_qos, &resolved_prio)) {
+        target = resolved_qos;
+        target_prio = resolved_prio;
     }
 
-    if (target != qos_class) {
-        pg_log_line("[QOS_SELF] thread='%s' %s -> %s",
+    if (target != qos_class || target_prio != relative_priority) {
+        pg_log_line("[QOS_SELF] thread='%s' %s(%d) -> %s(%d)",
                     tname[0] ? tname : "(unnamed)",
-                    qos_name(qos_class),
-                    qos_name(target));
+                    qos_name(qos_class), relative_priority,
+                    qos_name(target), target_prio);
     }
     return pthread_set_qos_class_self_np(target, target_prio);
 }
@@ -126,16 +282,34 @@ static void pg_qos_boost_init(void) {
     @autoreleasepool {
         NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *docs = paths.firstObject;
+        char cfg_source[64] = {0};
+        load_or_create_config(docs, cfg_source, sizeof(cfg_source));
+
         if (docs.length > 0) {
             NSString *logFile = [docs stringByAppendingPathComponent:@"pg_qos_boost.log"];
             strncpy(g_log_path, logFile.UTF8String, sizeof(g_log_path) - 1);
             FILE *fp = fopen(g_log_path, "w");
             if (fp) {
-                fprintf(fp, "pg_qos_boost v1.1 loaded at %ld\n", (long)time(NULL));
-                fprintf(fp, "policy: strict 4-thread USER_INTERACTIVE (main/metal/render/dependency) + LatencyCritical; audio/io -> UTILITY; unnamed untouched\n");
+                fprintf(fp, "pg_qos_boost v1.2 loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "mode=%s (source=%s)\n", mode_name(g_mode), cfg_source);
+                fprintf(fp, "policy: tiered P-core (main/metal prio=0, Render/Dependency by mode) + LatencyCritical; audio/io/aux -> UTILITY\n");
                 fclose(fp);
             }
         }
+
+        /* Log Info.plist Game Mode flags & pg_tune env snapshot */
+        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+        id gcGM = info[@"GCSupportsGameMode"];
+        id lsGM = info[@"LSSupportsGameMode"];
+        id appCat = info[@"LSApplicationCategoryType"];
+        const char *env_cores = getenv("PG_ENGINE_CORES");
+        const char *env_qos = getenv("PG_QOS_MAP");
+        pg_log_line("[ENV] GCSupportsGameMode=%s LSSupportsGameMode=%s Category=%s PG_ENGINE_CORES=%s PG_QOS_MAP=%s",
+                    gcGM ? [gcGM description].UTF8String : "(nil)",
+                    lsGM ? [lsGM description].UTF8String : "(nil)",
+                    appCat ? [appCat description].UTF8String : "(nil)",
+                    env_cores ? env_cores : "(nil)",
+                    env_qos ? env_qos : "(nil)");
 
         g_latency_activity = [[NSProcessInfo processInfo]
             beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
