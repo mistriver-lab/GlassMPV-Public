@@ -368,7 +368,7 @@ static void pg_show_island_pill(NSString *text) {
 }
 
 static void pg_apply_and_save_mode(const char *new_mode_str, BOOL new_banner) {
-    pg_show_banner = new_banner;
+    g_show_banner = new_banner;
     pg_write_config(new_mode_str, new_banner);
     pg_log_line("[UI] saved pg_qos_boost.ini mode=%s banner=%d", new_mode_str, new_banner ? 1 : 0);
     pg_show_island_pill([NSString stringWithFormat:@"已保存 %s（重启生效）", new_mode_str]);
