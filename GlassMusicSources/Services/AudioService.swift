@@ -60,7 +60,7 @@ enum AudioService {
 
     /// Resolves playable audio via:
     /// 1) User-pinned source (Spotube-style remembered alternative source)
-    /// 2) Configurable priority order from `AudioSourcePriorityStore` (default: Custom -> Bilibili DASH -> NetEase -> YouTube -> Piped)
+    /// 2) Configurable priority order from `AudioSourcePriorityStore` (default: YouTube Music -> Bilibili DASH -> NetEase)
     /// Every remote stream passes HTTP Range validation & strict anti-instrumental filtering.
     static func resolve(
         _ track: Track,
@@ -446,6 +446,7 @@ enum AudioService {
         let neteaseSongID: Int?
         let bvid: String?
         let isLikelyNonOriginal: Bool
+        let isYouTubeMusicSong: Bool
 
         init(
             id: String,
@@ -457,7 +458,8 @@ enum AudioService {
             videoID: String?,
             neteaseSongID: Int?,
             bvid: String? = nil,
-            isLikelyNonOriginal: Bool = false
+            isLikelyNonOriginal: Bool = false,
+            isYouTubeMusicSong: Bool = false
         ) {
             self.id = id
             self.title = title
@@ -469,6 +471,7 @@ enum AudioService {
             self.neteaseSongID = neteaseSongID
             self.bvid = bvid
             self.isLikelyNonOriginal = isLikelyNonOriginal
+            self.isYouTubeMusicSong = isYouTubeMusicSong
         }
     }
 
@@ -511,8 +514,19 @@ enum AudioService {
                     }
                     if NetworkRegionDetector.canUseOverseas {
                         group.addTask {
-                            await withTimeout(seconds: 6.5) {
-                                await searchInnerTubeCandidates(track: track, query: query)
+                            await withTimeout(seconds: 7.5) {
+                                async let ytmTask = searchYouTubeMusicCandidates(track: track, query: query)
+                                async let ytTask = searchInnerTubeCandidates(track: track, query: query)
+                                let (ytm, yt) = await (ytmTask, ytTask)
+                                var merged: [AudioCandidate] = []
+                                var seen = Set<String>()
+                                for item in ytm + yt {
+                                    let key = item.videoID ?? item.id
+                                    if seen.insert(key).inserted {
+                                        merged.append(item)
+                                    }
+                                }
+                                return merged
                             } ?? []
                         }
                     }
@@ -597,6 +611,184 @@ enum AudioService {
         return (resolved, nil)
     }
 
+    /// Testable parser for YouTube Music (`music.youtube.com/youtubei/v1/search`, WEB_REMIX Songs filter).
+    static func parseYouTubeMusicSearchResults(
+        from json: [String: Any],
+        track: Track,
+        query: String,
+        limit: Int = 8
+    ) -> [AudioCandidate] {
+        var results: [AudioCandidate] = []
+        var seenVideoIDs = Set<String>()
+
+        func extractVideoID(from renderer: [String: Any]) -> String? {
+            if let pid = (renderer["playlistItemData"] as? [String: Any])?["videoId"] as? String, !pid.isEmpty {
+                return pid
+            }
+            if let overlay = renderer["overlay"] as? [String: Any],
+               let thumb = overlay["musicItemThumbnailOverlayRenderer"] as? [String: Any],
+               let content = thumb["content"] as? [String: Any],
+               let btn = content["musicPlayButtonRenderer"] as? [String: Any],
+               let nav = btn["playNavigationEndpoint"] as? [String: Any],
+               let watch = nav["watchEndpoint"] as? [String: Any],
+               let vid = watch["videoId"] as? String, !vid.isEmpty {
+                return vid
+            }
+            if let flexCols = renderer["flexColumns"] as? [[String: Any]],
+               let first = flexCols.first?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any],
+               let runs = (first["text"] as? [String: Any])?["runs"] as? [[String: Any]],
+               let nav = runs.first?["navigationEndpoint"] as? [String: Any],
+               let watch = nav["watchEndpoint"] as? [String: Any],
+               let vid = watch["videoId"] as? String, !vid.isEmpty {
+                return vid
+            }
+            return nil
+        }
+
+        func isArtistPageRun(_ run: [String: Any]) -> Bool {
+            guard let nav = run["navigationEndpoint"] as? [String: Any],
+                  let browse = nav["browseEndpoint"] as? [String: Any],
+                  let supported = browse["browseEndpointContextSupportedConfigs"] as? [String: Any],
+                  let musicConfig = supported["browseEndpointContextMusicConfig"] as? [String: Any],
+                  let pageType = musicConfig["pageType"] as? String else {
+                return false
+            }
+            return pageType == "MUSIC_PAGE_TYPE_ARTIST"
+        }
+
+        func visit(_ node: Any) {
+            guard results.count < limit else { return }
+            if let dict = node as? [String: Any] {
+                if let renderer = dict["musicResponsiveListItemRenderer"] as? [String: Any],
+                   let vid = extractVideoID(from: renderer),
+                   seenVideoIDs.insert(vid).inserted {
+                    let flexCols = renderer["flexColumns"] as? [[String: Any]] ?? []
+                    let titleRuns = ((flexCols.first?["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"] as? [String: Any])?["runs"] as? [[String: Any]]
+                    let title = titleRuns?.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !title.isEmpty else { return }
+
+                    var artistParts: [String] = []
+                    var fallbackArtist = ""
+                    var dur: TimeInterval? = nil
+
+                    if flexCols.count > 1,
+                       let metaRuns = ((flexCols[1]["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"] as? [String: Any])?["runs"] as? [[String: Any]] {
+                        for run in metaRuns.reversed() {
+                            if let txt = run["text"] as? String, let parsed = parseColonDuration(txt.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                                dur = parsed
+                                break
+                            }
+                        }
+                        let ignoreTokens: Set<String> = ["•", "·", "song", "歌曲", "video", "视频", "single", "单曲", "album", "专辑", "ep"]
+                        for run in metaRuns {
+                            guard let rawText = run["text"] as? String else { continue }
+                            let cleaned = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !cleaned.isEmpty else { continue }
+                            if isArtistPageRun(run) {
+                                artistParts.append(cleaned)
+                                continue
+                            }
+                            let lower = cleaned.lowercased()
+                            if ignoreTokens.contains(lower) || parseColonDuration(cleaned) != nil { continue }
+                            if lower.contains("views") || lower.contains("plays") || lower.contains("次播放") || lower.contains("观看") { continue }
+                            if fallbackArtist.isEmpty {
+                                fallbackArtist = cleaned
+                            }
+                        }
+                    }
+
+                    let artist = artistParts.isEmpty ? (fallbackArtist.isEmpty ? track.artist : fallbackArtist) : artistParts.joined(separator: " / ")
+                    let nonOrig = isLikelyNonOriginal(candidateTitle: title, expectedTitle: track.title)
+                    var conf: Double
+                    if !track.title.isEmpty {
+                        conf = RealAudioService.score(
+                            candidateTitle: title,
+                            uploader: artist,
+                            duration: dur,
+                            expectedTitle: track.title,
+                            expectedArtist: track.artist,
+                            expectedAlbum: track.album,
+                            expectedDuration: track.duration
+                        )
+                    } else {
+                        conf = RealAudioService.scoreQueryMatch(
+                            candidateTitle: title,
+                            uploader: artist,
+                            duration: dur,
+                            rawQuery: query,
+                            expectedDuration: track.duration
+                        )
+                    }
+                    conf += originalityAdjustment(candidateTitle: title, expectedTitle: track.title)
+                    if !nonOrig {
+                        conf += 0.08
+                    }
+                    conf = min(1.0, max(0.05, conf))
+
+                    results.append(AudioCandidate(
+                        id: "ytm:\(vid)",
+                        title: title,
+                        artist: artist,
+                        duration: dur,
+                        source: .youtube,
+                        confidence: conf,
+                        videoID: vid,
+                        neteaseSongID: nil,
+                        bvid: nil,
+                        isLikelyNonOriginal: nonOrig,
+                        isYouTubeMusicSong: true
+                    ))
+                    return
+                }
+                for value in dict.values {
+                    visit(value)
+                }
+            } else if let arr = node as? [Any] {
+                for item in arr {
+                    visit(item)
+                }
+            }
+        }
+
+        visit(json)
+        return results
+    }
+
+    private static func searchYouTubeMusicCandidates(track: Track, query: String) async -> [AudioCandidate] {
+        guard let url = URL(string: "https://music.youtube.com/youtubei/v1/search?key=\(innerTubeKey)&prettyPrint=false") else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://music.youtube.com/", forHTTPHeaderField: "Referer")
+        req.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue("1.20250501.01.00", forHTTPHeaderField: "X-YouTube-Client-Version")
+        if YouTubeAuthHelper.hasCompleteSession() {
+            for (k, v) in YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com") {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250501.01.00",
+                    "hl": "zh-CN",
+                    "gl": "US",
+                ]
+            ],
+            "query": query,
+            // YouTube Music official "Songs" shelf filter (excludes most music videos / vlogs).
+            "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return parseYouTubeMusicSearchResults(from: json, track: track, query: query, limit: 8)
+    }
+
     private static func searchInnerTubeCandidates(track: Track, query: String) async -> [AudioCandidate] {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?key=\(innerTubeKey)") else { return [] }
         var req = URLRequest(url: url)
@@ -631,9 +823,22 @@ enum AudioService {
                 let durText = (renderer["lengthText"] as? [String: Any])?["simpleText"] as? String
                 let dur = parseColonDuration(durText)
                 let nonOrig = isLikelyNonOriginal(candidateTitle: title, expectedTitle: track.title)
-                var conf = RealAudioService.scoreQueryMatch(
-                    candidateTitle: title, uploader: uploader, duration: dur, rawQuery: query, expectedDuration: track.duration
-                )
+                var conf: Double
+                if !track.title.isEmpty {
+                    conf = RealAudioService.score(
+                        candidateTitle: title,
+                        uploader: uploader,
+                        duration: dur,
+                        expectedTitle: track.title,
+                        expectedArtist: track.artist,
+                        expectedAlbum: track.album,
+                        expectedDuration: track.duration
+                    )
+                } else {
+                    conf = RealAudioService.scoreQueryMatch(
+                        candidateTitle: title, uploader: uploader, duration: dur, rawQuery: query, expectedDuration: track.duration
+                    )
+                }
                 conf = min(1.0, max(0.05, conf + originalityAdjustment(candidateTitle: title, expectedTitle: track.title)))
                 results.append(AudioCandidate(
                     id: "yt:\(vid)",
@@ -995,22 +1200,31 @@ enum AudioService {
         let expectedArtists = await expandedArtistAliases(for: expectedArtist)
         var searchQueries = [query]
         if !expectedTitle.isEmpty {
-            for alias in expectedArtists where alias.lowercased() != expectedArtist.lowercased() {
-                let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: alias)
+            if let latin = ArtistNormalizer.preferredLatinArtistAlias(for: expectedArtist) {
+                let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: latin)
                 if !alt.isEmpty && !searchQueries.contains(alt) {
                     searchQueries.append(alt)
                 }
+            } else {
+                for alias in expectedArtists where alias.lowercased() != expectedArtist.lowercased() && alias.unicodeScalars.allSatisfy({ $0.isASCII }) {
+                    let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: alias)
+                    if !alt.isEmpty && !searchQueries.contains(alt) {
+                        searchQueries.append(alt)
+                        break
+                    }
+                }
             }
         }
-        var scored: [AudioCandidate] = []
-        var seenVideoIDs = Set<String>()
-        for q in searchQueries {
-            let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
+        if searchQueries.count > 2 {
+            searchQueries = Array(searchQueries.prefix(2))
+        }
+
+        func filterQualified(_ batch: [AudioCandidate], minConfidence: Double, maxDurationDiff: TimeInterval) -> [AudioCandidate] {
+            var out: [AudioCandidate] = []
             for cand in batch {
-                guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
                 guard !cand.isLikelyNonOriginal else { continue }
-                if !expectedTitle.isEmpty && cand.confidence < 0.40 { continue }
-                if let exp = expectedDuration, exp >= 40, let dur = cand.duration, abs(dur - exp) > 28 {
+                if !expectedTitle.isEmpty && cand.confidence < minConfidence { continue }
+                if let exp = expectedDuration, exp >= 40, let dur = cand.duration, abs(dur - exp) > maxDurationDiff {
                     continue
                 }
                 let artistOK = RealAudioService.matchesAnyExpectedArtist(
@@ -1023,29 +1237,66 @@ enum AudioService {
                     return abs(dur - exp) <= 6 && RealAudioService.normalised(cand.title).contains(RealAudioService.normalised(expectedTitle))
                 }()
                 guard artistOK || strongTitleDurationMatch else { continue }
+                out.append(cand)
+            }
+            return out
+        }
+
+        var scored: [AudioCandidate] = []
+        var seenVideoIDs = Set<String>()
+
+        // Phase 1: Official YouTube Music Songs (WEB_REMIX) — clean Art Tracks with exact duration & metadata.
+        for q in searchQueries {
+            let batch = await searchYouTubeMusicCandidates(track: targetTrack, query: q)
+            let qualified = filterQualified(batch, minConfidence: 0.45, maxDurationDiff: 25)
+            for cand in qualified {
+                guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
                 scored.append(cand)
             }
             if !scored.isEmpty { break }
         }
-        scored.sort { $0.confidence > $1.confidence }
 
+        // Phase 2: Fallback to YouTube main video search if YTM Songs returned no strict match.
+        if scored.isEmpty {
+            for q in searchQueries {
+                let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
+                let qualified = filterQualified(batch, minConfidence: 0.40, maxDurationDiff: 28)
+                for cand in qualified {
+                    guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
+                    scored.append(cand)
+                }
+                if !scored.isEmpty { break }
+            }
+        }
+
+        scored.sort {
+            if $0.isYouTubeMusicSong != $1.isYouTubeMusicSong {
+                return $0.isYouTubeMusicSong
+            }
+            return $0.confidence > $1.confidence
+        }
+
+        let orderedCandidates = Array(scored.prefix(4))
         let fallbackIDs: [String]
-        if scored.isEmpty && expectedTitle.isEmpty {
+        if orderedCandidates.isEmpty && expectedTitle.isEmpty {
             fallbackIDs = await innerTubeSearchVideoIDs(query: query, expectedTitle: expectedTitle, limit: 3)
         } else {
-            fallbackIDs = scored.prefix(4).compactMap(\.videoID)
+            fallbackIDs = orderedCandidates.compactMap(\.videoID)
         }
         guard !fallbackIDs.isEmpty else {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到严格匹配的原唱视频")
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到严格匹配的原唱音轨/视频")
             return nil
         }
-        for vid in fallbackIDs {
+        for (idx, vid) in fallbackIDs.enumerated() {
+            let isYTM = idx < orderedCandidates.count && orderedCandidates[idx].isYouTubeMusicSong
+            let tag = isYTM ? "[YTM-Songs]" : "[YT-Video]"
             if let audio = await innerTubeAudio(videoID: vid) {
                 let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
                 if verdict.isValid {
+                    await AppLogger.shared.log(.audio, "YouTube matched \(tag) \(vid) via \(audio.providerDetail)")
                     return audio
                 }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "候选 \(vid) 探活未通过：\(verdict.reason)")
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "\(tag) 候选 \(vid) 探活未通过：\(verdict.reason)")
             }
         }
         return nil
@@ -1348,10 +1599,15 @@ enum AudioService {
     private static let artistAliasCache = ArtistAliasCache()
 
     static func expandedArtistAliases(for rawArtist: String) async -> [String] {
+        var aliases = ArtistNormalizer.artistMatchAliases(for: rawArtist)
+        if aliases.isEmpty {
+            aliases = ArtistNormalizer.splitArtists(rawArtist)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
         let baseParts = ArtistNormalizer.splitArtists(rawArtist)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        var aliases = baseParts
         guard let primary = baseParts.first else { return aliases }
         let isASCII = primary.unicodeScalars.allSatisfy { $0.isASCII }
         guard isASCII, primary.count >= 2 else { return aliases }

@@ -133,6 +133,136 @@ enum ArtistNormalizer {
         "xiaofengfeng": "小峰峰",
     ]
 
+    private static let reverseAliasMap: [String: [String]] = {
+        var map: [String: [String]] = [:]
+        for (alias, canonical) in aliasMap.sorted(by: { $0.key < $1.key }) {
+            let key = toSimplifiedChinese(canonical).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+            var list = map[key] ?? []
+            if !list.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) {
+                list.append(alias)
+            }
+            map[key] = list
+        }
+        return map
+    }()
+
+    /// Generates tone-stripped lowercase pinyin variants for Chinese artist names using native ICU transforms.
+    /// Example: "毛不易" -> ["mao bu yi", "maobuyi", "mao buyi", "buyi mao"].
+    static func pinyinVariants(for text: String) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, containsChinese(trimmed) else { return [] }
+        let simplified = toSimplifiedChinese(trimmed)
+        let mutable = NSMutableString(string: simplified)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
+        let rawLatin = (mutable as String).lowercased()
+
+        let rawTokens = rawLatin.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        guard !rawTokens.isEmpty else { return [] }
+
+        var variants: [String] = []
+        var seen = Set<String>()
+        func add(_ v: String) {
+            let cleaned = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, seen.insert(cleaned).inserted else { return }
+            variants.append(cleaned)
+        }
+
+        let spaced = rawTokens.joined(separator: " ")
+        let joined = rawTokens.joined()
+        add(spaced)
+        add(joined)
+        if rawTokens.count == 3 {
+            let surname = rawTokens[0]
+            let given = rawTokens[1] + rawTokens[2]
+            add("\(surname) \(given)")
+            add("\(given) \(surname)")
+        } else if rawTokens.count == 2 {
+            add("\(rawTokens[1]) \(rawTokens[0])")
+        }
+        return variants
+    }
+
+    /// Expands an artist string into bidirectional matching aliases (original segments, canonical Chinese,
+    /// known English/pinyin reverse aliases, and native ICU pinyin variants).
+    static func artistMatchAliases(for rawArtist: String) -> [String] {
+        let trimmed = rawArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "未知艺人" else { return [] }
+
+        var rawNormalized = trimmed
+        let delimiterPatterns = [
+            " / ", "/", "、", "，", ", ", ",", " & ", " feat. ", " feat ", " ft. ", " ft ", " Feat. ", " FT. ", " x ", " X "
+        ]
+        for delim in delimiterPatterns {
+            rawNormalized = rawNormalized.replacingOccurrences(of: delim, with: "|")
+        }
+
+        var result: [String] = []
+        var seen = Set<String>()
+        func add(_ value: String) {
+            let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, seen.insert(cleaned.lowercased()).inserted else { return }
+            result.append(cleaned)
+        }
+
+        for piece in rawNormalized.split(separator: "|") {
+            let rawPiece = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawPiece.isEmpty else { continue }
+            add(rawPiece)
+            if containsChinese(rawPiece) {
+                add(toSimplifiedChinese(rawPiece))
+            }
+            if let mapped = aliasMap[rawPiece.lowercased()] {
+                add(mapped)
+                let simpMapped = toSimplifiedChinese(mapped)
+                add(simpMapped)
+                for rev in reverseAliasMap[simpMapped] ?? [] {
+                    add(rev)
+                }
+                for py in pinyinVariants(for: simpMapped) {
+                    add(py)
+                }
+            }
+        }
+
+        for canonical in splitArtists(trimmed) {
+            add(canonical)
+            let simp = containsChinese(canonical) ? toSimplifiedChinese(canonical) : canonical
+            add(simp)
+            for rev in reverseAliasMap[simp] ?? [] {
+                add(rev)
+            }
+            for py in pinyinVariants(for: simp) {
+                add(py)
+            }
+        }
+
+        return result
+    }
+
+    /// Returns the best Latin/English/pinyin alias for searching a Chinese artist on YouTube Music.
+    static func preferredLatinArtistAlias(for rawArtist: String) -> String? {
+        let primary = primaryArtist(from: rawArtist)
+        guard !primary.isEmpty, primary != "未知艺人" else { return nil }
+        let simp = containsChinese(primary) ? toSimplifiedChinese(primary) : primary
+        if let known = reverseAliasMap[simp]?.first {
+            return known
+        }
+        guard containsChinese(simp) else { return nil }
+        let variants = pinyinVariants(for: simp)
+        guard !variants.isEmpty else { return nil }
+        // Prefer natural Westernized "surname givenname" for 3-character names (e.g. "mao buyi"),
+        // or "surname given" for 2-character names (e.g. "zhou shen").
+        let simplifiedCharCount = simp.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count
+        if simplifiedCharCount == 3,
+           let natural = variants.first(where: { $0.split(separator: " ").count == 2 && $0.contains(" ") }) {
+            return natural
+        }
+        return variants.first
+    }
+
     /// Splits a raw multi-artist string into normalized, deduplicated individual artist names.
     static func splitArtists(_ raw: String) -> [String] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1186,4 +1186,118 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(summary.contains("401"))
         XCTAssertTrue(summary.contains("UNAUTHENTICATED"))
     }
+
+    // MARK: YouTube Music primary source & bidirectional pinyin matching
+
+    func testDefaultAudioSourceOrderPrefersYouTubeThenBilibiliThenNetEase() {
+        XCTAssertEqual(AudioSourcePriorityStore.defaultOrder, [.youtube, .bilibili, .netease])
+    }
+
+    func testArtistNormalizerBidirectionalPinyinAndReverseAlias() {
+        let jayAliases = ArtistNormalizer.artistMatchAliases(for: "周杰伦").map { $0.lowercased() }
+        XCTAssertTrue(jayAliases.contains("jay chou"))
+        XCTAssertTrue(jayAliases.contains("zhou jielun") || jayAliases.contains("zhoujielun"))
+
+        let maoAliases = ArtistNormalizer.artistMatchAliases(for: "毛不易").map { $0.lowercased() }
+        XCTAssertTrue(maoAliases.contains("mao buyi"))
+        XCTAssertTrue(maoAliases.contains("maobuyi"))
+
+        let shanAliases = ArtistNormalizer.artistMatchAliases(for: "单依纯").map { $0.lowercased() }
+        XCTAssertTrue(shanAliases.contains("shan yichun"))
+    }
+
+    func testRealAudioScoreMatchesChineseArtistAgainstYouTubePinyinTopic() {
+        let maoScore = RealAudioService.score(
+            candidateTitle: "消愁",
+            uploader: "Mao Buyi - Topic",
+            duration: 261,
+            expectedTitle: "消愁",
+            expectedArtist: "毛不易",
+            expectedAlbum: "",
+            expectedDuration: 260
+        )
+        XCTAssertGreaterThanOrEqual(maoScore, 0.85)
+        XCTAssertTrue(RealAudioService.matchesExpectedArtist(candidateTitle: "消愁", uploader: "Mao Buyi - Topic", expectedArtist: "毛不易"))
+        XCTAssertTrue(RealAudioService.matchesExpectedArtist(candidateTitle: "永不失联的爱", uploader: "Shan Yichun", expectedArtist: "单依纯"))
+
+        // Short ASCII alias "Lay" must NOT falsely match unrelated words like "Play Music".
+        XCTAssertFalse(RealAudioService.matchesExpectedArtist(candidateTitle: "Let's Play Music", uploader: "Play Channel", expectedArtist: "张艺兴"))
+        XCTAssertTrue(RealAudioService.matchesExpectedArtist(candidateTitle: "Sheep", uploader: "Lay - Topic", expectedArtist: "张艺兴"))
+    }
+
+    func testParseYouTubeMusicSearchResultsExtractsOfficialSongsAndToleratesNulls() {
+        let json: [String: Any] = [
+            "contents": [
+                "tabbedSearchResultsRenderer": [
+                    "tabs": [[
+                        "tabRenderer": [
+                            "content": [
+                                "sectionListRenderer": [
+                                    "contents": [[
+                                        "musicShelfRenderer": [
+                                            "contents": [
+                                                [
+                                                    "musicResponsiveListItemRenderer": [
+                                                        "playlistItemData": ["videoId": "ytmSong123"],
+                                                        "flexColumns": [
+                                                            [
+                                                                "musicResponsiveListItemFlexColumnRenderer": [
+                                                                    "text": ["runs": [["text": "消愁"]]]
+                                                                ]
+                                                            ],
+                                                            [
+                                                                "musicResponsiveListItemFlexColumnRenderer": [
+                                                                    "text": [
+                                                                        "runs": [
+                                                                            ["text": "歌曲"],
+                                                                            ["text": " • "],
+                                                                            [
+                                                                                "text": "Mao Buyi",
+                                                                                "navigationEndpoint": [
+                                                                                    "browseEndpoint": [
+                                                                                        "browseEndpointContextSupportedConfigs": [
+                                                                                            "browseEndpointContextMusicConfig": [
+                                                                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                                            ]
+                                                                                        ]
+                                                                                    ]
+                                                                                ]
+                                                                            ],
+                                                                            ["text": " • "],
+                                                                            ["text": "4:21"]
+                                                                        ]
+                                                                    ]
+                                                                ]
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ],
+                                                [
+                                                    "musicResponsiveListItemRenderer": [
+                                                        "playlistItemData": ["videoId": NSNull()]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]]
+                                ]
+                            ]
+                        ]
+                    ]]
+                ]
+            ]
+        ]
+
+        let track = Track(id: "t1", title: "消愁", artist: "毛不易", duration: 261)
+        let results = AudioService.parseYouTubeMusicSearchResults(from: json, track: track, query: "消愁 毛不易")
+        XCTAssertEqual(results.count, 1)
+        let first = results[0]
+        XCTAssertEqual(first.videoID, "ytmSong123")
+        XCTAssertEqual(first.title, "消愁")
+        XCTAssertEqual(first.artist, "Mao Buyi")
+        XCTAssertEqual(first.duration, 261)
+        XCTAssertTrue(first.isYouTubeMusicSong)
+        XCTAssertEqual(first.source, .youtube)
+        XCTAssertGreaterThanOrEqual(first.confidence, 0.85)
+    }
 }

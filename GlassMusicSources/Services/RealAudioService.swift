@@ -77,7 +77,7 @@ enum RealAudioService {
         let title = normalised(candidateTitle)
         let cleanExpectedTitle = ArtistNormalizer.cleanTitleForSearch(expectedTitle)
         let wantedTitle = normalised(cleanExpectedTitle.isEmpty ? expectedTitle : cleanExpectedTitle)
-        let wantedArtists = ArtistNormalizer.splitArtists(expectedArtist)
+        let wantedArtists = ArtistNormalizer.artistMatchAliases(for: expectedArtist)
             .map { normalised($0) }
             .filter { !$0.isEmpty }
         let wantedAlbum = normalised(expectedAlbum)
@@ -105,18 +105,20 @@ enum RealAudioService {
 
         var points = titleScore
 
-        // 2. Artist Match (max 0.35) — checks uploader/channel AND candidate title against all split artists.
+        // 2. Artist Match (max 0.35) — checks uploader/channel AND candidate title against bidirectional aliases.
         var uploaderIsArtist = false
         var titleHasArtist = false
         if !wantedArtists.isEmpty {
             for artistNorm in wantedArtists {
-                let uploaderHit = !uploaderNorm.isEmpty && (
-                    uploaderNorm == artistNorm ||
-                    uploaderNorm.contains(artistNorm) ||
-                    (uploaderNorm.count >= 2 && artistNorm.count >= 3 && artistNorm.contains(uploaderNorm) && Double(uploaderNorm.count) / Double(artistNorm.count) >= 0.6)
+                let hit = artistAliasMatches(
+                    aliasNorm: artistNorm,
+                    inTitleRaw: candidateTitle,
+                    titleNorm: title,
+                    uploaderRaw: uploader,
+                    uploaderNorm: uploaderNorm
                 )
-                if uploaderHit { uploaderIsArtist = true }
-                if title.contains(artistNorm) { titleHasArtist = true }
+                if hit.uploaderHit { uploaderIsArtist = true }
+                if hit.titleHit { titleHasArtist = true }
             }
             if uploaderIsArtist {
                 points += 0.30
@@ -154,30 +156,87 @@ enum RealAudioService {
         return min(max(points, 0.0), 1.0)
     }
 
+    private static func stripOfficialUploaderSuffixes(_ uploader: String) -> String {
+        var s = uploader.lowercased()
+        for suffix in ["- topic", " topic", " vevo", "vevo", " official"] {
+            s = s.replacingOccurrences(of: suffix, with: " ")
+        }
+        return s
+    }
+
+    private static func exactWordMatch(aliasNorm: String, in rawText: String) -> Bool {
+        let tokens = rawText.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        return tokens.contains(aliasNorm)
+    }
+
+    private static func artistAliasMatches(
+        aliasNorm: String,
+        inTitleRaw titleRaw: String,
+        titleNorm: String,
+        uploaderRaw: String,
+        uploaderNorm: String
+    ) -> (uploaderHit: Bool, titleHit: Bool) {
+        let cleanUploaderRaw = stripOfficialUploaderSuffixes(uploaderRaw)
+        let cleanUploaderNorm = normalised(cleanUploaderRaw)
+        let isShortASCII = aliasNorm.unicodeScalars.allSatisfy { $0.isASCII } && aliasNorm.count < 4
+
+        let uploaderHit: Bool
+        let titleHit: Bool
+        if isShortASCII {
+            uploaderHit = (!cleanUploaderNorm.isEmpty && cleanUploaderNorm == aliasNorm)
+                || (!uploaderNorm.isEmpty && uploaderNorm == aliasNorm)
+                || exactWordMatch(aliasNorm: aliasNorm, in: cleanUploaderRaw)
+            titleHit = exactWordMatch(aliasNorm: aliasNorm, in: titleRaw)
+        } else {
+            uploaderHit = !uploaderNorm.isEmpty && (
+                cleanUploaderNorm == aliasNorm ||
+                uploaderNorm == aliasNorm ||
+                uploaderNorm.contains(aliasNorm) ||
+                (cleanUploaderNorm.count >= 2 && aliasNorm.count >= 3 && aliasNorm.contains(cleanUploaderNorm) && Double(cleanUploaderNorm.count) / Double(aliasNorm.count) >= 0.6) ||
+                (uploaderNorm.count >= 2 && aliasNorm.count >= 3 && aliasNorm.contains(uploaderNorm) && Double(uploaderNorm.count) / Double(aliasNorm.count) >= 0.6)
+            )
+            titleHit = titleNorm.contains(aliasNorm)
+        }
+        return (uploaderHit, titleHit)
+    }
+
     /// Checks whether a candidate explicitly matches at least one expected artist in either title or uploader.
     static func matchesExpectedArtist(candidateTitle: String, uploader: String, expectedArtist: String) -> Bool {
-        let wantedArtists = ArtistNormalizer.splitArtists(expectedArtist)
+        let wantedArtists = ArtistNormalizer.artistMatchAliases(for: expectedArtist)
             .map { normalised($0) }
             .filter { !$0.isEmpty }
         guard !wantedArtists.isEmpty else { return true }
         return matchesAnyExpectedArtist(candidateTitle: candidateTitle, uploader: uploader, expectedArtists: wantedArtists)
     }
 
-    /// Cross-script aware variant: accepts an expanded list of artist aliases (e.g. ["Fei Xu", "许飞"]).
+    /// Cross-script aware variant: accepts an expanded list of artist aliases (e.g. ["Fei Xu", "许飞", "毛不易", "mao buyi"]).
     static func matchesAnyExpectedArtist(candidateTitle: String, uploader: String, expectedArtists: [String]) -> Bool {
-        let wantedArtists = expectedArtists
-            .map { normalised($0) }
-            .filter { !$0.isEmpty }
-        guard !wantedArtists.isEmpty else { return true }
+        var expanded: [String] = []
+        var seen = Set<String>()
+        for raw in expectedArtists {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            for alias in [trimmed] + ArtistNormalizer.artistMatchAliases(for: trimmed) {
+                let norm = normalised(alias)
+                if !norm.isEmpty, seen.insert(norm).inserted {
+                    expanded.append(norm)
+                }
+            }
+        }
+        guard !expanded.isEmpty else { return true }
         let titleNorm = normalised(candidateTitle)
         let uploaderNorm = normalised(uploader)
-        for artistNorm in wantedArtists {
-            if titleNorm.contains(artistNorm) { return true }
-            if !uploaderNorm.isEmpty && (
-                uploaderNorm == artistNorm ||
-                uploaderNorm.contains(artistNorm) ||
-                (uploaderNorm.count >= 2 && artistNorm.count >= 3 && artistNorm.contains(uploaderNorm) && Double(uploaderNorm.count) / Double(artistNorm.count) >= 0.6)
-            ) {
+        for artistNorm in expanded {
+            let hit = artistAliasMatches(
+                aliasNorm: artistNorm,
+                inTitleRaw: candidateTitle,
+                titleNorm: titleNorm,
+                uploaderRaw: uploader,
+                uploaderNorm: uploaderNorm
+            )
+            if hit.uploaderHit || hit.titleHit {
                 return true
             }
         }
