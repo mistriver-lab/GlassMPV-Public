@@ -1390,4 +1390,60 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(enriched.sourceArtist, "高尔宣 OSN")
         XCTAssertTrue(enriched.providerDetail.contains("Z5qNTxRjIGQ"))
     }
+
+    func testYouTubeStreamCircuitBreakerTripsDemotesAndRecovers() {
+        let breaker = YouTubeStreamCircuitBreaker()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // First failure does not trip immediately
+        XCTAssertFalse(breaker.recordFailure(now: t0))
+        XCTAssertFalse(breaker.isDemoted(now: t0))
+
+        // Second consecutive failure within window trips 300s cooldown
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(20)))
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(21)))
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(319)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(321)))
+
+        // Demoted order moves YouTube right behind Bilibili while preserving fallback
+        let baseOrder: [AudioService.ResolvedSource] = [.youtube, .bilibili, .netease]
+        XCTAssertEqual(
+            YouTubeStreamCircuitBreaker.effectiveSourceOrder(baseOrder, isDemoted: true),
+            [.bilibili, .youtube, .netease]
+        )
+        XCTAssertEqual(
+            YouTubeStreamCircuitBreaker.effectiveSourceOrder(baseOrder, isDemoted: false),
+            baseOrder
+        )
+
+        // Success clears demotion immediately
+        breaker.recordSuccess()
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(30)))
+
+        // Failure outside 180s window resets counter to 1 instead of tripping
+        XCTAssertFalse(breaker.recordFailure(now: t0))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(200)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(201)))
+    }
+
+    func testSpotifyNativeHomeFeedMergingPreservesCachedShelvesOn429() {
+        let cachedTrack = Track(id: "sp:1", title: "晴天", artist: "周杰伦")
+        let cachedPlaylist = SpotifyPlaylist(id: "pl1", name: "Daily Mix 1", description: nil, images: nil, tracks: nil)
+        let cached = SpotifyNativeHomeFeed(
+            sections: [],
+            madeForYou: [cachedPlaylist],
+            playlists: [cachedPlaylist],
+            likedTracks: [cachedTrack],
+            recentTracks: [cachedTrack]
+        )
+        let freshSection = SpotifyNativeHomeSection(id: "sec1", title: "为你推荐", items: [])
+        let rateLimitedFresh = SpotifyNativeHomeFeed(sections: [freshSection])
+
+        let merged = rateLimitedFresh.mergingEmptyShelves(from: cached)
+        XCTAssertEqual(merged.sections.count, 1)
+        XCTAssertEqual(merged.playlists.count, 1)
+        XCTAssertEqual(merged.likedTracks.count, 1)
+        XCTAssertEqual(merged.recentTracks.count, 1)
+        XCTAssertEqual(merged.madeForYou.count, 1)
+    }
 }

@@ -699,6 +699,9 @@ final class AudioPlayerManager: ObservableObject {
                     guard let self, self.loadGeneration == generation else { return }
                     self.consecutiveFailedTracks = 0
                     self.rollbackSnapshot = nil
+                    if resolved.source == .youtube {
+                        YouTubeStreamCircuitBreaker.shared.recordSuccess()
+                    }
                     if let pending = self.pendingPinCandidate, pending.track.id == self.currentTrack?.id {
                         PinnedSourceStore.pin(candidate: pending.candidate, for: pending.track)
                         self.pendingPinCandidate = nil
@@ -1289,6 +1292,9 @@ final class AudioPlayerManager: ObservableObject {
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
         if source == .youtube {
             NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: reason)
+            if YouTubeStreamCircuitBreaker.shared.recordFailure() {
+                await AppLogger.shared.log(.audio, "YouTube stream circuit breaker tripped (consecutive failures >= \(YouTubeStreamCircuitBreaker.failureThreshold)) — demoting YouTube behind Bilibili for \(Int(YouTubeStreamCircuitBreaker.cooldownSeconds))s")
+            }
         }
         if allowAutoFallback && source == .local {
             if let track = currentTrack {

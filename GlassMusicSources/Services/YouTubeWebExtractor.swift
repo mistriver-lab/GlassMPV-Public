@@ -455,12 +455,23 @@ final class YouTubeWebExtractor: NSObject {
         diagSent[key] = true;
         postDiag({ diag: 'playability', status: String(ps.status || ''), reason: String(ps.reason || '') });
       }
+      function ensureStreamingSummary() {
+        if (diagSent.sd) return;
+        try {
+          if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
+            pickFromStreamingData(window.ytInitialPlayerResponse.streamingData, 'initial');
+          } else if (window.ytplayer && window.ytplayer.config && window.ytplayer.config.args && window.ytplayer.config.args.raw_player_response && window.ytplayer.config.args.raw_player_response.streamingData) {
+            pickFromStreamingData(window.ytplayer.config.args.raw_player_response.streamingData, 'ytplayer');
+          }
+        } catch (e) {}
+      }
       function emit(url, format, kind) {
         if (sent || !url || typeof url !== 'string') return;
         if (!url.startsWith('https://')) return;
         var lower = url.toLowerCase();
         if (lower.indexOf('googlevideo.com') === -1 && lower.indexOf('.m3u8') === -1) return;
         if (lower.indexOf('sabr=1') !== -1 || lower.indexOf('ump=1') !== -1) {
+          ensureStreamingSummary();
           if (!diagSent.sabr) { diagSent.sabr = true; postDiag({ diag: 'sabr' }); }
           return;
         }
@@ -531,6 +542,7 @@ final class YouTubeWebExtractor: NSObject {
       function matchesCapturedVideoPlayback(lowerUrl) {
         if (lowerUrl.indexOf('googlevideo.com/videoplayback') === -1) return false;
         if (lowerUrl.indexOf('sabr=1') !== -1 || lowerUrl.indexOf('ump=1') !== -1) {
+          ensureStreamingSummary();
           if (!diagSent.sabr) { diagSent.sabr = true; postDiag({ diag: 'sabr' }); }
           return false;
         }

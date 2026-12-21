@@ -304,6 +304,7 @@ final class SpotifyService: ObservableObject {
     private var isRefreshingWebToken = false
     private var activeTokenRefreshTask: Task<Bool, Never>?
     private var activeHomeFeedTask: Task<SpotifyNativeHomeFeed, Never>?
+    private var activeLikedTracksTask: Task<[Track], Never>?
     private var webAPIRateLimitedUntil: Date?
     private var webAPIConsecutive429Count: Int = 0
     private var playlistTracksCache: [String: [Track]] = [:]
@@ -856,6 +857,19 @@ final class SpotifyService: ObservableObject {
     }
 
     func fetchLikedTracks() async -> [Track] {
+        if let existing = activeLikedTracksTask {
+            return await existing.value
+        }
+        let task = Task<[Track], Never> { @MainActor in
+            await self.performFetchLikedTracks()
+        }
+        activeLikedTracksTask = task
+        let tracks = await task.value
+        activeLikedTracksTask = nil
+        return tracks
+    }
+
+    private func performFetchLikedTracks() async -> [Track] {
         if !isWebAPIRateLimited {
             // 分页拉取全部已点赞歌曲（原实现仅取第一页 50 首）
             var all: [Track] = []
@@ -1064,7 +1078,7 @@ final class SpotifyService: ObservableObject {
             mfyKeywords.contains { pl.name.localizedCaseInsensitiveContains($0) }
         }
 
-        let feed = SpotifyNativeHomeFeed(
+        let rawFeed = SpotifyNativeHomeFeed(
             sections: pathfinderSections,
             madeForYou: madeForYou,
             playlists: allPlaylists,
@@ -1075,6 +1089,7 @@ final class SpotifyService: ObservableObject {
             savedAlbums: savedAlbums,
             newReleases: newReleases
         )
+        let feed = rawFeed.mergingEmptyShelves(from: Self.loadCachedHomeFeed())
         if !feed.isEmpty {
             Self.saveCachedHomeFeed(feed)
         }
@@ -1580,6 +1595,23 @@ struct SpotifyNativeHomeFeed: Sendable {
             && likedTracks.isEmpty && recentTracks.isEmpty
             && topArtists.isEmpty && topTracks.isEmpty
             && savedAlbums.isEmpty && newReleases.isEmpty
+    }
+
+    /// Preserves non-empty cached shelves when a refresh hits HTTP 429 or partial failure,
+    /// preventing `pathfinder=28 sections, playlists=0, liked=0` from wiping out cached library shelves.
+    func mergingEmptyShelves(from cached: SpotifyNativeHomeFeed?) -> SpotifyNativeHomeFeed {
+        guard let cached else { return self }
+        return SpotifyNativeHomeFeed(
+            sections: sections.isEmpty ? cached.sections : sections,
+            madeForYou: madeForYou.isEmpty ? cached.madeForYou : madeForYou,
+            playlists: playlists.isEmpty ? cached.playlists : playlists,
+            likedTracks: likedTracks.isEmpty ? cached.likedTracks : likedTracks,
+            recentTracks: recentTracks.isEmpty ? cached.recentTracks : recentTracks,
+            topArtists: topArtists.isEmpty ? cached.topArtists : topArtists,
+            topTracks: topTracks.isEmpty ? cached.topTracks : topTracks,
+            savedAlbums: savedAlbums.isEmpty ? cached.savedAlbums : savedAlbums,
+            newReleases: newReleases.isEmpty ? cached.newReleases : newReleases
+        )
     }
 }
 

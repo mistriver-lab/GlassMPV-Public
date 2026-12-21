@@ -165,6 +165,7 @@ final class NetworkRegionStore: ObservableObject {
     @Published var overrideMode: RegionOverrideMode {
         didSet {
             UserDefaults.standard.set(overrideMode.rawValue, forKey: NetworkRegionDetector.overrideKey)
+            YouTubeStreamCircuitBreaker.shared.reset()
             recomputeEffectiveState()
             if overrideMode == .auto {
                 Task { await refresh() }
@@ -265,10 +266,92 @@ final class NetworkRegionStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.overrideMode == .auto else { return }
                 if self.lastPathSignature == signature { return }
+                let hadPrevious = self.lastPathSignature != nil
                 self.lastPathSignature = signature
-                await self.refresh(force: false)
+                if hadPrevious {
+                    YouTubeStreamCircuitBreaker.shared.reset()
+                }
+                await self.refresh(force: hadPrevious)
             }
         }
         monitor.start(queue: DispatchQueue(label: "com.glassmusic.region-monitor", qos: .utility))
+    }
+}
+
+/// Short-lived media-stream circuit breaker for YouTube playback failures (e.g. repeated -1005 drops
+/// when small geo-probe requests still report `overseas=true`).
+/// Instead of banning YouTube outright, demotes `.youtube` behind `.bilibili` during cooldown so
+/// normal tracks play immediately via Bilibili while obscure/foreign tracks can still fall back to YouTube.
+final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
+    static let shared = YouTubeStreamCircuitBreaker()
+
+    static let failureThreshold = 2
+    static let failureWindowSeconds: TimeInterval = 180
+    static let cooldownSeconds: TimeInterval = 300
+
+    private let lock = NSLock()
+    private var consecutiveFailures: Int = 0
+    private var lastFailureAt: Date = .distantPast
+    private var demotedUntil: Date = .distantPast
+
+    init() {}
+
+    /// Records a YouTube playback failure. Returns `true` when this failure trips the demotion cooldown.
+    @discardableResult
+    func recordFailure(now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if now.timeIntervalSince(lastFailureAt) > Self.failureWindowSeconds {
+            consecutiveFailures = 1
+        } else {
+            consecutiveFailures += 1
+        }
+        lastFailureAt = now
+        if consecutiveFailures >= Self.failureThreshold {
+            let wasDemoted = now < demotedUntil
+            demotedUntil = now.addingTimeInterval(Self.cooldownSeconds)
+            return !wasDemoted
+        }
+        return false
+    }
+
+    func recordSuccess() {
+        lock.lock()
+        defer { lock.unlock() }
+        consecutiveFailures = 0
+        lastFailureAt = .distantPast
+        demotedUntil = .distantPast
+    }
+
+    func reset() {
+        recordSuccess()
+    }
+
+    func isDemoted(now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return now < demotedUntil
+    }
+
+    /// Reorders source priority during cooldown so `.bilibili` is tried before `.youtube`
+    /// while keeping `.youtube` as a fallback if Bilibili has no candidates.
+    static func effectiveSourceOrder(
+        _ base: [AudioService.ResolvedSource],
+        isDemoted: Bool
+    ) -> [AudioService.ResolvedSource] {
+        guard isDemoted,
+              let ytIdx = base.firstIndex(of: .youtube),
+              let biliIdx = base.firstIndex(of: .bilibili),
+              ytIdx < biliIdx else {
+            return base
+        }
+        var reordered = base
+        reordered.remove(at: ytIdx)
+        if let newBiliIdx = reordered.firstIndex(of: .bilibili) {
+            reordered.insert(.youtube, at: newBiliIdx + 1)
+        } else {
+            reordered.append(.youtube)
+        }
+        return reordered
     }
 }

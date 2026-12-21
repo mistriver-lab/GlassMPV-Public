@@ -111,7 +111,11 @@ enum AudioService {
         }
 
         let allowOverseas = NetworkRegionDetector.canUseOverseas
-        for source in AudioSourcePriorityStore.currentOrder() {
+        let effectiveOrder = YouTubeStreamCircuitBreaker.effectiveSourceOrder(
+            AudioSourcePriorityStore.currentOrder(),
+            isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
+        )
+        for source in effectiveOrder {
             if excludingSources.contains(source) { continue }
             if !allowOverseas && (source == .youtube || source == .piped) { continue }
             switch source {
