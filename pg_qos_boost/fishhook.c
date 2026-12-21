@@ -131,8 +131,14 @@ static void rebind_symbols_for_image(struct rebindings_entry *rebindings,
     if (dladdr(header, &info) == 0 || !info.dli_fname) {
         return;
     }
-    /* Skip our own dylib and Apple system libraries / dyld shared cache */
+    /* Skip our own dylib (by image base address, filename-agnostic) and Apple system libraries */
+    Dl_info self_info;
+    if (dladdr((const void *)rebind_symbols_for_image, &self_info) != 0 &&
+        self_info.dli_fbase == (const void *)header) {
+        return;
+    }
     if (strstr(info.dli_fname, "pg_qos_boost") != NULL ||
+        strstr(info.dli_fname, "pg_tune") != NULL ||
         strncmp(info.dli_fname, "/System/Library/", 16) == 0 ||
         strncmp(info.dli_fname, "/usr/lib/", 9) == 0) {
         return;
