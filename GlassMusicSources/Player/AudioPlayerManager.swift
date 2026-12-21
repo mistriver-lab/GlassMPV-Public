@@ -1287,6 +1287,9 @@ final class AudioPlayerManager: ObservableObject {
         }
         await AppLogger.shared.log(.player, "Playback failed (\(source.label)): \(reason)")
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
+        if source == .youtube {
+            NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: reason)
+        }
         if allowAutoFallback && source == .local {
             if let track = currentTrack {
                 await AppLogger.shared.log(.player, "Local cache failed for '\(track.displayTitle)', falling back to online resolver")

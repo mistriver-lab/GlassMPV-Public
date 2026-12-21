@@ -1308,6 +1308,11 @@ enum AudioService {
                 ? "未找到严格匹配的原唱音轨/视频"
                 : "未找到严格匹配的 YouTube Music 官方单曲（已关闭普通视频回退）"
             await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: reason)
+            if allowVideoFallback {
+                await MainActor.run {
+                    NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: "YouTube 搜索无可用候选")
+                }
+            }
             return nil
         }
         for (idx, vid) in fallbackIDs.enumerated() {
@@ -1325,6 +1330,9 @@ enum AudioService {
                 }
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "\(tag) 候选 \(vid) 探活未通过：\(verdict.reason)")
             }
+        }
+        await MainActor.run {
+            NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: "YouTube 候选解析全部失败")
         }
         return nil
     }

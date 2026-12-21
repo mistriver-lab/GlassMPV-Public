@@ -1211,6 +1211,14 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(AudioSourcePriorityStore.allowYouTubeVideoFallback)
     }
 
+    func testRegionFailureRecheckGateOnlyFiresInAutoOverseasAfterCooldown() {
+        XCTAssertTrue(NetworkRegionDetector.shouldTriggerFailureRecheck(mode: .auto, detectedOverseas: true, elapsedSinceLastRecheck: 25))
+        XCTAssertFalse(NetworkRegionDetector.shouldTriggerFailureRecheck(mode: .auto, detectedOverseas: true, elapsedSinceLastRecheck: 5))
+        XCTAssertFalse(NetworkRegionDetector.shouldTriggerFailureRecheck(mode: .auto, detectedOverseas: false, elapsedSinceLastRecheck: 60))
+        XCTAssertFalse(NetworkRegionDetector.shouldTriggerFailureRecheck(mode: .overseasEnabled, detectedOverseas: true, elapsedSinceLastRecheck: 60))
+        XCTAssertFalse(NetworkRegionDetector.shouldTriggerFailureRecheck(mode: .mainlandOnly, detectedOverseas: true, elapsedSinceLastRecheck: 60))
+    }
+
     func testArtistNormalizerBidirectionalPinyinAndReverseAlias() {
         let jayAliases = ArtistNormalizer.artistMatchAliases(for: "周杰伦").map { $0.lowercased() }
         XCTAssertTrue(jayAliases.contains("jay chou"))

@@ -63,6 +63,17 @@ enum NetworkRegionDetector {
         return code != "CN"
     }
 
+    /// Pure decision helper: determines whether an overseas audio failure should trigger an automatic region re-probe.
+    nonisolated static func shouldTriggerFailureRecheck(
+        mode: RegionOverrideMode,
+        detectedOverseas: Bool,
+        elapsedSinceLastRecheck: TimeInterval,
+        minInterval: TimeInterval = 20
+    ) -> Bool {
+        guard mode == .auto, detectedOverseas else { return false }
+        return elapsedSinceLastRecheck >= minInterval
+    }
+
     /// Parses `loc=XX` from Cloudflare `cdn-cgi/trace` response text.
     nonisolated static func parseCloudflareCountryCode(from traceText: String) -> String? {
         for line in traceText.components(separatedBy: .newlines) {
@@ -169,6 +180,7 @@ final class NetworkRegionStore: ObservableObject {
 
     private let monitor = NWPathMonitor()
     private var lastRefreshTime: Date = .distantPast
+    private var lastFailureRecheckTime: Date = .distantPast
     private var lastPathSignature: String?
 
     private init() {
@@ -216,6 +228,23 @@ final class NetworkRegionStore: ObservableObject {
         recomputeEffectiveState()
         isChecking = false
         await AppLogger.shared.log(.audio, "Region detect: overseas=\(result.isOverseas) code=\(result.countryCode ?? "nil") mode=\(overrideMode.rawValue)")
+    }
+
+    /// Called when an overseas source (e.g. YouTube) stalls or fails due to network timeout/drop.
+    /// Re-probes connectivity in the background so dead proxies flip to `overseas=false` immediately
+    /// instead of stalling subsequent tracks for 9~10s on unreachable overseas APIs.
+    func triggerOverseasRecheckIfNeeded(reason: String) {
+        let elapsed = Date().timeIntervalSince(lastFailureRecheckTime)
+        guard NetworkRegionDetector.shouldTriggerFailureRecheck(
+            mode: overrideMode,
+            detectedOverseas: detectedOverseas,
+            elapsedSinceLastRecheck: elapsed
+        ), !isChecking else { return }
+        lastFailureRecheckTime = Date()
+        Task { [weak self] in
+            await AppLogger.shared.log(.audio, "Region recheck triggered after overseas failure: \(reason)")
+            await self?.refresh(force: true)
+        }
     }
 
     private func recomputeEffectiveState() {
