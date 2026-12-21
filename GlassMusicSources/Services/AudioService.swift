@@ -1280,7 +1280,13 @@ enum AudioService {
             }
             if let audio = await innerTubeAudio(videoID: cachedVID) {
                 let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
-                if alreadyValidated || (await probePlayable(audio, expectedDuration: expectedDuration)).isValid {
+                let isValid: Bool
+                if alreadyValidated {
+                    isValid = true
+                } else {
+                    isValid = (await probePlayable(audio, expectedDuration: expectedDuration)).isValid
+                }
+                if isValid {
                     await youtubeResolveCache.storeStream(audio, for: cachedVID)
                     await AppLogger.shared.log(.audio, "YouTube videoID-cache hit \(cachedVID) via \(audio.providerDetail)")
                     return audio.withCandidateMetadata(cachedCand)
