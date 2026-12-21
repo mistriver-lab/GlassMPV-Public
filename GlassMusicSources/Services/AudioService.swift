@@ -1767,11 +1767,33 @@ enum AudioService {
                     await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)
                     return webAudio
                 }
-                await AppLogger.shared.log(.audio, "YouTube WebKit pure-audio probe failed \(videoID): \(verdict.reason) -> retrying progressive fallback")
-                await YouTubeWebExtractor.shared.notePureAudioFailure()
-                if let fallbackAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 12.0, preferPureAudio: false) {
-                    await AudioDiagnosticsStore.shared.recordSuccess(provider: fallbackAudio.providerDetail)
-                    return fallbackAudio
+                if Task.isCancelled || verdict.reason.contains("已取消") || verdict.reason.localizedCaseInsensitiveContains("cancel") {
+                    return nil
+                }
+                let isInitialFmt = webAudio.providerDetail.contains("-fmt(")
+                await AppLogger.shared.log(
+                    .audio,
+                    "YouTube WebKit \(isInitialFmt ? "initial-fmt" : "pure-audio") probe failed \(videoID): \(verdict.reason) -> retrying video-src fallback"
+                )
+                if !isInitialFmt {
+                    await YouTubeWebExtractor.shared.notePureAudioFailure()
+                }
+                if let fallbackAudio = await YouTubeWebExtractor.shared.extractAudio(
+                    videoID: videoID,
+                    timeoutSeconds: 12.0,
+                    preferPureAudio: false,
+                    skipInitialFmt: true
+                ) {
+                    if shouldSkipStreamProbe(for: fallbackAudio) {
+                        await AudioDiagnosticsStore.shared.recordSuccess(provider: fallbackAudio.providerDetail)
+                        return fallbackAudio
+                    }
+                    let fallbackVerdict = await probePlayable(fallbackAudio, expectedDuration: nil)
+                    if fallbackVerdict.isValid {
+                        await AudioDiagnosticsStore.shared.recordSuccess(provider: fallbackAudio.providerDetail)
+                        return fallbackAudio
+                    }
+                    await AppLogger.shared.log(.audio, "YouTube WebKit fallback probe failed \(videoID): \(fallbackVerdict.reason)")
                 }
             } else {
                 await AudioDiagnosticsStore.shared.recordSuccess(provider: webAudio.providerDetail)

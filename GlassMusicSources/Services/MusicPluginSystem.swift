@@ -300,7 +300,7 @@ enum NetEaseSyncPlugin {
                let cdlist = dataObj["cdlist"] as? [[String: Any]] {
                 for item in cdlist {
                     let dissid = item["dissid"].map { "\($0)" } ?? ""
-                    let name = (item["dissname"] as? String) ?? ""
+                    let name = QQMusicSyncPlugin.decodeHTMLEntities((item["dissname"] as? String) ?? "")
                     appendIfValid(id: dissid, title: name)
                 }
             }
@@ -799,7 +799,7 @@ enum QQMusicSyncPlugin {
                let cdlist = dataObj["cdlist"] as? [[String: Any]] {
                 for item in cdlist {
                     let dissid = item["dissid"].map { "\($0)" } ?? ""
-                    let name = (item["dissname"] as? String) ?? ""
+                    let name = QQMusicSyncPlugin.decodeHTMLEntities((item["dissname"] as? String) ?? "")
                     appendIfValid(id: dissid, title: name)
                 }
             }
@@ -807,6 +807,40 @@ enum QQMusicSyncPlugin {
 
         await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(uin)")
         return results
+    }
+
+    /// Decodes common HTML character entities returned by QQ Music JSON APIs (e.g. `&#160;`, `&amp;`, `&#39;`).
+    static func decodeHTMLEntities(_ raw: String) -> String {
+        guard raw.contains("&") else { return raw }
+        var s = raw
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&#160;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+        if s.contains("&#"), let regex = try? NSRegularExpression(pattern: #"&#(?:x([0-9A-Fa-f]+)|(\d+));"#) {
+            let ns = s as NSString
+            let matches = regex.matches(in: s, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                let codePoint: UInt32?
+                if match.range(at: 1).location != NSNotFound {
+                    codePoint = UInt32(ns.substring(with: match.range(at: 1)), radix: 16)
+                } else if match.range(at: 2).location != NSNotFound {
+                    codePoint = UInt32(ns.substring(with: match.range(at: 2)), radix: 10)
+                } else {
+                    codePoint = nil
+                }
+                if let cp = codePoint, let scalar = UnicodeScalar(cp) {
+                    let replacement = cp == 160 ? " " : String(scalar)
+                    s = (s as NSString).replacingCharacters(in: match.range, with: replacement)
+                }
+            }
+        }
+        return s.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
@@ -824,12 +858,14 @@ enum QQMusicSyncPlugin {
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let cdlist = json["cdlist"] as? [[String: Any]],
                   let first = cdlist.first else { return nil }
-            let name = (first["dissname"] as? String) ?? "QQ 音乐歌单"
+            let rawName = (first["dissname"] as? String) ?? "QQ 音乐歌单"
+            let name = decodeHTMLEntities(rawName)
             let songlist = (first["songlist"] as? [[String: Any]]) ?? []
             let tracks: [Track] = songlist.compactMap { item in
-                guard let title = item["songname"] as? String, !title.isEmpty else { return nil }
-                let singers = (item["singer"] as? [[String: Any]])?.compactMap { $0["name"] as? String }.joined(separator: " / ") ?? "未知艺人"
-                let album = (item["albumname"] as? String) ?? ""
+                guard let rawTitle = item["songname"] as? String, !rawTitle.isEmpty else { return nil }
+                let title = decodeHTMLEntities(rawTitle)
+                let singers = (item["singer"] as? [[String: Any]])?.compactMap { ($0["name"] as? String).map(decodeHTMLEntities) }.joined(separator: " / ") ?? "未知艺人"
+                let album = decodeHTMLEntities((item["albumname"] as? String) ?? "")
                 let albummid = (item["albummid"] as? String) ?? ""
                 let artURL = albummid.isEmpty ? nil : URL(string: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(albummid).jpg")
                 let dur = (item["interval"] as? Double) ?? (item["interval"] as? Int).map(Double.init)

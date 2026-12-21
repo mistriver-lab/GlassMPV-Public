@@ -307,7 +307,23 @@ final class SpotifyService: ObservableObject {
     private var activeLikedTracksTask: Task<[Track], Never>?
     private var webAPIRateLimitedUntil: Date?
     private var webAPIConsecutive429Count: Int = 0
+    private var lastWebAPIRequestAt: Date = .distantPast
     private var playlistTracksCache: [String: [Track]] = [:]
+
+    private struct CachedHomeWebAPIShelves {
+        let playlists: [SpotifyPlaylist]
+        let liked: [Track]
+        let recent: [Track]
+        let topArtists: [SpotifyArtist]
+        let topTracks: [Track]
+        let savedAlbums: [SpotifyAlbum]
+        let newReleases: [SpotifyAlbum]
+        let fetchedAt: Date
+    }
+
+    private var cachedHomeShelves: CachedHomeWebAPIShelves?
+    private var cachedPlaylists: [SpotifyPlaylist] = []
+    private var cachedLikedTracks: [Track] = []
 
     private var isWebAPIRateLimited: Bool {
         if let until = webAPIRateLimitedUntil, Date() < until {
@@ -365,6 +381,17 @@ final class SpotifyService: ObservableObject {
         if isWebAPIRateLimited {
             throw URLError(.resourceUnavailable)
         }
+        // Space out Web API calls slightly to avoid tripping Spotify's burst 429 limiter on WebPlayer tokens.
+        let minInterval: TimeInterval = 0.35
+        let sinceLast = Date().timeIntervalSince(lastWebAPIRequestAt)
+        if sinceLast < minInterval {
+            let delayNs = UInt64((minInterval - sinceLast) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
+            if isWebAPIRateLimited {
+                throw URLError(.resourceUnavailable)
+            }
+        }
+        lastWebAPIRequestAt = Date()
         guard let token = await validAccessToken() else {
             await AppLogger.shared.log(.spotify, "GET \(path) skipped: no valid access token")
             throw URLError(.userAuthenticationRequired)
@@ -436,9 +463,13 @@ final class SpotifyService: ObservableObject {
     func fetchPlaylists() async -> [SpotifyPlaylist] {
         do {
             let page: SpotifyPaging<SpotifyPlaylist> = try await authorizedGET("/me/playlists?limit=50")
-            return page.items ?? []
+            let items = page.items ?? []
+            if !items.isEmpty {
+                cachedPlaylists = items
+            }
+            return items.isEmpty ? cachedPlaylists : items
         } catch {
-            return []
+            return cachedPlaylists
         }
     }
 
@@ -873,11 +904,15 @@ final class SpotifyService: ObservableObject {
     }
 
     private func performFetchLikedTracks() async -> [Track] {
+        if isWebAPIRateLimited, !cachedLikedTracks.isEmpty {
+            return cachedLikedTracks
+        }
         if !isWebAPIRateLimited {
-            // 分页拉取全部已点赞歌曲（原实现仅取第一页 50 首）
+            // 分页拉取已点赞歌曲，遇 429 立即熔断并保留已拉取结果，避免连续突发触发限流
             var all: [Track] = []
             var offset = 0
             while offset < 3000 {
+                if isWebAPIRateLimited { break }
                 let page: SpotifyPaging<SpotifyPlaylistTrackItem>? = try? await authorizedGET("/me/tracks?limit=50&offset=\(offset)")
                 guard let page else { break }
                 let items = page.items ?? []
@@ -886,8 +921,12 @@ final class SpotifyService: ObservableObject {
                 offset += 50
             }
             if !all.isEmpty {
+                cachedLikedTracks = all
                 return all
             }
+        }
+        if !cachedLikedTracks.isEmpty {
+            return cachedLikedTracks
         }
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -898,11 +937,12 @@ final class SpotifyService: ObservableObject {
                 timeoutSeconds: 14.0
             )
             if !bridged.isEmpty {
+                cachedLikedTracks = bridged
                 await AppLogger.shared.log(.spotify, "Spotify Pathfinder loaded \(bridged.count) liked tracks")
                 return bridged
             }
         }
-        return []
+        return cachedLikedTracks
     }
 
     func fetchRecentlyPlayed() async -> [Track] {
@@ -958,8 +998,8 @@ final class SpotifyService: ObservableObject {
     }
 
     /// Fetches Web API home shelves sequentially with immediate 429 circuit-breaking
-    /// so a rate-limited session stops on the first 429 instead of firing 7 concurrent 429s.
-    private func fetchHomeWebAPIShelves() async -> (
+    /// and stale-while-revalidate caching so rate-limited sessions keep previously loaded library data.
+    private func fetchHomeWebAPIShelves(forceRefresh: Bool = false) async -> (
         playlists: [SpotifyPlaylist],
         liked: [Track],
         recent: [Track],
@@ -968,32 +1008,102 @@ final class SpotifyService: ObservableObject {
         savedAlbums: [SpotifyAlbum],
         newReleases: [SpotifyAlbum]
     ) {
+        let prev = cachedHomeShelves
+        if !forceRefresh,
+           let prev,
+           Date().timeIntervalSince(prev.fetchedAt) < 300,
+           (!prev.playlists.isEmpty || !prev.liked.isEmpty) {
+            return (prev.playlists, prev.liked, prev.recent, prev.topArtists, prev.topTracks, prev.savedAlbums, prev.newReleases)
+        }
         if isWebAPIRateLimited {
+            if let prev {
+                let liked = prev.liked.isEmpty ? await fetchLikedTracks() : prev.liked
+                return (prev.playlists, liked, prev.recent, prev.topArtists, prev.topTracks, prev.savedAlbums, prev.newReleases)
+            }
             let liked = await fetchLikedTracks()
-            return ([], liked, [], [], [], [], [])
+            return (cachedPlaylists, liked, [], [], [], [], [])
         }
-        let allPlaylists = await fetchPlaylists()
-        let likedTracks = await fetchLikedTracks()
+        let fetchedPlaylists = await fetchPlaylists()
+        let allPlaylists = fetchedPlaylists.isEmpty ? (prev?.playlists ?? cachedPlaylists) : fetchedPlaylists
+        let fetchedLiked = await fetchLikedTracks()
+        let likedTracks = fetchedLiked.isEmpty ? (prev?.liked ?? cachedLikedTracks) : fetchedLiked
         if isWebAPIRateLimited {
-            return (allPlaylists, likedTracks, [], [], [], [], [])
+            return (
+                allPlaylists,
+                likedTracks,
+                prev?.recent ?? [],
+                prev?.topArtists ?? [],
+                prev?.topTracks ?? [],
+                prev?.savedAlbums ?? [],
+                prev?.newReleases ?? []
+            )
         }
-        let recentTracks = await fetchRecentlyPlayed()
+        let fetchedRecent = await fetchRecentlyPlayed()
+        let recentTracks = fetchedRecent.isEmpty ? (prev?.recent ?? []) : fetchedRecent
         if isWebAPIRateLimited {
-            return (allPlaylists, likedTracks, recentTracks, [], [], [], [])
+            return (
+                allPlaylists,
+                likedTracks,
+                recentTracks,
+                prev?.topArtists ?? [],
+                prev?.topTracks ?? [],
+                prev?.savedAlbums ?? [],
+                prev?.newReleases ?? []
+            )
         }
-        let topArtists = await fetchTopArtists()
+        let fetchedTopArtists = await fetchTopArtists()
+        let topArtists = fetchedTopArtists.isEmpty ? (prev?.topArtists ?? []) : fetchedTopArtists
         if isWebAPIRateLimited {
-            return (allPlaylists, likedTracks, recentTracks, topArtists, [], [], [])
+            return (
+                allPlaylists,
+                likedTracks,
+                recentTracks,
+                topArtists,
+                prev?.topTracks ?? [],
+                prev?.savedAlbums ?? [],
+                prev?.newReleases ?? []
+            )
         }
-        let topTracks = await fetchTopTracks()
+        let fetchedTopTracks = await fetchTopTracks()
+        let topTracks = fetchedTopTracks.isEmpty ? (prev?.topTracks ?? []) : fetchedTopTracks
         if isWebAPIRateLimited {
-            return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, [], [])
+            return (
+                allPlaylists,
+                likedTracks,
+                recentTracks,
+                topArtists,
+                topTracks,
+                prev?.savedAlbums ?? [],
+                prev?.newReleases ?? []
+            )
         }
-        let savedAlbums = await fetchSavedAlbums()
+        let fetchedSavedAlbums = await fetchSavedAlbums()
+        let savedAlbums = fetchedSavedAlbums.isEmpty ? (prev?.savedAlbums ?? []) : fetchedSavedAlbums
         if isWebAPIRateLimited {
-            return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, savedAlbums, [])
+            return (
+                allPlaylists,
+                likedTracks,
+                recentTracks,
+                topArtists,
+                topTracks,
+                savedAlbums,
+                prev?.newReleases ?? []
+            )
         }
-        let newReleases = await fetchNewReleases()
+        let fetchedNewReleases = await fetchNewReleases()
+        let newReleases = fetchedNewReleases.isEmpty ? (prev?.newReleases ?? []) : fetchedNewReleases
+        if !allPlaylists.isEmpty || !likedTracks.isEmpty || !recentTracks.isEmpty {
+            cachedHomeShelves = CachedHomeWebAPIShelves(
+                playlists: allPlaylists,
+                liked: likedTracks,
+                recent: recentTracks,
+                topArtists: topArtists,
+                topTracks: topTracks,
+                savedAlbums: savedAlbums,
+                newReleases: newReleases,
+                fetchedAt: Date()
+            )
+        }
         return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, savedAlbums, newReleases)
     }
 
@@ -1061,7 +1171,7 @@ final class SpotifyService: ObservableObject {
         var newReleases: [SpotifyAlbum] = []
 
         if hasValidToken {
-            let shelves = await fetchHomeWebAPIShelves()
+            let shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
             allPlaylists = shelves.playlists
             likedTracks = shelves.liked
             recentTracks = shelves.recent
@@ -1085,7 +1195,7 @@ final class SpotifyService: ObservableObject {
         }
 
         if !hasValidToken, isLoggedIn, let token = accessToken, !token.isEmpty {
-            let shelves = await fetchHomeWebAPIShelves()
+            let shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
             allPlaylists = shelves.playlists
             likedTracks = shelves.liked
             recentTracks = shelves.recent

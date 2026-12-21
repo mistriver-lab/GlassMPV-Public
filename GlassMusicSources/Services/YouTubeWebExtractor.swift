@@ -23,6 +23,7 @@ final class YouTubeWebExtractor: NSObject {
 
     private var activeWebView: WKWebView?
     private var activeWebViewDisableMSE: Bool?
+    private var activeWebViewSkipInitialFmt: Bool?
     private var activeHandler: MessageBridge?
     private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
     private var activeVideoID: String = ""
@@ -32,6 +33,7 @@ final class YouTubeWebExtractor: NSObject {
     private var startedAt: Date = .distantPast
     private var totalTimeoutSeconds: TimeInterval = 15.0
     private var isPureAudioStage = false
+    private var skipInitialFmtForCurrent = false
     private var didSwitchToEmbed = false
     private var sawSABR = false
     private var sawCipher = false
@@ -102,7 +104,12 @@ final class YouTubeWebExtractor: NSObject {
         return parts.isEmpty ? (url.host ?? "stream") : parts.joined(separator: " ")
     }
 
-    func extractAudio(videoID: String, timeoutSeconds: TimeInterval = 15.0, preferPureAudio: Bool = true) async -> ResolvedAudio? {
+    func extractAudio(
+        videoID: String,
+        timeoutSeconds: TimeInterval = 15.0,
+        preferPureAudio: Bool = true,
+        skipInitialFmt: Bool = false
+    ) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
         // Cancel any previous in-flight extraction cleanly
         finish(with: nil)
@@ -114,6 +121,7 @@ final class YouTubeWebExtractor: NSObject {
             self.startedAt = Date()
             self.totalTimeoutSeconds = timeoutSeconds
             self.isPureAudioStage = tryPureAudio
+            self.skipInitialFmtForCurrent = skipInitialFmt
             self.didSwitchToEmbed = false
             self.sawSABR = false
             self.sawCipher = false
@@ -127,6 +135,7 @@ final class YouTubeWebExtractor: NSObject {
             self.startWebViewLoad(
                 videoID: videoID,
                 disableMSE: !tryPureAudio,
+                skipInitialFmt: skipInitialFmt,
                 injectCookies: true,
                 timeoutSeconds: timeoutSeconds
             )
@@ -156,14 +165,16 @@ final class YouTubeWebExtractor: NSObject {
         }
     }
 
-    private func startWebViewLoad(videoID: String, disableMSE: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
+    private func startWebViewLoad(videoID: String, disableMSE: Bool, skipInitialFmt: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
         embedFallbackTask?.cancel()
         embedFallbackTask = nil
         pureAudioFallbackTask?.cancel()
         pureAudioFallbackTask = nil
 
         let webView: WKWebView
-        if let existing = activeWebView, activeWebViewDisableMSE == disableMSE {
+        if let existing = activeWebView,
+           activeWebViewDisableMSE == disableMSE,
+           activeWebViewSkipInitialFmt == skipInitialFmt {
             // Reuse warm WKWebView (keeps WebContent process, TLS sockets & JS JIT hot — saves ~2-4s per song).
             existing.stopLoading()
             webView = existing
@@ -186,7 +197,7 @@ final class YouTubeWebExtractor: NSObject {
             let ucc = WKUserContentController()
             ucc.add(bridge, name: "ytAudio")
             ucc.addUserScript(WKUserScript(
-                source: Self.makeHookScript(disableMSE: disableMSE),
+                source: Self.makeHookScript(disableMSE: disableMSE, skipInitialFmt: skipInitialFmt),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false
             ))
@@ -202,6 +213,7 @@ final class YouTubeWebExtractor: NSObject {
             created.navigationDelegate = self
             self.activeWebView = created
             self.activeWebViewDisableMSE = disableMSE
+            self.activeWebViewSkipInitialFmt = skipInitialFmt
             webView = created
         }
 
@@ -282,7 +294,13 @@ final class YouTubeWebExtractor: NSObject {
         Task {
             await AppLogger.shared.log(.audio, "YouTube WebKit \(reason) for \(vid) [sd=\(sdInfo)] -> switching to progressive fallback")
         }
-        startWebViewLoad(videoID: vid, disableMSE: true, injectCookies: false, timeoutSeconds: remaining)
+        startWebViewLoad(
+            videoID: vid,
+            disableMSE: true,
+            skipInitialFmt: skipInitialFmtForCurrent,
+            injectCookies: false,
+            timeoutSeconds: remaining
+        )
     }
 
     private func handleCapturedPayload(_ payload: [String: Any]) {
@@ -376,6 +394,7 @@ final class YouTubeWebExtractor: NSObject {
         }
         activeWebView = nil
         activeWebViewDisableMSE = nil
+        activeWebViewSkipInitialFmt = nil
         activeHandler = nil
     }
 
@@ -467,7 +486,7 @@ final class YouTubeWebExtractor: NSObject {
         }
     }
 
-    private static func makeHookScript(disableMSE: Bool) -> String {
+    private static func makeHookScript(disableMSE: Bool, skipInitialFmt: Bool = false) -> String {
         let mseDisableBlock = disableMSE
             ? """
               // Disable ManagedMediaSource / MediaSource so m.youtube.com uses native iOS HLS (.m3u8) / progressive MP4
@@ -479,11 +498,14 @@ final class YouTubeWebExtractor: NSObject {
               // Stage 1: Keep MediaSource enabled briefly so YouTube's player fetches pure audio/mp4 (itag 140/141).
               """
         let allowMuxedJS = disableMSE ? "true" : "false"
+        let skipInitialFmtJS = skipInitialFmt ? "true" : "false"
         return """
     (function() {
       if (window.__gmYTHooked) return;
       window.__gmYTHooked = true;
       var allowMuxed = \(allowMuxedJS);
+      var skipInitialFmt = \(skipInitialFmtJS);
+      var pendingMuxedFallback = null;
     \(mseDisableBlock)
       var sent = false;
       function postDiag(msg) {
@@ -570,14 +592,14 @@ final class YouTubeWebExtractor: NSObject {
           emit(sd.hlsManifestUrl, 'hls', kind + '-hls');
           return;
         }
-        // 3. Progressive MP4 (itag 18 etc.) — only when muxed fallback is allowed
-        if (allowMuxed && fmts.length > 0) {
+        // 3. Progressive MP4 (itag 18 etc.) — defer raw `initial-fmt` so YouTube's `<video>` player
+        // can attach PO-token / `n`-transformed `video-src` first (raw `initial-fmt` often returns HTTP 403 under SABR).
+        if (allowMuxed && !skipInitialFmt && fmts.length > 0 && !pendingMuxedFallback) {
           var muxed = fmts.filter(function(f) {
             return f && f.url && f.mimeType && f.mimeType.toLowerCase().indexOf('mp4') !== -1;
           });
           if (muxed.length > 0) {
-            emit(muxed[0].url, 'aacMP4', kind + '-fmt');
-            return;
+            pendingMuxedFallback = { url: muxed[0].url, kind: kind + '-fmt', savedAt: Date.now() };
           }
         }
       }
@@ -690,6 +712,11 @@ final class YouTubeWebExtractor: NSObject {
             } else if (v.paused) {
               try { v.play().catch(function(){}); } catch(e) {}
             }
+          }
+          if (!sent && allowMuxed && !skipInitialFmt && pendingMuxedFallback && (Date.now() - pendingMuxedFallback.savedAt) >= 3200) {
+            var fb = pendingMuxedFallback;
+            pendingMuxedFallback = null;
+            emit(fb.url, 'aacMP4', fb.kind);
           }
         } catch (e) {}
       }
