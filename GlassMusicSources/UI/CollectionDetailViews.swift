@@ -125,18 +125,37 @@ struct AppleMusicAlbumDetailView: View {
     }
 
     var body: some View {
-        ScrollViewReader { scrollProxy in
-        ScrollView {
-            VStack(spacing: 0) {
-                ZStack(alignment: .top) {
+        ZStack {
+            // 动态封面弥散液态玻璃底衬，彻底告别纯黑背景
+            AmbientArtworkBackground(url: album.artworkURL, isPlaying: false)
+                .ignoresSafeArea()
+            LinearGradient(
+                stops: [
+                    .init(color: dominantColor.opacity(0.32), location: 0.0),
+                    .init(color: Color.black.opacity(0.26), location: 0.45),
+                    .init(color: Color.black.opacity(0.48), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(spacing: 16) {
                     VStack(spacing: 14) {
-                        ArtworkView(url: album.artworkURL, size: 232, cornerRadius: 14)
-                            .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
+                        ArtworkView(url: album.artworkURL, size: 232, cornerRadius: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 26, y: 14)
                             .padding(.top, 108)
 
                         VStack(spacing: 6) {
                             Text(album.name)
                                 .font(.title2.bold())
+                                .foregroundStyle(.white)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 24)
 
@@ -149,30 +168,40 @@ struct AppleMusicAlbumDetailView: View {
                                         .foregroundStyle(Color.appleMusicPink)
                                     Image(systemName: "chevron.right")
                                         .font(.caption.bold())
-                                        .foregroundStyle(Color.appleMusicPink.opacity(0.7))
+                                        .foregroundStyle(Color.appleMusicPink.opacity(0.8))
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .liquidGlassCapsule(interactive: true)
                             }
                             .buttonStyle(.plain)
 
-                            Text(totalDurationText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                if let year = album.releaseYear, !year.isEmpty {
+                                    Text(year)
+                                    Text("·")
+                                }
+                                Text(totalDurationText)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
                         }
 
-                        HStack(spacing: 16) {
+                        HStack(spacing: 12) {
                             Button {
-                                guard !tracks.isEmpty else { return }
+                                guard let first = tracks.first else { return }
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                library.importPlaylist(name: album.name, tracks: tracks)
-                                GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已收藏专辑为歌单", subtitle: album.name)
+                                Task { await player.play(track: first, in: tracks) }
                             } label: {
-                                Image(systemName: "plus.circle")
-                                    .font(.system(size: 24))
-                                    .foregroundStyle(.secondary)
+                                Label("播放", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .liquidGlassCapsule(interactive: true)
                             }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
                             .disabled(tracks.isEmpty)
-
-                            Spacer()
 
                             Button {
                                 guard !tracks.isEmpty else { return }
@@ -183,135 +212,140 @@ struct AppleMusicAlbumDetailView: View {
                                     Task { await player.play(track: first, in: spread) }
                                 }
                             } label: {
-                                Image(systemName: "shuffle")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : .secondary)
-                                    .frame(width: 36, height: 36)
+                                Label("随机播放", systemImage: "shuffle")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : .white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .liquidGlassCapsule(interactive: true)
                             }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
                             .disabled(tracks.isEmpty)
 
                             Button {
-                                guard let first = tracks.first else { return }
+                                guard !tracks.isEmpty else { return }
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                Task { await player.play(track: first, in: tracks) }
+                                library.importPlaylist(name: album.name, tracks: tracks)
+                                GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已收藏专辑为歌单", subtitle: album.name)
                             } label: {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 22, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .frame(width: 52, height: 52)
-                                    .background(Color.appleMusicPink, in: Circle())
-                                    .shadow(color: Color.appleMusicPink.opacity(0.35), radius: 10, y: 4)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .liquidGlassCapsule(interactive: true)
                             }
-                            .buttonStyle(ScalePressButtonStyle(scale: 0.92))
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.94))
                             .disabled(tracks.isEmpty)
                         }
                         .padding(.horizontal, 20)
-                        .padding(.bottom, 10)
+                        .padding(.top, 4)
                     }
-                }
-                .background {
-                    StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.85)) {
-                        LinearGradient(
-                            stops: [
-                                .init(color: dominantColor.opacity(0.85), location: 0.0),
-                                .init(color: dominantColor.opacity(0.38), location: 0.58),
-                                .init(color: Color(.systemBackground), location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-                }
 
-                if isLoading {
-                    ProgressView("正在加载专辑曲目…")
-                        .padding(.vertical, 40)
-                } else if tracks.isEmpty {
-                    ContentUnavailableView("暂无曲目", systemImage: "opticaldisc")
-                        .padding(.vertical, 32)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                            let isActive = player.currentTrack?.id == track.id
-                            let isLiked = library.isLiked(track)
-                            HStack(spacing: 12) {
-                                Button {
-                                    Task { await player.play(track: track, in: tracks) }
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        if isActive {
-                                            NowPlayingBars(isPlaying: player.isPlaying)
-                                                .font(.caption.bold())
-                                                .foregroundStyle(Color.appleMusicPink)
-                                                .frame(width: 24, alignment: .trailing)
-                                        } else {
-                                            Text("\(index + 1)")
-                                                .font(.subheadline.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 24, alignment: .trailing)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(track.displayTitle)
-                                                .font(.body.weight(isActive ? .semibold : .regular))
-                                                .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
-                                                .lineLimit(1)
-                                            if track.displayArtist != ArtistNormalizer.normalize(album.artist) {
-                                                Text(track.displayArtist)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
+                    if isLoading {
+                        ProgressView("正在加载专辑曲目…")
+                            .tint(.white)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding(.vertical, 36)
+                            .frame(maxWidth: .infinity)
+                            .liquidGlassCard(cornerRadius: 24)
+                            .padding(.horizontal, 16)
+                    } else if tracks.isEmpty {
+                        ContentUnavailableView("暂无曲目", systemImage: "opticaldisc")
+                            .padding(.vertical, 32)
+                            .frame(maxWidth: .infinity)
+                            .liquidGlassCard(cornerRadius: 24)
+                            .padding(.horizontal, 16)
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                                let isActive = player.currentTrack?.id == track.id
+                                let isLiked = library.isLiked(track)
+                                HStack(spacing: 12) {
+                                    Button {
+                                        Task { await player.play(track: track, in: tracks) }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            if isActive {
+                                                NowPlayingBars(isPlaying: player.isPlaying)
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(Color.appleMusicPink)
+                                                    .frame(width: 24, alignment: .trailing)
+                                            } else {
+                                                Text("\(index + 1)")
+                                                    .font(.subheadline.monospacedDigit())
+                                                    .foregroundStyle(.white.opacity(0.55))
+                                                    .frame(width: 24, alignment: .trailing)
                                             }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(track.displayTitle)
+                                                    .font(.body.weight(isActive ? .semibold : .regular))
+                                                    .foregroundStyle(isActive ? Color.nowPlayingAccent : .white)
+                                                    .lineLimit(1)
+                                                if track.displayArtist != ArtistNormalizer.normalize(album.artist) {
+                                                    Text(track.displayArtist)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.white.opacity(0.65))
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
                                         }
-                                        Spacer()
+                                        .contentShape(Rectangle())
                                     }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+                                    .buttonStyle(.plain)
 
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    library.toggleLike(track)
-                                    GlassToastCenter.shared.show(
-                                        icon: isLiked ? "heart.slash.fill" : "heart.fill",
-                                        title: isLiked ? "已取消喜欢" : "已添加到喜欢",
-                                        subtitle: track.displayTitle
-                                    )
-                                } label: {
-                                    Image(systemName: isLiked ? "checkmark.circle.fill" : "plus.circle")
-                                        .font(.system(size: 18))
-                                        .foregroundStyle(isLiked ? Color.appleMusicPink : .secondary.opacity(0.65))
-                                }
-                                .buttonStyle(.plain)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        library.toggleLike(track)
+                                        GlassToastCenter.shared.show(
+                                            icon: isLiked ? "heart.slash.fill" : "heart.fill",
+                                            title: isLiked ? "已取消喜欢" : "已添加到喜欢",
+                                            subtitle: track.displayTitle
+                                        )
+                                    } label: {
+                                        Image(systemName: isLiked ? "checkmark.circle.fill" : "plus.circle")
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(isLiked ? Color.appleMusicPink : .white.opacity(0.55))
+                                    }
+                                    .buttonStyle(.plain)
 
-                                Menu {
+                                    Menu {
+                                        TrackMenuButtons(track: track) {
+                                            addSheetTrack = track
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .frame(width: 32, height: 32)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .background(isActive ? Color.white.opacity(0.14) : Color.clear)
+                                .id(track.id)
+                                .contextMenu {
                                     TrackMenuButtons(track: track) {
                                         addSheetTrack = track
                                     }
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 32, height: 32)
+                                }
+                                if index < tracks.count - 1 {
+                                    Divider()
+                                        .overlay(Color.white.opacity(0.10))
+                                        .padding(.leading, 52)
                                 }
                             }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 10)
-                            .background(isActive ? Color.nowPlayingAccent.opacity(0.14) : Color.clear)
-                            .id(track.id)
-                            .contextMenu {
-                                TrackMenuButtons(track: track) {
-                                    addSheetTrack = track
-                                }
-                            }
-                            Divider().padding(.leading, 56)
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .liquidGlassCard(cornerRadius: 24)
+                        .padding(.horizontal, 16)
                     }
                 }
+                .padding(.bottom, 110)
             }
-            .padding(.bottom, 110)
-        }
-        .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: tracks, proxy: scrollProxy) }
+            .ignoresSafeArea(edges: .top)
+            .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: tracks, proxy: scrollProxy) }
+            }
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
@@ -328,8 +362,9 @@ struct AppleMusicAlbumDetailView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCapsule(interactive: true)
                 }
             }
         }
@@ -342,7 +377,13 @@ struct AppleMusicAlbumDetailView: View {
             var loaded: [Track] = []
             if let spID = album.spotifyAlbumID {
                 loaded = await spotify.fetchAlbumTracks(spID)
-            } else {
+            } else if spotify.isLoggedIn {
+                loaded = await spotify.searchAlbumTracksByTitle(
+                    albumName: album.name,
+                    artistName: ArtistNormalizer.primaryArtist(from: album.artist)
+                )
+            }
+            if loaded.isEmpty {
                 let preferCJK = ArtistNormalizer.containsChinese(album.name)
                     || ArtistNormalizer.containsChinese(album.artist)
                 loaded = await PublicMetadataService.fetchAlbumTracks(

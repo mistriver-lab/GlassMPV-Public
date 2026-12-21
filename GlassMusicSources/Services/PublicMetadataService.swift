@@ -155,15 +155,17 @@ enum PublicMetadataService {
         guard !query.isEmpty else { return nil }
         let hasCJK = query.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
         let hasKana = query.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+        // 移除美区 (us) 商店依赖，优先使用华语区/港台区元数据，避免中文歌被匹配到英文 OST/合辑
         let countries: [String]
         if NetworkRegionDetector.canUseOverseas {
-            countries = hasKana ? ["jp", "hk", "us"] : (hasCJK ? ["hk", "us"] : [preferredITunesCountry(explicit: nil), "us"])
+            countries = hasKana ? ["jp", "tw", "hk"] : ["tw", "hk", "cn"]
         } else {
-            countries = hasCJK ? ["cn", "hk", "us"] : ["cn", "us"]
+            countries = ["cn", "hk", "tw"]
         }
 
         let normTitle = ArtistNormalizer.toSimplifiedChinese(cleanTitle).lowercased().filter { $0.isLetter || $0.isNumber }
         let normArtist = ArtistNormalizer.toSimplifiedChinese(primaryArtist).lowercased().filter { $0.isLetter || $0.isNumber }
+        let titleMentionsOST = SpotifyService.isSoundtrackOrCompilationName(cleanTitle)
 
         var seenCountries = Set<String>()
         for country in countries where seenCountries.insert(country).inserted {
@@ -174,7 +176,7 @@ enum PublicMetadataService {
                 URLQueryItem(name: "term", value: query),
                 URLQueryItem(name: "media", value: "music"),
                 URLQueryItem(name: "entity", value: "song"),
-                URLQueryItem(name: "limit", value: "10"),
+                URLQueryItem(name: "limit", value: "12"),
                 URLQueryItem(name: "country", value: country),
                 URLQueryItem(name: "lang", value: "zh_cn"),
             ]
@@ -184,15 +186,29 @@ enum PublicMetadataService {
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { continue }
                 let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
                 let items = decoded.results ?? []
-                if let matched = items.first(where: { item in
+                let scored: [(item: ITunesTrackItem, score: Int)] = items.compactMap { item in
                     guard let colName = item.collectionName, !colName.isEmpty,
-                          let tName = item.trackName, !tName.isEmpty else { return false }
+                          let tName = item.trackName, !tName.isEmpty else { return nil }
                     let ct = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(tName)).lowercased().filter { $0.isLetter || $0.isNumber }
                     let ca = ArtistNormalizer.toSimplifiedChinese(item.artistName ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
-                    let titleOK = !normTitle.isEmpty && (ct == normTitle || ct.contains(normTitle) || normTitle.contains(ct))
+                    let titleExact = !normTitle.isEmpty && ct == normTitle
+                    let titleOK = titleExact || (!normTitle.isEmpty && (ct.contains(normTitle) || normTitle.contains(ct)))
                     let artistOK = normArtist.isEmpty || ca.contains(normArtist) || normArtist.contains(ca)
-                    return titleOK && artistOK
-                }) {
+                    guard titleOK && artistOK else { return nil }
+
+                    var score = titleExact ? 40 : 20
+                    if !titleMentionsOST && SpotifyService.isSoundtrackOrCompilationName(colName) {
+                        score -= 50
+                    }
+                    if hasCJK && ArtistNormalizer.containsChinese(colName) {
+                        score += 15
+                    }
+                    if (item.trackCount ?? 0) >= 5 {
+                        score += 8
+                    }
+                    return (item, score)
+                }
+                if let matched = scored.max(by: { $0.score < $1.score })?.item {
                     let artURL = matched.artworkUrl100.flatMap { URL(string: $0) }.flatMap { ArtworkURLUpgrader.upgrade($0) }
                     return PublicAlbum(
                         id: matched.collectionId ?? 0,
@@ -308,9 +324,9 @@ enum PublicMetadataService {
         }
         let countries: [String]
         if preferCJK {
-            countries = NetworkRegionDetector.canUseOverseas ? ["tw", "hk", "cn", "us"] : ["cn", "hk", "tw", "us"]
+            countries = NetworkRegionDetector.canUseOverseas ? ["tw", "hk", "cn"] : ["cn", "hk", "tw"]
         } else {
-            countries = NetworkRegionDetector.canUseOverseas ? ["us", "jp", "hk"] : ["cn", "hk", "us"]
+            countries = NetworkRegionDetector.canUseOverseas ? ["tw", "hk", "jp"] : ["cn", "hk", "tw"]
         }
         var fallbackTracks: [Track] = []
         for country in countries {

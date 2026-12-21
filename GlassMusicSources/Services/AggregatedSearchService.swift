@@ -486,11 +486,11 @@ enum AggregatedSearchService {
             || lower.hasSuffix("（single）") || lower.hasSuffix("（ep）")
     }
 
-    /// Pure Apple Music US storefront artist catalog (zero NetEase mix).
+    /// Chinese-region Apple Music fallback artist catalog (no US storefront).
     static func fetchAppleMusicUSArtistProfile(name: String) async -> ArtistProfileData {
         let normalizedName = ArtistNormalizer.normalizeSingle(name)
         let targetSimplified = toSimplifiedLower(normalizedName)
-        let official = await fetchOfficialITunesArtistCatalog(name: normalizedName, preferredCountries: ["us", "tw", "cn"])
+        let official = await fetchOfficialITunesArtistCatalog(name: normalizedName, preferredCountries: ["tw", "hk", "cn"])
         var itT = official.tracks
         var itA = official.albums
         if itT.isEmpty {

@@ -254,11 +254,8 @@ enum BilibiliAudioResolver {
         }
         for candidate in strictOriginals.prefix(5) {
             if let bvid = candidate.bvid, let audio = await resolveBvid(bvid) {
-                let verdict = await AudioService.probePlayable(audio, expectedDuration: track.duration)
-                if verdict.isValid {
-                    return audio.withCandidateMetadata(candidate)
-                }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili:\(bvid)", reason: verdict.reason)
+                // resolveBvid already validated stream playability internally; skip redundant second Range GET probe.
+                return audio.withCandidateMetadata(candidate)
             }
         }
         return nil

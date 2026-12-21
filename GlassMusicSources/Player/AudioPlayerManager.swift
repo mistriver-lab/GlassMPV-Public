@@ -46,6 +46,17 @@ final class AudioPlayerManager: ObservableObject {
     var likedTrackIDsProvider: (() -> Set<String>)?
     var recentTrackIDsProvider: (() -> [String])?
 
+    /// 下一首提前解析 + AVPlayerItem 预缓冲缓存（切歌零等待秒播）。
+    private struct PrewarmedTrack {
+        let trackID: String
+        let resolved: ResolvedAudio
+        let item: AVPlayerItem
+        let loader: BilibiliDashAssetLoader?
+        let createdAt: Date
+    }
+    private var prewarmedNext: PrewarmedTrack?
+    private var prewarmTask: Task<Void, Never>?
+
     /// 从 AVAsset 读到的真实时长（流式 MP3 的 item.duration 一开始常为不定值）。
     @Published private(set) var assetDuration: TimeInterval = 0
     @Published private(set) var lyricLines: [LyricLine] = []
@@ -660,7 +671,9 @@ final class AudioPlayerManager: ObservableObject {
         generation: Int,
         resumeAt: TimeInterval?,
         allowAutoFallback: Bool,
-        isTransientRetry: Bool = false
+        isTransientRetry: Bool = false,
+        prewarmedItem: AVPlayerItem? = nil,
+        prewarmedLoader: BilibiliDashAssetLoader? = nil
     ) {
         guard generation == loadGeneration else { return }
         if !isTransientRetry {
@@ -683,18 +696,27 @@ final class AudioPlayerManager: ObservableObject {
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers
         detachCurrentPlayerItem()
-        let asset: AVURLAsset
-        let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
-            || resolved.url.pathExtension.lowercased() == "m4s"
-        if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
-            activeAssetLoader = proxied.loader
-            asset = proxied.asset
+        let item: AVPlayerItem
+        if let readyItem = prewarmedItem {
+            activeAssetLoader = prewarmedLoader
+            item = readyItem
         } else {
-            asset = resolved.headers.isEmpty
-                ? AVURLAsset(url: resolved.url)
-                : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+            let asset: AVURLAsset
+            let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
+                || resolved.url.pathExtension.lowercased() == "m4s"
+            if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
+                activeAssetLoader = proxied.loader
+                asset = proxied.asset
+            } else {
+                asset = resolved.headers.isEmpty
+                    ? AVURLAsset(url: resolved.url)
+                    : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+            }
+            item = AVPlayerItem(asset: asset)
         }
-        let item = AVPlayerItem(asset: asset)
+        // 平衡起播延迟与前向缓冲：8 秒前向预缓冲保证快速起播且弱网不易卡顿
+        item.preferredForwardBufferDuration = 8.0
+        player.automaticallyWaitsToMinimizeStalling = true
         pendingResumeAt = resumeAt
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .readyToPlay {
@@ -702,6 +724,8 @@ final class AudioPlayerManager: ObservableObject {
                     guard let self, self.loadGeneration == generation else { return }
                     self.consecutiveFailedTracks = 0
                     self.rollbackSnapshot = nil
+                    // 当前曲目起播就绪后，自动在后台静默提前解析并预缓冲下一首
+                    self.scheduleNextTrackPrewarm()
                     if resolved.source == .youtube {
                         // 仅在稳定播放 ≥20s 后才视为成功，避免“起播即断流”反复清零熔断计数
                         Task { @MainActor [weak self] in
@@ -1254,6 +1278,25 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
+        // Fast path: if the next track was already pre-resolved & pre-buffered in the background,
+        // swap directly into AVPlayer for near-0ms instant playback!
+        if excludingSources.isEmpty,
+           let prewarmed = prewarmedNext,
+           prewarmed.trackID == track.id,
+           Date().timeIntervalSince(prewarmed.createdAt) < 15 * 60 {
+            prewarmedNext = nil
+            await AppLogger.shared.log(.player, "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))")
+            attachAndPlay(
+                resolved: prewarmed.resolved,
+                generation: generation,
+                resumeAt: resumeAt,
+                allowAutoFallback: true,
+                prewarmedItem: prewarmed.item,
+                prewarmedLoader: prewarmed.loader
+            )
+            return
+        }
+
         let resolved: ResolvedAudio?
         if excludingSources.isEmpty, let local = DownloadManager.localFileURL(for: track) {
             resolved = ResolvedAudio(url: local, source: .local, format: .aacMP4, providerDetail: "local-cache", headers: [:])
@@ -1282,6 +1325,88 @@ final class AudioPlayerManager: ObservableObject {
             resumeAt: resumeAt,
             allowAutoFallback: true
         )
+    }
+
+    private func upcomingNextTrack() -> Track? {
+        guard !queue.isEmpty else { return nil }
+        if repeatMode == .one { return nil }
+        if shuffleEnabled, shuffleOrder.count == queue.count {
+            let nextCursor = shuffleCursor + 1
+            if nextCursor < shuffleOrder.count {
+                let idx = shuffleOrder[nextCursor]
+                return queue.indices.contains(idx) ? queue[idx] : nil
+            }
+            if repeatMode == .all, let firstIdx = shuffleOrder.first, queue.indices.contains(firstIdx) {
+                return queue[firstIdx]
+            }
+            return nil
+        }
+        let nextIdx = currentIndex + 1
+        if queue.indices.contains(nextIdx) {
+            return queue[nextIdx]
+        }
+        if repeatMode == .all, queue.count > 1 {
+            return queue.first
+        }
+        return nil
+    }
+
+    /// 当前歌曲稳定起播后，提前在后台解析下一首音源并预热 AVURLAsset/AVPlayerItem（TLS + 元数据预载）。
+    private func scheduleNextTrackPrewarm() {
+        guard let nextTrack = upcomingNextTrack() else { return }
+        if let existing = prewarmedNext,
+           existing.trackID == nextTrack.id,
+           Date().timeIntervalSince(existing.createdAt) < 15 * 60 {
+            return
+        }
+        prewarmTask?.cancel()
+        let targetTrack = nextTrack
+        let generationAtStart = loadGeneration
+        prewarmTask = Task<Void, Never> { @MainActor [weak self] in
+            // 错峰 1.5s，避免与当前歌曲首包争抢带宽
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+
+            if let art = targetTrack.artworkURL {
+                ArtworkImageCache.shared.prefetch([art])
+            }
+            let resolved: ResolvedAudio?
+            if let local = DownloadManager.localFileURL(for: targetTrack) {
+                resolved = ResolvedAudio(url: local, source: .local, format: .aacMP4, providerDetail: "local-cache", headers: [:])
+            } else {
+                resolved = await AudioService.resolve(targetTrack)
+            }
+            guard !Task.isCancelled, let resolved else { return }
+
+            // 预建 AVURLAsset 并触发 async load(.isPlayable, .duration) 提前完成握手与音轨头解析
+            let asset: AVURLAsset
+            var loader: BilibiliDashAssetLoader?
+            let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
+                || resolved.url.pathExtension.lowercased() == "m4s"
+            if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
+                loader = proxied.loader
+                asset = proxied.asset
+            } else {
+                asset = resolved.headers.isEmpty
+                    ? AVURLAsset(url: resolved.url)
+                    : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+            }
+            _ = try? await asset.load(.isPlayable, .duration)
+            guard !Task.isCancelled else { return }
+
+            guard let self, self.loadGeneration == generationAtStart,
+                  self.upcomingNextTrack()?.id == targetTrack.id else { return }
+            let prewarmedItem = AVPlayerItem(asset: asset)
+            prewarmedItem.preferredForwardBufferDuration = 12.0
+            self.prewarmedNext = PrewarmedTrack(
+                trackID: targetTrack.id,
+                resolved: resolved,
+                item: prewarmedItem,
+                loader: loader,
+                createdAt: Date()
+            )
+            await AppLogger.shared.log(.player, "Pre-buffered next track '\(targetTrack.displayTitle)' via \(resolved.source.label)")
+        }
     }
 
     private func handleItemFailed(

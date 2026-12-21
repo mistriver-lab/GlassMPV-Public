@@ -170,6 +170,9 @@ struct SpotifyAlbum: Decodable, Sendable {
     var name: String
     var images: [SpotifyImage]?
     var artists: [SpotifyArtist]?
+    var albumType: String?
+    var releaseDate: String?
+    var totalTracks: Int?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -177,9 +180,17 @@ struct SpotifyAlbum: Decodable, Sendable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         images = try c.decodeIfPresent([SpotifyImage].self, forKey: .images)
         artists = try c.decodeIfPresent([SpotifyArtist].self, forKey: .artists)
+        albumType = try c.decodeIfPresent(String.self, forKey: .albumType)
+        releaseDate = try c.decodeIfPresent(String.self, forKey: .releaseDate)
+        totalTracks = try c.decodeIfPresent(Int.self, forKey: .totalTracks)
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, images, artists }
+    enum CodingKeys: String, CodingKey {
+        case id, name, images, artists
+        case albumType = "album_type"
+        case releaseDate = "release_date"
+        case totalTracks = "total_tracks"
+    }
 
     var artistNames: String {
         guard let artists, !artists.isEmpty else { return "" }

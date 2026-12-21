@@ -115,99 +115,145 @@ enum AudioService {
             AudioSourcePriorityStore.currentOrder(),
             isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
         )
-        for source in effectiveOrder {
-            if excludingSources.contains(source) { continue }
-            if !allowOverseas && (source == .youtube || source == .piped) { continue }
-            switch source {
-            case .custom:
-                guard CustomResolverConfig.isConfigured else { continue }
-                let custom = CustomResolverProvider()
-                switch await custom.resolve(track: track, videoID: resolvedVideoID) {
-                case .success(let audio):
-                    let verdict = await probePlayable(audio, expectedDuration: track.duration)
-                    if verdict.isValid {
-                        await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
-                        return audio
-                    }
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: "流无效：\(verdict.reason)")
-                case .failure(let err):
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
-                }
-
-            case .bilibili:
-                guard !query.isEmpty else { continue }
-                if let bili = await withTimeout(seconds: 12.0, operation: {
-                    await BilibiliAudioResolver.resolve(track: track, query: query)
-                }) ?? nil {
-                    return bili
-                }
-
-            case .netease:
-                guard !query.isEmpty else { continue }
-                if let netease = await resolveViaNetEase(track: track, query: query) {
-                    let verdict = await probePlayable(netease, expectedDuration: track.duration)
-                    if verdict.isValid {
-                        return netease
-                    }
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "探活未通过：\(verdict.reason)")
-                }
-
-            case .meting:
-                guard !query.isEmpty else { continue }
-                if let meting = await withTimeout(seconds: 6.5, operation: {
-                    await resolveViaMeting(track: track, query: query)
-                }) ?? nil {
-                    let verdict = await probePlayable(meting, expectedDuration: track.duration)
-                    if verdict.isValid {
-                        return meting
-                    }
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: "Meting", reason: "探活未通过：\(verdict.reason)")
-                }
-
-            case .youtube:
-                if let ytAudio = await withTimeout(seconds: 24.0, operation: {
-                    await resolveViaInnerTube(
-                        query: query,
-                        expectedTitle: track.title,
-                        expectedArtist: track.artist,
-                        expectedDuration: track.duration,
-                        knownVideoID: resolvedVideoID
-                    )
-                }) ?? nil {
-                    return ytAudio
-                }
-
-            case .piped:
-                if let piped = await withTimeout(seconds: 6.0, operation: { () -> ResolvedAudio? in
-                    var vid = resolvedVideoID
-                    if vid == nil, !query.isEmpty {
-                        let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
-                        let clean = scored.candidates.first { cand in
-                            guard !isLikelyNonOriginal(candidateTitle: cand.track.title, expectedTitle: track.title) else { return false }
-                            if cand.confidence < 0.50 { return false }
-                            return RealAudioService.matchesExpectedArtist(
-                                candidateTitle: cand.track.title,
-                                uploader: cand.track.artist,
-                                expectedArtist: track.artist
-                            )
-                        }
-                        vid = clean?.videoID
-                    }
-                    guard vid != nil else { return nil }
-                    return await RealAudioService.resolveReal(track: track, overrideVideoID: vid)
-                }) ?? nil {
-                    let verdict = await probePlayable(piped, expectedDuration: track.duration)
-                    if verdict.isValid {
-                        return piped
-                    }
-                    await AudioDiagnosticsStore.shared.recordFailure(provider: "Piped", reason: "探活未通过：\(verdict.reason)")
-                }
-
-            case .demo, .local:
-                continue
-            }
+        let eligibleSources = effectiveOrder.filter { source in
+            if excludingSources.contains(source) { return false }
+            if !allowOverseas && (source == .youtube || source == .piped) { return false }
+            if source == .custom && !CustomResolverConfig.isConfigured { return false }
+            if source == .demo || source == .local { return false }
+            return true
         }
-        return nil
+        guard !eligibleSources.isEmpty else { return nil }
+
+        // Staggered Hedged Parallel Racing:
+        // Launch highest-priority source immediately (0s). If it hasn't resolved within 1.8s,
+        // concurrently hedge with the next source(s) so a slow YouTube/WKWebView fallback never blocks
+        // playback for 24s before trying Bilibili/NetEase. First valid stream wins and cancels the rest.
+        return await withTaskGroup(of: ResolvedAudio?.self) { group in
+            for (index, source) in eligibleSources.enumerated() {
+                let delaySeconds: Double
+                switch index {
+                case 0: delaySeconds = 0.0
+                case 1: delaySeconds = 1.8
+                case 2: delaySeconds = 3.5
+                default: delaySeconds = 3.5 + Double(index - 2) * 1.8
+                }
+                group.addTask {
+                    if delaySeconds > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                        if Task.isCancelled { return nil }
+                    }
+                    return await resolveSingleSource(
+                        source,
+                        track: track,
+                        query: query,
+                        resolvedVideoID: resolvedVideoID
+                    )
+                }
+            }
+            for await candidate in group {
+                if let winner = candidate {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func resolveSingleSource(
+        _ source: ResolvedSource,
+        track: Track,
+        query: String,
+        resolvedVideoID: String?
+    ) async -> ResolvedAudio? {
+        switch source {
+        case .custom:
+            guard CustomResolverConfig.isConfigured else { return nil }
+            let custom = CustomResolverProvider()
+            switch await custom.resolve(track: track, videoID: resolvedVideoID) {
+            case .success(let audio):
+                let verdict = await probePlayable(audio, expectedDuration: track.duration)
+                if verdict.isValid {
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: audio.providerDetail)
+                    return audio
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: "流无效：\(verdict.reason)")
+            case .failure(let err):
+                await AudioDiagnosticsStore.shared.recordFailure(provider: custom.displayName, reason: err.message)
+            }
+            return nil
+
+        case .bilibili:
+            guard !query.isEmpty else { return nil }
+            return await withTimeout(seconds: 10.0, operation: {
+                await BilibiliAudioResolver.resolve(track: track, query: query)
+            }) ?? nil
+
+        case .netease:
+            guard !query.isEmpty else { return nil }
+            if let netease = await resolveViaNetEase(track: track, query: query) {
+                let verdict = await probePlayable(netease, expectedDuration: track.duration)
+                if verdict.isValid {
+                    return netease
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "NetEase", reason: "探活未通过：\(verdict.reason)")
+            }
+            return nil
+
+        case .meting:
+            guard !query.isEmpty else { return nil }
+            if let meting = await withTimeout(seconds: 6.5, operation: {
+                await resolveViaMeting(track: track, query: query)
+            }) ?? nil {
+                let verdict = await probePlayable(meting, expectedDuration: track.duration)
+                if verdict.isValid {
+                    return meting
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "Meting", reason: "探活未通过：\(verdict.reason)")
+            }
+            return nil
+
+        case .youtube:
+            return await withTimeout(seconds: 14.0, operation: {
+                await resolveViaInnerTube(
+                    query: query,
+                    expectedTitle: track.title,
+                    expectedArtist: track.artist,
+                    expectedDuration: track.duration,
+                    knownVideoID: resolvedVideoID
+                )
+            }) ?? nil
+
+        case .piped:
+            if let piped = await withTimeout(seconds: 6.0, operation: { () -> ResolvedAudio? in
+                var vid = resolvedVideoID
+                if vid == nil, !query.isEmpty {
+                    let scored = await RealAudioService.searchReal(query: query, expectedDuration: track.duration)
+                    let clean = scored.candidates.first { cand in
+                        guard !isLikelyNonOriginal(candidateTitle: cand.track.title, expectedTitle: track.title) else { return false }
+                        if cand.confidence < 0.50 { return false }
+                        return RealAudioService.matchesExpectedArtist(
+                            candidateTitle: cand.track.title,
+                            uploader: cand.track.artist,
+                            expectedArtist: track.artist
+                        )
+                    }
+                    vid = clean?.videoID
+                }
+                guard vid != nil else { return nil }
+                return await RealAudioService.resolveReal(track: track, overrideVideoID: vid)
+            }) ?? nil {
+                let verdict = await probePlayable(piped, expectedDuration: track.duration)
+                if verdict.isValid {
+                    return piped
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: "Piped", reason: "探活未通过：\(verdict.reason)")
+            }
+            return nil
+
+        case .demo, .local:
+            return nil
+        }
     }
 
     /// Search used by SearchView when the user is not logged into Spotify.

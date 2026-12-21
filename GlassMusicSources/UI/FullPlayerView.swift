@@ -2030,7 +2030,7 @@ private struct TrackCreditsSheet: View {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         resolvedAlbum = spAlbum
                     }
-                } else if directAlbumTitle.isEmpty {
+                } else if !spotify.isLoggedIn && directAlbumTitle.isEmpty {
                     let primaryArtist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
                     if let exact = await PublicMetadataService.searchExactAlbumForTrack(
                         title: track.title,
