@@ -44,6 +44,7 @@ struct SearchView: View {
                 }
             }
             .navigationTitle("搜索")
+            .appGlobalNavigationDestinations(tabIndex: 2)
             .onChange(of: query) { _, newValue in
                 if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
                     clearResults()

@@ -167,6 +167,7 @@ struct HomeView: View {
                 .padding(.bottom, 110)
             }
             .navigationTitle(activeSource.shortLabel)
+            .appGlobalNavigationDestinations(tabIndex: 0)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -999,46 +1000,293 @@ struct HomeView: View {
         .padding(.horizontal, 20)
     }
 
+    private var todayShortBadge: String {
+        let comps = Calendar.current.dateComponents([.month, .day], from: Date())
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return "\(m)月\(d)日"
+    }
+
+    private func dualHeroFeatureCard(
+        badge: String,
+        title: String,
+        subtitle: String,
+        artworkURL: URL?,
+        tint: Color,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            ZStack(alignment: .bottomLeading) {
+                if let artworkURL {
+                    ArtworkView(url: artworkURL, size: 180, cornerRadius: 16)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 112)
+                        .clipped()
+                } else {
+                    LinearGradient(
+                        colors: [tint.opacity(0.65), tint.opacity(0.22)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 112)
+                }
+
+                LinearGradient(
+                    colors: [Color.black.opacity(0.22), Color.black.opacity(0.55), Color.black.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        Image(systemName: systemImage)
+                            .font(.caption2.bold())
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.35), in: Capsule())
+
+                    Spacer(minLength: 6)
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.76))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "play.fill")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.black)
+                            .frame(width: 26, height: 26)
+                            .background(Color.white, in: Circle())
+                    }
+                }
+                .padding(12)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 112)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+        .accessibilityLabel("\(title)，\(subtitle)")
+    }
+
+    private var youtubeQuickPicksTracks: [Track] {
+        let primary = secondaryShelfTracks.count >= 4 ? secondaryShelfTracks : platformHome.dailyTracks
+        return Array(primary.prefix(16))
+    }
+
+    private var youtubeQuickPicksShelf: some View {
+        let tracks = youtubeQuickPicksTracks
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Quick picks")
+                    .font(.title3.bold())
+                Spacer()
+                if let first = tracks.first {
+                    Button {
+                        Task { await player.play(track: first, in: tracks) }
+                    } label: {
+                        Text("全部播放")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.28), lineWidth: 0.9))
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.95))
+                }
+            }
+            .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHGrid(
+                    rows: [
+                        GridItem(.fixed(58), spacing: 8),
+                        GridItem(.fixed(58), spacing: 8),
+                        GridItem(.fixed(58), spacing: 8),
+                        GridItem(.fixed(58), spacing: 8)
+                    ],
+                    spacing: 14
+                ) {
+                    ForEach(tracks) { track in
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await player.play(track: track, in: tracks) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkView(url: track.artworkURL, size: 48, cornerRadius: 6)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(track.displayTitle)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(player.currentTrack?.id == track.id ? activeAccent : .primary)
+                                            .lineLimit(1)
+                                        Text(track.displayArtist)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .frame(width: 248, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            TrackRowAccessoryMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                        }
+                        .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private var qishuiModeCards: [NativeHomePlaylistCard] {
+        var seen = Set<String>()
+        var result: [NativeHomePlaylistCard] = []
+        for card in platformHome.shelves.flatMap(\.cards) {
+            let key = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            result.append(card)
+            if result.count == 6 { break }
+        }
+        return result
+    }
+
+    private var qishuiModeGrid: some View {
+        let modes = qishuiModeCards
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("听歌模式")
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                ForEach(modes) { card in
+                    Button {
+                        let pool = card.tracks.isEmpty ? platformHome.dailyTracks : card.tracks
+                        if let first = pool.first {
+                            player.setShuffle(true)
+                            Task { await player.play(track: first, in: pool) }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            ArtworkView(url: card.artworkURL, size: 32, cornerRadius: 8)
+                            Text(card.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
+                        .liquidGlassCard(cornerRadius: 12)
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                    .accessibilityLabel("播放 \(card.title) 模式")
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
     private var nativePlatformHomeBody: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        let rankingChartTitles = Set(platformRankingCharts.map {
+            $0.title.replacingOccurrences(of: activeSource.shortLabel, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+        })
+
+        return VStack(alignment: .leading, spacing: 24) {
             platformGreetingHeader
 
-            // Platform-tailored hero module
+            // 1. 平台专属首屏区（按三源交叉验证标准对齐原版模块权重与顺序）
             switch activeSource {
             case .netease:
-                HStack(spacing: 10) {
-                    if let first = platformHome.dailyTracks.first {
-                        Button {
-                            Task { await player.play(track: first, in: platformHome.dailyTracks) }
-                        } label: {
-                            Label("每日推荐", systemImage: "calendar")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.black)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .liquidGlassCapsule(selected: true)
+                if !platformHome.dailyTracks.isEmpty {
+                    HStack(spacing: 12) {
+                        if let first = platformHome.dailyTracks.first {
+                            dualHeroFeatureCard(
+                                badge: todayShortBadge,
+                                title: "每日推荐",
+                                subtitle: "\(platformHome.dailyTracks.count) 首精选",
+                                artworkURL: first.artworkURL,
+                                tint: activeAccent,
+                                systemImage: "calendar"
+                            ) {
+                                Task { await player.play(track: first, in: platformHome.dailyTracks) }
+                            }
                         }
-                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
-                    }
-                    if !platformHome.dailyTracks.isEmpty {
-                        Button {
+                        dualHeroFeatureCard(
+                            badge: "随心听",
+                            title: "私人漫游",
+                            subtitle: "智能扩散连播",
+                            artworkURL: platformHome.dailyTracks.dropFirst().first?.artworkURL ?? platformHome.dailyTracks.first?.artworkURL,
+                            tint: Color(red: 0.18, green: 0.34, blue: 0.62),
+                            systemImage: "radio"
+                        ) {
                             player.setShuffle(true)
                             let spread = ShuffleEngine.spreadTracks(platformHome.dailyTracks)
                             if let pick = spread.first {
                                 Task { await player.play(track: pick, in: spread) }
                             }
-                        } label: {
-                            Label("私人漫游", systemImage: "radio")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .liquidGlassCapsule()
                         }
-                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
                     }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
+
+            case .qqMusic:
+                if !platformHome.dailyTracks.isEmpty {
+                    HStack(spacing: 12) {
+                        if let first = platformHome.dailyTracks.first {
+                            dualHeroFeatureCard(
+                                badge: todayShortBadge,
+                                title: "每日30首",
+                                subtitle: "今日已更新",
+                                artworkURL: first.artworkURL,
+                                tint: activeAccent,
+                                systemImage: "sparkles"
+                            ) {
+                                Task { await player.play(track: first, in: platformHome.dailyTracks) }
+                            }
+                        }
+                        dualHeroFeatureCard(
+                            badge: "雷达电台",
+                            title: "猜你喜欢",
+                            subtitle: "根据口味即刻开播",
+                            artworkURL: platformHome.shelves.first?.cards.first?.artworkURL ?? platformHome.dailyTracks.dropFirst().first?.artworkURL,
+                            tint: Color(red: 0.12, green: 0.56, blue: 0.42),
+                            systemImage: "dot.radiowaves.left.and.right"
+                        ) {
+                            if let seed = platformHome.dailyTracks.randomElement() {
+                                Task { await player.startRadio(from: seed) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
 
             case .qishui:
                 if let hero = platformHome.shelves.first?.cards.first {
@@ -1085,91 +1333,28 @@ struct HomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .padding(.horizontal, 20)
                 }
+                if !qishuiModeCards.isEmpty {
+                    qishuiModeGrid
+                }
 
-            case .qqMusic, .youtube:
-                if !platformHome.dailyTracks.isEmpty {
-                    HStack(spacing: 10) {
-                        if let first = platformHome.dailyTracks.first {
-                            Button {
-                                Task { await player.play(track: first, in: platformHome.dailyTracks) }
-                            } label: {
-                                Label(activeSource == .qqMusic ? "每日30首" : "立即播放", systemImage: "play.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.black)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .liquidGlassCapsule(selected: true)
-                            }
-                            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
-                        }
-                        Button {
-                            if let seed = platformHome.dailyTracks.randomElement() {
-                                Task { await player.startRadio(from: seed) }
-                            }
-                        } label: {
-                            Label("平台电台", systemImage: "dot.radiowaves.left.and.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .liquidGlassCapsule()
-                        }
-                        .buttonStyle(ScalePressButtonStyle(scale: 0.96))
-                    }
-                    .padding(.horizontal, 20)
+            case .youtube:
+                // YouTube Music 原版首屏：情绪 Chips 置顶 → Listen again (3×2) → Quick picks (4行紧凑横滑)
+                if shelfChipOptions.count > 2 {
+                    HomeChipBar(options: shelfChipOptions, selection: $shelfChip)
+                }
+                if !library.recentTracks.isEmpty {
+                    listenAgainGrid
+                }
+                if !youtubeQuickPicksTracks.isEmpty {
+                    youtubeQuickPicksShelf
                 }
 
             case .spotify:
                 EmptyView()
             }
 
-            // 0. 顶部横滑排行榜卡片（整张卡片可点，封面拼图 + 榜名 + 前 3 名，点进去看完整榜单带真实名次升降）
-            let rankingChartTitles = Set(platformRankingCharts.map {
-                $0.title.replacingOccurrences(of: activeSource.shortLabel, with: "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-            })
-            // 网易云原版顺序：推荐歌单 → 每日推荐 → 排行榜，故网易云的榜单横滑下沉到歌单货架之后
-            if !platformRankingCharts.isEmpty && activeSource != .netease {
-                RankingChartsShelfView(charts: platformRankingCharts)
-            }
-
-            // 1. 2x2 / 2x3 Quick Access Shortcut Grid (exact-title deduplicated against RankingChartsShelfView)
-            let dedupedShortcuts = ChartRankHistory.dedupedCards(platformHome.shortcuts, excludingTitles: rankingChartTitles)
-            if !dedupedShortcuts.isEmpty && activeSource != .qishui && activeSource != .netease {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(dedupedShortcuts.prefix(activeSource == .qqMusic ? 4 : 6)) { card in
-                        NavigationLink {
-                            AppleMusicPlaylistDetailView(
-                                playlistID: nil,
-                                title: card.title,
-                                subtitle: card.subtitle,
-                                artworkURL: card.artworkURL,
-                                initialTracks: card.tracks,
-                                accentTint: .white
-                            )
-                        } label: {
-                            HStack(spacing: 10) {
-                                ArtworkView(url: card.artworkURL, size: 56, cornerRadius: 0)
-                                Text(card.title)
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 4)
-                            }
-                            .padding(.trailing, 8)
-                            .liquidGlassCard(cornerRadius: 10)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-                    }
-                }
-                .padding(.horizontal, 20)
-            }
-
-            // 2. 分类胶囊：YouTube Music 心情 chips / QQ 歌单广场标签 / 汽水场景电台
-            if shelfChipOptions.count > 2 {
+            // 2. 分类胶囊（QQ 歌单广场标签 / 汽水场景电台；YouTube 已在顶部渲染）
+            if activeSource != .youtube && shelfChipOptions.count > 2 {
                 HomeChipBar(options: shelfChipOptions, selection: $shelfChip)
             }
 
@@ -1234,12 +1419,8 @@ struct HomeView: View {
                 }
             }
 
-            if !platformRankingCharts.isEmpty && activeSource == .netease {
-                RankingChartsShelfView(charts: platformRankingCharts)
-            }
-
-            // 3. Hot Tracks 3-Row Horizontal Grid
-            if !platformHome.dailyTracks.isEmpty {
+            // 3. Hot Tracks 3-Row Horizontal Grid（YouTube 已在顶部 Quick picks 展示，避免重复）
+            if activeSource != .youtube && !platformHome.dailyTracks.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("\(activeSource.shortLabel) 热门单曲")
@@ -1292,14 +1473,19 @@ struct HomeView: View {
                 }
             }
 
-            // 3.2 新歌/潮流单曲货架（网易云「新歌新碟」、QQ「新歌首发」、YouTube「Quick picks」）
-            if secondaryShelfTracks.count >= 4 {
+            // 3.2 新歌/潮流单曲货架（网易云「新歌速递」、QQ「新歌首发」、汽水「热播流行」；YouTube 已并入顶部 Quick picks）
+            if activeSource != .youtube && secondaryShelfTracks.count >= 4 {
                 secondaryTrackShelf
             }
 
-            // 3.5 最近播放（YouTube/QQ 对标 Listen again 3×2 网格，其余平台横滑货架）
-            if !library.recentTracks.isEmpty {
-                if activeSource == .youtube || activeSource == .qqMusic {
+            // 3.4 排行榜横滑（网易云/QQ/汽水统一置于歌单与新歌之后，YouTube 原版首页无独立榜单横滑）
+            if !platformRankingCharts.isEmpty && activeSource != .youtube {
+                RankingChartsShelfView(charts: platformRankingCharts)
+            }
+
+            // 3.5 最近播放（QQ 对标最近常听 3×2 网格；YouTube 已在首屏 Listen again 渲染）
+            if !library.recentTracks.isEmpty && activeSource != .youtube {
+                if activeSource == .qqMusic {
                     listenAgainGrid
                 } else {
                     recentSection

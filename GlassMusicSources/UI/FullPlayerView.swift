@@ -184,12 +184,13 @@ struct FullPlayerView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var router: AppNavigationRouter
 
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
-    @State private var selectedArtistName: String?
+    @State private var showCreditsSheet = false
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var isCollapsing = false
@@ -230,7 +231,9 @@ struct FullPlayerView: View {
                             finishDismissDrag(dy: dy, predicted: predicted, screenHeight: geo.size.height)
                         },
                         onTapArtist: { artistName in
-                            selectedArtistName = artistName
+                            collapseAndNavigate {
+                                router.openArtist(artistName)
+                            }
                         }
                     )
                     .padding(.top, safeTop + 6)
@@ -311,21 +314,39 @@ struct FullPlayerView: View {
                         .presentationBackground(.ultraThinMaterial)
                 }
             }
-            .sheet(item: Binding(
-                get: { selectedArtistName.map { ArtistNavTarget(name: $0) } },
-                set: { selectedArtistName = $0?.name }
-            )) { target in
-                NavigationStack {
-                    ArtistDetailView(artistName: target.name)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") { selectedArtistName = nil }
+            .sheet(isPresented: $showCreditsSheet) {
+                if let track = player.currentTrack {
+                    TrackCreditsSheet(
+                        track: track,
+                        onSelectArtist: { artistName in
+                            showCreditsSheet = false
+                            collapseAndNavigate {
+                                router.openArtist(artistName)
+                            }
+                        },
+                        onSelectAlbum: { album in
+                            showCreditsSheet = false
+                            collapseAndNavigate {
+                                router.openAlbum(album)
                             }
                         }
+                    )
+                    .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track))])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .presentationBackground(.ultraThinMaterial)
                 }
             }
         }
         .ignoresSafeArea()
+    }
+
+    private func collapseAndNavigate(_ navigate: @escaping () -> Void) {
+        onCollapse()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            navigate()
+        }
     }
 
     private static var hardwareSafeAreaInsets: UIEdgeInsets {
@@ -425,48 +446,21 @@ struct FullPlayerView: View {
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
                 if let track = player.currentTrack {
-                    let artists = track.artistList
-                    if artists.count > 1 {
-                        Menu {
-                            Section("选择要查看的艺人") {
-                                ForEach(artists, id: \.self) { name in
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        selectedArtistName = name
-                                    } label: {
-                                        Label(name, systemImage: "person.circle")
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(track.displayArtist)
-                                    .font(.system(size: 18))
-                                    .foregroundStyle(Color.white.opacity(0.76))
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Color.white.opacity(0.42))
-                            }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showCreditsSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(track.displayArtist)
+                                .font(.system(size: 18))
+                                .foregroundStyle(Color.white.opacity(0.76))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.42))
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            selectedArtistName = artists.first ?? ArtistNormalizer.primaryArtist(from: track.displayArtist)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(track.displayArtist)
-                                    .font(.system(size: 18))
-                                    .foregroundStyle(Color.white.opacity(0.76))
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Color.white.opacity(0.42))
-                            }
-                        }
-                        .buttonStyle(.plain)
                     }
+                    .buttonStyle(.plain)
                 }
             }
             Spacer()
@@ -1620,6 +1614,7 @@ private struct AlternativeSourcesSheet: View {
                                 }
                             }
                             .padding(.vertical, 2)
+                            .listRowBackground(Color.white.opacity(0.08))
                         }
                         if isLoading {
                             HStack(spacing: 10) {
@@ -1700,10 +1695,14 @@ private struct AlternativeSourcesSheet: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.clear)
             .navigationTitle("切换音源")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
@@ -1727,6 +1726,161 @@ private struct AlternativeSourcesSheet: View {
                 }
                 isLoading = false
             }
+        }
+    }
+}
+
+// MARK: - Spotify-style Liquid Glass Track Credits Sheet (Artists + Album)
+
+private struct TrackCreditsSheet: View {
+    let track: Track
+    let onSelectArtist: (String) -> Void
+    let onSelectAlbum: (PublicAlbum) -> Void
+
+    @EnvironmentObject private var library: LibraryStore
+    @State private var artistAvatars: [String: URL] = [:]
+
+    private var artists: [String] {
+        let list = track.artistList
+        if !list.isEmpty { return list }
+        let fallback = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+        return fallback.isEmpty ? [] : [fallback]
+    }
+
+    private var albumTitle: String {
+        let raw = TextDisplayConverter.display(track.album).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "未知专辑" && raw != "Unknown Album" {
+            return raw
+        }
+        return ""
+    }
+
+    static func preferredHeight(for track: Track) -> CGFloat {
+        let artistCount = max(1, track.artistList.count)
+        let hasAlbum = {
+            let raw = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !raw.isEmpty && raw != "未知专辑" && raw != "Unknown Album"
+        }()
+        let rows = artistCount + (hasAlbum ? 1 : 0)
+        return min(380, max(148, CGFloat(rows) * 66 + 44))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                ForEach(artists, id: \.self) { name in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelectArtist(name)
+                    } label: {
+                        HStack(spacing: 14) {
+                            artistAvatar(for: name)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(TextDisplayConverter.display(name))
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text("艺人")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            Spacer()
+                            Text("查看")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                                )
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !albumTitle.isEmpty {
+                    let album = PublicAlbum(
+                        id: 0,
+                        title: albumTitle,
+                        artist: track.displayArtist,
+                        artworkURL: track.artworkURL,
+                        trackCount: 0,
+                        releaseYear: nil
+                    )
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelectAlbum(album)
+                    } label: {
+                        HStack(spacing: 14) {
+                            ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(albumTitle)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(albumTitle.lowercased().contains("ep") ? "EP" : "专辑")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            Spacer()
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                library.toggleLike(track)
+                                GlassToastCenter.shared.show(
+                                    icon: library.isLiked(track) ? "checkmark.circle.fill" : "heart.slash",
+                                    title: library.isLiked(track) ? "已加入我喜欢的音乐" : "已取消喜欢",
+                                    subtitle: track.displayTitle
+                                )
+                            } label: {
+                                Image(systemName: library.isLiked(track) ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.system(size: 22, weight: .regular))
+                                    .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : .white.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
+        }
+        .scrollContentBackground(.hidden)
+        .task(id: track.id) {
+            for name in artists {
+                if Task.isCancelled { break }
+                if artistAvatars[name] != nil { continue }
+                let results = await AggregatedSearchService.searchAll(query: name)
+                if let matched = results.artists.first(where: { $0.artworkURL != nil })?.artworkURL {
+                    artistAvatars[name] = matched
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func artistAvatar(for name: String) -> some View {
+        if let url = artistAvatars[name] ?? (artists.count == 1 ? track.artworkURL : nil) {
+            ArtworkView(url: url, size: 46, cornerRadius: 23)
+        } else {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Text(String(name.prefix(1)).uppercased())
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 46, height: 46)
         }
     }
 }

@@ -32,6 +32,7 @@ struct LibraryView: View {
                 .padding(.bottom, 110)
             }
             .navigationTitle("资料库")
+            .appGlobalNavigationDestinations(tabIndex: 1)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

@@ -283,10 +283,13 @@ final class AudioPlayerManager: ObservableObject {
     private var artworkHealTask: Task<Void, Never>?
 
     /// 队列封面预取与修复：预热即将播放的封面，并为缺失/被清空占位封面的曲目按「歌名+歌手」回填正确专辑封面。
-    func healQueueArtwork(maxCount: Int = 40) {
-        let upcomingURLs = queue.dropFirst(max(0, currentIndex)).prefix(24).compactMap(\.artworkURL)
+    /// 限制为当前播放位置附近最多 8 首、2 并发，避免加载长歌单时突发数十次 iTunes 请求触发限流。
+    func healQueueArtwork(maxCount: Int = 8) {
+        let startIdx = max(0, currentIndex)
+        let upcomingURLs = queue.dropFirst(startIdx).prefix(24).compactMap(\.artworkURL)
         ArtworkImageCache.shared.prefetch(Array(upcomingURLs))
-        let targets: [(String, String, String)] = queue
+        let orderedSlice = Array(queue.dropFirst(startIdx)) + Array(queue.prefix(startIdx))
+        let targets: [(String, String, String)] = orderedSlice
             .filter { $0.artworkURL == nil }
             .prefix(maxCount)
             .map { ($0.id, $0.displayTitle, $0.displayArtist) }
@@ -296,7 +299,7 @@ final class AudioPlayerManager: ObservableObject {
             await withTaskGroup(of: (String, URL?).self) { group in
                 var iterator = targets.makeIterator()
                 var active = 0
-                while active < 4, let t = iterator.next() {
+                while active < 2, let t = iterator.next() {
                     group.addTask { (t.0, await ArtworkImageCache.shared.backfillArtworkURL(title: t.1, artist: t.2)) }
                     active += 1
                 }

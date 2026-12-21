@@ -158,8 +158,36 @@ enum LyricsService {
             }
         }
 
+        // Fallback: if title contains subtitle suffix like "来生戏 - 游戏《无间梦境》主题曲", strip suffix and retry once.
+        let strippedSubtitle = stripSubtitleSuffix(cleanTitle)
+        if !strippedSubtitle.isEmpty, strippedSubtitle.lowercased() != cleanTitle.lowercased() {
+            if let netease = await fetchBestFromNetEase(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration),
+               !netease.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "NetEase hit (stripped) for '\(strippedSubtitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
+                return convertForDisplay(netease)
+            }
+            if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: strippedSubtitle, cleanArtist: primaryArtist),
+               !lrc.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "LRCLIB fallback hit (stripped) for '\(strippedSubtitle)' (\(lrc.lines.count) lines)")
+                return convertForDisplay(lrc)
+            }
+        }
+
         await AppLogger.shared.log(.lyrics, "No lyrics found for '\(cleanTitle)'")
         return Result(lines: [], isSynced: false, sourceName: "无", hasTranslation: false)
+    }
+
+    private static func stripSubtitleSuffix(_ title: String) -> String {
+        var s = title
+        for sep in [" - ", " – ", " — ", "－", " (", "（", "《"] {
+            if let range = s.range(of: sep), range.lowerBound > s.startIndex {
+                let candidate = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if candidate.count >= 2 {
+                    s = candidate
+                }
+            }
+        }
+        return s
     }
 
     /// Manual search for user-triggered lyrics switching (Spotube-style).

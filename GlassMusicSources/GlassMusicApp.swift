@@ -1,6 +1,76 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+final class AppNavigationRouter: ObservableObject {
+    struct ArtistRoute: Identifiable, Hashable {
+        let id = UUID()
+        let tab: Int
+        let name: String
+    }
+
+    struct AlbumRoute: Identifiable, Hashable {
+        let id = UUID()
+        let tab: Int
+        let album: PublicAlbum
+    }
+
+    var activeTab: Int = 0
+    @Published var artistRoute: ArtistRoute?
+    @Published var albumRoute: AlbumRoute?
+
+    func openArtist(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        albumRoute = nil
+        artistRoute = ArtistRoute(tab: activeTab, name: trimmed)
+    }
+
+    func openAlbum(_ album: PublicAlbum) {
+        artistRoute = nil
+        albumRoute = AlbumRoute(tab: activeTab, album: album)
+    }
+}
+
+private struct AppGlobalNavigationModifier: ViewModifier {
+    let tabIndex: Int
+    @EnvironmentObject private var router: AppNavigationRouter
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(
+                item: Binding<AppNavigationRouter.ArtistRoute?>(
+                    get: { router.artistRoute?.tab == tabIndex ? router.artistRoute : nil },
+                    set: { newValue in
+                        if newValue == nil, router.artistRoute?.tab == tabIndex {
+                            router.artistRoute = nil
+                        }
+                    }
+                )
+            ) { route in
+                ArtistDetailView(artistName: route.name)
+            }
+            .navigationDestination(
+                item: Binding<AppNavigationRouter.AlbumRoute?>(
+                    get: { router.albumRoute?.tab == tabIndex ? router.albumRoute : nil },
+                    set: { newValue in
+                        if newValue == nil, router.albumRoute?.tab == tabIndex {
+                            router.albumRoute = nil
+                        }
+                    }
+                )
+            ) { route in
+                AppleMusicAlbumDetailView(album: route.album)
+            }
+    }
+}
+
+extension View {
+    func appGlobalNavigationDestinations(tabIndex: Int) -> some View {
+        modifier(AppGlobalNavigationModifier(tabIndex: tabIndex))
+    }
+}
+
 @main
 struct GlassMusicApp: App {
     @StateObject private var player = AudioPlayerManager()
@@ -9,6 +79,7 @@ struct GlassMusicApp: App {
     @StateObject private var downloads = DownloadManager()
     @StateObject private var plugins = PluginManager()
     @StateObject private var homeLayout = HomeLayoutStore()
+    @StateObject private var router = AppNavigationRouter()
 
     var body: some Scene {
         WindowGroup {
@@ -19,6 +90,7 @@ struct GlassMusicApp: App {
                 .environmentObject(downloads)
                 .environmentObject(plugins)
                 .environmentObject(homeLayout)
+                .environmentObject(router)
                 .tint(Color.white)
                 .toggleStyle(MonochromeSwitchToggleStyle())
                 .preferredColorScheme(.dark)
@@ -37,6 +109,7 @@ struct ContentView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var spotify: SpotifyService
+    @EnvironmentObject private var router: AppNavigationRouter
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
     @Namespace private var playerNamespace
@@ -55,6 +128,9 @@ struct ContentView: View {
             Tab("设置", systemImage: "gearshape.fill", value: 3) {
                 SettingsView()
             }
+        }
+        .onChange(of: selectedTab) { _, newValue in
+            router.activeTab = newValue
         }
         .tint(Color.white)
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -276,6 +352,7 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
+            .appGlobalNavigationDestinations(tabIndex: 3)
             .task {
                 diagnostics = await AudioDiagnosticsStore.shared.snapshot()
                 await refreshLogs()

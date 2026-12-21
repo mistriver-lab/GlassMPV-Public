@@ -1220,6 +1220,13 @@ enum AudioService {
         let expectedArtists = await expandedArtistAliases(for: expectedArtist)
         var searchQueries = [query]
         if !expectedTitle.isEmpty {
+            let primaryArtist = ArtistNormalizer.primaryArtist(from: expectedArtist)
+            if !primaryArtist.isEmpty, primaryArtist.lowercased() != expectedArtist.lowercased() {
+                let primaryQ = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: primaryArtist)
+                if !primaryQ.isEmpty && !searchQueries.contains(primaryQ) {
+                    searchQueries.append(primaryQ)
+                }
+            }
             if let latin = ArtistNormalizer.preferredLatinArtistAlias(for: expectedArtist) {
                 let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: latin)
                 if !alt.isEmpty && !searchQueries.contains(alt) {
@@ -1235,8 +1242,8 @@ enum AudioService {
                 }
             }
         }
-        if searchQueries.count > 2 {
-            searchQueries = Array(searchQueries.prefix(2))
+        if searchQueries.count > 3 {
+            searchQueries = Array(searchQueries.prefix(3))
         }
 
         func filterQualified(_ batch: [AudioCandidate], minConfidence: Double, maxDurationDiff: TimeInterval) -> [AudioCandidate] {
@@ -1455,10 +1462,161 @@ enum AudioService {
         return "\(statusStr)(af=\(af.count),fmt=\(fmts.count),cipher=\(hasCipher ? 1 : 0),sabr=\(hasSABR ? 1 : 0),hls=\(hasHLS ? 1 : 0))"
     }
 
+    private actor PureAudioFastPathCooldown {
+        private var consecutiveFailures = 0
+        private var cooldownUntil: Date = .distantPast
+
+        func isCoolingDown() -> Bool {
+            Date() < cooldownUntil
+        }
+
+        func recordSuccess() {
+            consecutiveFailures = 0
+            cooldownUntil = .distantPast
+        }
+
+        func recordFailure() -> Bool {
+            consecutiveFailures += 1
+            if consecutiveFailures >= 2 {
+                cooldownUntil = Date().addingTimeInterval(600)
+                return true
+            }
+            return false
+        }
+    }
+
+    private static let pureAudioFastPathCooldown = PureAudioFastPathCooldown()
+
+    /// Strictly extracts a pure-audio stream (`audio/mp4` such as itag 140 or HLS `.m3u8`) from InnerTube JSON,
+    /// deliberately skipping progressive `video/mp4` (itag 18) so the fast-path only succeeds on true pure audio.
+    static func extractInnerTubePureAudioOnly(from json: [String: Any]) -> (url: URL, format: AudioStreamFormat)? {
+        guard let streaming = json["streamingData"] as? [String: Any] else { return nil }
+        if let formats = streaming["adaptiveFormats"] as? [[String: Any]] {
+            let mp4 = formats.filter { format in
+                guard let mime = format["mimeType"] as? String,
+                      let urlString = format["url"] as? String, !urlString.isEmpty else { return false }
+                let lower = urlString.lowercased()
+                if lower.contains("sabr=1") || lower.contains("ump=1") { return false }
+                return mime.lowercased().contains("audio/mp4")
+            }
+            let sorted = mp4.sorted { a, b in
+                let a140 = (a["itag"] as? Int) == 140
+                let b140 = (b["itag"] as? Int) == 140
+                if a140 != b140 { return a140 }
+                return (a["bitrate"] as? Int ?? 0) > (b["bitrate"] as? Int ?? 0)
+            }
+            if let best = sorted.first, let urlString = best["url"] as? String, let url = URL(string: urlString) {
+                return (url, .aacMP4)
+            }
+        }
+        if let hls = streaming["hlsManifestUrl"] as? String, !hls.isEmpty, let url = URL(string: hls) {
+            return (url, .hls)
+        }
+        return nil
+    }
+
+    /// Scheme-1 Pure-Audio Fast Path: races non-SABR native InnerTube clients (`ANDROID_VR`, `IOS`, `IOS_MUSIC`)
+    /// with a tight 2.2s budget to grab `audio/mp4` (itag 140) or HLS before falling back to WKWebView.
+    private static func directPureAudioFastPath(videoID: String) async -> ResolvedAudio? {
+        if await pureAudioFastPathCooldown.isCoolingDown() { return nil }
+        guard let wwwURL = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else {
+            return nil
+        }
+        let pureClients = innerTubeClients.filter {
+            $0.name == "ANDROID_VR" || $0.name == "IOS" || $0.name == "IOS_MUSIC"
+        }
+        let visitorData = await fetchYouTubeVisitorData()
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 2.2) {
+            await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
+                for profile in pureClients {
+                    group.addTask {
+                        var req = URLRequest(url: wwwURL)
+                        req.httpMethod = "POST"
+                        req.timeoutInterval = 2.2
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                        req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+                        req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+                        req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+                        if let visitorData {
+                            req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+                        }
+                        var clientDict: [String: Any] = [
+                            "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",
+                        ]
+                        if let visitorData { clientDict["visitorData"] = visitorData }
+                        if let v = profile.deviceMake, !v.isEmpty { clientDict["deviceMake"] = v }
+                        if let v = profile.deviceModel, !v.isEmpty { clientDict["deviceModel"] = v }
+                        if let v = profile.osName, !v.isEmpty { clientDict["osName"] = v }
+                        if let v = profile.osVersion, !v.isEmpty { clientDict["osVersion"] = v }
+                        if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
+                        let body: [String: Any] = [
+                            "context": ["client": clientDict],
+                            "videoId": videoID,
+                            "contentCheckOk": true,
+                            "racyCheckOk": true,
+                        ]
+                        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                        do {
+                            let (data, _) = try await URLSession.shared.data(for: req)
+                            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                                return (nil, "\(profile.name): invalid JSON")
+                            }
+                            if let extracted = extractInnerTubePureAudioOnly(from: json),
+                               let cleanURL = YouTubeWebExtractor.sanitizeGoogleVideoURL(extracted.url.absoluteString) ?? (extracted.format == .hls ? extracted.url : nil) {
+                                let detail = "yt-pure:\(profile.name.lowercased())(\(extracted.format.rawValue)):\(videoID)"
+                                let audio = ResolvedAudio(
+                                    url: cleanURL,
+                                    source: .youtube,
+                                    format: extracted.format,
+                                    providerDetail: detail,
+                                    headers: ["User-Agent": profile.userAgent],
+                                    candidateID: "yt:\(videoID)"
+                                )
+                                return (audio, nil)
+                            }
+                            return (nil, "\(profile.name): \(summarizeInnerTubeRejection(from: json))")
+                        } catch {
+                            return (nil, "\(profile.name): \(error.localizedDescription)")
+                        }
+                    }
+                }
+                var reasons: [String] = []
+                for await result in group {
+                    if let audio = result.0 {
+                        group.cancelAll()
+                        return (audio, "")
+                    }
+                    if let r = result.1 { reasons.append(r) }
+                }
+                return (nil, reasons.joined(separator: " | "))
+            }
+        } ?? (nil, "2.2s timeout")
+
+        if let audio = outcome.audio {
+            let verdict = await probePlayable(audio, expectedDuration: nil)
+            if verdict.isValid {
+                await pureAudioFastPathCooldown.recordSuccess()
+                let meta = YouTubeWebExtractor.summarizeStreamURL(audio.url)
+                await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path hit \(videoID) via \(audio.providerDetail) [\(meta)]")
+                return audio
+            }
+            let tripped = await pureAudioFastPathCooldown.recordFailure()
+            await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path probe failed \(videoID): \(verdict.reason)\(tripped ? " (cooling down 10m)" : "")")
+            return nil
+        }
+        let tripped = await pureAudioFastPathCooldown.recordFailure()
+        await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path miss \(videoID): \(outcome.reason)\(tripped ? " (cooling down 10m)" : "")")
+        return nil
+    }
+
     private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
-        // Primary: native iOS silent WKWebView extractor (runs real YouTube JS / BotGuard / PoToken).
-        // Real-device logs confirmed naked InnerTube clients fail 100% behind proxy IPs ("The page needs to be reloaded" / bot check),
-        // wasting 1.5~2.9s before WebKit succeeds in ~1.1s. Running WebKit first eliminates that startup penalty.
+        // Scheme 1: Try non-SABR native pure-audio clients (ANDROID_VR / IOS / IOS_MUSIC) first with auto-cooldown.
+        if let pureAudio = await directPureAudioFastPath(videoID: videoID) {
+            await AudioDiagnosticsStore.shared.recordSuccess(provider: pureAudio.providerDetail)
+            return pureAudio
+        }
+        // Primary fallback: native iOS silent WKWebView extractor (runs real YouTube JS / BotGuard / PoToken).
         let webStart = Date()
         if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0, preferPureAudio: true) {
             if !shouldSkipStreamProbe(for: webAudio) {
