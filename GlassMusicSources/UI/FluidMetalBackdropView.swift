@@ -219,14 +219,22 @@ private enum FluidTextureBuilder {
     }
 }
 
+private struct SendableTextureBox: @unchecked Sendable {
+    let texture: MTLTexture
+}
+
+private struct SendableDeviceBox: @unchecked Sendable {
+    let device: MTLDevice
+}
+
 private actor FluidTextureLRU {
     static let shared = FluidTextureLRU()
-    private var cache: [URL: MTLTexture] = [:]
+    private var cache: [URL: SendableTextureBox] = [:]
     private var order: [URL] = []
 
-    func texture(for url: URL) -> MTLTexture? { cache[url] }
+    func texture(for url: URL) -> SendableTextureBox? { cache[url] }
 
-    func store(_ texture: MTLTexture, for url: URL) {
+    func store(_ box: SendableTextureBox, for url: URL) {
         if cache[url] == nil {
             order.append(url)
             while order.count > 6 {
@@ -234,7 +242,7 @@ private actor FluidTextureLRU {
                 cache.removeValue(forKey: evicted)
             }
         }
-        cache[url] = texture
+        cache[url] = box
     }
 }
 
@@ -390,19 +398,23 @@ private final class FluidBackdropUIView: UIView {
     private func loadTexture(for url: URL) {
         textureTask?.cancel()
         guard let device = pipeline?.device else { return }
+        let deviceBox = SendableDeviceBox(device: device)
         textureTask = Task { [weak self] in
             if let cached = await FluidTextureLRU.shared.texture(for: url) {
                 guard !Task.isCancelled, let self, self.currentURL == url else { return }
-                self.applyTexture(cached)
+                self.applyTexture(cached.texture)
                 return
             }
             guard let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled else { return }
-            let built: MTLTexture? = await Task.detached(priority: .userInitiated) {
-                FluidTextureBuilder.buildHalfFloatTexture(from: img, device: device)
+            let built: SendableTextureBox? = await Task.detached(priority: .userInitiated) {
+                guard let tex = FluidTextureBuilder.buildHalfFloatTexture(from: img, device: deviceBox.device) else {
+                    return nil
+                }
+                return SendableTextureBox(texture: tex)
             }.value
             guard !Task.isCancelled, let self, self.currentURL == url, let built else { return }
             await FluidTextureLRU.shared.store(built, for: url)
-            self.applyTexture(built)
+            self.applyTexture(built.texture)
         }
     }
 
