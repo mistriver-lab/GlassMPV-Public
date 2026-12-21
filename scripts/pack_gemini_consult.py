@@ -1,8 +1,9 @@
-"""Pack compact GlassMPV device log digests and Swift/Metal slices for Gemini.exe (4 Carbon) consultation."""
+"""Pack compact GlassMPV/GlassMusic device log digests and Swift/Metal slices for Chrome Web-Brain (agy-web-mcp) consultation."""
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
@@ -112,14 +113,14 @@ def build_consult_prompt(
     use_latest_log: bool = False,
     max_chars: int = 12000,
 ) -> str:
-    """Assemble a compact, constraint-aware consultation brief for Gemini.exe (4 Carbon + High)."""
+    """Assemble a compact, constraint-aware consultation brief for Chrome Web-Brain (agy-web-mcp)."""
     sections: list[str] = [
-        "# GlassMPV (iOS 26.0+ / Swift 6.0) 外脑会诊请求",
+        "# GlassMPV / GlassMusic (iOS 26.0+ / Swift 6.0) 网页外脑会诊包",
         "",
-        "## 1. 硬性工程约束（请严格遵守）",
+        "## 1. 硬性工程约束（请严格遵守，防止云端 CI 返工）",
         "- 架构：纯原生系统管线 (AVFoundation / VideoToolbox / CoreMedia / CoreVideo / Metal / SwiftUI) + 唯一受控 SPM `kingslay/FFmpegKit 9.0.2`（严禁引入 MPVUI 或其他第三方库）。",
-        "- 并发与锁：Swift 6.0 严格并发；严禁 `@Sendable` 闭包直接捕获 `super`；严禁 `DispatchQueue.main.sync`；`VTOpticalFlowEngine.swift` 异步任务区严禁直接 `.lock()/.unlock()`。",
-        "- SDK 隔离：仅真机提供的 VideoToolbox 光流/超分 API 必须使用 `#if !targetEnvironment(simulator)` 隔离，确保模拟器 `GlassMPVTests` 可编译。",
+        "- 并发与锁：Swift 6.0 严格并发；严禁 `@Sendable` 闭包直接捕获 `super`；严禁 `DispatchQueue.main.sync`；严禁在 `&&`/`||` 短路表达式内直接 `await`；`VTOpticalFlowEngine.swift` 异步任务区严禁直接 `.lock()/.unlock()`；跨隔离辅助方法须显式标 `nonisolated` 或 `@MainActor`。",
+        "- SDK 与视图边界：仅真机提供的 VideoToolbox 光流/超分 API 必须使用 `#if !targetEnvironment(simulator)` 隔离，确保模拟器 `GlassMPVTests` 可编译；SwiftUI 大视图须拆子视图防 type-checker 超时。",
         "",
         f"## 2. 本次会诊议题\n{topic.strip()}",
     ]
@@ -150,16 +151,46 @@ def build_consult_prompt(
         sections.append("\n\n".join(file_blocks))
 
     sections.append(
-        "## 5. 期望输出格式\n"
-        "1. 根因定位（结合日志指标与代码行号，不臆测未提供部分）。\n"
-        "2. 最小可落地修复方案（给出关键函数签名与精确修改点，注明 `#if !targetEnvironment(simulator)` 与 Swift 6 并发边界）。\n"
-        "3. 回归验证点（本地 `swift_preflight.py` / `GlassMPVTests` 关注项）。"
+        "## 5. 期望输出与回传契约 (AGY-Bus `handoff_to_agy_bus`)\n"
+        "1. 根因定位（结合日志指标与精确代码行号，不臆测未提供部分）。\n"
+        "2. 优先直接通过 `handoff_to_agy_bus` 传回 `delivery_mode: \"code_patch\"`（单批改动 `<= 4` 个文件；超 6 文件先出蓝图 + Phase 1 补丁），每个补丁给足上下文锚点并注明 Swift 6 并发与 `#if !targetEnvironment(simulator)` 边界。\n"
+        "3. 附带最小回归验证点（本地 `swift_preflight.py` + `pytest` + 对应 `XCTest` 断言）。"
     )
 
     result = "\n\n".join(sections)
     if len(result) > max_chars:
-        result = result[: max_chars - 60].rstrip() + "\n\n... [truncated to max_chars budget for Gemini.exe]"
+        result = result[: max_chars - 60].rstrip() + "\n\n... [truncated to max_chars budget for web-brain]"
     return result
+
+
+def _sanitize_task_slug(task: str, max_len: int = 24) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\s]+', "_", task.strip()).strip("_.")
+    if not cleaned:
+        return "会诊包"
+    return cleaned[:max_len].rstrip("_.")
+
+
+def write_desktop_drop_package(
+    prompt: str,
+    task: str,
+    *,
+    desktop_dir: Path | None = None,
+    app_name: str = "ipa开发",
+    now: datetime | None = None,
+) -> Path:
+    """Write consultation brief to 桌面/外脑投递箱/[HHMM]《app》_task.md and replace older packs for the same app."""
+    drop_root = (desktop_dir or (Path.home() / "Desktop")) / "外脑投递箱"
+    drop_root.mkdir(parents=True, exist_ok=True)
+    for old in drop_root.glob(f"*《{app_name}》_*.md"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    ts = (now or datetime.now()).strftime("%H%M")
+    slug = _sanitize_task_slug(task)
+    target = drop_root / f"[{ts}]《{app_name}》_{slug}.md"
+    target.write_text(prompt, encoding="utf-8")
+    return target
 
 
 def _copy_to_clipboard(text: str) -> bool:
@@ -179,7 +210,7 @@ def _copy_to_clipboard(text: str) -> bool:
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
-        description="Pack GlassMPV device log digest and Swift/Metal outlines for Gemini.exe consultation."
+        description="Pack GlassMPV/GlassMusic device log digest and Swift/Metal outlines for Chrome Web-Brain."
     )
     parser.add_argument("--topic", "-t", required=True, help="Concise technical issue or question")
     parser.add_argument(
@@ -191,8 +222,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--log", type=Path, help="Explicit GlassMPV-Log-*.txt path")
     parser.add_argument("--latest-log", action="store_true", help="Auto-include latest device log digest")
-    parser.add_argument("--max-chars", type=int, default=12000, help="Max prompt characters")
-    parser.add_argument("--out", type=Path, help="Write packed prompt to file")
+    parser.add_argument("--max-chars", type=int, default=24000, help="Max prompt characters (default 24000)")
+    parser.add_argument("--out", type=Path, help="Write packed prompt to explicit file path")
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="Write single-pack brief to Desktop/外脑投递箱/[HHMM]《ipa开发》_<topic>.md",
+    )
     parser.add_argument("--clip", action="store_true", help="Copy packed prompt to Windows clipboard")
     args = parser.parse_args(argv)
 
@@ -204,10 +240,17 @@ def main(argv: list[str] | None = None) -> int:
         max_chars=args.max_chars,
     )
 
+    wrote_file = False
+    if args.desktop:
+        drop_path = write_desktop_drop_package(prompt, args.topic)
+        print(f"[OK] Wrote web-brain drop pack ({len(prompt)} chars) -> {drop_path}")
+        wrote_file = True
+
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(prompt, encoding="utf-8")
         print(f"[OK] Wrote consult brief ({len(prompt)} chars) -> {args.out}")
+        wrote_file = True
 
     if args.clip:
         if _copy_to_clipboard(prompt):
@@ -215,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("[WARN] Clipboard copy failed; printed to stdout instead.", file=sys.stderr)
 
-    if not args.out:
+    if not wrote_file:
         print(prompt)
     return 0
 

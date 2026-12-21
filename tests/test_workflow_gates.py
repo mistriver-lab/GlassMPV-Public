@@ -260,4 +260,105 @@ def test_pack_gemini_consult_combines_log_and_swift_outline(tmp_path: Path):
     assert "v0.1.0-beta.47" in brief
     assert "InterpolationMode" in brief
     assert "#if !targetEnvironment(simulator)" in brief
+    assert "handoff_to_agy_bus" in brief
+    assert "Gemini.exe" not in brief
     assert len(brief) <= 6000
+
+
+def test_model_router_z_axis_web_brain_triggers_and_guards(tmp_path: Path):
+    # 1. Pure ops / docs must NEVER trigger web-brain
+    ops_rec = model_router.recommend_route(["STATE.md", "CHANGELOG.md"], prompt_text="查CI并更新STATE")
+    assert ops_rec.web_brain is False
+    assert "本地直出" in ops_rec.format_line()
+
+    # 2. Small GlassMusicSources/UI view stays Hydrogen (Medium) + local
+    small_ui = tmp_path / "GlassMusicSources" / "UI" / "SmallSheet.swift"
+    small_ui.parent.mkdir(parents=True)
+    small_ui.write_text("\n".join(["struct SmallSheet {}"] * 80), encoding="utf-8")
+    ui_rec = model_router.recommend_route(
+        ["GlassMusicSources/UI/SmallSheet.swift"],
+        repo_root=tmp_path,
+    )
+    assert ui_rec.model == "Hydrogen"
+    assert ui_rec.thinking == "Medium"
+    assert ui_rec.web_brain is False
+
+    # 3. Real large Swift file (>1200 lines) triggers web-brain offload
+    big_file = tmp_path / "GlassMusicSources" / "Services" / "HugeService.swift"
+    big_file.parent.mkdir(parents=True)
+    big_file.write_text("\n".join(["let line = 1"] * 1350), encoding="utf-8")
+    big_rec = model_router.recommend_route(
+        ["GlassMusicSources/Services/HugeService.swift"],
+        repo_root=tmp_path,
+    )
+    assert big_rec.web_brain is True
+    assert "4 Neon" in big_rec.web_brain_model
+    assert "1350行" in big_rec.web_brain_reason
+    assert "--desktop" in big_rec.web_brain_cmd
+
+    # 4. >=3 code files triggers web-brain
+    multi_rec = model_router.recommend_route(
+        [
+            "GlassMusicSources/Services/A.swift",
+            "GlassMusicSources/Services/B.swift",
+            "GlassMusicSources/UI/C.swift",
+        ]
+    )
+    assert multi_rec.web_brain is True
+    assert "3 个代码文件" in multi_rec.web_brain_reason
+
+    # 5. Device log investigation triggers web-brain with --latest-log
+    log_rec = model_router.recommend_route(
+        ["GlassMusicSources/Services/AudioService.swift"],
+        with_log=True,
+    )
+    assert log_rec.web_brain is True
+    assert "--latest-log" in log_rec.web_brain_cmd
+
+    # 6. First-turn high-entropy prompt signal triggers web-brain even before listing files
+    prompt_rec = model_router.recommend_route(
+        [],
+        prompt_text="这是日志目前链接速度慢一点，切换音源不知道播放哪一条",
+    )
+    assert prompt_rec.web_brain is True
+    assert "日志" in prompt_rec.web_brain_reason
+
+    # 7. Hard / 2+ failed rounds escalates web-brain to 4 Carbon
+    hard_rec = model_router.recommend_route(
+        ["Sources/Engine/VTOpticalFlowEngine.swift"],
+        failed_rounds=2,
+    )
+    assert hard_rec.web_brain is True
+    assert "4 Carbon" in hard_rec.web_brain_model
+
+
+def test_pack_gemini_consult_desktop_drop_replaces_old_pack_and_sanitizes(tmp_path: Path):
+    from datetime import datetime
+
+    drop_dir = tmp_path / "外脑投递箱"
+    drop_dir.mkdir()
+    old_pack = drop_dir / "[0900]《ipa开发》_旧包.md"
+    other_app_pack = drop_dir / "[0905]《其他工程》_保留.md"
+    old_pack.write_text("old", encoding="utf-8")
+    other_app_pack.write_text("keep", encoding="utf-8")
+
+    written = pack_gemini_consult.write_desktop_drop_package(
+        "# brief",
+        '切源/慢:日志?*"排查"',
+        desktop_dir=tmp_path,
+        app_name="ipa开发",
+        now=datetime(2026, 12, 21, 10, 15),
+    )
+    assert written.is_file()
+    assert written.name.startswith("[1015]《ipa开发》_")
+    assert not old_pack.exists()
+    assert other_app_pack.exists()
+    assert written.read_text(encoding="utf-8") == "# brief"
+
+
+def test_gemini_rule_contains_web_brain_z_axis_gate():
+    gemini_rule = (ROOT / ".agents" / "rules" / "GEMINI.md").read_text(encoding="utf-8")
+    assert "Z 轴外脑分流门禁" in gemini_rule
+    assert "pack_gemini_consult.py" in gemini_rule
+    assert "桌面/外脑投递箱" in gemini_rule
+    assert "GlassMusicSources/UI/" in gemini_rule
