@@ -1455,4 +1455,152 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(merged.recentTracks.count, 1)
         XCTAssertEqual(merged.madeForYou.count, 1)
     }
+
+    func testSpotifyPathfinderParseLibraryTracksMatchesSpotubeSchema() throws {
+        let jsonStr = """
+        {
+          "data": {
+            "me": {
+              "library": {
+                "tracks": {
+                  "totalCount": 2,
+                  "items": [
+                    {
+                      "addedAt": { "isoString": "2025-05-01T18:03:41Z" },
+                      "track": {
+                        "_uri": "spotify:track:7GVQS66ukm48XZVymA3ZUg",
+                        "data": {
+                          "name": "Midwest Indigo",
+                          "duration": { "totalMilliseconds": 196266 },
+                          "artists": {
+                            "items": [{ "profile": { "name": "Twenty One Pilots" } }]
+                          },
+                          "albumOfTrack": {
+                            "name": "Clancy",
+                            "coverArt": {
+                              "sources": [
+                                { "width": 64, "url": "https://i.scdn.co/image/small" },
+                                { "width": 300, "url": "https://i.scdn.co/image/med" }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "track": {
+                        "_uri": "spotify:track:badNullTrack",
+                        "data": { "name": null }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+        """
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any])
+        let parsed = SpotifyPathfinder.parseLibraryTracksJSON(root)
+        XCTAssertEqual(parsed.rawItemCount, 2)
+        XCTAssertEqual(parsed.totalCount, 2)
+        XCTAssertEqual(parsed.tracks.count, 1)
+        XCTAssertEqual(parsed.tracks[0].id, "sp:7GVQS66ukm48XZVymA3ZUg")
+        XCTAssertEqual(parsed.tracks[0].title, "Midwest Indigo")
+        XCTAssertEqual(parsed.tracks[0].artist, "Twenty One Pilots")
+        XCTAssertEqual(parsed.tracks[0].album, "Clancy")
+        XCTAssertEqual(parsed.tracks[0].artworkURL?.absoluteString, "https://i.scdn.co/image/med")
+        XCTAssertEqual(parsed.tracks[0].duration ?? 0, 196.266, accuracy: 0.01)
+    }
+
+    func testSpotifyPathfinderParseLibraryPlaylistsSkipsLikedPseudoPlaylist() throws {
+        let jsonStr = """
+        {
+          "data": {
+            "me": {
+              "libraryV3": {
+                "totalCount": 2,
+                "items": [
+                  {
+                    "item": {
+                      "_uri": "spotify:collection:tracks",
+                      "data": { "name": "Liked Songs" }
+                    }
+                  },
+                  {
+                    "item": {
+                      "_uri": "spotify:playlist:37i9dQZF1DXbYM3nMM0oPk",
+                      "data": {
+                        "name": "Daily Mix 1",
+                        "description": "<b>Made for you</b>",
+                        "images": {
+                          "items": [{ "sources": [{ "width": 300, "url": "https://i.scdn.co/image/pl1" }] }]
+                        },
+                        "ownerV2": { "data": { "name": "Spotify" } }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+        """
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any])
+        let parsed = SpotifyPathfinder.parseLibraryPlaylistsJSON(root)
+        XCTAssertEqual(parsed.rawItemCount, 2)
+        XCTAssertEqual(parsed.playlists.count, 1)
+        XCTAssertEqual(parsed.playlists[0].id, "37i9dQZF1DXbYM3nMM0oPk")
+        XCTAssertEqual(parsed.playlists[0].name, "Daily Mix 1")
+        XCTAssertEqual(parsed.playlists[0].description, "Made for you")
+        XCTAssertEqual(parsed.playlists[0].artworkURL?.absoluteString, "https://i.scdn.co/image/pl1")
+    }
+
+    func testSpotifyPathfinderParseHomeAndCookieExtraction() throws {
+        XCTAssertEqual(
+            SpotifyPathfinder.extractCookieValue(named: "sp_t", from: "sp_dc=abc; sp_t=tok123; path=/"),
+            "tok123"
+        )
+        let jsonStr = """
+        {
+          "data": {
+            "home": {
+              "sectionContainer": {
+                "sections": {
+                  "items": [
+                    {
+                      "uri": "spotify:section:shorts",
+                      "data": { "__typename": "HomeShortsSectionData" },
+                      "sectionItems": {
+                        "items": [
+                          {
+                            "uri": "spotify:playlist:pl_short",
+                            "content": {
+                              "data": {
+                                "uri": "spotify:playlist:pl_short",
+                                "name": "Discover Weekly",
+                                "images": { "items": [{ "sources": [{ "url": "https://i.scdn.co/image/dw" }] }] }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+        """
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any])
+        let sections = SpotifyPathfinder.parseHomeJSON(root)
+        XCTAssertEqual(sections.count, 1)
+        XCTAssertTrue(sections[0].isShortcut)
+        XCTAssertEqual(sections[0].items.first?.spotifyID, "pl_short")
+
+        let f1 = SpotifyNativeHomeFeed(sections: sections, likedTracks: [])
+        let f2 = SpotifyNativeHomeFeed(sections: sections, likedTracks: [Track(id: "sp:1", title: "A", artist: "B")])
+        XCTAssertNotEqual(f1.contentSignature, f2.contentSignature)
+    }
 }

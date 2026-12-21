@@ -304,7 +304,10 @@ final class SpotifyService: ObservableObject {
     private var isRefreshingWebToken = false
     private var activeTokenRefreshTask: Task<Bool, Never>?
     private var activeHomeFeedTask: Task<SpotifyNativeHomeFeed, Never>?
+    private var activeHomeFeedIsForce = false
     private var activeLikedTracksTask: Task<[Track], Never>?
+    private var activeLikedTracksIsForce = false
+    private var activePlaylistsTask: Task<[SpotifyPlaylist], Never>?
     private var webAPIRateLimitedUntil: Date?
     private var webAPIConsecutive429Count: Int = 0
     private var lastWebAPIRequestAt: Date = .distantPast
@@ -449,28 +452,167 @@ final class SpotifyService: ObservableObject {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    // MARK: - Spotube-Style Direct Pathfinder v2 Query Engine (Immune to Web API 429)
+
+    private func storedCookieHeader() -> String? {
+        guard let raw = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw.contains("=") ? raw : "sp_dc=\(raw)"
+    }
+
+    /// Executes a direct Spotube-style Pathfinder v2 persisted GraphQL query (`api-partner.spotify.com/pathfinder/v2/query`)
+    /// with automatic single-flight 401/403 token refresh and captured-hash -> built-in-hash fallback.
+    private func pathfinderQuery(
+        operationName: String,
+        variables: [String: Any],
+        defaultHash: String,
+        timeoutSeconds: TimeInterval = 12.0
+    ) async -> [String: Any]? {
+        guard let token = await validAccessToken(), !token.isEmpty else {
+            return nil
+        }
+        let cookieHeader = storedCookieHeader()
+        let hashes = SpotifyPathfinder.candidateHashes(for: operationName, defaultHash: defaultHash)
+        var currentToken = token
+        var didRefreshToken = false
+
+        for hash in hashes {
+            guard let bodyData = SpotifyPathfinder.buildQueryBody(
+                operationName: operationName,
+                variables: variables,
+                sha256Hash: hash
+            ) else {
+                continue
+            }
+            var attempt = 0
+            while attempt < 2 {
+                attempt += 1
+                let result = await SpotifyPathfinder.postQueryBody(
+                    bodyData,
+                    accessToken: currentToken,
+                    clientToken: clientToken,
+                    cookieHeader: cookieHeader,
+                    timeoutSeconds: timeoutSeconds
+                )
+                if result.statusCode == 401 || result.statusCode == 403 {
+                    guard !didRefreshToken else { return nil }
+                    didRefreshToken = true
+                    await AppLogger.shared.log(.spotify, "Pathfinder \(operationName) HTTP \(result.statusCode), refreshing token (single-flight)")
+                    let refreshed = await refreshTokenSingleFlight()
+                    guard refreshed, let freshToken = accessToken, !freshToken.isEmpty else { return nil }
+                    currentToken = freshToken
+                    continue
+                }
+                if let data = result.data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if SpotifyPathfinder.isPersistedQueryNotFound(json) {
+                        SpotifyPathfinder.clearCapturedHash(for: operationName)
+                        break // try next hash
+                    }
+                    if let dataObj = json["data"] as? [String: Any], !dataObj.isEmpty {
+                        return json
+                    }
+                }
+                break
+            }
+        }
+        return nil
+    }
+
     // MARK: - API
 
     func fetchProfile() async {
-        do {
-            let profile: SpotifyUserProfile = try await authorizedGET("/me")
+        if !isWebAPIRateLimited {
+            do {
+                let profile: SpotifyUserProfile = try await authorizedGET("/me")
+                userProfile = profile
+                return
+            } catch {
+                // Fall through to Pathfinder profileAttributes without clearing existing userProfile
+            }
+        }
+        if let root = await pathfinderQuery(
+            operationName: "profileAttributes",
+            variables: [:],
+            defaultHash: SpotifyPathfinder.Hashes.profileAttributes
+        ),
+           let profile = SpotifyPathfinder.parseProfileJSON(root) {
             userProfile = profile
-        } catch {
-            userProfile = nil
         }
     }
 
-    func fetchPlaylists() async -> [SpotifyPlaylist] {
-        do {
-            let page: SpotifyPaging<SpotifyPlaylist> = try await authorizedGET("/me/playlists?limit=50")
-            let items = page.items ?? []
-            if !items.isEmpty {
-                cachedPlaylists = items
-            }
-            return items.isEmpty ? cachedPlaylists : items
-        } catch {
-            return cachedPlaylists
+    func fetchPlaylists(forceRefresh: Bool = false) async -> [SpotifyPlaylist] {
+        if !forceRefresh, let existing = activePlaylistsTask {
+            return await existing.value
         }
+        let task = Task<[SpotifyPlaylist], Never> { @MainActor in
+            await self.performFetchPlaylists(forceRefresh: forceRefresh)
+        }
+        activePlaylistsTask = task
+        let items = await task.value
+        if activePlaylistsTask == task {
+            activePlaylistsTask = nil
+        }
+        return items
+    }
+
+    private func performFetchPlaylists(forceRefresh: Bool) async -> [SpotifyPlaylist] {
+        // Tier 1 (Spotube-style): Direct Pathfinder v2 `libraryV3` (immune to Web API 429)
+        var pfPlaylists: [SpotifyPlaylist] = []
+        var seenIDs = Set<String>()
+        var offset = 0
+        let pageSize = 50
+        while offset < 250 {
+            let variables: [String: Any] = [
+                "filters": ["Playlists"],
+                "order": NSNull(),
+                "textFilter": "",
+                "features": [String](),
+                "limit": pageSize,
+                "offset": offset,
+                "flatten": true,
+                "expandedFolders": [String](),
+                "folderUri": NSNull(),
+                "includeFoldersWhenFlattening": true,
+            ]
+            guard let root = await pathfinderQuery(
+                operationName: "libraryV3",
+                variables: variables,
+                defaultHash: SpotifyPathfinder.Hashes.libraryV3
+            ) else {
+                break
+            }
+            let parsed = SpotifyPathfinder.parseLibraryPlaylistsJSON(root)
+            for pl in parsed.playlists where seenIDs.insert(pl.id).inserted {
+                pfPlaylists.append(pl)
+            }
+            if parsed.rawItemCount < pageSize { break }
+            if let total = parsed.totalCount, offset + pageSize >= total { break }
+            offset += pageSize
+        }
+        if !pfPlaylists.isEmpty {
+            cachedPlaylists = pfPlaylists
+            await AppLogger.shared.log(.spotify, "Pathfinder libraryV3 loaded \(pfPlaylists.count) playlists")
+            return pfPlaylists
+        }
+
+        // Tier 2: Web API fallback only when not rate-limited
+        if !isWebAPIRateLimited {
+            do {
+                let page: SpotifyPaging<SpotifyPlaylist> = try await authorizedGET("/me/playlists?limit=50")
+                let items = page.items ?? []
+                if !items.isEmpty {
+                    cachedPlaylists = items
+                    return items
+                }
+            } catch {
+                // Fall through to cache
+            }
+        }
+        return forceRefresh ? cachedPlaylists : cachedPlaylists
     }
 
     /// Spotify's own generated recommendation playlists (the algorithm the
@@ -518,7 +660,45 @@ final class SpotifyService: ObservableObject {
             return cached
         }
 
-        // Skip Tier 1 for algorithmic Spotify playlists (37i9dQZF1...) or when Web API is cooling down from HTTP 429.
+        // Tier 1 (Spotube-style): Direct Pathfinder v2 `fetchPlaylist` (works for private playlists, Daily Mix, and 429 sessions)
+        var pfTracks: [Track] = []
+        var pfSeen = Set<String>()
+        var pfOffset = 0
+        let pfLimit = 100
+        while pfOffset < 300 {
+            let vars: [String: Any] = [
+                "uri": "spotify:playlist:\(cleanID)",
+                "offset": pfOffset,
+                "limit": pfLimit,
+                "enableWatchFeedEntrypoint": true,
+            ]
+            guard let root = await pathfinderQuery(
+                operationName: "fetchPlaylist",
+                variables: vars,
+                defaultHash: SpotifyPathfinder.Hashes.fetchPlaylist
+            ) else {
+                break
+            }
+            let parsed = SpotifyPathfinder.parsePlaylistTracksJSON(root)
+            for t in parsed.tracks where pfSeen.insert(t.id).inserted {
+                pfTracks.append(t)
+            }
+            if parsed.rawItemCount < pfLimit { break }
+            if let total = parsed.totalCount, pfOffset + pfLimit >= total { break }
+            pfOffset += pfLimit
+        }
+        if !pfTracks.isEmpty {
+            if let placeholder = Self.detectPlaceholderArtworkURL(in: pfTracks, playlistArtworkURL: playlistArtworkURL) {
+                for idx in pfTracks.indices where pfTracks[idx].artworkURL?.absoluteString == placeholder {
+                    pfTracks[idx].artworkURL = nil
+                }
+            }
+            playlistTracksCache[cleanID] = pfTracks
+            await AppLogger.shared.log(.metadata, "Spotify Direct Pathfinder loaded \(pfTracks.count) tracks for playlist \(cleanID)")
+            return pfTracks
+        }
+
+        // Skip Web API for algorithmic Spotify playlists (37i9dQZF1...) or when Web API is cooling down from HTTP 429.
         let skipWebAPI = cleanID.hasPrefix("37i9dQZF1") || isWebAPIRateLimited
         if !skipWebAPI {
             do {
@@ -890,25 +1070,61 @@ final class SpotifyService: ObservableObject {
         return result
     }
 
-    func fetchLikedTracks() async -> [Track] {
-        if let existing = activeLikedTracksTask {
+    func fetchLikedTracks(forceRefresh: Bool = false) async -> [Track] {
+        if let existing = activeLikedTracksTask, (!forceRefresh || activeLikedTracksIsForce) {
             return await existing.value
         }
         let task = Task<[Track], Never> { @MainActor in
-            await self.performFetchLikedTracks()
+            await self.performFetchLikedTracks(forceRefresh: forceRefresh)
         }
         activeLikedTracksTask = task
+        activeLikedTracksIsForce = forceRefresh
         let tracks = await task.value
-        activeLikedTracksTask = nil
+        if activeLikedTracksTask == task {
+            activeLikedTracksTask = nil
+            activeLikedTracksIsForce = false
+        }
         return tracks
     }
 
-    private func performFetchLikedTracks() async -> [Track] {
-        if isWebAPIRateLimited, !cachedLikedTracks.isEmpty {
+    private func performFetchLikedTracks(forceRefresh: Bool) async -> [Track] {
+        if !forceRefresh, !cachedLikedTracks.isEmpty {
             return cachedLikedTracks
         }
+
+        // Tier 1 (Spotube-style): Direct Pathfinder v2 `fetchLibraryTracks` (paginated, immune to Web API 429)
+        var pfTracks: [Track] = []
+        var pfSeen = Set<String>()
+        var pfOffset = 0
+        let pfLimit = 50
+        while pfOffset < 2000 {
+            let vars: [String: Any] = [
+                "offset": pfOffset,
+                "limit": pfLimit,
+            ]
+            guard let root = await pathfinderQuery(
+                operationName: "fetchLibraryTracks",
+                variables: vars,
+                defaultHash: SpotifyPathfinder.Hashes.fetchLibraryTracks
+            ) else {
+                break
+            }
+            let parsed = SpotifyPathfinder.parseLibraryTracksJSON(root)
+            for t in parsed.tracks where pfSeen.insert(t.id).inserted {
+                pfTracks.append(t)
+            }
+            if parsed.rawItemCount < pfLimit { break }
+            if let total = parsed.totalCount, pfOffset + pfLimit >= total { break }
+            pfOffset += pfLimit
+        }
+        if !pfTracks.isEmpty {
+            cachedLikedTracks = pfTracks
+            await AppLogger.shared.log(.spotify, "Pathfinder fetchLibraryTracks loaded \(pfTracks.count) liked tracks")
+            return pfTracks
+        }
+
+        // Tier 2: Web API `/me/tracks` fallback only when not rate-limited
         if !isWebAPIRateLimited {
-            // 分页拉取已点赞歌曲，遇 429 立即熔断并保留已拉取结果，避免连续突发触发限流
             var all: [Track] = []
             var offset = 0
             while offset < 3000 {
@@ -925,20 +1141,17 @@ final class SpotifyService: ObservableObject {
                 return all
             }
         }
-        if !cachedLikedTracks.isEmpty {
-            return cachedLikedTracks
-        }
-        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let rawCookie, !rawCookie.isEmpty {
-            let cookieHeader = rawCookie.contains("sp_dc=") ? rawCookie : "sp_dc=\(rawCookie)"
+
+        // Tier 3: Silent WKWebView fallback only if Direct Pathfinder & Web API both returned empty
+        if let cookieHeader = storedCookieHeader() {
             let bridged = await SpotifyWebTokenBridge.shared.fetchLikedTracks(
                 usingCookieHeader: cookieHeader,
-                timeoutSeconds: 14.0
+                timeoutSeconds: 10.0,
+                forceRefresh: forceRefresh
             )
             if !bridged.isEmpty {
                 cachedLikedTracks = bridged
-                await AppLogger.shared.log(.spotify, "Spotify Pathfinder loaded \(bridged.count) liked tracks")
+                await AppLogger.shared.log(.spotify, "Spotify WKWebView Pathfinder loaded \(bridged.count) liked tracks")
                 return bridged
             }
         }
@@ -980,6 +1193,29 @@ final class SpotifyService: ObservableObject {
     }
 
     func fetchSavedAlbums() async -> [SpotifyAlbum] {
+        let variables: [String: Any] = [
+            "filters": ["Albums"],
+            "order": NSNull(),
+            "textFilter": "",
+            "features": [String](),
+            "limit": 24,
+            "offset": 0,
+            "flatten": true,
+            "expandedFolders": [String](),
+            "folderUri": NSNull(),
+            "includeFoldersWhenFlattening": true,
+        ]
+        if let root = await pathfinderQuery(
+            operationName: "libraryV3",
+            variables: variables,
+            defaultHash: SpotifyPathfinder.Hashes.libraryV3
+        ) {
+            let pfAlbums = SpotifyPathfinder.parseLibraryAlbumsJSON(root)
+            if !pfAlbums.isEmpty {
+                return pfAlbums
+            }
+        }
+        guard !isWebAPIRateLimited else { return [] }
         do {
             let page: SpotifyPaging<SpotifySavedAlbumItem> = try await authorizedGET("/me/albums?limit=16")
             return (page.items ?? []).compactMap { $0.album }
@@ -997,8 +1233,8 @@ final class SpotifyService: ObservableObject {
         }
     }
 
-    /// Fetches Web API home shelves sequentially with immediate 429 circuit-breaking
-    /// and stale-while-revalidate caching so rate-limited sessions keep previously loaded library data.
+    /// Fetches Spotify personal library shelves Pathfinder-first (Spotube architecture: `libraryV3` + `fetchLibraryTracks`)
+    /// so Playlists, Liked Songs, and Saved Albums always sync cleanly even when `api.spotify.com/v1` returns HTTP 429.
     private func fetchHomeWebAPIShelves(forceRefresh: Bool = false) async -> (
         playlists: [SpotifyPlaylist],
         liked: [Track],
@@ -1011,88 +1247,49 @@ final class SpotifyService: ObservableObject {
         let prev = cachedHomeShelves
         if !forceRefresh,
            let prev,
-           Date().timeIntervalSince(prev.fetchedAt) < 300,
+           Date().timeIntervalSince(prev.fetchedAt) < 180,
            (!prev.playlists.isEmpty || !prev.liked.isEmpty) {
             return (prev.playlists, prev.liked, prev.recent, prev.topArtists, prev.topTracks, prev.savedAlbums, prev.newReleases)
         }
-        if isWebAPIRateLimited {
-            if let prev {
-                let liked = prev.liked.isEmpty ? await fetchLikedTracks() : prev.liked
-                return (prev.playlists, liked, prev.recent, prev.topArtists, prev.topTracks, prev.savedAlbums, prev.newReleases)
-            }
-            let liked = await fetchLikedTracks()
-            return (cachedPlaylists, liked, [], [], [], [], [])
-        }
-        let fetchedPlaylists = await fetchPlaylists()
+
+        // Phase 1: Spotube Direct Pathfinder v2 calls in parallel (zero Web API 429 impact)
+        async let pfPlaylistsTask = fetchPlaylists(forceRefresh: forceRefresh)
+        async let pfLikedTask = fetchLikedTracks(forceRefresh: forceRefresh)
+        async let pfAlbumsTask = fetchSavedAlbums()
+
+        let fetchedPlaylists = await pfPlaylistsTask
+        let fetchedLiked = await pfLikedTask
+        let fetchedSavedAlbums = await pfAlbumsTask
+
         let allPlaylists = fetchedPlaylists.isEmpty ? (prev?.playlists ?? cachedPlaylists) : fetchedPlaylists
-        let fetchedLiked = await fetchLikedTracks()
         let likedTracks = fetchedLiked.isEmpty ? (prev?.liked ?? cachedLikedTracks) : fetchedLiked
-        if isWebAPIRateLimited {
-            return (
-                allPlaylists,
-                likedTracks,
-                prev?.recent ?? [],
-                prev?.topArtists ?? [],
-                prev?.topTracks ?? [],
-                prev?.savedAlbums ?? [],
-                prev?.newReleases ?? []
-            )
-        }
-        let fetchedRecent = await fetchRecentlyPlayed()
-        let recentTracks = fetchedRecent.isEmpty ? (prev?.recent ?? []) : fetchedRecent
-        if isWebAPIRateLimited {
-            return (
-                allPlaylists,
-                likedTracks,
-                recentTracks,
-                prev?.topArtists ?? [],
-                prev?.topTracks ?? [],
-                prev?.savedAlbums ?? [],
-                prev?.newReleases ?? []
-            )
-        }
-        let fetchedTopArtists = await fetchTopArtists()
-        let topArtists = fetchedTopArtists.isEmpty ? (prev?.topArtists ?? []) : fetchedTopArtists
-        if isWebAPIRateLimited {
-            return (
-                allPlaylists,
-                likedTracks,
-                recentTracks,
-                topArtists,
-                prev?.topTracks ?? [],
-                prev?.savedAlbums ?? [],
-                prev?.newReleases ?? []
-            )
-        }
-        let fetchedTopTracks = await fetchTopTracks()
-        let topTracks = fetchedTopTracks.isEmpty ? (prev?.topTracks ?? []) : fetchedTopTracks
-        if isWebAPIRateLimited {
-            return (
-                allPlaylists,
-                likedTracks,
-                recentTracks,
-                topArtists,
-                topTracks,
-                prev?.savedAlbums ?? [],
-                prev?.newReleases ?? []
-            )
-        }
-        let fetchedSavedAlbums = await fetchSavedAlbums()
         let savedAlbums = fetchedSavedAlbums.isEmpty ? (prev?.savedAlbums ?? []) : fetchedSavedAlbums
-        if isWebAPIRateLimited {
-            return (
-                allPlaylists,
-                likedTracks,
-                recentTracks,
-                topArtists,
-                topTracks,
-                savedAlbums,
-                prev?.newReleases ?? []
-            )
+
+        // Phase 2: Optional Web API extras (only when Web API is NOT cooling down and cache is stale)
+        var recentTracks = prev?.recent ?? []
+        var topArtists = prev?.topArtists ?? []
+        var topTracks = prev?.topTracks ?? []
+        var newReleases = prev?.newReleases ?? []
+
+        let extrasStale = prev == nil || Date().timeIntervalSince(prev!.fetchedAt) >= 600
+        if !isWebAPIRateLimited && (forceRefresh || extrasStale) {
+            let fetchedRecent = await fetchRecentlyPlayed()
+            if !fetchedRecent.isEmpty { recentTracks = fetchedRecent }
+            if !isWebAPIRateLimited {
+                let fetchedTopArtists = await fetchTopArtists()
+                if !fetchedTopArtists.isEmpty { topArtists = fetchedTopArtists }
+            }
+            if !isWebAPIRateLimited {
+                let fetchedTopTracks = await fetchTopTracks()
+                if !fetchedTopTracks.isEmpty { topTracks = fetchedTopTracks }
+            }
+            if !isWebAPIRateLimited && savedAlbums.isEmpty {
+                let fetchedNewReleases = await fetchNewReleases()
+                if !fetchedNewReleases.isEmpty { newReleases = fetchedNewReleases }
+            }
         }
-        let fetchedNewReleases = await fetchNewReleases()
-        let newReleases = fetchedNewReleases.isEmpty ? (prev?.newReleases ?? []) : fetchedNewReleases
-        if !allPlaylists.isEmpty || !likedTracks.isEmpty || !recentTracks.isEmpty {
+
+        if !allPlaylists.isEmpty || !likedTracks.isEmpty || !recentTracks.isEmpty || !savedAlbums.isEmpty {
             cachedHomeShelves = CachedHomeWebAPIShelves(
                 playlists: allPlaylists,
                 liked: likedTracks,
@@ -1107,103 +1304,103 @@ final class SpotifyService: ObservableObject {
         return (allPlaylists, likedTracks, recentTracks, topArtists, topTracks, savedAlbums, newReleases)
     }
 
-    /// Fetches authentic Spotify native Home feed (Spotube-style Pathfinder home sections + real Spotify Web API),
-    /// without mixing Apple RSS / iTunes fallback data.
+    /// Fetches authentic Spotify native Home feed (Spotube-style Direct Pathfinder v2 `home` + `libraryV3` + `fetchLibraryTracks`),
+    /// without mixing Apple RSS / iTunes fallback data and with single-flight coalescing to prevent WKWebView races.
     func fetchNativeHomeFeed(forceRefresh: Bool = false) async -> SpotifyNativeHomeFeed {
-        if !forceRefresh, let existing = activeHomeFeedTask {
+        if let existing = activeHomeFeedTask, (!forceRefresh || activeHomeFeedIsForce) {
             return await existing.value
         }
         let task = Task<SpotifyNativeHomeFeed, Never> { @MainActor in
             await self.performFetchNativeHomeFeed(forceRefresh: forceRefresh)
         }
         activeHomeFeedTask = task
+        activeHomeFeedIsForce = forceRefresh
         let feed = await task.value
         if activeHomeFeedTask == task {
             activeHomeFeedTask = nil
+            activeHomeFeedIsForce = false
         }
         return feed
     }
 
     private func performFetchNativeHomeFeed(forceRefresh: Bool) async -> SpotifyNativeHomeFeed {
-        let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let cookieHeader: String? = (rawCookie?.isEmpty == false)
-            ? (rawCookie!.contains("sp_dc=") ? rawCookie! : "sp_dc=\(rawCookie!)")
-            : nil
+        let cookieHeader = storedCookieHeader()
 
-        let hasValidToken = isLoggedIn
-            && !(accessToken ?? "").isEmpty
-            && (tokenExpiry ?? .distantPast) > Date()
-
-        // Spotube-style Direct Pathfinder Fast Path:
-        // If we already have a valid token + captured Pathfinder `home` persisted query template,
-        // POST directly to `api-partner.spotify.com/pathfinder` over URLSession (~0.4s, zero WKWebView, zero IndexedDB staleness).
-        var directSections: [SpotifyNativeHomeSection] = []
-        if hasValidToken, let tok = accessToken {
-            directSections = await SpotifyWebTokenBridge.fetchDirectPathfinderHome(
-                accessToken: tok,
-                clientToken: clientToken
-            )
-            if !directSections.isEmpty {
-                await AppLogger.shared.log(.spotify, "Direct Pathfinder Home succeeded: \(directSections.count) sections (forceRefresh=\(forceRefresh))")
-            }
+        // Ensure we have a fresh Bearer token BEFORE launching Direct Pathfinder (fixes post-sleep expired token)
+        var currentToken = await validAccessToken()
+        if (currentToken ?? "").isEmpty, cookieHeader != nil {
+            _ = await refreshTokenSingleFlight()
+            currentToken = accessToken
         }
 
-        // Only launch WKWebView if direct Pathfinder was unavailable or returned empty (e.g., first boot or rotated sha256Hash).
-        let needsWebViewFallback = directSections.isEmpty
-        async let pathfinderTask: SpotifyWebTokenBridge.WebHomeCapture = {
-            if needsWebViewFallback {
-                return await SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
-                    usingCookieHeader: cookieHeader,
-                    timeoutSeconds: 20.0,
-                    forceRefresh: forceRefresh
-                )
+        // Phase 1 (Spotube-style Direct Pathfinder v2): run `home` + personal `libraryV3`/`fetchLibraryTracks` in parallel!
+        async let directHomeTask: [SpotifyNativeHomeSection] = {
+            guard let tok = currentToken, !tok.isEmpty else { return [] }
+            let spT = SpotifyPathfinder.extractCookieValue(named: "sp_t", from: cookieHeader) ?? ""
+            let vars: [String: Any] = [
+                "timeZone": TimeZone.current.identifier,
+                "sp_t": spT,
+                "facet": "",
+                "sectionItemsLimit": 50,
+            ]
+            // Try Spotube dynamic/built-in Pathfinder v2 `home` first
+            if let root = await self.pathfinderQuery(
+                operationName: "home",
+                variables: vars,
+                defaultHash: SpotifyPathfinder.Hashes.home,
+                timeoutSeconds: 10.0
+            ) {
+                let parsed = SpotifyPathfinder.parseHomeJSON(root)
+                if !parsed.isEmpty {
+                    await AppLogger.shared.log(.spotify, "Direct Pathfinder Home v2 succeeded: \(parsed.count) sections (forceRefresh=\(forceRefresh))")
+                    return parsed
+                }
             }
-            return SpotifyWebTokenBridge.WebHomeCapture(sections: directSections, token: nil, clientToken: nil)
+            // Fallback to previously captured raw template if schema/variables differ
+            let templateSections = await SpotifyWebTokenBridge.fetchDirectPathfinderHome(
+                accessToken: tok,
+                clientToken: self.clientToken,
+                cookieHeader: cookieHeader
+            )
+            if !templateSections.isEmpty {
+                await AppLogger.shared.log(.spotify, "Direct Pathfinder Home template succeeded: \(templateSections.count) sections (forceRefresh=\(forceRefresh))")
+            }
+            return templateSections
         }()
 
-        var allPlaylists: [SpotifyPlaylist] = []
-        var likedTracks: [Track] = []
-        var recentTracks: [Track] = []
-        var topArtists: [SpotifyArtist] = []
-        var topTracks: [Track] = []
-        var savedAlbums: [SpotifyAlbum] = []
-        var newReleases: [SpotifyAlbum] = []
+        async let shelvesTask = fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
 
-        if hasValidToken {
-            let shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
-            allPlaylists = shelves.playlists
-            likedTracks = shelves.liked
-            recentTracks = shelves.recent
-            topArtists = shelves.topArtists
-            topTracks = shelves.topTracks
-            savedAlbums = shelves.savedAlbums
-            newReleases = shelves.newReleases
-        }
+        var pathfinderSections = await directHomeTask
+        var shelves = await shelvesTask
 
-        let homeCapture = await pathfinderTask
-        let pathfinderSections = homeCapture.sections
-
-        // Apply freshly captured token from the single Pathfinder pass, then fetch Web API shelves if we hadn't yet.
-        if let freshToken = homeCapture.token, !freshToken.isEmpty {
-            _ = await applyWebSession(
-                accessToken: freshToken,
-                clientToken: homeCapture.clientToken,
-                expiresAtMs: nil,
-                spDcCookie: cookieHeader ?? ""
+        // Phase 2: Only launch hidden WKWebView if Direct Pathfinder Home returned empty (e.g. first boot or rotated hash).
+        if pathfinderSections.isEmpty {
+            let homeCapture = await SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
+                usingCookieHeader: cookieHeader,
+                timeoutSeconds: 18.0,
+                forceRefresh: forceRefresh
             )
+            pathfinderSections = homeCapture.sections
+            if let freshToken = homeCapture.token, !freshToken.isEmpty {
+                _ = await applyWebSession(
+                    accessToken: freshToken,
+                    clientToken: homeCapture.clientToken,
+                    expiresAtMs: nil,
+                    spDcCookie: cookieHeader ?? ""
+                )
+                if shelves.playlists.isEmpty && shelves.liked.isEmpty {
+                    shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
+                }
+            }
         }
 
-        if !hasValidToken, isLoggedIn, let token = accessToken, !token.isEmpty {
-            let shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
-            allPlaylists = shelves.playlists
-            likedTracks = shelves.liked
-            recentTracks = shelves.recent
-            topArtists = shelves.topArtists
-            topTracks = shelves.topTracks
-            savedAlbums = shelves.savedAlbums
-            newReleases = shelves.newReleases
-        }
+        let allPlaylists = shelves.playlists
+        let likedTracks = shelves.liked
+        let recentTracks = shelves.recent
+        let topArtists = shelves.topArtists
+        let topTracks = shelves.topTracks
+        let savedAlbums = shelves.savedAlbums
+        let newReleases = shelves.newReleases
 
         await AppLogger.shared.log(.spotify, "Native Home feed: pathfinder=\(pathfinderSections.count) sections, playlists=\(allPlaylists.count), liked=\(likedTracks.count), recent=\(recentTracks.count)")
 
@@ -1276,7 +1473,7 @@ final class SpotifyService: ObservableObject {
         var syncedCount = 0
         var totalTracks = 0
 
-        var liked = await fetchLikedTracks()
+        var liked = await fetchLikedTracks(forceRefresh: true)
         if liked.isEmpty {
             let feed = fallbackFeed ?? Self.loadCachedHomeFeed()
             if let cachedLiked = feed?.likedTracks, !cachedLiked.isEmpty {
@@ -1289,7 +1486,7 @@ final class SpotifyService: ObservableObject {
             syncedCount += 1
             totalTracks += liked.count
         }
-        var playlists = await fetchPlaylists()
+        var playlists = await fetchPlaylists(forceRefresh: true)
         // Spotube-style Pathfinder v2 libraryV3 fallback when api.spotify.com/v1/me/playlists is restricted or returns empty.
         if playlists.isEmpty, let cookieHeader {
             syncProgressMessage = "正在通过 Spotify Web 通道读取歌单列表…"
@@ -1344,7 +1541,7 @@ final class SpotifyService: ObservableObject {
         let targets = Array(playlists.prefix(15))
         for (idx, pl) in targets.enumerated() {
             syncProgressMessage = "正在同步 Spotify 歌单 (\(idx + 1)/\(targets.count))：\(pl.name)"
-            var tracks = await fetchPlaylistTracks(pl.id)
+            var tracks = await fetchPlaylistTracksFast(pl.id, playlistArtworkURL: pl.artworkURL, force: true)
             if tracks.isEmpty, let publicFallback = await PublicMetadataService.fetchPublicSpotifyPlaylist(id: pl.id) {
                 tracks = publicFallback.tracks
             }
@@ -1896,6 +2093,16 @@ struct SpotifyNativeHomeFeed: Sendable {
             && savedAlbums.isEmpty && newReleases.isEmpty
     }
 
+    var contentSignature: String {
+        let secSig = sections.prefix(4).map { sec in
+            let ids = sec.items.prefix(3).map(\.spotifyID).joined(separator: ",")
+            return "\(sec.title)[\(ids)]"
+        }.joined(separator: "|")
+        let plSig = playlists.prefix(4).map(\.id).joined(separator: ",")
+        let lkSig = "\(likedTracks.count):\(likedTracks.first?.id ?? "-")"
+        return "\(sections.count)|\(secSig)|pl:\(playlists.count):\(plSig)|lk:\(lkSig)"
+    }
+
     /// Preserves non-empty cached shelves when a refresh hits HTTP 429 or partial failure,
     /// preventing `pathfinder=28 sections, playlists=0, liked=0` from wiping out cached library shelves.
     func mergingEmptyShelves(from cached: SpotifyNativeHomeFeed?) -> SpotifyNativeHomeFeed {
@@ -1911,6 +2118,467 @@ struct SpotifyNativeHomeFeed: Sendable {
             savedAlbums: savedAlbums.isEmpty ? cached.savedAlbums : savedAlbums,
             newReleases: newReleases.isEmpty ? cached.newReleases : newReleases
         )
+    }
+}
+
+// MARK: - Spotube-Style Direct Pathfinder v2 Client & Parsers (`api-partner.spotify.com/pathfinder/v2/query`)
+
+enum SpotifyPathfinder {
+    static let endpoint = "https://api-partner.spotify.com/pathfinder/v2/query"
+
+    /// Verified persisted query SHA-256 hashes aligned with Spotube (`sonic-liberation/spotube-plugin-spotify`).
+    enum Hashes {
+        static let home = "3357ffed7961629ba92b4e0a41514e4d5004a14355c964c23ce442205c9e44a1"
+        static let fetchLibraryTracks = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"
+        static let libraryV3 = "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"
+        static let fetchPlaylist = "cd2275433b29f7316176e7b5b5e098ae7744724e1a52d63549c76636b3257749"
+        static let addToLibrary = "a3c1ff58e6a36fec5fe1e3a193dc95d9071d96b9ba53c5ba9c1494fb1ee73915"
+        static let profileAttributes = "53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced"
+        static let searchTracks = "bc1ca2fcd0ba1013a0fc88e6cc4f190af501851e3dafd3e1ef85840297694428"
+    }
+
+    private static let capturedHashesKey = "GlassMusic.spotifyPathfinderHashes.v1"
+
+    static func saveCapturedHash(_ hash: String, for operationName: String) {
+        let op = operationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let h = hash.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !op.isEmpty, h.count == 64 else { return }
+        var map = UserDefaults.standard.dictionary(forKey: capturedHashesKey) as? [String: String] ?? [:]
+        map[op] = h
+        UserDefaults.standard.set(map, forKey: capturedHashesKey)
+    }
+
+    static func clearCapturedHash(for operationName: String) {
+        var map = UserDefaults.standard.dictionary(forKey: capturedHashesKey) as? [String: String] ?? [:]
+        if map.removeValue(forKey: operationName) != nil {
+            UserDefaults.standard.set(map, forKey: capturedHashesKey)
+        }
+    }
+
+    static func candidateHashes(for operationName: String, defaultHash: String) -> [String] {
+        var list: [String] = []
+        if let map = UserDefaults.standard.dictionary(forKey: capturedHashesKey) as? [String: String],
+           let captured = map[operationName], captured.count == 64 {
+            list.append(captured)
+        }
+        if !list.contains(defaultHash) {
+            list.append(defaultHash)
+        }
+        return list
+    }
+
+    static func extractCookieValue(named name: String, from cookieHeader: String?) -> String? {
+        guard let cookieHeader, !cookieHeader.isEmpty else { return nil }
+        for part in cookieHeader.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = kv.firstIndex(of: "=") else { continue }
+            let k = String(kv[..<eq]).trimmingCharacters(in: .whitespaces)
+            if k == name {
+                let v = String(kv[kv.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                return v.isEmpty ? nil : v
+            }
+        }
+        return nil
+    }
+
+    static func isPersistedQueryNotFound(_ root: [String: Any]) -> Bool {
+        guard let errors = root["errors"] as? [[String: Any]] else { return false }
+        for err in errors {
+            let msg = (err["message"] as? String ?? "").lowercased()
+            if msg.contains("persistedquerynotfound") || msg.contains("persisted query") {
+                return true
+            }
+        }
+        return false
+    }
+
+    struct RawQueryResult: Sendable {
+        let statusCode: Int
+        let data: Data?
+    }
+
+    static func buildQueryBody(
+        operationName: String,
+        variables: [String: Any],
+        sha256Hash: String
+    ) -> Data? {
+        let payload: [String: Any] = [
+            "variables": variables,
+            "operationName": operationName,
+            "extensions": [
+                "persistedQuery": [
+                    "version": 1,
+                    "sha256Hash": sha256Hash,
+                ]
+            ],
+        ]
+        return try? JSONSerialization.data(withJSONObject: payload)
+    }
+
+    static func postQueryBody(
+        _ body: Data,
+        accessToken: String,
+        clientToken: String?,
+        cookieHeader: String?,
+        timeoutSeconds: TimeInterval = 12.0
+    ) async -> RawQueryResult {
+        guard let url = URL(string: endpoint) else { return RawQueryResult(statusCode: -1, data: nil) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeoutSeconds
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        if let ct = clientToken, !ct.isEmpty {
+            request.setValue(ct, forHTTPHeaderField: "client-token")
+        }
+        if let cookieHeader, !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        request.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh-Hans;q=0.9,zh-TW;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+        request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+        request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+        request.httpBody = body
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: request)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200..<300).contains(code) else {
+                return RawQueryResult(statusCode: code, data: nil)
+            }
+            return RawQueryResult(statusCode: code, data: data)
+        } catch {
+            return RawQueryResult(statusCode: -1, data: nil)
+        }
+    }
+
+    private static func pickBestImageURL(from sources: [[String: Any]]?) -> URL? {
+        guard let sources, !sources.isEmpty else { return nil }
+        // Prefer ~300px or highest reasonable quality rather than 64px tiny thumbnail
+        let sorted = sources.sorted { a, b in
+            let wa = (a["width"] as? Int) ?? 0
+            let wb = (b["width"] as? Int) ?? 0
+            return wa > wb
+        }
+        if let medium = sorted.first(where: { ((($0["width"] as? Int) ?? 0) >= 240 && (($0["width"] as? Int) ?? 0) <= 640) }),
+           let urlStr = medium["url"] as? String, let u = URL(string: urlStr) {
+            return u
+        }
+        for s in sorted {
+            if let urlStr = s["url"] as? String, !urlStr.isEmpty, let u = URL(string: urlStr) {
+                return u
+            }
+        }
+        return nil
+    }
+
+    private static func stripHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func parseHomeJSON(_ root: [String: Any]) -> [SpotifyNativeHomeSection] {
+        guard let dataObj = root["data"] as? [String: Any] else { return [] }
+        let homeObj = (dataObj["home"] as? [String: Any]) ?? (dataObj["browseStart"] as? [String: Any])
+        let container = (homeObj?["sectionContainer"] as? [String: Any]) ?? (homeObj?["sections"] as? [String: Any])
+        let rawItems = ((container?["sections"] as? [String: Any])?["items"] as? [[String: Any]])
+            ?? (container?["items"] as? [[String: Any]])
+            ?? []
+        guard !rawItems.isEmpty else { return [] }
+
+        var result: [SpotifyNativeHomeSection] = []
+        for (idx, sec) in rawItems.enumerated() {
+            let secData = sec["data"] as? [String: Any] ?? [:]
+            let secType = (secData["__typename"] as? String) ?? ""
+            let titleObj = secData["title"] as? [String: Any]
+            let rawTitle = (titleObj?["transformedLabel"] as? String)
+                ?? (titleObj?["text"] as? String)
+                ?? ""
+            let sectionItemsObj = sec["sectionItems"] as? [String: Any]
+            let entries = sectionItemsObj?["items"] as? [[String: Any]] ?? []
+            var cards: [SpotifyNativeHomeItem] = []
+
+            for entry in entries {
+                let content = entry["content"] as? [String: Any]
+                var d = content?["data"] as? [String: Any]
+                if let nested = d?["data"] as? [String: Any], (d?["uri"] as? String) == nil {
+                    d = nested
+                }
+                guard let d else { continue }
+                let uri = (d["uri"] as? String) ?? (entry["uri"] as? String) ?? ""
+                guard !uri.isEmpty else { continue }
+
+                let kind: SpotifyNativeHomeItem.Kind
+                let name: String
+                let subtitle: String
+                var artworkURL: URL?
+
+                if uri.hasPrefix("spotify:playlist:") {
+                    kind = .playlist
+                    name = (d["name"] as? String) ?? ""
+                    let desc = stripHTML((d["description"] as? String) ?? "")
+                    let owner = ((d["ownerV2"] as? [String: Any])?["data"] as? [String: Any])?["name"] as? String ?? ""
+                    subtitle = !desc.isEmpty ? desc : owner
+                    let imgs = (d["images"] as? [String: Any])?["items"] as? [[String: Any]]
+                    artworkURL = pickBestImageURL(from: imgs?.first?["sources"] as? [[String: Any]])
+                        ?? pickBestImageURL(from: (d["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+                } else if uri.hasPrefix("spotify:album:") {
+                    kind = .album
+                    name = (d["name"] as? String) ?? ""
+                    let artists = ((d["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? [])
+                        .compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+                        .joined(separator: ", ")
+                    subtitle = artists
+                    artworkURL = pickBestImageURL(from: (d["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+                } else if uri.hasPrefix("spotify:artist:") {
+                    kind = .artist
+                    name = ((d["profile"] as? [String: Any])?["name"] as? String) ?? (d["name"] as? String) ?? ""
+                    subtitle = "艺人"
+                    artworkURL = pickBestImageURL(from: ((d["visuals"] as? [String: Any])?["avatarImage"] as? [String: Any])?["sources"] as? [[String: Any]])
+                } else if uri.hasPrefix("spotify:track:") {
+                    kind = .track
+                    name = (d["name"] as? String) ?? ""
+                    let artists = ((d["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? [])
+                        .compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+                        .joined(separator: ", ")
+                    subtitle = artists
+                    let albumObj = d["albumOfTrack"] as? [String: Any]
+                    artworkURL = pickBestImageURL(from: (albumObj?["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+                } else {
+                    continue
+                }
+
+                guard !name.isEmpty else { continue }
+                let parts = uri.split(separator: ":")
+                let itemID = parts.count >= 3 ? String(parts[2]) : uri
+                cards.append(SpotifyNativeHomeItem(
+                    id: "\(uri)#\(cards.count)",
+                    spotifyID: itemID,
+                    kind: kind,
+                    title: TextDisplayConverter.display(name),
+                    subtitle: TextDisplayConverter.display(subtitle),
+                    artworkURL: artworkURL
+                ))
+            }
+            if !cards.isEmpty {
+                let isShortcut = (secType == "HomeShortsSectionData") || (rawTitle.isEmpty && idx == 0 && cards.count <= 8)
+                let secURI = (sec["uri"] as? String) ?? "section-\(idx)"
+                let resolvedTitle = rawTitle.isEmpty ? (isShortcut ? "快捷入口" : "为你推荐") : TextDisplayConverter.display(rawTitle)
+                result.append(SpotifyNativeHomeSection(
+                    id: "\(secURI)#\(idx)",
+                    title: resolvedTitle,
+                    items: cards,
+                    isShortcut: isShortcut
+                ))
+            }
+        }
+        return result
+    }
+
+    static func parseLibraryTracksJSON(_ root: [String: Any]) -> (tracks: [Track], rawItemCount: Int, totalCount: Int?) {
+        guard let dataObj = root["data"] as? [String: Any],
+              let meObj = dataObj["me"] as? [String: Any],
+              let libObj = meObj["library"] as? [String: Any],
+              let tracksObj = libObj["tracks"] as? [String: Any],
+              let rawItems = tracksObj["items"] as? [[String: Any]] else {
+            return ([], 0, nil)
+        }
+        let totalCount = tracksObj["totalCount"] as? Int
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for entry in rawItems {
+            let trackWrapper = entry["track"] as? [String: Any]
+            guard let td = trackWrapper?["data"] as? [String: Any] else { continue }
+            let uri = (trackWrapper?["_uri"] as? String) ?? (td["uri"] as? String) ?? ""
+            guard uri.hasPrefix("spotify:track:") else { continue }
+            let tid = String(uri.dropFirst("spotify:track:".count))
+            guard !tid.isEmpty, seen.insert(tid).inserted else { continue }
+            guard let name = td["name"] as? String, !name.isEmpty else { continue }
+            let artistItems = (td["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artists = artistItems
+                .compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+            let albumObj = td["albumOfTrack"] as? [String: Any]
+            let albumName = (albumObj?["name"] as? String) ?? ""
+            let artURL = pickBestImageURL(from: (albumObj?["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+            let durMs = ((td["duration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.doubleValue
+                ?? ((td["trackDuration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.doubleValue
+                ?? 0
+            tracks.append(Track(
+                id: "sp:\(tid)",
+                title: name,
+                artist: artists.isEmpty ? "未知艺人" : artists,
+                album: albumName,
+                duration: durMs > 0 ? durMs / 1000.0 : nil,
+                artworkURL: artURL
+            ))
+        }
+        return (tracks, rawItems.count, totalCount)
+    }
+
+    static func parseLibraryPlaylistsJSON(_ root: [String: Any]) -> (playlists: [SpotifyPlaylist], rawItemCount: Int, totalCount: Int?) {
+        guard let dataObj = root["data"] as? [String: Any],
+              let meObj = dataObj["me"] as? [String: Any],
+              let libObj = (meObj["libraryV3"] as? [String: Any]) ?? (meObj["library"] as? [String: Any]),
+              let rawItems = libObj["items"] as? [[String: Any]] else {
+            return ([], 0, nil)
+        }
+        let totalCount = libObj["totalCount"] as? Int
+        var playlists: [SpotifyPlaylist] = []
+        var seen = Set<String>()
+        for entry in rawItems {
+            let itemObj = entry["item"] as? [String: Any]
+            let node = (itemObj?["data"] as? [String: Any]) ?? (entry["data"] as? [String: Any]) ?? entry
+            let uri = (itemObj?["_uri"] as? String) ?? (node["uri"] as? String) ?? ""
+            guard uri.hasPrefix("spotify:playlist:") else { continue }
+            let pid = String(uri.dropFirst("spotify:playlist:".count))
+            guard !pid.isEmpty, seen.insert(pid).inserted else { continue }
+            guard let name = node["name"] as? String, !name.isEmpty else { continue }
+            let desc = stripHTML((node["description"] as? String) ?? "")
+            let imgs = (node["images"] as? [String: Any])?["items"] as? [[String: Any]]
+            let artURL = pickBestImageURL(from: imgs?.first?["sources"] as? [[String: Any]])
+                ?? pickBestImageURL(from: (node["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+            let ownerName = ((node["ownerV2"] as? [String: Any])?["data"] as? [String: Any])?["name"] as? String
+            let trackTotal = ((node["content"] as? [String: Any])?["totalCount"] as? Int)
+            playlists.append(SpotifyPlaylist(
+                id: pid,
+                name: name,
+                description: desc.isEmpty ? nil : desc,
+                images: artURL.map { [SpotifyImage(url: $0.absoluteString)] },
+                trackCount: trackTotal,
+                ownerName: ownerName
+            ))
+        }
+        return (playlists, rawItems.count, totalCount)
+    }
+
+    static func parseLibraryAlbumsJSON(_ root: [String: Any]) -> [SpotifyAlbum] {
+        guard let dataObj = root["data"] as? [String: Any],
+              let meObj = dataObj["me"] as? [String: Any],
+              let libObj = meObj["libraryV3"] as? [String: Any],
+              let rawItems = libObj["items"] as? [[String: Any]] else {
+            return []
+        }
+        var albums: [SpotifyAlbum] = []
+        var seen = Set<String>()
+        for entry in rawItems {
+            let itemObj = entry["item"] as? [String: Any]
+            guard let node = itemObj?["data"] as? [String: Any] else { continue }
+            let uri = (itemObj?["_uri"] as? String) ?? (node["uri"] as? String) ?? ""
+            guard uri.hasPrefix("spotify:album:") else { continue }
+            let aid = String(uri.dropFirst("spotify:album:".count))
+            guard !aid.isEmpty, seen.insert(aid).inserted else { continue }
+            guard let name = node["name"] as? String, !name.isEmpty else { continue }
+            let artistItems = (node["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artists: [[String: Any]] = artistItems.compactMap { a in
+                let aname = ((a["profile"] as? [String: Any])?["name"] as? String) ?? (a["name"] as? String) ?? ""
+                return aname.isEmpty ? nil : ["id": "", "name": aname]
+            }
+            let artURL = pickBestImageURL(from: (node["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+            let payload: [String: Any] = [
+                "id": aid,
+                "name": name,
+                "images": artURL.map { [["url": $0.absoluteString]] } ?? [],
+                "artists": artists,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let album = try? JSONDecoder().decode(SpotifyAlbum.self, from: data) {
+                albums.append(album)
+            }
+        }
+        return albums
+    }
+
+    static func parsePlaylistTracksJSON(_ root: [String: Any]) -> (tracks: [Track], rawItemCount: Int, totalCount: Int?) {
+        guard let dataObj = root["data"] as? [String: Any],
+              let plObj = (dataObj["playlistV2"] as? [String: Any]) ?? (dataObj["playlist"] as? [String: Any]),
+              let contentObj = plObj["content"] as? [String: Any],
+              let rawItems = contentObj["items"] as? [[String: Any]] else {
+            return ([], 0, nil)
+        }
+        let totalCount = contentObj["totalCount"] as? Int
+        var tracks: [Track] = []
+        var seen = Set<String>()
+        for entry in rawItems {
+            guard let td = (entry["itemV2"] as? [String: Any])?["data"] as? [String: Any] else { continue }
+            let uri = (td["uri"] as? String) ?? ""
+            guard uri.hasPrefix("spotify:track:") else { continue }
+            let tid = String(uri.dropFirst("spotify:track:".count))
+            guard !tid.isEmpty, seen.insert(tid).inserted else { continue }
+            guard let name = td["name"] as? String, !name.isEmpty else { continue }
+            let artistItems = (td["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artists = artistItems
+                .compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+            let albumObj = td["albumOfTrack"] as? [String: Any]
+            let albumName = (albumObj?["name"] as? String) ?? ""
+            let artURL = pickBestImageURL(from: (albumObj?["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]])
+            let durMs = ((td["trackDuration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.doubleValue
+                ?? ((td["duration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.doubleValue
+                ?? 0
+            tracks.append(Track(
+                id: "sp:\(tid)",
+                title: name,
+                artist: artists.isEmpty ? "未知艺人" : artists,
+                album: albumName,
+                duration: durMs > 0 ? durMs / 1000.0 : nil,
+                artworkURL: artURL
+            ))
+        }
+        return (tracks, rawItems.count, totalCount)
+    }
+
+    static func parseProfileJSON(_ root: [String: Any]) -> SpotifyUserProfile? {
+        guard let dataObj = root["data"] as? [String: Any],
+              let meObj = dataObj["me"] as? [String: Any],
+              let prof = meObj["profile"] as? [String: Any] else {
+            return nil
+        }
+        let username = (prof["username"] as? String) ?? ""
+        let name = (prof["name"] as? String) ?? username
+        guard !name.isEmpty else { return nil }
+        let avatarURL = pickBestImageURL(from: (prof["avatar"] as? [String: Any])?["sources"] as? [[String: Any]])
+        let payload: [String: Any] = [
+            "id": username.isEmpty ? name : username,
+            "display_name": name,
+            "images": avatarURL.map { [["url": $0.absoluteString]] } ?? [],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        return try? JSONDecoder().decode(SpotifyUserProfile.self, from: data)
+    }
+
+    struct SearchTrackCandidate: Sendable {
+        let id: String
+        let name: String
+        let artists: [String]
+        let durationMs: Int?
+    }
+
+    static func parseSearchTracksJSON(_ root: [String: Any]) -> [SearchTrackCandidate] {
+        guard let dataObj = root["data"] as? [String: Any],
+              let searchObj = dataObj["searchV2"] as? [String: Any],
+              let tracksObj = searchObj["tracksV2"] as? [String: Any],
+              let items = tracksObj["items"] as? [[String: Any]] else {
+            return []
+        }
+        var results: [SearchTrackCandidate] = []
+        for entry in items {
+            guard let td = (entry["item"] as? [String: Any])?["data"] as? [String: Any] else { continue }
+            let uri = (td["uri"] as? String) ?? ""
+            let id = (td["id"] as? String) ?? (uri.hasPrefix("spotify:track:") ? String(uri.dropFirst("spotify:track:".count)) : "")
+            guard !id.isEmpty, let name = td["name"] as? String, !name.isEmpty else { continue }
+            let artistItems = (td["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artists = artistItems.compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+            let durMs = ((td["duration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.intValue
+            results.append(SearchTrackCandidate(id: id, name: name, artists: artists, durationMs: durMs))
+        }
+        return results
     }
 }
 
@@ -2400,6 +3068,15 @@ final class SpotifyWebTokenBridge: NSObject {
             var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
             var reqBody = (init && typeof init.body === 'string') ? init.body : '';
             if (u.indexOf('api-partner.spotify.com/pathfinder') !== -1) {
+              var capturedOp = '';
+              var capturedHash = '';
+              try {
+                if (reqBody && reqBody.indexOf('persistedQuery') !== -1) {
+                  var parsedReq = JSON.parse(reqBody);
+                  capturedOp = parsedReq.operationName || '';
+                  capturedHash = (parsedReq.extensions && parsedReq.extensions.persistedQuery && parsedReq.extensions.persistedQuery.sha256Hash) || '';
+                }
+              } catch (e) {}
               p.then(function(res) {
                 res.clone().json().then(function(data) {
                   if (!homeSent && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.spHome) {
@@ -2411,7 +3088,9 @@ final class SpotifyWebTokenBridge: NSObject {
                         accessToken: lastToken,
                         clientToken: lastClientToken,
                         homeURL: u,
-                        homeBody: reqBody
+                        homeBody: reqBody,
+                        operationName: capturedOp,
+                        sha256Hash: capturedHash
                       });
                     }
                   }
@@ -2422,7 +3101,9 @@ final class SpotifyWebTokenBridge: NSObject {
                       window.webkit.messageHandlers.spLibrary.postMessage({
                         playlists: pls,
                         accessToken: lastToken,
-                        clientToken: lastClientToken
+                        clientToken: lastClientToken,
+                        operationName: capturedOp,
+                        sha256Hash: capturedHash
                       });
                     }
                   }
@@ -2431,7 +3112,9 @@ final class SpotifyWebTokenBridge: NSObject {
                     if (trks && trks.length > 0) {
                       playlistSent = true;
                       window.webkit.messageHandlers.spPlaylist.postMessage({
-                        tracks: trks
+                        tracks: trks,
+                        operationName: capturedOp,
+                        sha256Hash: capturedHash
                       });
                     }
                   }
@@ -2440,7 +3123,9 @@ final class SpotifyWebTokenBridge: NSObject {
                     if (lks && lks.length > 0) {
                       likedSent = true;
                       window.webkit.messageHandlers.spLikedTracks.postMessage({
-                        tracks: lks
+                        tracks: lks,
+                        operationName: capturedOp,
+                        sha256Hash: capturedHash
                       });
                     }
                   }
@@ -2470,7 +3155,8 @@ final class SpotifyWebTokenBridge: NSObject {
 
     nonisolated static func fetchDirectPathfinderHome(
         accessToken: String,
-        clientToken: String?
+        clientToken: String?,
+        cookieHeader: String? = nil
     ) async -> [SpotifyNativeHomeSection] {
         guard let urlStr = UserDefaults.standard.string(forKey: pathfinderHomeURLKey),
               let bodyStr = UserDefaults.standard.string(forKey: pathfinderHomeBodyKey),
@@ -2485,6 +3171,9 @@ final class SpotifyWebTokenBridge: NSObject {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         if let ct = clientToken, !ct.isEmpty {
             request.setValue(ct, forHTTPHeaderField: "client-token")
+        }
+        if let cookieHeader, !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
         request.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -2501,7 +3190,7 @@ final class SpotifyWebTokenBridge: NSObject {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
-        return parseDirectPathfinderHomeJSON(root)
+        return SpotifyPathfinder.parseHomeJSON(root)
     }
 
     nonisolated private static func parseDirectPathfinderHomeJSON(_ root: [String: Any]) -> [SpotifyNativeHomeSection] {
@@ -2606,6 +3295,10 @@ final class SpotifyWebTokenBridge: NSObject {
                 if let homeURL = dict["homeURL"] as? String, !homeURL.isEmpty,
                    let homeBody = dict["homeBody"] as? String, homeBody.contains("persistedQuery") {
                     Self.savePathfinderHomeTemplate(url: homeURL, body: homeBody)
+                }
+                if let op = dict["operationName"] as? String, !op.isEmpty,
+                   let hash = dict["sha256Hash"] as? String, hash.count == 64 {
+                    SpotifyPathfinder.saveCapturedHash(hash, for: op)
                 }
                 if !parsed.isEmpty {
                     self.finishHome(with: WebHomeCapture(sections: parsed, token: tok, clientToken: ct))
@@ -2716,6 +3409,10 @@ final class SpotifyWebTokenBridge: NSObject {
                 }
                 if let ct = dict["clientToken"] as? String, ct.count > 10 {
                     self.latestLibClientToken = ct
+                }
+                if let op = dict["operationName"] as? String, !op.isEmpty,
+                   let hash = dict["sha256Hash"] as? String, hash.count == 64 {
+                    SpotifyPathfinder.saveCapturedHash(hash, for: op)
                 }
                 guard let rawPls = dict["playlists"] as? [[String: Any]] else { return }
                 let parsed: [SpotifyPlaylist] = rawPls.compactMap { item -> SpotifyPlaylist? in
@@ -2910,8 +3607,8 @@ final class SpotifyWebTokenBridge: NSObject {
     }
 
     /// Intercepts Spotify Pathfinder `fetchLibraryTracks` response from `open.spotify.com/collection/tracks`
-    /// so Liked Songs sync cleanly even when `api.spotify.com/v1/me/tracks` returns HTTP 429.
-    func fetchLikedTracks(usingCookieHeader cookieHeader: String, timeoutSeconds: TimeInterval = 14.0) async -> [Track] {
+    /// as a last-resort fallback if both Direct Pathfinder v2 and Web API fail.
+    func fetchLikedTracks(usingCookieHeader cookieHeader: String, timeoutSeconds: TimeInterval = 10.0, forceRefresh: Bool = false) async -> [Track] {
         finishLiked(with: [])
         let cookies = Self.makeHTTPCookies(from: cookieHeader)
         guard !cookies.isEmpty else { return [] }
@@ -2925,7 +3622,12 @@ final class SpotifyWebTokenBridge: NSObject {
             config.defaultWebpagePreferences = prefs
 
             let msgBridge = SpotifyMsgBridge { [weak self] dict in
-                guard let self, let rawTracks = dict["tracks"] as? [[String: Any]] else { return }
+                guard let self else { return }
+                if let op = dict["operationName"] as? String, !op.isEmpty,
+                   let hash = dict["sha256Hash"] as? String, hash.count == 64 {
+                    SpotifyPathfinder.saveCapturedHash(hash, for: op)
+                }
+                guard let rawTracks = dict["tracks"] as? [[String: Any]] else { return }
                 let parsed: [Track] = rawTracks.compactMap { item in
                     guard let tid = item["id"] as? String, !tid.isEmpty,
                           let title = item["title"] as? String, !title.isEmpty else { return nil }
@@ -2957,19 +3659,42 @@ final class SpotifyWebTokenBridge: NSObject {
             ))
             config.userContentController = ucc
 
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-            wv.alpha = 0.01
-            wv.isUserInteractionEnabled = false
-            wv.customUserAgent = BilibiliAudioResolver.desktopUA
-            Self.attachHiddenWebView(wv)
-            self.likedWebView = wv
+            let startWebView: @MainActor () -> Void = { [weak self] in
+                guard let self, self.likedContinuation != nil else { return }
+                let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+                wv.alpha = 0.01
+                wv.isUserInteractionEnabled = false
+                wv.customUserAgent = BilibiliAudioResolver.desktopUA
+                Self.attachHiddenWebView(wv)
+                self.likedWebView = wv
 
-            Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
-                Task { @MainActor [weak wv] in
+                let loadLiked: @MainActor @Sendable () -> Void = { [weak wv] in
                     if let url = URL(string: "https://open.spotify.com/collection/tracks") {
-                        wv?.load(URLRequest(url: url))
+                        wv?.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds))
                     }
                 }
+                let injectAndLoad: @MainActor @Sendable () -> Void = {
+                    Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
+                        Task { @MainActor in loadLiked() }
+                    }
+                }
+                if forceRefresh {
+                    let cacheTypes: Set<String> = [
+                        WKWebsiteDataTypeDiskCache,
+                        WKWebsiteDataTypeMemoryCache,
+                        WKWebsiteDataTypeFetchCache,
+                        WKWebsiteDataTypeIndexedDBDatabases,
+                    ]
+                    config.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                        Task { @MainActor in injectAndLoad() }
+                    }
+                } else {
+                    injectAndLoad()
+                }
+            }
+
+            self.attachNonEssentialResourceBlocker(to: ucc) {
+                startWebView()
             }
 
             likedTimeoutTask = Task { [weak self] in
@@ -3210,18 +3935,51 @@ extension SpotifyService {
     }
 
     /// 严格匹配本地歌曲对应的 Spotify 曲目 ID；无法确定时返回 nil。
+    /// 优先走 Spotube Pathfinder `searchTracks` 绕过 Web API 429，失败时再回退 `/search`。
     private func matchSpotifyTrackID(for track: Track) async -> String? {
         if let extracted = Self.extractSpotifyTrackID(from: track.id) {
             return extracted
         }
-        if isWebAPIRateLimited { return nil }
         let title = ArtistNormalizer.cleanTitleForSearch(track.displayTitle)
         let artist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
-        guard !title.isEmpty,
-              let q = "\(title) \(artist)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
-        let resp: LikeSearchResponse? = try? await authorizedGET("/search?q=\(q)&type=track&limit=6")
+        guard !title.isEmpty else { return nil }
         let wantTitle = likeKey(title)
         let wantArtist = likeKey(artist)
+        let query = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Tier 1: Direct Pathfinder `searchTracks` (immune to Web API 429)
+        let pfVars: [String: Any] = [
+            "searchTerm": query,
+            "offset": 0,
+            "limit": 8,
+            "includePreReleases": false,
+            "numberOfTopResults": 8,
+            "includeAudiobooks": false,
+            "includeAuthors": false,
+        ]
+        if let root = await pathfinderQuery(
+            operationName: "searchTracks",
+            variables: pfVars,
+            defaultHash: SpotifyPathfinder.Hashes.searchTracks
+        ) {
+            let candidates = SpotifyPathfinder.parseSearchTracksJSON(root)
+            for item in candidates {
+                guard likeKey(item.name) == wantTitle else { continue }
+                let artistOK = wantArtist.isEmpty || item.artists.contains { name in
+                    let k = likeKey(name)
+                    return !k.isEmpty && (k.contains(wantArtist) || wantArtist.contains(k))
+                }
+                guard artistOK else { continue }
+                if let d = track.duration, d > 0, let ms = item.durationMs, abs(Double(ms) / 1000.0 - d) > 5 { continue }
+                return item.id
+            }
+            if !candidates.isEmpty { return nil }
+        }
+
+        // Tier 2: Web API `/search` fallback when not rate-limited
+        if isWebAPIRateLimited { return nil }
+        guard let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
+        let resp: LikeSearchResponse? = try? await authorizedGET("/search?q=\(q)&type=track&limit=6")
         for item in resp?.tracks?.items ?? [] {
             guard let id = item.id, let name = item.name, likeKey(name) == wantTitle else { continue }
             let artistOK = wantArtist.isEmpty || (item.artists ?? []).contains { a in
@@ -3238,7 +3996,7 @@ extension SpotifyService {
     /// 把一批本地红心写入 Spotify「已点赞」。返回 (成功推送数, 未能确认匹配而跳过数, 失败原因)。
     @discardableResult
     func pushLikedTracksToSpotify(_ tracks: [Track], maxCount: Int = 150) async -> (pushed: Int, skipped: Int, lastError: String?) {
-        guard isLoggedIn || accessToken != nil else { return (0, 0, "未登录 Spotify") }
+        guard isLoggedIn || accessToken != nil || storedCookieHeader() != nil else { return (0, 0, "未登录 Spotify") }
         let now = Date().timeIntervalSince1970
         var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
         var unmatchedMap = (UserDefaults.standard.dictionary(forKey: Self.unmatchedLikeKeysKey) as? [String: TimeInterval] ?? [:])
@@ -3248,11 +4006,10 @@ extension SpotifyService {
         var skipped = 0
         for t in tracks where !pushedKeys.contains(t.id) && unmatchedMap[t.id] == nil {
             if ids.count >= maxCount { break }
-            if isWebAPIRateLimited { break }
             if let sid = await matchSpotifyTrackID(for: t) {
                 ids.append(sid)
                 keys.append(t.id)
-            } else if !isWebAPIRateLimited {
+            } else {
                 // Use 24h TTL instead of permanent blacklist so transient search misses retry automatically.
                 unmatchedMap[t.id] = now
                 skipped += 1
@@ -3265,6 +4022,19 @@ extension SpotifyService {
             let end = min(offset + 20, ids.count)
             let chunkIDs = Array(ids[offset..<end])
             let chunkKeys = Array(keys[offset..<end])
+            // Tier 1 (Spotube-style): Direct Pathfinder `addToLibrary` (immune to Web API 429)
+            let uris = chunkIDs.map { "spotify:track:\($0)" }
+            if let pfResp = await pathfinderQuery(
+                operationName: "addToLibrary",
+                variables: ["uris": uris],
+                defaultHash: SpotifyPathfinder.Hashes.addToLibrary
+            ), (pfResp["errors"] as? [[String: Any]])?.isEmpty ?? true {
+                pushed += chunkIDs.count
+                pushedKeys.formUnion(chunkKeys)
+                offset = end
+                continue
+            }
+            // Tier 2: Web API fallback
             let res = await authorizedWrite(method: "PUT", path: "/me/tracks", jsonBody: ["ids": chunkIDs])
             if res.ok {
                 pushed += chunkIDs.count
@@ -3292,8 +4062,8 @@ extension SpotifyService {
     /// 双向同步：先拉取 Spotify 已点赞并入本地红心，再把本地新增红心推送回 Spotify。
     @discardableResult
     func syncLikesBothWays(library: LibraryStore) async -> String {
-        guard isLoggedIn || accessToken != nil else { return "未登录 Spotify" }
-        let remote = await fetchLikedTracks()
+        guard isLoggedIn || accessToken != nil || storedCookieHeader() != nil else { return "未登录 Spotify" }
+        let remote = await fetchLikedTracks(forceRefresh: true)
         var added = 0
         if !remote.isEmpty {
             added = library.mergeLikedFromRemote(remote)

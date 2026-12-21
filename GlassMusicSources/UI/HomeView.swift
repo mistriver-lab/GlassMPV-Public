@@ -97,6 +97,7 @@ struct HomeView: View {
     @State private var showCustomizeSheet = false
     @State private var showSpotifyLogin = false
     @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration: Int = 0
     @State private var lastLoadedAt: [HomeRecommendationSource: Date] = [:]
 
     private var activeSource: HomeRecommendationSource {
@@ -240,6 +241,7 @@ struct HomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 accountSync.refreshAuthStates()
+                guard !isLoading else { return }
                 let last = lastLoadedAt[activeSource]
                 if last == nil || Date().timeIntervalSince(last!) >= 300 {
                     scheduleLoad(forceRefresh: true, trigger: "foreground")
@@ -2109,21 +2111,31 @@ struct HomeView: View {
             return
         }
         await AppLogger.shared.log(.home, "Load start source=\(targetSource.rawValue) trigger=\(trigger) forceRefresh=\(forceRefresh) signedIn=\(signedIn)")
+        loadGeneration += 1
+        let myGen = loadGeneration
         isLoading = true
         networkWarning = nil
-        defer { isLoading = false }
+        defer {
+            if myGen == loadGeneration {
+                isLoading = false
+            }
+        }
 
         if targetSource == .spotify {
-            let prevSig = "\(spotifyHome.sections.count):\(spotifyHome.sections.first?.title ?? "-")"
+            let prevSig = spotifyHome.contentSignature
             let feed = await spotify.fetchNativeHomeFeed(forceRefresh: forceRefresh)
             let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-            guard (forceRefresh || !Task.isCancelled), activeSource == .spotify else {
-                await AppLogger.shared.log(.home, "Load discarded source=spotify trigger=\(trigger) cancelled=\(Task.isCancelled) activeNow=\(activeSource.rawValue)")
+            guard myGen == loadGeneration, (forceRefresh || !Task.isCancelled), activeSource == .spotify else {
+                await AppLogger.shared.log(.home, "Load discarded source=spotify trigger=\(trigger) superseded=\(myGen != loadGeneration) cancelled=\(Task.isCancelled) activeNow=\(activeSource.rawValue)")
                 return
             }
             if !feed.isEmpty {
-                let newSig = "\(feed.sections.count):\(feed.sections.first?.title ?? "-")"
+                let newSig = feed.contentSignature
                 await AppLogger.shared.log(.home, "Load ok source=spotify trigger=\(trigger) elapsed=\(elapsedMs)ms sections=\(feed.sections.count) playlists=\(feed.playlists.count) liked=\(feed.likedTracks.count) changed=\(prevSig != newSig)")
+                if !feed.likedTracks.isEmpty {
+                    _ = library.mergeLikedFromRemote(feed.likedTracks)
+                    library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "已点赞的歌曲", tracks: feed.likedTracks)
+                }
                 withAnimation(.easeInOut(duration: 0.22)) {
                     spotifyHome = feed
                     madeForYou = feed.madeForYou
@@ -2132,9 +2144,12 @@ struct HomeView: View {
                 lastLoadedAt[.spotify] = Date()
                 networkWarning = nil
                 if forceRefresh {
+                    let toastTitle = feed.likedTracks.isEmpty
+                        ? "已刷新 Spotify 首页推荐"
+                        : "已刷新 Spotify 首页 · 同步 \(feed.likedTracks.count) 首喜欢"
                     GlassToastCenter.shared.show(
                         icon: "arrow.clockwise",
-                        title: "已刷新 Spotify 首页推荐",
+                        title: toastTitle,
                         tint: .green
                     )
                 }
