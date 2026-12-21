@@ -186,7 +186,7 @@ enum PublicMetadataService {
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { continue }
                 let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
                 let items = decoded.results ?? []
-                let scored: [(item: ITunesTrackItem, score: Int)] = items.compactMap { item in
+                let scored: [(item: ITunesItem, score: Int)] = items.compactMap { item in
                     guard let colName = item.collectionName, !colName.isEmpty,
                           let tName = item.trackName, !tName.isEmpty else { return nil }
                     let ct = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(tName)).lowercased().filter { $0.isLetter || $0.isNumber }
