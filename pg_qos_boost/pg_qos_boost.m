@@ -177,7 +177,7 @@ static void pg_apply_tune_env(NSString *docs) {
         lfp = fopen(logPath.UTF8String, "w");
     }
     if (lfp) {
-        fprintf(lfp, "pg_tune v1.4 (unified) loaded at %ld\n", (long)time(NULL));
+        fprintf(lfp, "pg_tune v1.4.2 (unified) loaded at %ld\n", (long)time(NULL));
         fprintf(lfp, "device: %s | profile: %s | P-cores: %d | isPad: %d\n",
                 g_machine, g_profile_tag, g_p_cores, g_is_ipad ? 1 : 0);
     }
@@ -311,12 +311,11 @@ static pg_thread_role_t classify_thread_name(const char *name) {
         return PG_ROLE_TIER3_DEPENDENCY;
     }
 
-    /* Audio, disk streaming, and auxiliary non-frame-critical threads -> E-cores */
-    if (strstr(name, "RAGE Audio") != NULL ||
-        strstr(name, "Headless mixer") != NULL ||
-        strstr(name, "North Audio") != NULL ||
-        strncmp(name, "AudSched:", 9) == 0 ||
-        strstr(name, "User Music Scan") != NULL ||
+    /* Disk streaming and auxiliary non-frame-critical threads -> E-cores.
+     * Realtime audio threads (RAGE Audio / Headless mixer / North Audio / AudSched)
+     * are intentionally kept NEUTRAL (original USER_INITIATED) to prevent audio ring
+     * underrun crackling/static under thermal throttling. */
+    if (strstr(name, "User Music Scan") != NULL ||
         strstr(name, "HDD Streamer") != NULL ||
         strstr(name, "HDD Reader") != NULL ||
         strstr(name, "DVD Streamer") != NULL ||
@@ -516,7 +515,7 @@ static void pg_show_settings_popup(void) {
                          tip];
 
         UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"pg_qos_boost v1.4 双机自适应"
+            alertControllerWithTitle:@"pg_qos_boost v1.4.2 双机自适应"
                              message:msg
                       preferredStyle:UIAlertControllerStyleAlert];
 
@@ -584,7 +583,7 @@ static void pg_show_settings_popup(void) {
         if (g_show_banner) {
             NSString *pillText = (g_is_ipad && g_p_cores >= 4)
                 ? [NSString stringWithFormat:@"M1 iPad · %s · 建议1080p · 三指设置", mode_name(g_mode)]
-                : [NSString stringWithFormat:@"15PM · %s · v1.4 · 三指轻点设置", mode_name(g_mode)];
+                : [NSString stringWithFormat:@"15PM · %s · v1.4.2 · 三指轻点设置", mode_name(g_mode)];
             pg_show_island_pill(pillText);
         }
     });
@@ -611,11 +610,11 @@ static void pg_qos_boost_init(void) {
             strncpy(g_log_path, logFile.UTF8String, sizeof(g_log_path) - 1);
             FILE *fp = fopen(g_log_path, "w");
             if (fp) {
-                fprintf(fp, "pg_qos_boost v1.4 (unified) loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "pg_qos_boost v1.4.2 (unified) loaded at %ld\n", (long)time(NULL));
                 fprintf(fp, "device=%s profile=%s p_cores=%d is_ipad=%d\n",
                         g_machine, g_profile_tag, g_p_cores, g_is_ipad ? 1 : 0);
                 fprintf(fp, "mode=%s banner=%d (source=%s)\n", mode_name(g_mode), g_show_banner ? 1 : 0, cfg_source);
-                fprintf(fp, "policy: auto-device (15PM=tier3 / M1=strict4) + LatencyCritical + island pill & 3-finger popup; audio/io/aux -> UTILITY\n");
+                fprintf(fp, "policy: auto-device (15PM=tier3 / M1=strict4) + LatencyCritical + island pill & 3-finger popup; io/aux -> UTILITY, realtime audio -> NEUTRAL(USER_INITIATED)\n");
                 fclose(fp);
             }
         }
