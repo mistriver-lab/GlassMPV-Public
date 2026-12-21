@@ -761,8 +761,8 @@ private struct AppleMusicLyricRow: View, Equatable {
     }
 }
 
-/// Scoped 30fps word-by-word highlight view mounted ONLY for the single currently singing lyric line.
-/// Avoids baselineOffset layout thrashing so vertical line heights remain rock-solid with zero stutter.
+/// 60fps native CoreText tile + dirty-rect + `drawsAsynchronously` word-by-word karaoke renderer.
+/// Completely decoupled from SwiftUI's layout diff cycle to keep 120Hz scrolling and gestures stutter-free.
 private struct ActiveLyricLineText: View {
     let line: LyricLine
     let nextLineTime: TimeInterval
@@ -772,51 +772,18 @@ private struct ActiveLyricLineText: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying || isUserScrolling)) { _ in
-            let now = player.currentTime() + player.lyricsOffset
-            Text(attributedText(at: now))
-                .font(.system(size: fontSize, weight: .bold, design: .default))
-                .lineSpacing(4)
-        }
-    }
-
-    private func attributedText(at now: TimeInterval) -> AttributedString {
-        if !line.words.isEmpty {
-            var result = AttributedString()
-            for word in line.words {
-                let rawFrac = (now - word.startTime) / max(word.duration, 0.06)
-                let clamped = min(max(rawFrac, 0), 1)
-                let alpha = 0.42 + 0.58 * clamped
-                var segment = AttributedString(displayLyric(word.text))
-                segment.foregroundColor = Color.white.opacity(alpha)
-                result.append(segment)
+        KaraokeLineCanvasView(
+            line: line,
+            nextLineTime: nextLineTime,
+            fontSize: fontSize,
+            isPlaying: player.isPlaying,
+            isUserScrolling: isUserScrolling,
+            timeProvider: { [weak player] in
+                guard let player else { return 0 }
+                return player.currentTime() + player.lyricsOffset
             }
-            return result
-        }
-
-        let chars = Array(displayLyric(line.text))
-        guard !chars.isEmpty else { return AttributedString("") }
-        let lineDuration = max(nextLineTime - line.time, 0.4)
-        let progress = min(max((now - line.time) / lineDuration, 0), 1)
-        let total = Double(chars.count)
-        let cursor = progress * total
-        let softEdge = 2.6
-        var result = AttributedString()
-        for (idx, ch) in chars.enumerated() {
-            let local = min(max((cursor - Double(idx) + softEdge * 0.5) / softEdge, 0), 1)
-            let alpha = 0.42 + 0.58 * local
-            var segment = AttributedString(String(ch))
-            segment.foregroundColor = Color.white.opacity(alpha)
-            result.append(segment)
-        }
-        return result
-    }
-
-    private func displayLyric(_ text: String) -> String {
-        let isJapaneseOrKorean = text.unicodeScalars.contains { scalar in
-            (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
-        }
-        return isJapaneseOrKorean ? text : TextDisplayConverter.display(text)
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

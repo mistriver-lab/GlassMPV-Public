@@ -24,15 +24,20 @@ struct NowPlayingBars: View {
     var maxHeight: CGFloat = 13.0
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .bottom, spacing: spacing) {
-                bar(height: barHeight(phase: 0.0, speed: 5.4, t: t))
-                bar(height: barHeight(phase: 1.7, speed: 6.6, t: t))
-                bar(height: barHeight(phase: 3.2, speed: 4.8, t: t))
+            let h0 = barHeight(phase: 0.0, speed: 5.4, t: t)
+            let h1 = barHeight(phase: 1.7, speed: 6.6, t: t)
+            let h2 = barHeight(phase: 3.2, speed: 4.8, t: t)
+            Canvas { ctx, size in
+                let heights = [h0, h1, h2]
+                for (idx, h) in heights.enumerated() {
+                    let x = CGFloat(idx) * (barWidth + spacing)
+                    let rect = CGRect(x: x, y: size.height - h, width: barWidth, height: h)
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: barWidth * 0.5), with: .color(color))
+                }
             }
-            .frame(width: barWidth * 3 + spacing * 2, height: maxHeight, alignment: .bottom)
-            .animation(.easeOut(duration: 0.22), value: isPlaying)
+            .frame(width: barWidth * 3 + spacing * 2, height: maxHeight)
         }
         .frame(minWidth: 16, alignment: .center)
         .accessibilityHidden(true)
@@ -210,9 +215,6 @@ struct FullPlayerView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     @State private var showLyrics = false
-    @State private var dismissDragOffset: CGFloat = 0
-    @State private var isDismissDragging = false
-    @State private var isCollapsing = false
 
     var body: some View {
         GeometryReader { geo in
@@ -221,99 +223,36 @@ struct FullPlayerView: View {
                 screenSize: geo.size,
                 safeAreaInsets: geo.safeAreaInsets,
                 showLyrics: $showLyrics,
-                isDismissDragging: isDismissDragging,
+                isDismissDragging: false,
                 onCollapseSmoothly: {
-                    collapseSmoothly(screenHeight: geo.size.height)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onCollapse()
                 },
-                onHeaderDragChanged: { dy in
-                    if !isDismissDragging { isDismissDragging = true }
-                    dismissDragOffset = max(0, dy)
-                },
+                onHeaderDragChanged: { _ in },
                 onHeaderDragEnded: { dy, predicted in
-                    finishDismissDrag(dy: dy, predicted: predicted, screenHeight: geo.size.height)
+                    if dy > 105 || predicted > 220 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onCollapse()
+                    }
                 },
                 onCollapseAndNavigate: { navigate in
                     collapseAndNavigate(navigate)
                 }
             )
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: (isDismissDragging || isCollapsing) ? 38 : 0, style: .continuous))
-            .offset(y: max(dismissDragOffset, 0))
-            .allowsHitTesting(!isCollapsing)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .onChanged { value in
-                        guard !showLyrics, !isCollapsing else { return }
-                        let dy = value.translation.height
-                        let dx = abs(value.translation.width)
-                        if !isDismissDragging {
-                            guard dy > 10, dy > dx * 1.15 else { return }
-                            isDismissDragging = true
-                        }
-                        dismissDragOffset = max(0, dy)
-                    }
-                    .onEnded { value in
-                        guard !showLyrics, isDismissDragging, !isCollapsing else { return }
-                        finishDismissDrag(
-                            dy: value.translation.height,
-                            predicted: value.predictedEndTranslation.height,
-                            screenHeight: geo.size.height
-                        )
-                    }
-            )
         }
         .ignoresSafeArea()
     }
 
     private func collapseAndNavigate(_ navigate: @escaping () -> Void) {
         // Push the destination (album / artist) UNDER the full-screen player first so the user
-        // never sees a flash of the Home tab before the album/artist page slides in.
+        // never sees a flash of the Home tab while the native 120Hz zoom transition dismisses.
         var pushTx = Transaction()
         pushTx.disablesAnimations = true
         withTransaction(pushTx) {
             navigate()
         }
-        guard !isCollapsing else {
-            onCollapse()
-            return
-        }
-        isCollapsing = true
-        isDismissDragging = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)) {
-                dismissDragOffset = UIScreen.main.bounds.height + 40
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            onCollapse()
-        }
-    }
-
-    private func finishDismissDrag(dy: CGFloat, predicted: CGFloat, screenHeight: CGFloat) {
-        let shouldDismiss = dy > 105 || predicted > 220
-        if shouldDismiss {
-            collapseSmoothly(screenHeight: screenHeight)
-        } else {
-            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
-                dismissDragOffset = 0
-                isDismissDragging = false
-            }
-        }
-    }
-
-    private func collapseSmoothly(screenHeight: CGFloat) {
-        guard !isCollapsing else { return }
-        isCollapsing = true
-        isDismissDragging = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        // Deterministic single-pass pure GPU translation — zero spring tail truncation or stutter.
-        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)) {
-            dismissDragOffset = max(screenHeight, 600) + 60
-        }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 280_000_000)
-            onCollapse()
-        }
+        onCollapse()
     }
 }
 
@@ -846,79 +785,13 @@ struct AmbientArtworkBackground: View {
     let isPlaying: Bool
     var isPausedForGesture: Bool = false
 
-    @State private var drift = false
-    @State private var blurredImage: UIImage?
-
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.14, green: 0.10, blue: 0.22), Color(red: 0.04, green: 0.04, blue: 0.07)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                if let blurredImage {
-                    Image(uiImage: blurredImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .scaleEffect(drift && !isPausedForGesture ? 1.24 : 1.12)
-                        .offset(
-                            x: drift && !isPausedForGesture ? 18 : -16,
-                            y: drift && !isPausedForGesture ? -14 : 14
-                        )
-                        .opacity(0.92)
-                        .transition(.opacity.animation(.easeInOut(duration: 0.4)))
-                }
-                LinearGradient(
-                    colors: [Color.black.opacity(0.16), Color.black.opacity(0.30), Color.black.opacity(0.56)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .clipped()
-            .drawingGroup(opaque: true)
-        }
+        FluidMetalBackdropView(
+            url: url,
+            isPlaying: isPlaying,
+            isPausedForGesture: isPausedForGesture
+        )
         .ignoresSafeArea()
-        .task(id: url) {
-            guard let url else {
-                blurredImage = nil
-                return
-            }
-            if let cached = await AmbientBlurCache.shared.image(for: url) {
-                if !Task.isCancelled {
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        blurredImage = cached
-                    }
-                }
-                return
-            }
-            if let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled {
-                let processed = await Task.detached(priority: .userInitiated) {
-                    AmbientBlurEngine.makePreBlurredImage(from: img)
-                }.value
-                if let processed, !Task.isCancelled {
-                    await AmbientBlurCache.shared.set(processed, for: url)
-                    withAnimation(.easeInOut(duration: 0.4)) {
-                        blurredImage = processed
-                    }
-                }
-            }
-        }
-        .onAppear { startDriftIfNeeded() }
-        .onChange(of: isPlaying) { _, _ in startDriftIfNeeded() }
-        .onChange(of: isPausedForGesture) { _, paused in
-            if !paused { startDriftIfNeeded() }
-        }
-    }
-
-    private func startDriftIfNeeded() {
-        guard !isPausedForGesture else { return }
-        withAnimation(isPlaying ? .easeInOut(duration: 10).repeatForever(autoreverses: true) : .easeOut(duration: 0.6)) {
-            drift = isPlaying
-        }
     }
 }
 

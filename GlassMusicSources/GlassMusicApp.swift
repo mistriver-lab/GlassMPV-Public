@@ -137,10 +137,9 @@ struct ContentView: View {
         .tabViewBottomAccessory {
             MiniPlayerView(namespace: playerNamespace) {
                 guard player.currentTrack != nil, !showFullPlayer else { return }
-                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.30)) {
-                    showFullPlayer = true
-                }
+                showFullPlayer = true
             }
+            .matchedTransitionSource(id: "miniPlayerZoom", in: playerNamespace)
         }
         .task {
             // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单；提供红心与最近记录供 Spotify 智能随机使用。
@@ -165,20 +164,11 @@ struct ContentView: View {
                 await spotify.syncLikesBothWays(library: library)
             }
         }
-        .overlay {
-            if showFullPlayer {
-                FullPlayerView(namespace: playerNamespace) {
-                    // FullPlayerView already drove its own single-pass 120Hz slide-out animation;
-                    // unmount immediately without stacking a second competing transition.
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        showFullPlayer = false
-                    }
-                }
-                .transition(.move(edge: .bottom))
-                .zIndex(100)
+        .fullScreenCover(isPresented: $showFullPlayer) {
+            FullPlayerView(namespace: playerNamespace) {
+                showFullPlayer = false
             }
+            .navigationTransition(.zoom(sourceID: "miniPlayerZoom", in: playerNamespace))
         }
         .overlay(alignment: .top) {
             GlassToastOverlay()

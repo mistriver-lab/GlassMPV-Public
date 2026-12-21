@@ -1,0 +1,429 @@
+import CoreText
+import QuartzCore
+import SwiftUI
+import UIKit
+
+// MARK: - 60fps Off-Main-Thread Karaoke Line Renderer (Zero SwiftUI Per-Frame Diff)
+//
+// Replaces SwiftUI `TimelineView` + per-frame `AttributedString` re-typesetting:
+// 1. Pre-typesets the line once via CoreText and crops per-word/character glyph tiles.
+// 2. Drives reveal progress via a dedicated `CADisplayLink` (30-60fps) reading
+//    `AudioPlayerManager.currentTime()` directly, completely decoupled from SwiftUI.
+// 3. Computes dirty bounding rects from quantized reveal phases and invalidates
+//    only the moving glyphs (`setNeedsDisplay(dirtyRect)`).
+// 4. Enables `layer.drawsAsynchronously = true` to offload rasterization off main.
+
+struct KaraokeLineCanvasView: UIViewRepresentable {
+    let line: LyricLine
+    let nextLineTime: TimeInterval
+    let fontSize: CGFloat
+    let isPlaying: Bool
+    let isUserScrolling: Bool
+    let timeProvider: @MainActor () -> TimeInterval
+
+    func makeUIView(context: Context) -> KaraokeLineCanvasUIView {
+        let view = KaraokeLineCanvasUIView()
+        view.configure(
+            line: line,
+            nextLineTime: nextLineTime,
+            fontSize: fontSize,
+            isPlaying: isPlaying,
+            isUserScrolling: isUserScrolling,
+            timeProvider: timeProvider
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: KaraokeLineCanvasUIView, context: Context) {
+        uiView.configure(
+            line: line,
+            nextLineTime: nextLineTime,
+            fontSize: fontSize,
+            isPlaying: isPlaying,
+            isUserScrolling: isUserScrolling,
+            timeProvider: timeProvider
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: KaraokeLineCanvasUIView, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        return KaraokeLineCanvasUIView.measureSize(line: line, fontSize: fontSize, width: width)
+    }
+}
+
+@MainActor
+private final class KaraokeLinkProxy: NSObject {
+    weak var owner: KaraokeLineCanvasUIView?
+    @objc func tick(_ link: CADisplayLink) { owner?.tick(link) }
+}
+
+@MainActor
+final class KaraokeLineCanvasUIView: UIView {
+    private struct GlyphTile {
+        let image: CGImage
+        let rect: CGRect
+        let startTime: TimeInterval
+        let endTime: TimeInterval
+
+        func reveal(at time: TimeInterval) -> CGFloat {
+            if time <= startTime { return 0 }
+            if time >= endTime { return 1 }
+            let span = max(endTime - startTime, 0.05)
+            return CGFloat(min(max((time - startTime) / span, 0), 1))
+        }
+    }
+
+    private struct LayoutInput: Equatable {
+        let lineID: Int
+        let text: String
+        let wordCount: Int
+        let nextLineTime: TimeInterval
+        let fontSize: CGFloat
+    }
+
+    private static let wipeGradient: CGGradient = CGGradient(
+        colorsSpace: CGColorSpaceCreateDeviceGray(),
+        colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
+        locations: [0, 1]
+    )!
+
+    private var currentInput: LayoutInput?
+    private var currentLine: LyricLine?
+    private var nextLineTime: TimeInterval = 0
+    private var fontSize: CGFloat = 28
+    private var isPlaying = false
+    private var isUserScrolling = false
+    private var timeProvider: (@MainActor () -> TimeInterval)?
+
+    private var tiles: [GlyphTile] = []
+    private var cachedBounds: CGRect = .zero
+    private var cachedScale: CGFloat = 0
+    private var lastQuantized: [Int16] = []
+
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private let linkProxy = KaraokeLinkProxy()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .topLeft
+        // Offload CoreGraphics compositing off the main-thread CA commit path.
+        layer.drawsAsynchronously = true
+        linkProxy.owner = self
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleBackground),
+            name: UIApplication.didEnterBackgroundNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        displayLink?.invalidate()
+    }
+
+    func configure(
+        line: LyricLine,
+        nextLineTime: TimeInterval,
+        fontSize: CGFloat,
+        isPlaying: Bool,
+        isUserScrolling: Bool,
+        timeProvider: @escaping @MainActor () -> TimeInterval
+    ) {
+        self.timeProvider = timeProvider
+        let nextInput = LayoutInput(
+            lineID: line.id,
+            text: line.text,
+            wordCount: line.words.count,
+            nextLineTime: nextLineTime,
+            fontSize: fontSize
+        )
+        let layoutChanged = nextInput != currentInput
+        if layoutChanged {
+            currentInput = nextInput
+            currentLine = line
+            self.nextLineTime = nextLineTime
+            self.fontSize = fontSize
+            tiles = []
+            cachedBounds = .zero
+            lastQuantized = []
+        }
+
+        let cadenceChanged = self.isPlaying != isPlaying || self.isUserScrolling != isUserScrolling
+        self.isPlaying = isPlaying
+        self.isUserScrolling = isUserScrolling
+
+        updateDisplayLink()
+        if layoutChanged || cadenceChanged || !isPlaying {
+            setNeedsDisplay()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateDisplayLink()
+        if window != nil { setNeedsDisplay() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != cachedBounds.size {
+            tiles = []
+            lastQuantized = []
+            setNeedsDisplay()
+        }
+    }
+
+    private func updateDisplayLink() {
+        let shouldRun = window != nil
+            && isPlaying
+            && !isUserScrolling
+            && UIApplication.shared.applicationState != .background
+        if shouldRun {
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: linkProxy, selector: #selector(KaraokeLinkProxy.tick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        } else {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+    }
+
+    @objc private func handleBackground() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func handleActive() {
+        updateDisplayLink()
+        setNeedsDisplay()
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        guard let timeProvider else { return }
+        let now = timeProvider()
+        if tiles.isEmpty {
+            setNeedsDisplay()
+            return
+        }
+        let quantized = tiles.map { Int16(($0.reveal(at: now) * 128).rounded()) }
+        if lastQuantized.count != quantized.count {
+            lastQuantized = quantized
+            setNeedsDisplay()
+            return
+        }
+        var dirty = CGRect.null
+        for i in quantized.indices where quantized[i] != lastQuantized[i] {
+            let ctRect = tiles[i].rect
+            // Convert CoreText bottom-up rect to UIKit top-down rect.
+            let uiRect = CGRect(
+                x: ctRect.minX - 2,
+                y: bounds.height - ctRect.maxY - 2,
+                width: ctRect.width + 4,
+                height: ctRect.height + 4
+            )
+            dirty = dirty.union(uiRect)
+        }
+        lastQuantized = quantized
+        if !dirty.isNull {
+            let visible = dirty.intersection(bounds)
+            if !visible.isEmpty {
+                setNeedsDisplay(visible.integral)
+            }
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(),
+              let line = currentLine,
+              bounds.width > 0, bounds.height > 0 else { return }
+
+        let scale = max(2, traitCollection.displayScale)
+        if tiles.isEmpty || cachedBounds != bounds || cachedScale != scale {
+            cachedBounds = bounds
+            cachedScale = scale
+            tiles = buildTiles(for: line, in: bounds, scale: scale)
+        }
+
+        let now = timeProvider?() ?? line.time
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.translateBy(x: 0, y: bounds.height)
+        ctx.scaleBy(x: 1, y: -1)
+
+        let clip = ctx.boundingBoxOfClipPath
+        for tile in tiles where tile.rect.insetBy(dx: -2, dy: -2).intersects(clip) {
+            let reveal = tile.reveal(at: now)
+            // Unsung base ink
+            ctx.saveGState()
+            ctx.setAlpha(0.42)
+            ctx.draw(tile.image, in: tile.rect)
+            ctx.restoreGState()
+
+            if reveal >= 0.999 {
+                ctx.saveGState()
+                ctx.setAlpha(1.0)
+                ctx.draw(tile.image, in: tile.rect)
+                ctx.restoreGState()
+            } else if reveal > 0.001 {
+                ctx.saveGState()
+                ctx.setAlpha(1.0)
+                ctx.beginTransparencyLayer(in: tile.rect, auxiliaryInfo: nil)
+                ctx.draw(tile.image, in: tile.rect)
+                ctx.setBlendMode(.destinationIn)
+                let feather = min(tile.rect.width * 0.45, fontSize * 0.24)
+                let front = tile.rect.minX - feather + (tile.rect.width + 2 * feather) * reveal
+                ctx.drawLinearGradient(
+                    Self.wipeGradient,
+                    start: CGPoint(x: front - feather, y: 0),
+                    end: CGPoint(x: front + feather, y: 0),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func buildTiles(for line: LyricLine, in bounds: CGRect, scale: CGFloat) -> [GlyphTile] {
+        let pieces: [(text: String, start: TimeInterval, end: TimeInterval)]
+        if !line.words.isEmpty {
+            pieces = line.words.map { word in
+                (Self.displayText(word.text), word.startTime, word.startTime + max(word.duration, 0.06))
+            }
+        } else {
+            let chars = Array(Self.displayText(line.text))
+            guard !chars.isEmpty else { return [] }
+            let totalDuration = max(nextLineTime - line.time, 0.4)
+            let step = totalDuration / Double(chars.count)
+            pieces = chars.enumerated().map { idx, ch in
+                let start = line.time + Double(idx) * step
+                return (String(ch), start, start + max(step * 1.35, 0.08))
+            }
+        }
+
+        let fullString = pieces.map(\.text).joined()
+        let attributed = Self.makeAttributedString(fullString, fontSize: fontSize)
+
+        let width = bounds.width
+        let height = bounds.height
+        let pixelW = Int(ceil(width * scale))
+        let pixelH = Int(ceil(height * scale))
+        guard pixelW > 0, pixelH > 0, pixelW < 8192, pixelH < 16384,
+              let bitmap = CGContext(
+                data: nil,
+                width: pixelW,
+                height: pixelH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return [] }
+
+        bitmap.scaleBy(x: scale, y: scale)
+        bitmap.textMatrix = .identity
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        let framePath = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: height), transform: nil)
+        let ctFrame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), framePath, nil)
+        CTFrameDraw(ctFrame, bitmap)
+        guard let fullImage = bitmap.makeImage() else { return [] }
+
+        let ctLines = CTFrameGetLines(ctFrame) as! [CTLine]
+        var origins = [CGPoint](repeating: .zero, count: ctLines.count)
+        CTFrameGetLineOrigins(ctFrame, CFRangeMake(0, 0), &origins)
+
+        var pieceRanges: [(range: NSRange, start: TimeInterval, end: TimeInterval)] = []
+        var utf16Offset = 0
+        for p in pieces {
+            let len = (p.text as NSString).length
+            pieceRanges.append((NSRange(location: utf16Offset, length: len), p.start, p.end))
+            utf16Offset += len
+        }
+
+        var result: [GlyphTile] = []
+        var lineTop = height
+        for (idx, ctLine) in ctLines.enumerated() {
+            let origin = origins[idx]
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(ctLine, nil, &descent, nil)
+            let lineBottom = idx == ctLines.count - 1 ? 0 : max(0, origin.y - descent - 1)
+            let cfRange = CTLineGetStringRange(ctLine)
+            let nsLineRange = NSRange(location: cfRange.location, length: cfRange.length)
+
+            for entry in pieceRanges {
+                let inter = NSIntersectionRange(entry.range, nsLineRange)
+                guard inter.length > 0 else { continue }
+                let sub = (fullString as NSString).substring(with: inter)
+                if sub.allSatisfy(\.isWhitespace) { continue }
+
+                let x0 = CTLineGetOffsetForStringIndex(ctLine, inter.location, nil) + origin.x
+                let x1 = CTLineGetOffsetForStringIndex(ctLine, NSMaxRange(inter), nil) + origin.x
+                let leftPx = max(0, floor(min(x0, x1) * scale))
+                let rightPx = min(CGFloat(fullImage.width), ceil(max(x0, x1) * scale))
+                let crop = CGRect(
+                    x: leftPx,
+                    y: floor((height - lineTop) * scale),
+                    width: rightPx - leftPx,
+                    height: ceil((lineTop - lineBottom) * scale)
+                )
+                guard crop.width > 0, crop.height > 0, let cropped = fullImage.cropping(to: crop) else { continue }
+                let tileRect = CGRect(
+                    x: crop.minX / scale,
+                    y: height - crop.maxY / scale,
+                    width: crop.width / scale,
+                    height: crop.height / scale
+                )
+                result.append(GlyphTile(image: cropped, rect: tileRect, startTime: entry.start, endTime: entry.end))
+            }
+            lineTop = lineBottom
+        }
+        return result
+    }
+
+    static func measureSize(line: LyricLine, fontSize: CGFloat, width: CGFloat?) -> CGSize {
+        let text = line.words.isEmpty
+            ? displayText(line.text)
+            : line.words.map { displayText($0.text) }.joined()
+        let attributed = makeAttributedString(text, fontSize: fontSize)
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        let maxW = width ?? CGFloat.greatestFiniteMagnitude
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRangeMake(0, 0),
+            nil,
+            CGSize(width: maxW, height: .greatestFiniteMagnitude),
+            nil
+        )
+        return CGSize(width: width ?? ceil(suggested.width), height: ceil(suggested.height) + 2)
+    }
+
+    private static func makeAttributedString(_ text: String, fontSize: CGFloat) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        paragraph.alignment = .left
+        paragraph.lineBreakMode = .byWordWrapping
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+        return NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraph
+        ])
+    }
+
+    private static func displayText(_ text: String) -> String {
+        let isJapaneseOrKorean = text.unicodeScalars.contains { scalar in
+            (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return isJapaneseOrKorean ? text : TextDisplayConverter.display(text)
+    }
+}
