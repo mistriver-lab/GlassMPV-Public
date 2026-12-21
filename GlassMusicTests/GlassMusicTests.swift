@@ -1193,6 +1193,24 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(AudioSourcePriorityStore.defaultOrder, [.youtube, .bilibili, .netease])
     }
 
+    func testAllowYouTubeVideoFallbackDefaultsTrueAndPersists() {
+        let key = "GlassMusic.youtubeAllowVideoFallback.v1"
+        let original = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let original {
+                UserDefaults.standard.set(original, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertTrue(AudioSourcePriorityStore.allowYouTubeVideoFallback)
+        AudioSourcePriorityStore.allowYouTubeVideoFallback = false
+        XCTAssertFalse(AudioSourcePriorityStore.allowYouTubeVideoFallback)
+        AudioSourcePriorityStore.allowYouTubeVideoFallback = true
+        XCTAssertTrue(AudioSourcePriorityStore.allowYouTubeVideoFallback)
+    }
+
     func testArtistNormalizerBidirectionalPinyinAndReverseAlias() {
         let jayAliases = ArtistNormalizer.artistMatchAliases(for: "周杰伦").map { $0.lowercased() }
         XCTAssertTrue(jayAliases.contains("jay chou"))

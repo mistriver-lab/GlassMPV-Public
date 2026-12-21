@@ -1272,8 +1272,10 @@ enum AudioService {
             if !scored.isEmpty { break }
         }
 
-        // Phase 2: Fallback to YouTube main video search if YTM Songs returned no strict match.
-        if scored.isEmpty {
+        // Phase 2: Fallback to YouTube main video search if YTM Songs returned no strict match
+        // and the user allows falling back to regular YouTube videos/MVs.
+        let allowVideoFallback = AudioSourcePriorityStore.allowYouTubeVideoFallback
+        if scored.isEmpty && allowVideoFallback {
             for q in searchQueries {
                 let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
                 let qualified = filterQualified(batch, minConfidence: 0.40, maxDurationDiff: 28)
@@ -1283,6 +1285,8 @@ enum AudioService {
                 }
                 if !scored.isEmpty { break }
             }
+        } else if scored.isEmpty {
+            await AppLogger.shared.log(.audio, "YouTube Music strict-song mode: no [YTM-Songs] match for '\(expectedTitle)', skipping [YT-Video] fallback")
         }
 
         scored.sort {
@@ -1294,13 +1298,16 @@ enum AudioService {
 
         let orderedCandidates = Array(scored.prefix(4))
         let fallbackIDs: [String]
-        if orderedCandidates.isEmpty && expectedTitle.isEmpty {
+        if orderedCandidates.isEmpty && expectedTitle.isEmpty && allowVideoFallback {
             fallbackIDs = await innerTubeSearchVideoIDs(query: query, expectedTitle: expectedTitle, limit: 3)
         } else {
             fallbackIDs = orderedCandidates.compactMap(\.videoID)
         }
         guard !fallbackIDs.isEmpty else {
-            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "未找到严格匹配的原唱音轨/视频")
+            let reason = allowVideoFallback
+                ? "未找到严格匹配的原唱音轨/视频"
+                : "未找到严格匹配的 YouTube Music 官方单曲（已关闭普通视频回退）"
+            await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: reason)
             return nil
         }
         for (idx, vid) in fallbackIDs.enumerated() {
@@ -1446,7 +1453,7 @@ enum AudioService {
         let ytWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") : [:]
         let ytMWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com") : [:]
         let ytMusicAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com") : [:]
-        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 1.8) {
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 2.8) {
             await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
                 for profile in innerTubeClients {
                     group.addTask {
@@ -1455,7 +1462,7 @@ enum AudioService {
                         let useWebAuth = profile.supportsWebAuth && hasCompleteAuth
                         var req = URLRequest(url: isMusic ? musicURL : (isMWeb ? mwebURL : wwwURL))
                         req.httpMethod = "POST"
-                        req.timeoutInterval = 2.5
+                        req.timeoutInterval = 3.0
                         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                         req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -1527,7 +1534,7 @@ enum AudioService {
                 let summary = reasons.joined(separator: " | ")
                 return (nil, summary.isEmpty ? "未返回可用流" : summary)
             }
-        } ?? (nil, "InnerTube 1.8s 快速超时，切换 WebKit")
+        } ?? (nil, "InnerTube 2.8s 快速超时，切换 WebKit")
 
         let authTag = "auth(\(ytAuthSummary))"
         let visitorTag = (visitorData?.isEmpty == false) ? "visitor=yes" : "visitor=no"
@@ -1537,6 +1544,7 @@ enum AudioService {
             await AppLogger.shared.log(.audio, "YouTube InnerTube hit \(videoID) via \(audio.providerDetail) (\(authTag), \(visitorTag))")
             return audio
         }
+        await AppLogger.shared.log(.audio, "YouTube InnerTube miss \(videoID) (\(authTag), \(visitorTag)) -> WebKit: \(outcome.reason)")
         // Fallback 2: native iOS silent WKWebView extractor (executes real YouTube JS / BotGuard / HLS manifest)
         let webStart = Date()
         if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0) {

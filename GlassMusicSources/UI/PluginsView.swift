@@ -14,6 +14,7 @@ struct PluginsCenterView: View {
     @State private var loginPlatform: LoginPlatform?
     @State private var sourceOrder: [AudioService.ResolvedSource] = AudioSourcePriorityStore.allOrdered()
     @State private var disabledSources: Set<AudioService.ResolvedSource> = AudioSourcePriorityStore.disabledSources()
+    @State private var allowYouTubeVideoFallback: Bool = AudioSourcePriorityStore.allowYouTubeVideoFallback
     @State private var pinnedCount: Int = PinnedSourceStore.allPinned().count
     @State private var statusBanner: String?
 
@@ -174,6 +175,31 @@ struct PluginsCenterView: View {
                     sourceOrder.move(fromOffsets: from, toOffset: to)
                     AudioSourcePriorityStore.saveOrder(sourceOrder)
                     player.reloadCurrentTrackWithNewPriority()
+                }
+
+                if !disabledSources.contains(.youtube) {
+                    Toggle(isOn: Binding(
+                        get: { allowYouTubeVideoFallback },
+                        set: { newVal in
+                            allowYouTubeVideoFallback = newVal
+                            AudioSourcePriorityStore.allowYouTubeVideoFallback = newVal
+                            statusBanner = newVal
+                                ? "已开启 YouTube 普通视频备选：YTM 单曲未命中时可回退视频/MV"
+                                : "已开启仅 YTM 官方单曲：未命中时自动切至下一音源，不回退视频"
+                            player.reloadCurrentTrackWithNewPriority()
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("YouTube 允许回退普通视频（MV）")
+                                .font(.subheadline)
+                            Text(allowYouTubeVideoFallback
+                                 ? "优先 YTM 官方单曲，未命中时作为备选回退普通视频"
+                                 : "仅播 YTM 官方单曲，未命中时跳过视频、顺延下一音源")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(Color.appleMusicPink)
                 }
 
                 if pinnedCount > 0 {

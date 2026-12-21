@@ -67,6 +67,21 @@ enum PinnedSourceStore {
 enum AudioSourcePriorityStore {
     private static let storageKey = "GlassMusic.audioSourcePriority.v3"
     private static let disabledKey = "GlassMusic.audioSourceDisabled.v2"
+    private static let ytVideoFallbackKey = "GlassMusic.youtubeAllowVideoFallback.v1"
+
+    /// Whether YouTube resolution may fall back from Phase 1 ([YTM-Songs] official Art Tracks)
+    /// to Phase 2 ([YT-Video] regular YouTube videos/MVs). Defaults to `true` (fallback enabled).
+    static var allowYouTubeVideoFallback: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: ytVideoFallbackKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: ytVideoFallbackKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: ytVideoFallbackKey)
+        }
+    }
 
     /// Streamlined 3-core audio engines: YouTube Music (global official tracks), Bilibili (Chinese originals), NetEase (official full tracks).
     static let defaultOrder: [AudioService.ResolvedSource] = [
