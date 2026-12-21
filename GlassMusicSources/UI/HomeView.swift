@@ -88,6 +88,7 @@ struct HomeView: View {
     @State private var platformTracks: [Track] = []
     @State private var platformSecondaryTracks: [Track] = []
     @State private var isLoading = false
+    @State private var shelfChip = "全部"
     @State private var networkWarning: String?
     @State private var openedLocalPlaylist: LocalPlaylist?
     @State private var addSheetTrack: Track?
@@ -137,14 +138,8 @@ struct HomeView: View {
                     if activeSource == .spotify {
                         spotifyNativeHomeBody
                     } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
-                        VStack(spacing: 12) {
-                            ProgressView().tint(.white)
-                            Text("正在加载 \(activeSource.shortLabel)…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 64)
+                        HomeSkeletonView()
+                            .padding(.top, 8)
                     } else if !platformHome.shelves.isEmpty {
                         nativePlatformHomeBody
                     } else if effectiveSections.isEmpty {
@@ -173,6 +168,15 @@ struct HomeView: View {
             }
             .navigationTitle(activeSource.shortLabel)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showCustomizeSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("自定义首页")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         PluginsCenterView()
@@ -189,6 +193,7 @@ struct HomeView: View {
                 scheduleLoad(forceRefresh: false)
             }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
+                shelfChip = "全部"
                 hydrateFromCache(for: newSource)
                 hydratePlatformHomeCache(for: newSource)
                 scheduleLoad(forceRefresh: false)
@@ -850,8 +855,154 @@ struct HomeView: View {
     // MARK: - Unified Native Multi-Platform Home Body (NetEase / QQ / Qishui / Apple / YouTube)
 
     @ViewBuilder
+    private var shelfChipOptions: [String] {
+        switch activeSource {
+        case .qqMusic, .qishui:
+            return ["全部"] + platformHome.shelves.map(\.title)
+        case .youtube:
+            return ["全部"] + platformHome.shelves.flatMap { $0.cards.map(\.title) }
+        default:
+            return []
+        }
+    }
+
+    private var displayedShelves: [NativeHomeShelf] {
+        guard shelfChip != "全部", shelfChipOptions.contains(shelfChip) else { return platformHome.shelves }
+        switch activeSource {
+        case .qqMusic, .qishui:
+            return platformHome.shelves.filter { $0.title == shelfChip }
+        case .youtube:
+            return platformHome.shelves.compactMap { shelf in
+                let cards = shelf.cards.filter { $0.title == shelfChip }
+                return cards.isEmpty ? nil : NativeHomeShelf(id: shelf.id, title: shelf.title, cards: cards)
+            }
+        default:
+            return platformHome.shelves
+        }
+    }
+
+    private var secondaryShelfTracks: [Track] {
+        let dailyIDs = Set(platformHome.dailyTracks.map(\.id))
+        return platformHome.secondaryTracks.filter { !dailyIDs.contains($0.id) }
+    }
+
+    private var secondaryShelfTitle: String {
+        switch activeSource {
+        case .netease: return "新歌速递"
+        case .qqMusic: return "新歌首发"
+        case .qishui: return "热播流行"
+        case .youtube: return "Quick picks"
+        case .spotify: return ""
+        }
+    }
+
+    private var secondaryTrackShelf: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(secondaryShelfTitle)
+                    .font(.title3.bold())
+                Spacer()
+                if let first = secondaryShelfTracks.first {
+                    Button {
+                        Task { await player.play(track: first, in: secondaryShelfTracks) }
+                    } label: {
+                        Label("全部播放", systemImage: "play.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(activeAccent)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(secondaryShelfTracks.prefix(12)) { track in
+                        Button {
+                            Task { await player.play(track: track, in: secondaryShelfTracks) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkView(url: track.artworkURL, size: 140, cornerRadius: 12)
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                                Text(track.displayTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(player.currentTrack?.id == track.id ? activeAccent : .primary)
+                                    .lineLimit(1)
+                                    .frame(width: 140, alignment: .leading)
+                                Text(track.displayArtist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .frame(width: 140, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                        .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private var listenAgainGrid: some View {
+        let items = Array(library.recentTracks.prefix(6))
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(activeSource == .youtube ? "Listen again" : "最近常听")
+                .font(.title3.bold())
+                .padding(.horizontal, 20)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
+                ForEach(items) { track in
+                    Button {
+                        Task { await player.play(track: track, in: library.recentTracks) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ArtworkView(url: track.artworkURL, size: 110, cornerRadius: 10)
+                                .frame(maxWidth: .infinity)
+                                .aspectRatio(1, contentMode: .fit)
+                            Text(track.displayTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(track.displayArtist)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                    .appleMusicTrackContextMenu(track: track, onAddToPlaylist: { addSheetTrack = track })
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private var timeGreeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<11: return "早上好"
+        case 11..<14: return "中午好"
+        case 14..<18: return "下午好"
+        case 18..<23: return "晚上好"
+        default: return "夜深了"
+        }
+    }
+
+    private var platformGreetingHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(timeGreeting)
+                .font(.title2.bold())
+            Text(activeSource.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+    }
+
     private var nativePlatformHomeBody: some View {
         VStack(alignment: .leading, spacing: 24) {
+            platformGreetingHeader
+
             // Platform-tailored hero module
             switch activeSource {
             case .netease:
@@ -978,7 +1129,8 @@ struct HomeView: View {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .lowercased()
             })
-            if !platformRankingCharts.isEmpty {
+            // 网易云原版顺序：推荐歌单 → 每日推荐 → 排行榜，故网易云的榜单横滑下沉到歌单货架之后
+            if !platformRankingCharts.isEmpty && activeSource != .netease {
                 RankingChartsShelfView(charts: platformRankingCharts)
             }
 
@@ -1016,16 +1168,36 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
             }
 
+            // 2. 分类胶囊：YouTube Music 心情 chips / QQ 歌单广场标签 / 汽水场景电台
+            if shelfChipOptions.count > 2 {
+                HomeChipBar(options: shelfChipOptions, selection: $shelfChip)
+            }
+
             // 2. Native Playlist Shelves (exact-title dedup for official chart shelf already shown in 排行榜)
-            ForEach(platformHome.shelves) { shelf in
+            ForEach(displayedShelves) { shelf in
                 let filteredCards = shelf.title.contains("官方榜") || shelf.title.contains("巅峰榜") || shelf.title.contains("排行榜")
                     ? ChartRankHistory.dedupedCards(shelf.cards, excludingTitles: rankingChartTitles)
                     : shelf.cards
                 if !filteredCards.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(shelf.title)
-                        .font(.title3.bold())
-                        .padding(.horizontal, 20)
+                    HStack {
+                        Text(shelf.title)
+                            .font(.title3.bold())
+                        Spacer()
+                        if filteredCards.count > 3 {
+                            NavigationLink {
+                                PlatformShelfGridView(title: shelf.title, cards: filteredCards, accent: activeAccent)
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text("查看全部")
+                                    Image(systemName: "chevron.right")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(filteredCards) { card in
@@ -1060,6 +1232,10 @@ struct HomeView: View {
                     }
                 }
                 }
+            }
+
+            if !platformRankingCharts.isEmpty && activeSource == .netease {
+                RankingChartsShelfView(charts: platformRankingCharts)
             }
 
             // 3. Hot Tracks 3-Row Horizontal Grid
@@ -1113,6 +1289,20 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, 20)
                     }
+                }
+            }
+
+            // 3.2 新歌/潮流单曲货架（网易云「新歌新碟」、QQ「新歌首发」、YouTube「Quick picks」）
+            if secondaryShelfTracks.count >= 4 {
+                secondaryTrackShelf
+            }
+
+            // 3.5 最近播放（YouTube/QQ 对标 Listen again 3×2 网格，其余平台横滑货架）
+            if !library.recentTracks.isEmpty {
+                if activeSource == .youtube || activeSource == .qqMusic {
+                    listenAgainGrid
+                } else {
+                    recentSection
                 }
             }
 
