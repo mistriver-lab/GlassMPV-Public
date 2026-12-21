@@ -502,8 +502,8 @@ enum NetEaseSyncPlugin {
                     title: name,
                     artist: artistName.isEmpty ? "未知艺人" : artistName,
                     album: albumName,
-                    artworkURL: picStr.flatMap(URL.init(string:)),
-                    duration: durMs > 0 ? durMs / 1000.0 : nil
+                    duration: durMs > 0 ? durMs / 1000.0 : nil,
+                    artworkURL: picStr.flatMap(URL.init(string:))
                 ))
             }
             await AppLogger.shared.log(.account, "NetEase daily recommend: HTTP \(code) apiCode=\(apiCode) tracks=\(tracks.count)")
@@ -1430,10 +1430,9 @@ enum YouTubeSyncPlugin {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let auth = YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") {
-            for (k, v) in auth {
-                req.setValue(v, forHTTPHeaderField: k)
-            }
+        let auth = YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com")
+        for (k, v) in auth {
+            req.setValue(v, forHTTPHeaderField: k)
         }
         var body: [String: Any] = [
             "context": ["client": ["clientName": "WEB", "clientVersion": "2.20240111.09.00", "hl": "zh-CN"]],
@@ -1453,10 +1452,11 @@ enum YouTubeSyncPlugin {
     /// Fetches personalized YouTube Music Home (`FEmusic_home`) using signed-in `SAPISIDHASH` headers.
     private static func fetchPersonalizedMusicHome(limit: Int = 24) async -> [Track] {
         guard YouTubeAuthHelper.hasSAPISID(),
-              let auth = YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com"),
               let url = URL(string: "https://music.youtube.com/youtubei/v1/browse?key=\(innerTubeKey)") else {
             return []
         }
+        let auth = YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com")
+        guard !auth.isEmpty else { return [] }
         var req = AudioService.request(url: url, timeout: 10)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.httpMethod = "POST"
