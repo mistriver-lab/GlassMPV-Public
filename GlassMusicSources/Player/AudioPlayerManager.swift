@@ -700,7 +700,14 @@ final class AudioPlayerManager: ObservableObject {
                     self.consecutiveFailedTracks = 0
                     self.rollbackSnapshot = nil
                     if resolved.source == .youtube {
-                        YouTubeStreamCircuitBreaker.shared.recordSuccess()
+                        // 仅在稳定播放 ≥20s 后才视为成功，避免“起播即断流”反复清零熔断计数
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: UInt64(YouTubeStreamCircuitBreaker.stableSuccessSeconds * 1_000_000_000))
+                            guard let self, self.loadGeneration == generation,
+                                  self.player.currentItem === item,
+                                  self.player.timeControlStatus == .playing else { return }
+                            YouTubeStreamCircuitBreaker.shared.recordSuccess()
+                        }
                     }
                     if let pending = self.pendingPinCandidate, pending.track.id == self.currentTrack?.id {
                         PinnedSourceStore.pin(candidate: pending.candidate, for: pending.track)

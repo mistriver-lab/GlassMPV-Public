@@ -48,7 +48,10 @@ actor AppLogger {
     }
 
     func exportText() -> String {
-        let header = "=== GlassMusic 诊断日志 (\(Date().ISO8601Format())) ===\n"
+        let info = Bundle.main.infoDictionary
+        let ver = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let header = "=== GlassMusic 诊断日志 v\(ver) build \(build) (\(Date().ISO8601Format())) ===\n"
         var persistedTail = ""
         if let url = logFileURL(),
            let raw = try? String(contentsOf: url, encoding: .utf8),

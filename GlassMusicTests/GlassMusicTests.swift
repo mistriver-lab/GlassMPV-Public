@@ -1391,6 +1391,15 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertTrue(enriched.providerDetail.contains("Z5qNTxRjIGQ"))
     }
 
+    func testYouTubeStreamCircuitBreakerStableSuccessThreshold() {
+        XCTAssertGreaterThanOrEqual(YouTubeStreamCircuitBreaker.stableSuccessSeconds, 10)
+        let breaker = YouTubeStreamCircuitBreaker()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        // 起播即断流：不调用 recordSuccess，两次失败必须熔断
+        XCTAssertFalse(breaker.recordFailure(now: t0))
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(5)))
+    }
+
     func testYouTubeStreamCircuitBreakerTripsDemotesAndRecovers() {
         let breaker = YouTubeStreamCircuitBreaker()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
