@@ -156,9 +156,35 @@ actor ArtworkImageCache {
             ? cleanTitle
             : "\(cleanTitle) \(primaryArtist)"
         let task = Task<URL?, Never> {
-            let results = await PublicMetadataService.searchTracks(query: query, limit: 6)
-            let best = results.first { !AudioService.isLikelyNonOriginal(candidateTitle: $0.title, expectedTitle: cleanTitle) }
-                ?? results.first
+            let results = await PublicMetadataService.searchTracks(query: query, limit: 8)
+            let normTitle = ArtistNormalizer.toSimplifiedChinese(cleanTitle).lowercased()
+                .filter { $0.isLetter || $0.isNumber }
+            let normArtist = ArtistNormalizer.toSimplifiedChinese(primaryArtist).lowercased()
+                .filter { $0.isLetter || $0.isNumber }
+            let hasValidArtist = !normArtist.isEmpty && primaryArtist != "SoundHelix" && primaryArtist != "未知艺人"
+
+            let matchingArtist: (Track) -> Bool = { cand in
+                guard hasValidArtist else { return true }
+                let candArtist = ArtistNormalizer.toSimplifiedChinese(cand.artist).lowercased()
+                    .filter { $0.isLetter || $0.isNumber }
+                guard !candArtist.isEmpty else { return false }
+                return candArtist.contains(normArtist) || normArtist.contains(candArtist)
+            }
+            let matchingTitle: (Track) -> Bool = { cand in
+                let candTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(cand.title)).lowercased()
+                    .filter { $0.isLetter || $0.isNumber }
+                guard !candTitle.isEmpty, !normTitle.isEmpty else { return false }
+                return candTitle == normTitle || candTitle.contains(normTitle) || normTitle.contains(candTitle)
+            }
+
+            // Strictly require artist match when artist is known — prevents same-title songs by different artists
+            // (e.g. 刘佳《爱的就是你》 vs 王力宏《爱的就是你》) from polluting each other's album artwork.
+            let best = results.first {
+                matchingTitle($0) && matchingArtist($0) && !AudioService.isLikelyNonOriginal(candidateTitle: $0.title, expectedTitle: cleanTitle)
+            } ?? results.first {
+                matchingTitle($0) && matchingArtist($0)
+            } ?? (hasValidArtist ? nil : results.first)
+
             if let art = best?.artworkURL {
                 return ArtworkURLUpgrader.upgrade(art) ?? art
             }

@@ -716,33 +716,41 @@ private struct AppleMusicLyricRow: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if isCurrent && isSynced && enableWordGlow {
-                ActiveLyricLineText(
-                    line: line,
-                    nextLineTime: nextLineTime,
-                    fontSize: mainFontSize,
-                    isUserScrolling: isUserScrolling
-                )
-            } else {
-                Text(displayLyric(line.text))
-                    .font(.system(size: mainFontSize, weight: .bold, design: .default))
-                    .foregroundStyle(Color.white)
-                    .lineSpacing(4)
+            Group {
+                if isCurrent && isSynced && enableWordGlow {
+                    ActiveLyricLineText(
+                        line: line,
+                        nextLineTime: nextLineTime,
+                        fontSize: mainFontSize,
+                        isUserScrolling: isUserScrolling
+                    )
+                } else {
+                    Text(displayLyric(line.text))
+                        .font(.system(size: mainFontSize, weight: .bold, design: .default))
+                        .foregroundStyle(Color.white)
+                        .lineSpacing(4)
+                }
             }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.identity)
 
             if showTranslation, let trans = line.translation, !trans.isEmpty {
                 Text(displayLyric(trans))
                     .font(.system(size: translationFontSize, weight: .semibold, design: .default))
                     .lineSpacing(2)
+                    .multilineTextAlignment(.leading)
                     .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.60))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .scaleEffect(isCurrent ? 1.04 : 0.97, anchor: .leading)
-        .opacity(targetOpacity)
+        // Frame BEFORE scaleEffect so short lines stay strictly pinned to the leading edge when scaling up.
         .frame(maxWidth: .infinity, alignment: .leading)
+        .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
+        .opacity(targetOpacity)
         .contentShape(Rectangle())
-        .animation(.smooth(duration: 0.34), value: isCurrent)
-        .animation(.easeOut(duration: 0.18), value: isUserScrolling)
+        .animation(.easeOut(duration: 0.24), value: isCurrent)
+        .animation(.easeOut(duration: 0.16), value: isUserScrolling)
     }
 
     private func displayLyric(_ text: String) -> String {

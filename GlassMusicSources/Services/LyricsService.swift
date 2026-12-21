@@ -344,7 +344,16 @@ enum LyricsService {
                 score -= 0.45
             }
         } else if !candTags.isEmpty {
-            score -= 0.40
+            let hardConflictTags: Set<VersionTag> = [.instrumental, .english, .japanese, .cantonese, .korean]
+            let softVariantTags: Set<VersionTag> = [.dj, .remix, .live, .spedUp, .slowed, .acoustic, .cover]
+            if !candTags.intersection(hardConflictTags).isEmpty {
+                score -= 0.45
+            } else if candTags.isSubset(of: softVariantTags) {
+                // Keep original strongly preferred, while allowing DJ/Remix/Live lyrics when no untagged original exists.
+                score -= 0.20
+            } else {
+                score -= 0.35
+            }
         }
 
         // 5. Prefer synced lyrics over plain text
@@ -560,11 +569,19 @@ enum LyricsService {
             .sorted { $0.1 > $1.1 }
         }
 
-        // Strict pass only; do NOT relax to 0.20 when artist disagrees (prevents unrelated mislabeled uploads).
+        // Strict pass first; if nothing clears 0.35, allow a soft fallback for same-title & same-artist
+        // DJ/Remix/Live variants (excluding instrumental/foreign-language mismatches) so songs whose
+        // NetEase catalog only carries a "(DJ版)" lyric never show "暂无同步歌词".
         var ranked = pickBest(candidates, 0.35)
         if ranked.isEmpty && !artist.isEmpty {
             let titleOnly = await searchNetEaseSongCandidates(query: title, limit: 12)
             ranked = pickBest(titleOnly, 0.35)
+            if ranked.isEmpty {
+                let mergedPool = candidates + titleOnly
+                ranked = pickSoftVariantFallback(pool: mergedPool, expectedTitle: title, expectedArtist: artist)
+            }
+        } else if ranked.isEmpty {
+            ranked = pickSoftVariantFallback(pool: candidates, expectedTitle: title, expectedArtist: artist)
         }
 
         for (song, _) in ranked.prefix(5) {
@@ -586,6 +603,38 @@ enum LyricsService {
             }
         }
         return nil
+    }
+
+    /// Fallback matcher for tracks where NetEase only hosts a DJ / Remix / Live variant with lyrics.
+    /// Strictly enforces base-title + artist agreement and rejects instrumentals / foreign-language versions.
+    private static func pickSoftVariantFallback(
+        pool: [NetEaseLyricsSong],
+        expectedTitle: String,
+        expectedArtist: String
+    ) -> [(NetEaseLyricsSong, Double)] {
+        let expParsed = parseTitleAndTags(expectedTitle)
+        let eTitle = normalizeForMatch(expParsed.baseTitle)
+        let eArtist = normalizeForMatch(expectedArtist)
+        guard !eTitle.isEmpty else { return [] }
+        let blockedTags: Set<VersionTag> = [.instrumental, .english, .japanese, .cantonese, .korean]
+
+        var seen = Set<Int>()
+        var results: [(NetEaseLyricsSong, Double)] = []
+        for song in pool {
+            guard let id = song.id, seen.insert(id).inserted else { continue }
+            let sTitle = song.name ?? ""
+            let sArtist = song.artists?.map { $0.name ?? "" }.joined(separator: " ") ?? ""
+            let candParsed = parseTitleAndTags(sTitle)
+            if !candParsed.tags.intersection(blockedTags).isEmpty { continue }
+            let cTitle = normalizeForMatch(candParsed.baseTitle)
+            let cArtist = normalizeForMatch(sArtist)
+            let titleMatches = (cTitle == eTitle) || (eTitle.count >= 2 && (cTitle.contains(eTitle) || eTitle.contains(cTitle)))
+            let artistMatches = eArtist.isEmpty || cArtist == eArtist || cArtist.contains(eArtist) || (cArtist.count >= 2 && eArtist.contains(cArtist))
+            guard titleMatches && artistMatches else { continue }
+            let bonus = (cTitle == eTitle ? 0.2 : 0.1) + (candParsed.tags.isEmpty ? 0.1 : 0.0)
+            results.append((song, bonus))
+        }
+        return results.sorted { $0.1 > $1.1 }
     }
 
     private static func searchNetEaseSongCandidates(query: String, limit: Int) async -> [NetEaseLyricsSong] {

@@ -94,15 +94,84 @@ enum PublicMetadataService {
     static func searchTracks(query: String, limit: Int = 25, country: String? = nil) async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let primaryCountry = preferredITunesCountry(explicit: country)
+        let hasCJK = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        let primaryCountry = explicitCountryOrBest(explicit: country, preferCJK: hasCJK)
         let primary = await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: primaryCountry)
-        if primary.isEmpty && primaryCountry == "cn" {
+        if primary.isEmpty && primaryCountry != "us" {
             let cooling = await ITunesRateLimiter.shared.isCoolingDown()
             if !cooling {
                 return await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "us")
             }
         }
         return primary
+    }
+
+    private static func explicitCountryOrBest(explicit: String?, preferCJK: Bool) -> String {
+        if let explicit, !explicit.isEmpty { return explicit }
+        // For Chinese queries, prefer "hk"/"cn" first so Apple/iTunes returns Chinese album & artist names
+        // instead of romanized/English US catalog titles (e.g. "Re Gone - Single" / "Wang Enxin Est").
+        if preferCJK {
+            return NetworkRegionDetector.canUseOverseas ? "hk" : "cn"
+        }
+        return preferredITunesCountry(explicit: nil)
+    }
+
+    /// Searches iTunes for the exact album of a track with strict title + artist verification and real collectionId.
+    static func searchExactAlbumForTrack(title: String, artist: String, fallbackArtwork: URL?) async -> PublicAlbum? {
+        let cleanTitle = ArtistNormalizer.cleanTitleForSearch(title)
+        let primaryArtist = ArtistNormalizer.primaryArtist(from: artist)
+        let query = "\(cleanTitle) \(primaryArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let hasCJK = query.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        let countries = hasCJK ? ["hk", "cn", "us"] : [preferredITunesCountry(explicit: nil), "us"]
+
+        let normTitle = ArtistNormalizer.toSimplifiedChinese(cleanTitle).lowercased().filter { $0.isLetter || $0.isNumber }
+        let normArtist = ArtistNormalizer.toSimplifiedChinese(primaryArtist).lowercased().filter { $0.isLetter || $0.isNumber }
+
+        var seenCountries = Set<String>()
+        for country in countries where seenCountries.insert(country).inserted {
+            guard await ITunesRateLimiter.shared.acquire() else { break }
+            defer { Task { await ITunesRateLimiter.shared.release() } }
+            var components = URLComponents(string: "https://itunes.apple.com/search")
+            components?.queryItems = [
+                URLQueryItem(name: "term", value: query),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "10"),
+                URLQueryItem(name: "country", value: country),
+                URLQueryItem(name: "lang", value: "zh_cn"),
+            ]
+            guard let url = components?.url else { continue }
+            do {
+                let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 8))
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { continue }
+                let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+                let items = decoded.results ?? []
+                if let matched = items.first(where: { item in
+                    guard let colName = item.collectionName, !colName.isEmpty,
+                          let tName = item.trackName, !tName.isEmpty else { return false }
+                    let ct = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(tName)).lowercased().filter { $0.isLetter || $0.isNumber }
+                    let ca = ArtistNormalizer.toSimplifiedChinese(item.artistName ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+                    let titleOK = !normTitle.isEmpty && (ct == normTitle || ct.contains(normTitle) || normTitle.contains(ct))
+                    let artistOK = normArtist.isEmpty || ca.contains(normArtist) || normArtist.contains(ca)
+                    return titleOK && artistOK
+                }) {
+                    let artURL = matched.artworkUrl100.flatMap { URL(string: $0) }.flatMap { ArtworkURLUpgrader.upgrade($0) }
+                    return PublicAlbum(
+                        id: matched.collectionId ?? 0,
+                        title: TextDisplayConverter.display(matched.collectionName ?? ""),
+                        artist: TextDisplayConverter.display(matched.artistName ?? artist),
+                        artworkURL: artURL ?? fallbackArtwork,
+                        trackCount: matched.trackCount ?? 0,
+                        releaseYear: matched.releaseDate.map { String($0.prefix(4)) },
+                        spotifyAlbumID: nil
+                    )
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
     }
 
     private static func performSearchTracksRequest(trimmed: String, limit: Int, country: String) async -> [Track] {
@@ -221,11 +290,17 @@ enum PublicMetadataService {
         let query = "\(cleanAlbum) \(artistName)".trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
 
-        for country in ["cn", "us"] {
+        let normAlbum = ArtistNormalizer.toSimplifiedChinese(cleanAlbum).lowercased().filter { $0.isLetter || $0.isNumber }
+        let normArtist = ArtistNormalizer.toSimplifiedChinese(artistName).lowercased().filter { $0.isLetter || $0.isNumber }
+
+        for country in ["hk", "cn", "us"] {
             let candidates = await searchTracks(query: query, limit: 25, country: country)
-            let albumLower = cleanAlbum.lowercased()
-            let exact = candidates.filter {
-                $0.album.lowercased().contains(albumLower) || albumLower.contains($0.album.lowercased())
+            let exact = candidates.filter { cand in
+                let ca = ArtistNormalizer.toSimplifiedChinese(cand.album).lowercased().filter { $0.isLetter || $0.isNumber }
+                let cart = ArtistNormalizer.toSimplifiedChinese(cand.artist).lowercased().filter { $0.isLetter || $0.isNumber }
+                let albumMatch = !normAlbum.isEmpty && (ca.contains(normAlbum) || normAlbum.contains(ca))
+                let artistMatch = normArtist.isEmpty || cart.contains(normArtist) || normArtist.contains(cart)
+                return albumMatch && artistMatch
             }
             if !exact.isEmpty {
                 return exact.map { t in
@@ -233,11 +308,6 @@ enum PublicMetadataService {
                     if copy.artworkURL == nil { copy.artworkURL = artworkURL }
                     return copy
                 }
-            }
-            let artistLower = artistName.lowercased()
-            let byArtist = candidates.filter { $0.artist.lowercased().contains(artistLower) }
-            if !byArtist.isEmpty {
-                return Array(byArtist.prefix(10))
             }
         }
         return []

@@ -15,15 +15,41 @@ extension Color {
     static let nowPlayingAccent = Color.white
 }
 
-/// 动态均衡器图标：播放时跳动，暂停时静止。
+/// 全局极简动态播放指示图标（Apple Music 风格 3 柱圆角均衡器：播放时丝滑律动，暂停时收平静止）。
 struct NowPlayingBars: View {
     let isPlaying: Bool
+    var color: Color = Color.nowPlayingAccent
+    var barWidth: CGFloat = 2.4
+    var spacing: CGFloat = 2.0
+    var maxHeight: CGFloat = 13.0
+
     var body: some View {
-        Image(systemName: "waveform")
-            .font(.caption.bold())
-            .foregroundStyle(Color.nowPlayingAccent)
-            .symbolEffect(.variableColor.iterative.reversing, isActive: isPlaying)
-            .frame(minWidth: 22, alignment: .trailing)
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: spacing) {
+                bar(height: barHeight(phase: 0.0, speed: 5.4, t: t))
+                bar(height: barHeight(phase: 1.7, speed: 6.6, t: t))
+                bar(height: barHeight(phase: 3.2, speed: 4.8, t: t))
+            }
+            .frame(width: barWidth * 3 + spacing * 2, height: maxHeight, alignment: .bottom)
+            .animation(.easeOut(duration: 0.22), value: isPlaying)
+        }
+        .frame(minWidth: 16, alignment: .center)
+        .accessibilityHidden(true)
+    }
+
+    private func barHeight(phase: Double, speed: Double, t: TimeInterval) -> CGFloat {
+        guard isPlaying else { return max(2.8, maxHeight * 0.24) }
+        let wave = (sin(t * speed + phase) + 1.0) * 0.5
+        let secondary = (sin(t * (speed * 0.55) + phase * 1.4) + 1.0) * 0.5
+        let combined = wave * 0.68 + secondary * 0.32
+        return maxHeight * (0.24 + 0.76 * CGFloat(combined))
+    }
+
+    private func bar(height: CGFloat) -> some View {
+        Capsule(style: .continuous)
+            .fill(color)
+            .frame(width: barWidth, height: height)
     }
 }
 
@@ -263,8 +289,7 @@ struct FullPlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: dynamicCornerRadius, style: .continuous))
-            .compositingGroup()
+            .clipShape(RoundedRectangle(cornerRadius: (isDismissDragging || isCollapsing) ? 38 : 0, style: .continuous))
             .offset(y: max(dismissDragOffset, 0))
             .allowsHitTesting(!isCollapsing)
             .simultaneousGesture(
@@ -342,10 +367,26 @@ struct FullPlayerView: View {
     }
 
     private func collapseAndNavigate(_ navigate: @escaping () -> Void) {
-        onCollapse()
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 120_000_000)
+        // Push the destination (album / artist) UNDER the full-screen player first so the user
+        // never sees a flash of the Home tab before the album/artist page slides in.
+        var pushTx = Transaction()
+        pushTx.disablesAnimations = true
+        withTransaction(pushTx) {
             navigate()
+        }
+        guard !isCollapsing else {
+            onCollapse()
+            return
+        }
+        isCollapsing = true
+        isDismissDragging = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.24)) {
+                dismissDragOffset = UIScreen.main.bounds.height + 40
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            onCollapse()
         }
     }
 
@@ -398,41 +439,17 @@ struct FullPlayerView: View {
             .animation(.easeOut(duration: 0.15), value: isDismissDragging)
     }
 
-    // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 16，支持水平轻扫切歌
+    // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 16，独立手势卡片隔离避免 120Hz 滑动触发整页重绘掉帧
 
     private func artwork(width: CGFloat) -> some View {
-        ArtworkView(
-            url: player.currentTrack?.artworkURL,
-            size: width,
-            cornerRadius: 16
-        )
-        .scaleEffect(player.isPlaying ? 1.0 : 0.84)
-        .offset(x: artworkSwipeOffset)
-        .shadow(color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3), radius: player.isPlaying ? 26 : 12, x: 0, y: 12)
-        .animation(.spring(response: 0.48, dampingFraction: 0.74), value: player.isPlaying)
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { value in
-                    guard !isDismissDragging,
-                          abs(value.translation.width) > abs(value.translation.height) * 1.35 else { return }
-                    artworkSwipeOffset = value.translation.width * 0.35
-                }
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let predicted = value.predictedEndTranslation.width
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                        artworkSwipeOffset = 0
-                    }
-                    guard !isDismissDragging,
-                          abs(dx) > abs(value.translation.height) * 1.3 else { return }
-                    if dx < -65 || predicted < -160 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        player.next()
-                    } else if dx > 65 || predicted > 160 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        player.previous()
-                    }
-                }
+        SwipeableArtworkCard(
+            trackID: player.currentTrack?.id ?? "",
+            artworkURL: player.currentTrack?.artworkURL,
+            width: width,
+            isPlaying: player.isPlaying,
+            isDismissDragging: isDismissDragging,
+            onNext: { player.next() },
+            onPrevious: { player.previous() }
         )
     }
 
@@ -1070,7 +1087,7 @@ private struct QueueSheet: View {
     }
 
     private var queueTitleHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(showHistory ? "播放历史" : "队列")
                     .font(.title3.bold())
@@ -1082,41 +1099,63 @@ private struct QueueSheet: View {
                         .lineLimit(1)
                 }
             }
-            Spacer()
+            Spacer(minLength: 6)
 
+            // 历史播放切换按钮（带明确文字，清晰醒目）
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     showHistory.toggle()
                     if showHistory { isEditingQueue = false }
                 }
             } label: {
-                Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(showHistory ? Self.spotifyGreen : .white.opacity(0.88))
-                    .frame(width: 34, height: 32)
+                HStack(spacing: 4) {
+                    Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(showHistory ? "队列" : "历史")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(showHistory ? .black : .white.opacity(0.92))
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(
+                    showHistory ? Color.white : Color.clear,
+                    in: Capsule()
+                )
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
             .accessibilityLabel(showHistory ? "返回队列" : "播放历史")
 
+            // 自动续播开关（高对比度实心/暗态区分 + 明确文字）
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                player.autoPlayEnabled.toggle()
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                    player.autoPlayEnabled.toggle()
+                }
                 GlassToastCenter.shared.show(
                     icon: "infinity",
-                    title: player.autoPlayEnabled ? "已开启无限续播" : "已关闭无限续播",
-                    subtitle: player.autoPlayEnabled ? "播完后将按算法自动续播相似好歌" : nil
+                    title: player.autoPlayEnabled ? "已开启自动续播" : "已关闭自动续播",
+                    subtitle: player.autoPlayEnabled ? "播完后将自动推荐相似好歌" : nil
                 )
             } label: {
-                Image(systemName: "infinity")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(player.autoPlayEnabled ? Self.spotifyGreen : .white.opacity(0.88))
-                    .frame(width: 34, height: 32)
+                HStack(spacing: 4) {
+                    Image(systemName: "infinity")
+                        .font(.system(size: 12, weight: .bold))
+                    Text("续播")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(player.autoPlayEnabled ? .black : .white.opacity(0.62))
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(
+                    player.autoPlayEnabled ? Color.white : Color.clear,
+                    in: Capsule()
+                )
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
-            .accessibilityLabel("无限续播")
+            .accessibilityLabel(player.autoPlayEnabled ? "关闭自动续播" : "开启自动续播")
 
             if !showHistory {
                 Button {
@@ -1127,9 +1166,13 @@ private struct QueueSheet: View {
                 } label: {
                     Text(isEditingQueue ? "完成" : "编辑")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isEditingQueue ? Self.spotifyGreen : .white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
+                        .foregroundStyle(isEditingQueue ? .black : .white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(
+                            isEditingQueue ? Color.white : Color.clear,
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .capsule)
@@ -1142,10 +1185,8 @@ private struct QueueSheet: View {
             ArtworkView(url: current.artworkURL, size: 48, cornerRadius: 8)
                 .shadow(color: .black.opacity(0.32), radius: 6, y: 3)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Self.spotifyGreen)
+                HStack(spacing: 6) {
+                    NowPlayingBars(isPlaying: player.isPlaying, color: Self.spotifyGreen, barWidth: 2.3, spacing: 1.8, maxHeight: 12)
                     Text(current.displayTitle)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(Self.spotifyGreen)
@@ -1292,54 +1333,61 @@ private struct QueueSheet: View {
         let upcoming = player.upcomingQueueEntries
         let manualUpcoming = upcoming.filter { !player.autoPlayAddedIDs.contains($0.track.id) }
         let autoUpcoming = upcoming.filter { player.autoPlayAddedIDs.contains($0.track.id) }
+        let showManualSection = !manualUpcoming.isEmpty || (!player.autoPlayEnabled && autoUpcoming.isEmpty)
 
         return List {
-            // Section 1: Continue Playing (user / playlist queue)
-            Section {
-                if manualUpcoming.isEmpty && autoUpcoming.isEmpty {
-                    HStack(spacing: 10) {
-                        if player.isExtendingQueue {
-                            ProgressView().tint(.white)
-                            Text("正在根据当前曲风延伸推荐相似歌曲…")
-                                .font(.footnote)
-                                .foregroundStyle(.white.opacity(0.75))
-                        } else {
-                            Image(systemName: player.autoPlayEnabled ? "infinity" : "music.note.list")
-                                .foregroundStyle(Color.appleMusicPink)
-                            Text(player.autoPlayEnabled ? "已开启无限延伸，播完将自动接续相似曲目" : "待播清单为空，开启「无限推荐」可自动延伸播歌")
-                                .font(.footnote)
-                                .foregroundStyle(.white.opacity(0.72))
+            // Section 1: Continue Playing (hidden when empty and auto-play recommendations are already seamlessly following)
+            if showManualSection {
+                Section {
+                    if manualUpcoming.isEmpty {
+                        HStack(spacing: 10) {
+                            if player.isExtendingQueue {
+                                ProgressView().tint(.white)
+                                Text("正在根据当前曲风延伸推荐相似歌曲…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.white.opacity(0.75))
+                            } else {
+                                Image(systemName: "music.note.list")
+                                    .foregroundStyle(Color.appleMusicPink)
+                                Text("待播清单为空，开启上方「续播」可自动推荐相似好歌")
+                                    .font(.footnote)
+                                    .foregroundStyle(.white.opacity(0.72))
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(manualUpcoming, id: \.queueIndex) { entry in
+                            queueTrackRow(entry: entry, isAutoRecommended: false)
+                        }
+                        .onMove { source, dest in
+                            player.moveUpcomingTrack(entries: manualUpcoming, fromOffsets: source, toOffset: dest)
+                        }
+                        .onDelete { offsets in
+                            let indices = IndexSet(offsets.map { manualUpcoming[$0].queueIndex })
+                            player.removeFromQueue(at: indices)
                         }
                     }
-                    .listRowBackground(Color.clear)
-                } else {
-                    ForEach(manualUpcoming, id: \.queueIndex) { entry in
-                        queueTrackRow(entry: entry, isAutoRecommended: false)
-                    }
-                    .onMove { source, dest in
-                        player.moveUpcomingTrack(entries: manualUpcoming, fromOffsets: source, toOffset: dest)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text(player.shuffleEnabled ? "继续播放 · \(player.shuffleAlgorithm.shortLabel)序" : "继续播放")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .textCase(nil)
-                    Spacer()
-                    if !manualUpcoming.isEmpty {
-                        Button("清除") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            player.clearUpcomingQueue()
+                } header: {
+                    HStack {
+                        Text(player.shuffleEnabled ? "继续播放 · \(player.shuffleAlgorithm.shortLabel)序" : "继续播放")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .textCase(nil)
+                        Spacer()
+                        if !manualUpcoming.isEmpty {
+                            Button("清除") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                player.clearUpcomingQueue()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.appleMusicPink)
+                            .textCase(nil)
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.appleMusicPink)
-                        .textCase(nil)
                     }
                 }
             }
 
-            // Section 2: ∞ AutoPlay Similar Music
+            // Section 2: ∞ AutoPlay Similar Music (seamlessly flows right below Now Playing when manual queue is empty)
             if player.autoPlayEnabled {
                 Section {
                     if autoUpcoming.isEmpty && player.isExtendingQueue {
@@ -1359,13 +1407,20 @@ private struct QueueSheet: View {
                         ForEach(autoUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: true)
                         }
+                        .onMove { source, dest in
+                            player.moveUpcomingTrack(entries: autoUpcoming, fromOffsets: source, toOffset: dest)
+                        }
+                        .onDelete { offsets in
+                            let indices = IndexSet(offsets.map { autoUpcoming[$0].queueIndex })
+                            player.removeFromQueue(at: indices)
+                        }
                     }
                 } header: {
                     HStack(spacing: 6) {
                         Image(systemName: "infinity")
                             .font(.caption.bold())
                             .foregroundStyle(Color.appleMusicPink)
-                        Text("自动播放 · 相似推荐")
+                        Text(manualUpcoming.isEmpty ? "接下来自动续播 · 相似推荐" : "自动播放 · 相似推荐")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.9))
                             .textCase(nil)
@@ -1389,32 +1444,68 @@ private struct QueueSheet: View {
     }
 
     private func queueTrackRow(entry: (queueIndex: Int, track: Track), isAutoRecommended: Bool) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            Task {
-                await player.jumpToQueueIndex(entry.queueIndex)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ArtworkView(url: entry.track.artworkURL, size: 46, cornerRadius: 8)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.track.displayTitle)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        if isAutoRecommended {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Color.appleMusicPink)
-                        }
-                        Text(entry.track.displayArtist)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(1)
+        HStack(spacing: 12) {
+            if isEditingQueue {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
                     }
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color(red: 1.0, green: 0.28, blue: 0.28))
                 }
-                Spacer()
+                .buttonStyle(.plain)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            Button {
+                guard !isEditingQueue else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task {
+                    await player.jumpToQueueIndex(entry.queueIndex)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(url: entry.track.artworkURL, size: 46, cornerRadius: 8)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.track.displayTitle)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            if isAutoRecommended {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Color.appleMusicPink)
+                            }
+                            Text(entry.track.displayArtist)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.68))
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isEditingQueue {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.playNext(entry.track)
+                    GlassToastCenter.shared.show(icon: "text.insert", title: "已置顶为下一首", subtitle: entry.track.displayTitle)
+                } label: {
+                    Image(systemName: "arrow.up.to.line")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("置顶为下一首")
+            } else {
                 Menu {
                     TrackMenuButtons(
                         track: entry.track,
@@ -1435,9 +1526,7 @@ private struct QueueSheet: View {
                         .contentShape(Rectangle())
                 }
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(.white.opacity(0.12))
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -1748,6 +1837,7 @@ private struct TrackCreditsSheet: View {
     let onSelectAlbum: (PublicAlbum) -> Void
 
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var spotify: SpotifyService
     @State private var artistAvatars: [String: URL] = [:]
     @State private var resolvedAlbum: PublicAlbum?
 
@@ -1779,6 +1869,9 @@ private struct TrackCreditsSheet: View {
     }
 
     private var displayedAlbum: PublicAlbum? {
+        if let resolvedAlbum {
+            return resolvedAlbum
+        }
         if !directAlbumTitle.isEmpty {
             return PublicAlbum(
                 id: 0,
@@ -1786,10 +1879,11 @@ private struct TrackCreditsSheet: View {
                 artist: track.displayArtist,
                 artworkURL: track.artworkURL,
                 trackCount: 0,
-                releaseYear: nil
+                releaseYear: nil,
+                spotifyAlbumID: track.spotifyAlbumID
             )
         }
-        return resolvedAlbum
+        return nil
     }
 
     static func preferredHeight(for track: Track) -> CGFloat {
@@ -1874,12 +1968,10 @@ private struct TrackCreditsSheet: View {
         }
         .scrollContentBackground(.hidden)
         .task(id: track.id) {
-            let needsAlbumLookup = directAlbumTitle.isEmpty
-            let primaryArtist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
-            let albumQuery = "\(track.displayTitle) \(primaryArtist)".trimmingCharacters(in: .whitespaces)
-            async let albumSearchResults: [Track] = (needsAlbumLookup && !albumQuery.isEmpty)
-                ? PublicMetadataService.searchTracks(query: albumQuery, limit: 6)
-                : []
+            let needsAlbumLookup = directAlbumTitle.isEmpty || track.spotifyAlbumID == nil
+            async let spotifyAlbumTask: PublicAlbum? = needsAlbumLookup
+                ? spotify.fetchAlbumForTrack(track)
+                : nil
 
             for name in artists {
                 if Task.isCancelled { break }
@@ -1890,21 +1982,21 @@ private struct TrackCreditsSheet: View {
                 }
             }
 
-            let matches = await albumSearchResults
-            if !Task.isCancelled,
-               needsAlbumLookup,
-               let best = matches.first(where: { !Self.isLikelyPlaylistOrChartName($0.album) }) {
-                let cleanAlbum = TextDisplayConverter.display(best.album).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanAlbum.isEmpty {
+            if !Task.isCancelled, needsAlbumLookup {
+                if let spAlbum = await spotifyAlbumTask {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        resolvedAlbum = PublicAlbum(
-                            id: 0,
-                            title: cleanAlbum,
-                            artist: best.displayArtist.isEmpty ? track.displayArtist : best.displayArtist,
-                            artworkURL: best.artworkURL ?? track.artworkURL,
-                            trackCount: 0,
-                            releaseYear: nil
-                        )
+                        resolvedAlbum = spAlbum
+                    }
+                } else if directAlbumTitle.isEmpty {
+                    let primaryArtist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+                    if let exact = await PublicMetadataService.searchExactAlbumForTrack(
+                        title: track.title,
+                        artist: primaryArtist,
+                        fallbackArtwork: track.artworkURL
+                    ), !Self.isLikelyPlaylistOrChartName(exact.title) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            resolvedAlbum = exact
+                        }
                     }
                 }
             }
@@ -1931,5 +2023,86 @@ private struct TrackCreditsSheet: View {
             }
             .frame(width: 46, height: 46)
         }
+    }
+}
+
+/// 独立隔离的封面左右滑动切歌卡片：
+/// 手势状态完全局部化，120Hz 横向拖动时零触发 FullPlayerView 整页重绘，彻底消除切歌动画掉帧。
+private struct SwipeableArtworkCard: View {
+    let trackID: String
+    let artworkURL: URL?
+    let width: CGFloat
+    let isPlaying: Bool
+    let isDismissDragging: Bool
+    let onNext: () -> Void
+    let onPrevious: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var isHorizontalDragging = false
+
+    var body: some View {
+        let progress = min(abs(dragOffset) / max(width * 0.65, 1), 1.0)
+        ArtworkView(
+            url: artworkURL,
+            size: width,
+            cornerRadius: 16
+        )
+        .id(trackID)
+        .transition(.opacity.animation(.easeOut(duration: 0.18)))
+        .scaleEffect((isPlaying ? 1.0 : 0.86) * (1.0 - progress * 0.04))
+        .offset(x: dragOffset)
+        .rotationEffect(.degrees(Double(dragOffset / max(width, 1)) * 4.5), anchor: .bottom)
+        .shadow(
+            color: Color.black.opacity(isPlaying ? 0.44 : 0.24),
+            radius: isHorizontalDragging ? 10 : (isPlaying ? 18 : 10),
+            x: 0,
+            y: isPlaying ? 10 : 6
+        )
+        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: isPlaying)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 18)
+                .onChanged { value in
+                    guard !isDismissDragging else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if !isHorizontalDragging {
+                        guard abs(dx) > abs(dy) * 1.3 else { return }
+                        isHorizontalDragging = true
+                    }
+                    // Smooth rubber-band damping for 120Hz responsiveness
+                    dragOffset = dx * 0.52
+                }
+                .onEnded { value in
+                    guard isHorizontalDragging else { return }
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    isHorizontalDragging = false
+
+                    let goNext = dx < -65 || predicted < -160
+                    let goPrev = dx > 65 || predicted > 160
+                    if goNext || goPrev {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            dragOffset = goNext ? -width * 0.42 : width * 0.42
+                        }
+                        if goNext { onNext() } else { onPrevious() }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 145_000_000)
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                dragOffset = goNext ? width * 0.18 : -width * 0.18
+                            }
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                dragOffset = 0
+                            }
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            dragOffset = 0
+                        }
+                    }
+                }
+        )
     }
 }

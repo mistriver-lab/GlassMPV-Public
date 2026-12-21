@@ -33,6 +33,8 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
     var duration: TimeInterval?
     var artworkURL: URL?
     var spotifyID: String?
+    /// Spotify album ID (when the track originated from Spotify), enabling exact album navigation without iTunes mismatch.
+    var spotifyAlbumID: String? = nil
     var directAudioURL: URL?
     /// YouTube video ID from a scored Piped search (v0.4 real audio).
     var youtubeVideoID: String?
@@ -47,6 +49,7 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         duration: TimeInterval? = nil,
         artworkURL: URL? = nil,
         spotifyID: String? = nil,
+        spotifyAlbumID: String? = nil,
         directAudioURL: URL? = nil,
         youtubeVideoID: String? = nil,
         matchConfidence: Double? = nil
@@ -58,6 +61,7 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         self.duration = duration
         self.artworkURL = artworkURL
         self.spotifyID = spotifyID
+        self.spotifyAlbumID = spotifyAlbumID
         self.directAudioURL = directAudioURL
         self.youtubeVideoID = youtubeVideoID
         self.matchConfidence = matchConfidence
@@ -235,14 +239,16 @@ struct SpotifyTrack: Decodable {
     }
 
     func asTrack() -> Track {
-        Track(
+        let albumID = (album?.id.isEmpty == false) ? album?.id : nil
+        return Track(
             id: "spotify:\(id)",
             title: name,
             artist: artistNames,
             album: album?.name ?? "",
             duration: durationMs.map { TimeInterval($0) / 1000 },
             artworkURL: artworkURL,
-            spotifyID: id.isEmpty ? nil : id
+            spotifyID: id.isEmpty ? nil : id,
+            spotifyAlbumID: albumID
         )
     }
 }

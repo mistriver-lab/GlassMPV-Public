@@ -1263,13 +1263,114 @@ final class SpotifyService: ObservableObject {
         if !isWebAPIRateLimited {
             do {
                 let page: SpotifyPaging<SpotifyTrack> = try await authorizedGET("/albums/\(cleanID)/tracks?limit=50")
-                let tracks = (page.items ?? []).map { $0.asTrack() }
+                let tracks = (page.items ?? []).map { item -> Track in
+                    var t = item.asTrack()
+                    if t.spotifyAlbumID == nil { t.spotifyAlbumID = cleanID }
+                    return t
+                }
                 if !tracks.isEmpty { return tracks }
             } catch {
                 // fall through to Spotify Embed album JSON
             }
         }
-        return await Self.fetchEmbedAlbumTracks(albumID: cleanID)
+        let embedTracks = await Self.fetchEmbedAlbumTracks(albumID: cleanID)
+        return embedTracks.map { item in
+            var t = item
+            if t.spotifyAlbumID == nil { t.spotifyAlbumID = cleanID }
+            return t
+        }
+    }
+
+    /// 直接通过 Spotify 官方接口反查当前曲目的真实专辑（优先使用 spotifyAlbumID / spotifyID，次选严格匹配搜索），
+    /// 彻底避免回退 iTunes US 导致中文专辑变成英文/拼音或同名歌曲错乱。
+    func fetchAlbumForTrack(_ track: Track) async -> PublicAlbum? {
+        guard isLoggedIn, !isWebAPIRateLimited else { return nil }
+
+        // 1. Direct lookup by Spotify album ID
+        if let rawAlbumID = track.spotifyAlbumID?
+            .replacingOccurrences(of: "spotify:album:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawAlbumID.isEmpty {
+            if let album: SpotifyAlbum = try? await authorizedGET("/albums/\(rawAlbumID)"),
+               !album.name.isEmpty {
+                return PublicAlbum(
+                    id: abs(album.id.hashValue),
+                    title: TextDisplayConverter.display(album.name),
+                    artist: album.artistNames.isEmpty ? track.displayArtist : TextDisplayConverter.display(album.artistNames),
+                    artworkURL: album.artworkURL ?? track.artworkURL,
+                    trackCount: 0,
+                    releaseYear: nil,
+                    spotifyAlbumID: album.id.isEmpty ? rawAlbumID : album.id
+                )
+            }
+        }
+
+        // 2. Direct lookup by Spotify track ID (exact album binding from Spotify DB)
+        let rawTrackID: String? = {
+            if let sid = track.spotifyID, !sid.isEmpty {
+                return sid.replacingOccurrences(of: "spotify:track:", with: "")
+            }
+            if track.id.hasPrefix("spotify:") {
+                let suffix = String(track.id.dropFirst("spotify:".count))
+                return suffix.isEmpty ? nil : suffix
+            }
+            return nil
+        }()
+        if let spTrackID = rawTrackID, !spTrackID.isEmpty {
+            if let spTrack: SpotifyTrack = try? await authorizedGET("/tracks/\(spTrackID)"),
+               let album = spTrack.album,
+               !album.name.isEmpty {
+                let artistName = !album.artistNames.isEmpty
+                    ? album.artistNames
+                    : (!spTrack.artistNames.isEmpty ? spTrack.artistNames : track.displayArtist)
+                return PublicAlbum(
+                    id: abs(album.id.hashValue),
+                    title: TextDisplayConverter.display(album.name),
+                    artist: TextDisplayConverter.display(artistName),
+                    artworkURL: album.artworkURL ?? track.artworkURL,
+                    trackCount: 0,
+                    releaseYear: nil,
+                    spotifyAlbumID: album.id.isEmpty ? nil : album.id
+                )
+            }
+        }
+
+        // 3. Fallback: search Spotify tracks with strict title + artist verification
+        let cleanTitle = ArtistNormalizer.cleanTitleForSearch(track.title)
+        let primaryArtist = ArtistNormalizer.primaryArtist(from: track.artist)
+        let query = "\(cleanTitle) \(primaryArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let result: SpotifySearchAllResponse = try? await authorizedGET("/search?q=\(encoded)&type=track&limit=8") else {
+            return nil
+        }
+
+        let normTitle = ArtistNormalizer.toSimplifiedChinese(cleanTitle).lowercased().filter { $0.isLetter || $0.isNumber }
+        let normArtist = ArtistNormalizer.toSimplifiedChinese(primaryArtist).lowercased().filter { $0.isLetter || $0.isNumber }
+        let items = result.tracks?.items ?? []
+        let matched = items.first { cand in
+            guard let album = cand.album, !album.name.isEmpty else { return false }
+            let ct = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(cand.name)).lowercased().filter { $0.isLetter || $0.isNumber }
+            let ca = ArtistNormalizer.toSimplifiedChinese(cand.artistNames).lowercased().filter { $0.isLetter || $0.isNumber }
+            let titleOK = !normTitle.isEmpty && (ct == normTitle || ct.contains(normTitle) || normTitle.contains(ct))
+            let artistOK = normArtist.isEmpty || ca.contains(normArtist) || normArtist.contains(ca)
+            return titleOK && artistOK
+        }
+        if let album = matched?.album, !album.name.isEmpty {
+            let artistName = !album.artistNames.isEmpty
+                ? album.artistNames
+                : (matched?.artistNames.isEmpty == false ? matched!.artistNames : track.displayArtist)
+            return PublicAlbum(
+                id: abs(album.id.hashValue),
+                title: TextDisplayConverter.display(album.name),
+                artist: TextDisplayConverter.display(artistName),
+                artworkURL: album.artworkURL ?? track.artworkURL,
+                trackCount: 0,
+                releaseYear: nil,
+                spotifyAlbumID: album.id.isEmpty ? nil : album.id
+            )
+        }
+        return nil
     }
 
     private static func fetchEmbedAlbumTracks(albumID: String) async -> [Track] {
