@@ -463,7 +463,7 @@ private struct AppleRSSItem: Decodable {
             id: "rss:\(id ?? name)",
             title: name,
             artist: artistName ?? "未知艺人",
-            album: "热门排行榜",
+            album: "",
             duration: nil,
             artworkURL: ArtworkURLUpgrader.upgrade(art)
         )

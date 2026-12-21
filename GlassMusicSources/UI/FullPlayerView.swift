@@ -294,7 +294,7 @@ struct FullPlayerView: View {
                     .presentationDetents([.fraction(0.68), .large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(34)
-                    .presentationBackground(.ultraThinMaterial)
+                    .liquidGlassSheetPresentation()
             }
             .sheet(isPresented: $showAddSheet) {
                 if let track = player.currentTrack {
@@ -302,7 +302,7 @@ struct FullPlayerView: View {
                         .presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
                         .presentationCornerRadius(28)
-                        .presentationBackground(.ultraThinMaterial)
+                        .liquidGlassSheetPresentation()
                 }
             }
             .sheet(isPresented: $showSourcesSheet) {
@@ -311,7 +311,7 @@ struct FullPlayerView: View {
                         .presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
                         .presentationCornerRadius(28)
-                        .presentationBackground(.ultraThinMaterial)
+                        .liquidGlassSheetPresentation()
                 }
             }
             .sheet(isPresented: $showCreditsSheet) {
@@ -331,10 +331,10 @@ struct FullPlayerView: View {
                             }
                         }
                     )
-                    .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track))])
+                    .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track)), .medium])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(28)
-                    .presentationBackground(.ultraThinMaterial)
+                    .liquidGlassSheetPresentation()
                 }
             }
         }
@@ -1065,7 +1065,7 @@ private struct QueueSheet: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
-                .presentationBackground(.ultraThinMaterial)
+                .liquidGlassSheetPresentation()
         }
     }
 
@@ -1613,8 +1613,11 @@ private struct AlternativeSourcesSheet: View {
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.vertical, 2)
-                            .listRowBackground(Color.white.opacity(0.08))
+                            .padding(12)
+                            .liquidGlassCard(cornerRadius: 16)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                         }
                         if isLoading {
                             HStack(spacing: 10) {
@@ -1690,8 +1693,15 @@ private struct AlternativeSourcesSheet: View {
                                         }
                                     }
                                 }
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 12)
+                                .background(
+                                    active ? Color.white.opacity(0.10) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
                             }
-                            .listRowBackground(active ? Color.white.opacity(0.10) : Color.clear)
+                            .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
+                            .listRowBackground(Color.clear)
                         }
                     }
                     .listStyle(.plain)
@@ -1739,6 +1749,7 @@ private struct TrackCreditsSheet: View {
 
     @EnvironmentObject private var library: LibraryStore
     @State private var artistAvatars: [String: URL] = [:]
+    @State private var resolvedAlbum: PublicAlbum?
 
     private var artists: [String] {
         let list = track.artistList
@@ -1747,22 +1758,45 @@ private struct TrackCreditsSheet: View {
         return fallback.isEmpty ? [] : [fallback]
     }
 
-    private var albumTitle: String {
+    static func isLikelyPlaylistOrChartName(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        let lower = trimmed.lowercased()
+        let exactBlacklist: Set<String> = [
+            "未知专辑", "unknown album", "每周新发现", "discover weekly",
+            "release radar", "热门排行榜", "热歌榜", "新歌榜", "飙升榜", "原创榜",
+            "抖音排行榜", "汽水抖音热歌榜", "我喜欢的音乐", "liked songs",
+            "网易云歌单", "youtube 歌单"
+        ]
+        if exactBlacklist.contains(lower) { return true }
+        let keywordBlacklist = ["daily mix", "歌单", "排行榜", "热歌榜", "飙升榜", "电台"]
+        return keywordBlacklist.contains { lower.contains($0) }
+    }
+
+    private var directAlbumTitle: String {
         let raw = TextDisplayConverter.display(track.album).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty && raw != "未知专辑" && raw != "Unknown Album" {
-            return raw
+        return Self.isLikelyPlaylistOrChartName(raw) ? "" : raw
+    }
+
+    private var displayedAlbum: PublicAlbum? {
+        if !directAlbumTitle.isEmpty {
+            return PublicAlbum(
+                id: 0,
+                title: directAlbumTitle,
+                artist: track.displayArtist,
+                artworkURL: track.artworkURL,
+                trackCount: 0,
+                releaseYear: nil
+            )
         }
-        return ""
+        return resolvedAlbum
     }
 
     static func preferredHeight(for track: Track) -> CGFloat {
         let artistCount = max(1, track.artistList.count)
-        let hasAlbum = {
-            let raw = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !raw.isEmpty && raw != "未知专辑" && raw != "Unknown Album"
-        }()
-        let rows = artistCount + (hasAlbum ? 1 : 0)
-        return min(380, max(148, CGFloat(rows) * 66 + 44))
+        // Reserve room for 1 album row (either direct or asynchronously resolved)
+        let rows = artistCount + 1
+        return min(380, max(168, CGFloat(rows) * 66 + 44))
     }
 
     var body: some View {
@@ -1790,37 +1824,26 @@ private struct TrackCreditsSheet: View {
                                 .foregroundStyle(.white.opacity(0.92))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 6)
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
-                                )
+                                .liquidGlassCapsule(interactive: true)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
 
-                if !albumTitle.isEmpty {
-                    let album = PublicAlbum(
-                        id: 0,
-                        title: albumTitle,
-                        artist: track.displayArtist,
-                        artworkURL: track.artworkURL,
-                        trackCount: 0,
-                        releaseYear: nil
-                    )
+                if let album = displayedAlbum {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onSelectAlbum(album)
                     } label: {
                         HStack(spacing: 14) {
-                            ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 8)
+                            ArtworkView(url: album.artworkURL ?? track.artworkURL, size: 46, cornerRadius: 8)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(albumTitle)
+                                Text(album.title)
                                     .font(.system(size: 16, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                Text(albumTitle.lowercased().contains("ep") ? "EP" : "专辑")
+                                Text(album.title.lowercased().contains("ep") ? "EP" : "专辑")
                                     .font(.system(size: 13))
                                     .foregroundStyle(.white.opacity(0.65))
                             }
@@ -1851,12 +1874,38 @@ private struct TrackCreditsSheet: View {
         }
         .scrollContentBackground(.hidden)
         .task(id: track.id) {
+            let needsAlbumLookup = directAlbumTitle.isEmpty
+            let primaryArtist = ArtistNormalizer.primaryArtist(from: track.displayArtist)
+            let albumQuery = "\(track.displayTitle) \(primaryArtist)".trimmingCharacters(in: .whitespaces)
+            async let albumSearchResults: [Track] = (needsAlbumLookup && !albumQuery.isEmpty)
+                ? PublicMetadataService.searchTracks(query: albumQuery, limit: 6)
+                : []
+
             for name in artists {
                 if Task.isCancelled { break }
                 if artistAvatars[name] != nil { continue }
                 let results = await AggregatedSearchService.searchAll(query: name)
                 if let matched = results.artists.first(where: { $0.artworkURL != nil })?.artworkURL {
                     artistAvatars[name] = matched
+                }
+            }
+
+            let matches = await albumSearchResults
+            if !Task.isCancelled,
+               needsAlbumLookup,
+               let best = matches.first(where: { !Self.isLikelyPlaylistOrChartName($0.album) }) {
+                let cleanAlbum = TextDisplayConverter.display(best.album).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanAlbum.isEmpty {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        resolvedAlbum = PublicAlbum(
+                            id: 0,
+                            title: cleanAlbum,
+                            artist: best.displayArtist.isEmpty ? track.displayArtist : best.displayArtist,
+                            artworkURL: best.artworkURL ?? track.artworkURL,
+                            trackCount: 0,
+                            releaseYear: nil
+                        )
+                    }
                 }
             }
         }

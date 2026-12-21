@@ -80,6 +80,7 @@ struct HomeView: View {
         var id: String { rawValue }
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var madeForYou: [SpotifyPlaylist] = []
     @State private var liked: [Track] = []
     @State private var spotifyHome = SpotifyNativeHomeFeed()
@@ -199,6 +200,13 @@ struct HomeView: View {
                 hydratePlatformHomeCache(for: newSource)
                 scheduleLoad(forceRefresh: false)
             }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                let last = lastLoadedAt[activeSource]
+                if last == nil || Date().timeIntervalSince(last!) >= 600 {
+                    scheduleLoad(forceRefresh: true)
+                }
+            }
             .refreshable {
                 await performLoad(forceRefresh: true)
             }
@@ -288,9 +296,9 @@ struct HomeView: View {
                             .foregroundStyle(isSel ? Color.black : Color.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .liquidGlassCapsule(selected: isSel)
+                            .liquidGlassCapsule(selected: isSel, interactive: false)
                     }
-                    .buttonStyle(ScalePressButtonStyle(scale: 0.94))
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 20)

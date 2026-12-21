@@ -17,16 +17,18 @@ struct ScalePressButtonStyle: ButtonStyle {
 
 struct LiquidGlassCapsuleModifier: ViewModifier {
     var isSelected: Bool = false
+    var interactive: Bool = false
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             if isSelected {
+                // Solid crisp pill for selected state — avoids iOS 26 `.interactive()` rubber-band
+                // deformation when pressed & dragged inside a horizontal ScrollView.
                 content
                     .background(Color.white, in: Capsule())
-                    .glassEffect(.regular.interactive(), in: .capsule)
             } else {
                 content
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
             }
         } else {
             if isSelected {
@@ -34,6 +36,18 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
             } else {
                 content.background(.ultraThinMaterial, in: Capsule())
             }
+        }
+    }
+}
+
+struct LiquidGlassSheetPresentationModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            // Preserve iOS 26 native Liquid Glass sheet chrome instead of overriding with flat ultraThinMaterial
+            content
+        } else {
+            content
+                .presentationBackground(.ultraThinMaterial)
         }
     }
 }
@@ -53,12 +67,16 @@ struct LiquidGlassCardModifier: ViewModifier {
 }
 
 extension View {
-    func liquidGlassCapsule(selected: Bool = false) -> some View {
-        modifier(LiquidGlassCapsuleModifier(isSelected: selected))
+    func liquidGlassCapsule(selected: Bool = false, interactive: Bool = false) -> some View {
+        modifier(LiquidGlassCapsuleModifier(isSelected: selected, interactive: interactive))
     }
 
     func liquidGlassCard(cornerRadius: CGFloat = 14) -> some View {
         modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius))
+    }
+
+    func liquidGlassSheetPresentation() -> some View {
+        modifier(LiquidGlassSheetPresentationModifier())
     }
 }
 

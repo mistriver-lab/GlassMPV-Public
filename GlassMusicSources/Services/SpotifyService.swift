@@ -831,6 +831,8 @@ final class SpotifyService: ObservableObject {
         let fallbackArtURL = (coverSources?.first?["url"] as? String).flatMap(URL.init(string:))
 
         guard let trackList = entity["trackList"] as? [[String: Any]] else { return [] }
+        let entityType = (entity["type"] as? String)?.lowercased() ?? ""
+        let resolvedEntityAlbum = entityType == "album" ? ((entity["name"] as? String) ?? "") : ""
         var result: [Track] = []
         var seen = Set<String>()
         for (idx, item) in trackList.enumerated() {
@@ -848,7 +850,7 @@ final class SpotifyService: ObservableObject {
                 id: trackID,
                 title: title,
                 artist: subtitle.isEmpty ? "未知艺人" : subtitle,
-                album: (entity["name"] as? String) ?? "",
+                album: resolvedEntityAlbum,
                 duration: durationMs.map { $0 / 1000.0 },
                 artworkURL: fallbackArtURL
             ))

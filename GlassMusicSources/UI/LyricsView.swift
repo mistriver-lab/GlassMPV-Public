@@ -57,99 +57,123 @@ struct AppleMusicLyricsContent: View {
     @State private var activeLineIndex: Int?
     @State private var dismissedSyncTrackID: String?
     @State private var isImmersiveFullscreen = false
+    @State private var showImmersiveExitPill = false
+    @State private var immersiveHintTask: Task<Void, Never>?
+    @State private var pinchTriggered = false
     @State private var lastHapticAt: Date = .distantPast
     @State private var softHaptic = UIImpactFeedbackGenerator(style: .soft)
     @State private var lightHaptic = UIImpactFeedbackGenerator(style: .light)
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !isImmersiveFullscreen {
-                VStack(spacing: 0) {
-                    dragHandle
-                    headerBar
-                    if player.lyricsSyncReport.isSuspicious,
-                       let reason = player.lyricsSyncReport.reason,
-                       dismissedSyncTrackID != player.currentTrack?.id {
-                        HStack(spacing: 6) {
-                            Button {
-                                showSearchSheet = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "waveform.badge.exclamationmark")
-                                        .font(.caption2.bold())
-                                    Text(reason)
-                                        .font(.caption2.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text("切换")
-                                        .font(.caption2.bold())
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                if !isImmersiveFullscreen {
+                    VStack(spacing: 0) {
+                        dragHandle
+                        headerBar
+                        if player.lyricsSyncReport.isSuspicious,
+                           let reason = player.lyricsSyncReport.reason,
+                           dismissedSyncTrackID != player.currentTrack?.id {
+                            HStack(spacing: 6) {
+                                Button {
+                                    showSearchSheet = true
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "waveform.badge.exclamationmark")
+                                            .font(.caption2.bold())
+                                        Text(reason)
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Text("切换")
+                                            .font(.caption2.bold())
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                                .buttonStyle(.plain)
 
-                            Button {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    dismissedSyncTrackID = player.currentTrack?.id
+                                Button {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        dismissedSyncTrackID = player.currentTrack?.id
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(4)
+                                        .contentShape(Circle())
                                 }
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(4)
-                                    .contentShape(Circle())
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("忽略歌词同步提示")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("忽略歌词同步提示")
+                            .foregroundStyle(Color.orange)
+                            .padding(.leading, 12)
+                            .padding(.trailing, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         }
-                        .foregroundStyle(Color.orange)
-                        .padding(.leading, 12)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                        .padding(.horizontal, 22)
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                }
-                .contentShape(Rectangle())
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                        .onChanged { value in
-                            let dy = value.translation.height
-                            let dx = abs(value.translation.width)
-                            guard dy > 4, dy > dx else { return }
-                            onHeaderDragChanged?(dy)
-                        }
-                        .onEnded { value in
-                            onHeaderDragEnded?(value.translation.height, value.predictedEndTranslation.height)
-                        }
-                )
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-            if player.lyricLines.isEmpty {
-                emptyState
-            } else {
-                lyricsScrollBody
-                    .simultaneousGesture(
-                        TapGesture(count: 2).onEnded {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                                isImmersiveFullscreen.toggle()
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                            .onChanged { value in
+                                let dy = value.translation.height
+                                let dx = abs(value.translation.width)
+                                guard dy > 4, dy > dx else { return }
+                                onHeaderDragChanged?(dy)
                             }
-                        }
+                            .onEnded { value in
+                                onHeaderDragEnded?(value.translation.height, value.predictedEndTranslation.height)
+                            }
                     )
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if player.lyricLines.isEmpty {
+                    emptyState
+                } else {
+                    lyricsScrollBody
+                        .simultaneousGesture(
+                            TapGesture(count: 2).onEnded {
+                                setImmersiveFullscreen(!isImmersiveFullscreen)
+                            }
+                        )
+                        .simultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { scale in
+                                    guard !pinchTriggered else { return }
+                                    if !isImmersiveFullscreen && scale > 1.16 {
+                                        pinchTriggered = true
+                                        setImmersiveFullscreen(true)
+                                    } else if isImmersiveFullscreen && scale < 0.86 {
+                                        pinchTriggered = true
+                                        setImmersiveFullscreen(false)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    pinchTriggered = false
+                                }
+                        )
+                }
+                if !isImmersiveFullscreen {
+                    bottomTransportSection
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+
             if isImmersiveFullscreen {
-                immersiveFooterBar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                bottomTransportSection
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                immersiveTopOverlay
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showSearchSheet) {
             LyricsSearchSheet(initialQuery: defaultQuery)
+        }
+        .onChange(of: isUserScrolling) { _, scrolling in
+            if scrolling && isImmersiveFullscreen {
+                flashImmersiveExitPill()
+            }
         }
         .onAppear {
             softHaptic.prepare()
@@ -157,7 +181,86 @@ struct AppleMusicLyricsContent: View {
         }
         .onDisappear {
             scrollResumeTask?.cancel()
+            immersiveHintTask?.cancel()
         }
+    }
+
+    private func setImmersiveFullscreen(_ enabled: Bool) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            isImmersiveFullscreen = enabled
+        }
+        if enabled {
+            flashImmersiveExitPill()
+        } else {
+            immersiveHintTask?.cancel()
+            showImmersiveExitPill = false
+        }
+    }
+
+    private func flashImmersiveExitPill() {
+        immersiveHintTask?.cancel()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            showImmersiveExitPill = true
+        }
+        immersiveHintTask = Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.32)) {
+                    showImmersiveExitPill = false
+                }
+            }
+        }
+    }
+
+    /// Apple Music style borderless fullscreen top zone:
+    /// - Swipe down from top edge or tap top edge to reveal/exit fullscreen
+    /// - Minimal Liquid Glass exit pill auto-fades out after 2.6s so lyrics stay 100% pure
+    private var immersiveTopOverlay: some View {
+        VStack(spacing: 8) {
+            Capsule()
+                .fill(Color.white.opacity(showImmersiveExitPill ? 0.42 : 0.20))
+                .frame(width: 38, height: 4)
+                .padding(.top, 10)
+
+            if showImmersiveExitPill {
+                Button {
+                    setImmersiveFullscreen(false)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("退出全屏")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .accessibilityLabel("退出全屏歌词")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 16)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showImmersiveExitPill {
+                setImmersiveFullscreen(false)
+            } else {
+                flashImmersiveExitPill()
+            }
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .onEnded { value in
+                    if value.translation.height > 36 && abs(value.translation.height) > abs(value.translation.width) {
+                        setImmersiveFullscreen(false)
+                    }
+                }
+        )
     }
 
     private var defaultQuery: String {
@@ -234,10 +337,7 @@ struct AppleMusicLyricsContent: View {
             }
 
             Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                    isImmersiveFullscreen.toggle()
-                }
+                setImmersiveFullscreen(!isImmersiveFullscreen)
             } label: {
                 Image(systemName: isImmersiveFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 13, weight: .semibold))
@@ -500,42 +600,6 @@ struct AppleMusicLyricsContent: View {
 
     private var displayedTime: TimeInterval {
         isDraggingProgress ? dragProgress : player.currentTime()
-    }
-
-    private var immersiveFooterBar: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            let progress = min(max(displayedTime / max(player.duration, 1), 0), 1)
-            HStack(spacing: 14) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(height: 3)
-                        Capsule()
-                            .fill(Color.white.opacity(0.92))
-                            .frame(width: max(4, geo.size.width * progress), height: 3)
-                    }
-                }
-                .frame(height: 3)
-
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                        isImmersiveFullscreen = false
-                    }
-                } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .frame(width: 34, height: 34)
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("退出全屏歌词")
-            }
-            .padding(.horizontal, 26)
-            .padding(.top, 8)
-            .padding(.bottom, 18)
-        }
     }
 
     private var bottomTransportSection: some View {
