@@ -1323,6 +1323,44 @@ final class SpotifyService: ObservableObject {
         return feed
     }
 
+    private func fetchDirectHomeSections(
+        token: String?,
+        cookieHeader: String?,
+        forceRefresh: Bool
+    ) async -> [SpotifyNativeHomeSection] {
+        guard let tok = token, !tok.isEmpty else { return [] }
+        let spT = SpotifyPathfinder.extractCookieValue(named: "sp_t", from: cookieHeader) ?? ""
+        let vars: [String: Any] = [
+            "timeZone": TimeZone.current.identifier,
+            "sp_t": spT,
+            "facet": "",
+            "sectionItemsLimit": 50,
+        ]
+        // Try Spotube dynamic/built-in Pathfinder v2 `home` first
+        if let root = await pathfinderQuery(
+            operationName: "home",
+            variables: vars,
+            defaultHash: SpotifyPathfinder.Hashes.home,
+            timeoutSeconds: 10.0
+        ) {
+            let parsed = SpotifyPathfinder.parseHomeJSON(root)
+            if !parsed.isEmpty {
+                await AppLogger.shared.log(.spotify, "Direct Pathfinder Home v2 succeeded: \(parsed.count) sections (forceRefresh=\(forceRefresh))")
+                return parsed
+            }
+        }
+        // Fallback to previously captured raw template if schema/variables differ
+        let templateSections = await SpotifyWebTokenBridge.fetchDirectPathfinderHome(
+            accessToken: tok,
+            clientToken: clientToken,
+            cookieHeader: cookieHeader
+        )
+        if !templateSections.isEmpty {
+            await AppLogger.shared.log(.spotify, "Direct Pathfinder Home template succeeded: \(templateSections.count) sections (forceRefresh=\(forceRefresh))")
+        }
+        return templateSections
+    }
+
     private func performFetchNativeHomeFeed(forceRefresh: Bool) async -> SpotifyNativeHomeFeed {
         let cookieHeader = storedCookieHeader()
 
@@ -1334,39 +1372,11 @@ final class SpotifyService: ObservableObject {
         }
 
         // Phase 1 (Spotube-style Direct Pathfinder v2): run `home` + personal `libraryV3`/`fetchLibraryTracks` in parallel!
-        async let directHomeTask: [SpotifyNativeHomeSection] = {
-            guard let tok = currentToken, !tok.isEmpty else { return [] }
-            let spT = SpotifyPathfinder.extractCookieValue(named: "sp_t", from: cookieHeader) ?? ""
-            let vars: [String: Any] = [
-                "timeZone": TimeZone.current.identifier,
-                "sp_t": spT,
-                "facet": "",
-                "sectionItemsLimit": 50,
-            ]
-            // Try Spotube dynamic/built-in Pathfinder v2 `home` first
-            if let root = await self.pathfinderQuery(
-                operationName: "home",
-                variables: vars,
-                defaultHash: SpotifyPathfinder.Hashes.home,
-                timeoutSeconds: 10.0
-            ) {
-                let parsed = SpotifyPathfinder.parseHomeJSON(root)
-                if !parsed.isEmpty {
-                    await AppLogger.shared.log(.spotify, "Direct Pathfinder Home v2 succeeded: \(parsed.count) sections (forceRefresh=\(forceRefresh))")
-                    return parsed
-                }
-            }
-            // Fallback to previously captured raw template if schema/variables differ
-            let templateSections = await SpotifyWebTokenBridge.fetchDirectPathfinderHome(
-                accessToken: tok,
-                clientToken: self.clientToken,
-                cookieHeader: cookieHeader
-            )
-            if !templateSections.isEmpty {
-                await AppLogger.shared.log(.spotify, "Direct Pathfinder Home template succeeded: \(templateSections.count) sections (forceRefresh=\(forceRefresh))")
-            }
-            return templateSections
-        }()
+        async let directHomeTask = fetchDirectHomeSections(
+            token: currentToken,
+            cookieHeader: cookieHeader,
+            forceRefresh: forceRefresh
+        )
 
         async let shelvesTask = fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
 
