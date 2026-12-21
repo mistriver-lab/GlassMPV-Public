@@ -322,26 +322,40 @@ struct AppleMusicAlbumDetailView: View {
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 11)
-                                .background(isActive ? Color.white.opacity(0.14) : Color.clear)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(isActive ? Color.white.opacity(0.12) : Color.clear)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                )
                                 .id(track.id)
                                 .contextMenu {
                                     TrackMenuButtons(track: track) {
                                         addSheetTrack = track
                                     }
                                 }
-                                if index < tracks.count - 1 {
+                                let nextIsActive = (index + 1 < tracks.count) && (player.currentTrack?.id == tracks[index + 1].id)
+                                if index < tracks.count - 1 && !isActive && !nextIsActive {
                                     Divider()
                                         .overlay(Color.white.opacity(0.10))
                                         .padding(.leading, 52)
                                 }
                             }
                         }
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(Color.black.opacity(0.28))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .liquidGlassCard(cornerRadius: 24)
                         .padding(.horizontal, 16)
                     }
                 }
-                .padding(.bottom, 110)
+                .padding(.bottom, 150)
             }
             .ignoresSafeArea(edges: .top)
             .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: tracks, proxy: scrollProxy) }

@@ -12,6 +12,8 @@ actor AppLogger {
         case lyrics = "LYRICS"
         case metadata = "META"
         case player = "PLAYER"
+        case home = "HOME"
+        case account = "ACCOUNT"
     }
 
     struct Entry: Identifiable, Sendable {
@@ -26,7 +28,7 @@ actor AppLogger {
     }
 
     private var entries: [Entry] = []
-    private let maxEntries = 400
+    private let maxEntries = 800
     private let formatter: DateFormatter = {
         let df = DateFormatter()
         df.dateFormat = "HH:mm:ss.SSS"
@@ -57,7 +59,7 @@ actor AppLogger {
            let raw = try? String(contentsOf: url, encoding: .utf8),
            !raw.isEmpty {
             let lines = raw.components(separatedBy: .newlines).filter { !$0.isEmpty }
-            let tail = lines.suffix(300).joined(separator: "\n")
+            let tail = lines.suffix(600).joined(separator: "\n")
             if !tail.isEmpty {
                 persistedTail = tail + "\n"
             }

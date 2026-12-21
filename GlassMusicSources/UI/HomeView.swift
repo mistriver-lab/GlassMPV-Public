@@ -62,6 +62,7 @@ struct HomeView: View {
     @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var homeLayout: HomeLayoutStore
     @ObservedObject private var region = NetworkRegionStore.shared
+    @ObservedObject private var accountSync = AccountSyncManager.shared
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
@@ -106,6 +107,20 @@ struct HomeView: View {
         activeSource.accentColor
     }
 
+    private var accountAuthFingerprint: String {
+        "\(accountSync.isSpotifySignedIn)|\(accountSync.isNetEaseSignedIn)|\(accountSync.isQQMusicSignedIn)|\(accountSync.isQishuiSignedIn)|\(accountSync.isYouTubeSignedIn)"
+    }
+
+    private func isSignedIn(for source: HomeRecommendationSource) -> Bool {
+        switch source {
+        case .spotify: return spotify.isLoggedIn || accountSync.isSpotifySignedIn
+        case .netease: return accountSync.isNetEaseSignedIn
+        case .qqMusic: return accountSync.isQQMusicSignedIn
+        case .qishui: return accountSync.isQishuiSignedIn
+        case .youtube: return accountSync.isYouTubeSignedIn
+        }
+    }
+
     private var effectiveSections: [HomeSectionID] {
         activeSource.nativeSectionOrder.filter { !homeLayout.hiddenSections.contains($0) }
     }
@@ -126,7 +141,7 @@ struct HomeView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("重试") {
-                                scheduleLoad(forceRefresh: true)
+                                scheduleLoad(forceRefresh: true, trigger: "retry_banner")
                             }
                             .font(.caption.bold())
                             .foregroundStyle(activeAccent)
@@ -179,7 +194,24 @@ struct HomeView: View {
                     }
                     .accessibilityLabel("自定义首页")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
+                    } label: {
+                        if isLoading {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.82)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .disabled(isLoading)
+                    .accessibilityLabel("刷新首页")
+
                     NavigationLink {
                         PluginsCenterView()
                     } label: {
@@ -190,28 +222,35 @@ struct HomeView: View {
                 }
             }
             .task {
+                accountSync.refreshAuthStates()
                 hydrateFromCache(for: activeSource)
                 hydratePlatformHomeCache(for: activeSource)
-                scheduleLoad(forceRefresh: false)
+                scheduleLoad(forceRefresh: false, trigger: "appear")
             }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
                 shelfChip = "全部"
                 hydrateFromCache(for: newSource)
                 hydratePlatformHomeCache(for: newSource)
-                scheduleLoad(forceRefresh: false)
+                scheduleLoad(forceRefresh: false, trigger: "switch_source")
+            }
+            .onChange(of: accountAuthFingerprint) { _, _ in
+                lastLoadedAt.removeAll()
+                scheduleLoad(forceRefresh: true, trigger: "auth_change")
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
+                accountSync.refreshAuthStates()
                 let last = lastLoadedAt[activeSource]
                 if last == nil || Date().timeIntervalSince(last!) >= 300 {
-                    scheduleLoad(forceRefresh: true)
+                    scheduleLoad(forceRefresh: true, trigger: "foreground")
                 }
             }
             .refreshable {
                 // Decouple from SwiftUI's transient refreshable cancellation so scrolling while
-                // Spotify Pathfinder loads does not discard the freshly fetched feed.
+                // Spotify Pathfinder or account APIs load does not discard the freshly fetched feed.
+                loadTask?.cancel()
                 await Task { @MainActor in
-                    await performLoad(forceRefresh: true)
+                    await performLoad(forceRefresh: true, trigger: "pull_refresh")
                 }.value
             }
             .sheet(isPresented: $showCustomizeSheet) {
@@ -226,7 +265,7 @@ struct HomeView: View {
                             expiresAtMs: result.spotifyExpiresAtMs,
                             spDcCookie: result.cookieHeader
                         )
-                        scheduleLoad(forceRefresh: true)
+                        scheduleLoad(forceRefresh: true, trigger: "spotify_login")
                     }
                 }
             }
@@ -245,10 +284,10 @@ struct HomeView: View {
         }
     }
 
-    private func scheduleLoad(forceRefresh: Bool) {
+    private func scheduleLoad(forceRefresh: Bool, trigger: String = "manual") {
         loadTask?.cancel()
         loadTask = Task {
-            await performLoad(forceRefresh: forceRefresh)
+            await performLoad(forceRefresh: forceRefresh, trigger: trigger)
         }
     }
 
@@ -2057,22 +2096,34 @@ struct HomeView: View {
         }
     }
 
-    private func performLoad(forceRefresh: Bool) async {
+    private func performLoad(forceRefresh: Bool, trigger: String = "manual") async {
         let targetSource = activeSource
+        let signedIn = isSignedIn(for: targetSource)
+        let startedAt = Date()
         if !forceRefresh,
            let last = lastLoadedAt[targetSource],
            Date().timeIntervalSince(last) < 90,
            (targetSource == .spotify ? !spotifyHome.isEmpty : (!platformHome.isEmpty || !platformTracks.isEmpty)) {
+            let ageSec = Int(Date().timeIntervalSince(last))
+            await AppLogger.shared.log(.home, "Skip load source=\(targetSource.rawValue) trigger=\(trigger) age=\(ageSec)s (<90s cache)")
             return
         }
+        await AppLogger.shared.log(.home, "Load start source=\(targetSource.rawValue) trigger=\(trigger) forceRefresh=\(forceRefresh) signedIn=\(signedIn)")
         isLoading = true
         networkWarning = nil
         defer { isLoading = false }
 
         if targetSource == .spotify {
+            let prevSig = "\(spotifyHome.sections.count):\(spotifyHome.sections.first?.title ?? "-")"
             let feed = await spotify.fetchNativeHomeFeed(forceRefresh: forceRefresh)
-            guard (forceRefresh || !Task.isCancelled), activeSource == .spotify else { return }
+            let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+            guard (forceRefresh || !Task.isCancelled), activeSource == .spotify else {
+                await AppLogger.shared.log(.home, "Load discarded source=spotify trigger=\(trigger) cancelled=\(Task.isCancelled) activeNow=\(activeSource.rawValue)")
+                return
+            }
             if !feed.isEmpty {
+                let newSig = "\(feed.sections.count):\(feed.sections.first?.title ?? "-")"
+                await AppLogger.shared.log(.home, "Load ok source=spotify trigger=\(trigger) elapsed=\(elapsedMs)ms sections=\(feed.sections.count) playlists=\(feed.playlists.count) liked=\(feed.likedTracks.count) changed=\(prevSig != newSig)")
                 withAnimation(.easeInOut(duration: 0.22)) {
                     spotifyHome = feed
                     madeForYou = feed.madeForYou
@@ -2088,8 +2139,10 @@ struct HomeView: View {
                     )
                 }
             } else if spotifyHome.isEmpty {
+                await AppLogger.shared.log(.home, "Load empty source=spotify trigger=\(trigger) elapsed=\(elapsedMs)ms (no cache)")
                 networkWarning = "未能拉取 Spotify 原生首页，请检查网络或代理后重试"
             } else {
+                await AppLogger.shared.log(.home, "Load failed source=spotify trigger=\(trigger) elapsed=\(elapsedMs)ms (kept previous cache)")
                 GlassToastCenter.shared.show(
                     icon: "wifi.exclamationmark",
                     title: "Spotify 刷新超时，已保留上次内容",
@@ -2099,6 +2152,7 @@ struct HomeView: View {
             return
         }
 
+        let prevSig = platformHome.contentSignature
         var primary: [Track] = []
         var secondary: [Track] = []
         var nativeFeed = PlatformNativeHomeFeed()
@@ -2108,17 +2162,17 @@ struct HomeView: View {
             break
 
         case .netease:
-            nativeFeed = await NetEaseSyncPlugin.fetchNativeHomeFeed()
+            nativeFeed = await NetEaseSyncPlugin.fetchNativeHomeFeed(forceRefresh: forceRefresh)
             primary = nativeFeed.dailyTracks
             secondary = nativeFeed.secondaryTracks
 
         case .qqMusic:
-            nativeFeed = await QQMusicSyncPlugin.fetchNativeHomeFeed()
+            nativeFeed = await QQMusicSyncPlugin.fetchNativeHomeFeed(forceRefresh: forceRefresh)
             primary = nativeFeed.dailyTracks
             secondary = nativeFeed.secondaryTracks
 
         case .qishui:
-            nativeFeed = await QishuiSyncPlugin.fetchNativeHomeFeed()
+            nativeFeed = await QishuiSyncPlugin.fetchNativeHomeFeed(forceRefresh: forceRefresh)
             primary = nativeFeed.dailyTracks
             secondary = nativeFeed.secondaryTracks
 
@@ -2128,7 +2182,11 @@ struct HomeView: View {
             secondary = nativeFeed.secondaryTracks
         }
 
-        guard (forceRefresh || !Task.isCancelled), activeSource == targetSource else { return }
+        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        guard (forceRefresh || !Task.isCancelled), activeSource == targetSource else {
+            await AppLogger.shared.log(.home, "Load discarded source=\(targetSource.rawValue) trigger=\(trigger) cancelled=\(Task.isCancelled) activeNow=\(activeSource.rawValue)")
+            return
+        }
 
         if forceRefresh, !nativeFeed.isEmpty {
             nativeFeed = nativeFeed.refreshedForPull()
@@ -2139,6 +2197,10 @@ struct HomeView: View {
         if primary.isEmpty && !secondary.isEmpty {
             primary = secondary
         }
+
+        let hasAccountShelf = nativeFeed.shelves.contains { $0.id.contains(":account") }
+        let newSig = nativeFeed.contentSignature
+        await AppLogger.shared.log(.home, "Load done source=\(targetSource.rawValue) trigger=\(trigger) elapsed=\(elapsedMs)ms signedIn=\(signedIn) accountShelf=\(hasAccountShelf) shelves=\(nativeFeed.shelves.count) daily=\(primary.count) changed=\(prevSig != newSig)")
 
         if !nativeFeed.isEmpty {
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -2156,9 +2218,10 @@ struct HomeView: View {
             lastLoadedAt[targetSource] = Date()
             networkWarning = nil
             if forceRefresh {
+                let suffix = hasAccountShelf ? "（含账号专属推荐）" : ""
                 GlassToastCenter.shared.show(
                     icon: "arrow.clockwise",
-                    title: "已刷新 \(targetSource.shortLabel) 首页推荐",
+                    title: "已刷新 \(targetSource.shortLabel) 首页\(suffix)",
                     tint: .green
                 )
             }
