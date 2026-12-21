@@ -45,16 +45,36 @@ jobs:
             pg_qos_boost/pg_qos_boost.m \
             -o build/pg_qos_boost.dylib
 
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -mios-version-min=16.0 \
+            -dynamiclib \
+            -O2 \
+            -fobjc-arc \
+            -Wall -Wextra -Werror \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreGraphics \
+            -framework QuartzCore \
+            -install_name @executable_path/Frameworks/pg_tune.dylib \
+            pg_qos_boost/fishhook.c \
+            pg_qos_boost/pg_qos_boost.m \
+            -o build/pg_tune.dylib
+
           codesign --force --sign - build/pg_qos_boost.dylib
+          codesign --force --sign - build/pg_tune.dylib
 
           echo "=== Binary Verification ==="
-          file build/pg_qos_boost.dylib
-          otool -L build/pg_qos_boost.dylib
-          ls -lh build/pg_qos_boost.dylib
+          file build/pg_qos_boost.dylib build/pg_tune.dylib
+          otool -L build/pg_tune.dylib
+          ls -lh build/pg_qos_boost.dylib build/pg_tune.dylib
 
       - name: Upload pg_qos_boost.dylib artifact
         uses: actions/upload-artifact@v6
         with:
           name: pg_qos_boost-dylib
-          path: build/pg_qos_boost.dylib
+          path: |
+            build/pg_qos_boost.dylib
+            build/pg_tune.dylib
           retention-days: 30

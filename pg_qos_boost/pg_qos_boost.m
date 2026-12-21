@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/sysctl.h>
 #include <time.h>
 
 #include "fishhook.h"
@@ -36,6 +37,48 @@ static id g_latency_activity = nil;
 static pg_boost_mode_t g_mode = PG_MODE_TIER3;
 static BOOL g_show_banner = YES;
 static BOOL g_ui_installed = NO;
+static BOOL g_is_ipad = NO;
+static int g_p_cores = 2;
+static char g_machine[64] = "unknown";
+static char g_profile_tag[32] = "15pm-2p";
+
+static void detect_device_profile(void) {
+    size_t sz = sizeof(g_machine);
+    if (sysctlbyname("hw.machine", g_machine, &sz, NULL, 0) != 0) {
+        snprintf(g_machine, sizeof(g_machine), "unknown");
+    }
+    g_is_ipad = (strncmp(g_machine, "iPad", 4) == 0);
+
+    int32_t pcores = 0;
+    size_t psz = sizeof(pcores);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &pcores, &psz, NULL, 0) == 0 && pcores > 0) {
+        g_p_cores = (int)pcores;
+    } else {
+        int32_t ncpu = 0;
+        size_t nsz = sizeof(ncpu);
+        if (sysctlbyname("hw.ncpu", &ncpu, &nsz, NULL, 0) == 0 && ncpu >= 8) {
+            g_p_cores = 4;
+        } else {
+            g_p_cores = 2;
+        }
+    }
+
+    if (g_is_ipad && g_p_cores >= 4) {
+        snprintf(g_profile_tag, sizeof(g_profile_tag), "m1-ipad-%dp", g_p_cores);
+    } else if (g_p_cores >= 4) {
+        snprintf(g_profile_tag, sizeof(g_profile_tag), "apple-%dp", g_p_cores);
+    } else if (g_is_ipad) {
+        snprintf(g_profile_tag, sizeof(g_profile_tag), "ipad-%dp", g_p_cores);
+    } else {
+        snprintf(g_profile_tag, sizeof(g_profile_tag), "15pm-%dp", g_p_cores);
+    }
+}
+
+static pg_boost_mode_t default_mode_for_device(void) {
+    /* M-series / 4+ P-core devices have dedicated P-cores for all 4 critical threads.
+     * 2 P-core iPhones (A17 Pro 15PM) benefit from tier3 so Render/Dependency don't starve Main/Metal. */
+    return (g_p_cores >= 4) ? PG_MODE_STRICT4 : PG_MODE_TIER3;
+}
 
 static void pg_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void pg_log_line(const char *fmt, ...) {
@@ -127,15 +170,91 @@ static void pg_write_config(const char *mode_str, BOOL show_banner) {
     }
 }
 
+static void pg_apply_tune_env(NSString *docs) {
+    FILE *lfp = NULL;
+    if (docs.length > 0) {
+        NSString *logPath = [docs stringByAppendingPathComponent:@"pg_tune_applied.log"];
+        lfp = fopen(logPath.UTF8String, "w");
+    }
+    if (lfp) {
+        fprintf(lfp, "pg_tune v1.4 (unified) loaded at %ld\n", (long)time(NULL));
+        fprintf(lfp, "device: %s | profile: %s | P-cores: %d | isPad: %d\n",
+                g_machine, g_profile_tag, g_p_cores, g_is_ipad ? 1 : 0);
+    }
+
+    const BOOL is_m_class = (g_p_cores >= 4);
+    const char *src = is_m_class ? "default-m1-ipad" : "default-15pm";
+    const char *def_cores = is_m_class ? "4" : "3";
+    const char *def_lite = is_m_class ? "0" : "1";
+
+    setenv("PG_QOS_MAP", "0", 1);
+    setenv("PG_ENGINE_CORES", def_cores, 1);
+    setenv("PG_SHARED_TABLES", "1", 1);
+    setenv("PG_LITE_DENSITY", def_lite, 1);
+    setenv("PG_LITE_LOD", def_lite, 1);
+
+    if (lfp) {
+        fprintf(lfp, "[SET]  PG_QOS_MAP=0 (%s)\n", src);
+        fprintf(lfp, "[SET]  PG_ENGINE_CORES=%s (%s)\n", def_cores, src);
+        fprintf(lfp, "[SET]  PG_SHARED_TABLES=1 (%s)\n", src);
+        fprintf(lfp, "[SET]  PG_LITE_DENSITY=%s (%s)\n", def_lite, src);
+        fprintf(lfp, "[SET]  PG_LITE_LOD=%s (%s)\n", def_lite, src);
+    }
+
+    if (g_is_ipad && is_m_class) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        if ([ud objectForKey:@"matchScreenShape"] == nil) {
+            [ud setBool:YES forKey:@"matchScreenShape"];
+            if (lfp) {
+                fprintf(lfp, "[IPAD] default matchScreenShape=YES (full-aspect 11\" screen; select 1080p in game Settings)\n");
+            }
+        }
+    }
+
+    if (docs.length > 0) {
+        NSString *iniPath = [docs stringByAppendingPathComponent:@"pg_tune.ini"];
+        FILE *fp = fopen(iniPath.UTF8String, "r");
+        if (fp) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                char *hash = strchr(line, '#');
+                if (hash) *hash = '\0';
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                char *k = line;
+                char *v = eq + 1;
+                trim_whitespace(k);
+                trim_whitespace(v);
+                if (k[0] == '\0') continue;
+                if (strncmp(k, "PG_", 3) != 0) {
+                    if (lfp) fprintf(lfp, "[SKIP] %s (pg_tune.ini): must start with PG_\n", k);
+                    continue;
+                }
+                setenv(k, v, 1);
+                if (lfp) fprintf(lfp, "[SET]  %s=%s (pg_tune.ini)\n", k, v);
+            }
+            fclose(fp);
+        } else if (lfp) {
+            fprintf(lfp, "[INFO] no override file at %s (using auto-detected %s defaults)\n",
+                    iniPath.UTF8String, g_profile_tag);
+        }
+    }
+
+    if (lfp) fclose(lfp);
+}
+
 static void load_or_create_config(NSString *docs, char *source_buf, size_t source_size) {
-    snprintf(source_buf, source_size, "default");
+    pg_boost_mode_t auto_mode = default_mode_for_device();
+    g_mode = auto_mode;
+    snprintf(source_buf, source_size, "auto-%s", g_profile_tag);
 
     if (docs.length > 0) {
         NSString *iniPath = [docs stringByAppendingPathComponent:@"pg_qos_boost.ini"];
         FILE *fp = fopen(iniPath.UTF8String, "r");
         if (!fp) {
-            pg_write_config("tier3", YES);
-            snprintf(source_buf, source_size, "created-default-ini");
+            pg_write_config(mode_name(auto_mode), YES);
+            snprintf(source_buf, source_size, "created-%s-ini", g_profile_tag);
         } else {
             char line[256];
             while (fgets(line, sizeof(line), fp)) {
@@ -149,7 +268,7 @@ static void load_or_create_config(NSString *docs, char *source_buf, size_t sourc
                 trim_whitespace(k);
                 trim_whitespace(v);
                 if (strcasecmp(k, "mode") == 0) {
-                    pg_boost_mode_t parsed = PG_MODE_TIER3;
+                    pg_boost_mode_t parsed = auto_mode;
                     if (parse_mode_string(v, &parsed)) {
                         g_mode = parsed;
                         snprintf(source_buf, source_size, "pg_qos_boost.ini");
@@ -164,7 +283,7 @@ static void load_or_create_config(NSString *docs, char *source_buf, size_t sourc
 
     const char *env_mode = getenv("PG_QOS_MODE");
     if (env_mode && env_mode[0] != '\0') {
-        pg_boost_mode_t parsed = PG_MODE_TIER3;
+        pg_boost_mode_t parsed = auto_mode;
         if (parse_mode_string(env_mode, &parsed)) {
             g_mode = parsed;
             snprintf(source_buf, source_size, "env:PG_QOS_MODE");
@@ -326,7 +445,8 @@ static void pg_show_island_pill(NSString *text) {
         if (!win) return;
 
         CGFloat topInset = MAX(win.safeAreaInsets.top, 10.0);
-        CGFloat width = MIN(win.bounds.size.width - 64.0, 310.0);
+        CGFloat maxW = g_is_ipad ? 390.0 : 320.0;
+        CGFloat width = MIN(win.bounds.size.width - 64.0, maxW);
         CGFloat height = 32.0;
 
         UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - width) / 2.0,
@@ -383,34 +503,40 @@ static void pg_show_settings_popup(void) {
         BOOL hasGM = ([info[@"GCSupportsGameMode"] boolValue] || [info[@"LSSupportsGameMode"] boolValue]);
         const char *env_cores = getenv("PG_ENGINE_CORES");
 
+        NSString *tip = (g_is_ipad && g_p_cores >= 4)
+            ? @"\nM1 iPad 建议在游戏设置中选 1080p/高清以消除发糊。"
+            : @"";
         NSString *msg = [NSString stringWithFormat:
-                         @"当前模式: %s | 游戏模式键: %@ | Cores: %s\n选择策略写入 pg_qos_boost.ini，重启游戏生效：",
+                         @"设备: %s (%dP) | 模式: %s | 游戏模式: %@ | Cores: %s%@\n选择策略写入 pg_qos_boost.ini，重启游戏生效：",
+                         g_profile_tag,
+                         g_p_cores,
                          mode_name(g_mode),
                          hasGM ? @"已配置" : @"未配置",
-                         env_cores ? env_cores : "默认"];
+                         env_cores ? env_cores : "默认",
+                         tip];
 
         UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"pg_qos_boost v1.3 调度设置"
+            alertControllerWithTitle:@"pg_qos_boost v1.4 双机自适应"
                              message:msg
                       preferredStyle:UIAlertControllerStyleAlert];
 
-        [alert addAction:[UIAlertAction actionWithTitle:@"tier3（推荐：双P核保 Main/Metal）"
+        [alert addAction:[UIAlertAction actionWithTitle:@"tier3（15PM 2P核推荐：保 Main/Metal）"
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *a) {
                                                     (void)a;
                                                     pg_apply_and_save_mode("tier3", g_show_banner);
+                                                }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"strict4（M1 4P核推荐：4核心线程平级）"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+                                                    (void)a;
+                                                    pg_apply_and_save_mode("strict4", g_show_banner);
                                                 }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"metal2（激进：仅 Main+Metal 最高优）"
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *a) {
                                                     (void)a;
                                                     pg_apply_and_save_mode("metal2", g_show_banner);
-                                                }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"strict4（v1.1 基线：4线程平级）"
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction *a) {
-                                                    (void)a;
-                                                    pg_apply_and_save_mode("strict4", g_show_banner);
                                                 }]];
         NSString *bannerTitle = g_show_banner ? @"关闭启动灵动岛胶囊提示" : @"开启启动灵动岛胶囊提示";
         [alert addAction:[UIAlertAction actionWithTitle:bannerTitle
@@ -456,7 +582,10 @@ static void pg_show_settings_popup(void) {
             pg_log_line("[UI] 3-finger tap settings trigger attached");
         }
         if (g_show_banner) {
-            pg_show_island_pill([NSString stringWithFormat:@"QoS v1.3 · %s · 三指轻点设置", mode_name(g_mode)]);
+            NSString *pillText = (g_is_ipad && g_p_cores >= 4)
+                ? [NSString stringWithFormat:@"M1 iPad · %s · 建议1080p · 三指设置", mode_name(g_mode)]
+                : [NSString stringWithFormat:@"15PM · %s · v1.4 · 三指轻点设置", mode_name(g_mode)];
+            pg_show_island_pill(pillText);
         }
     });
 }
@@ -465,8 +594,15 @@ static void pg_show_settings_popup(void) {
 __attribute__((constructor))
 static void pg_qos_boost_init(void) {
     @autoreleasepool {
+        detect_device_profile();
+
         NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *docs = paths.firstObject;
+
+        /* 1) Apply device-adaptive pg_tune environment defaults & optional pg_tune.ini override */
+        pg_apply_tune_env(docs);
+
+        /* 2) Load or create device-adaptive pg_qos_boost.ini */
         char cfg_source[64] = {0};
         load_or_create_config(docs, cfg_source, sizeof(cfg_source));
 
@@ -475,9 +611,11 @@ static void pg_qos_boost_init(void) {
             strncpy(g_log_path, logFile.UTF8String, sizeof(g_log_path) - 1);
             FILE *fp = fopen(g_log_path, "w");
             if (fp) {
-                fprintf(fp, "pg_qos_boost v1.3 loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "pg_qos_boost v1.4 (unified) loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "device=%s profile=%s p_cores=%d is_ipad=%d\n",
+                        g_machine, g_profile_tag, g_p_cores, g_is_ipad ? 1 : 0);
                 fprintf(fp, "mode=%s banner=%d (source=%s)\n", mode_name(g_mode), g_show_banner ? 1 : 0, cfg_source);
-                fprintf(fp, "policy: tiered P-core + LatencyCritical + island pill & 3-finger popup; audio/io/aux -> UTILITY\n");
+                fprintf(fp, "policy: auto-device (15PM=tier3 / M1=strict4) + LatencyCritical + island pill & 3-finger popup; audio/io/aux -> UTILITY\n");
                 fclose(fp);
             }
         }
