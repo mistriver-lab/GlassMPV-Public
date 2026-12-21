@@ -75,8 +75,14 @@ enum AudioService {
         if let pinned = PinnedSourceStore.pinned(for: track),
            let pinnedSource = ResolvedSource(rawValue: pinned.sourceRaw),
            !excludingSources.contains(pinnedSource) {
+            let pinnedID: String = {
+                if let vid = pinned.videoID, !vid.isEmpty { return "yt:\(vid)" }
+                if let bvid = pinned.bvid, !bvid.isEmpty { return "bili:\(bvid)" }
+                if let sid = pinned.neteaseSongID { return "ne:\(sid)" }
+                return "pinned:\(pinned.sourceRaw)"
+            }()
             let candidate = AudioCandidate(
-                id: "pinned:\(pinned.sourceRaw)",
+                id: pinnedID,
                 title: pinned.title,
                 artist: pinned.artist,
                 duration: track.duration,
@@ -87,12 +93,10 @@ enum AudioService {
                 bvid: pinned.bvid,
                 isLikelyNonOriginal: false
             )
+            // resolveCandidate already runs probePlayable internally — avoid double network probing.
             if let pinnedAudio = await resolveCandidate(candidate, expectedDuration: track.duration).audio {
-                let verdict = await probePlayable(pinnedAudio, expectedDuration: track.duration)
-                if verdict.isValid {
-                    await AppLogger.shared.log(.audio, "Hit pinned audio source: \(pinnedAudio.providerDetail)")
-                    return pinnedAudio
-                }
+                await AppLogger.shared.log(.audio, "Hit pinned audio source: \(pinnedAudio.providerDetail)")
+                return pinnedAudio.withCandidateMetadata(candidate)
             }
         }
 
@@ -326,8 +330,20 @@ enum AudioService {
         return false
     }
 
-    static func probePlayable(_ audio: ResolvedAudio, expectedDuration: TimeInterval? = nil) async -> StreamValidationVerdict {
+    /// WebKit `<video>` `video-src` streams are already live-selected by YouTube's player inside WKWebView;
+    /// re-probing them with a separate Range GET adds 1~3s latency and risks googlevideo connection resets.
+    static func shouldSkipStreamProbe(for audio: ResolvedAudio) -> Bool {
         if audio.source == .local || audio.source == .demo {
+            return true
+        }
+        if audio.source == .youtube && audio.providerDetail.hasPrefix("yt-webkit:video-src") {
+            return true
+        }
+        return false
+    }
+
+    static func probePlayable(_ audio: ResolvedAudio, expectedDuration: TimeInterval? = nil) async -> StreamValidationVerdict {
+        if shouldSkipStreamProbe(for: audio) {
             return .valid()
         }
         var req = request(url: audio.url, timeout: 4.5)
@@ -608,7 +624,7 @@ enum AudioService {
             await AudioDiagnosticsStore.shared.recordFailure(provider: candidate.source.label, reason: verdict.reason)
             return (nil, "音源无效：\(verdict.reason)")
         }
-        return (resolved, nil)
+        return (resolved.withCandidateMetadata(candidate), nil)
     }
 
     /// Testable parser for YouTube Music (`music.youtube.com/youtubei/v1/search`, WEB_REMIX Songs filter).
@@ -1288,13 +1304,17 @@ enum AudioService {
             return nil
         }
         for (idx, vid) in fallbackIDs.enumerated() {
-            let isYTM = idx < orderedCandidates.count && orderedCandidates[idx].isYouTubeMusicSong
+            let matchedCandidate = idx < orderedCandidates.count ? orderedCandidates[idx] : nil
+            let isYTM = matchedCandidate?.isYouTubeMusicSong ?? false
             let tag = isYTM ? "[YTM-Songs]" : "[YT-Video]"
             if let audio = await innerTubeAudio(videoID: vid) {
                 let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
                 if verdict.isValid {
                     await AppLogger.shared.log(.audio, "YouTube matched \(tag) \(vid) via \(audio.providerDetail)")
-                    return audio
+                    if let matchedCandidate {
+                        return audio.withCandidateMetadata(matchedCandidate)
+                    }
+                    return audio.withCandidateMetadata(id: "yt:\(vid)", title: expectedTitle, artist: expectedArtist)
                 }
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "\(tag) 候选 \(vid) 探活未通过：\(verdict.reason)")
             }
@@ -1426,85 +1446,88 @@ enum AudioService {
         let ytWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://www.youtube.com") : [:]
         let ytMWebAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://m.youtube.com") : [:]
         let ytMusicAuthHeaders = hasCompleteAuth ? YouTubeAuthHelper.authHeaders(origin: "https://music.youtube.com") : [:]
-        let outcome: (audio: ResolvedAudio?, reason: String) = await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
-            for profile in innerTubeClients {
-                group.addTask {
-                    let isMWeb = profile.name == "MWEB"
-                    let isMusic = profile.name == "WEB_REMIX"
-                    let useWebAuth = profile.supportsWebAuth && hasCompleteAuth
-                    var req = URLRequest(url: isMusic ? musicURL : (isMWeb ? mwebURL : wwwURL))
-                    req.httpMethod = "POST"
-                    req.timeoutInterval = 4.5
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-                    req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
-                    req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
-                    req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
-                    // Do not mix an anonymous logged-out visitorData with an authenticated YouTube session.
-                    if !useWebAuth, let visitorData {
-                        req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
-                    }
-                    if useWebAuth {
-                        let headers = isMusic ? ytMusicAuthHeaders : (isMWeb ? ytMWebAuthHeaders : ytWebAuthHeaders)
-                        for (k, v) in headers {
-                            req.setValue(v, forHTTPHeaderField: k)
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 1.8) {
+            await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
+                for profile in innerTubeClients {
+                    group.addTask {
+                        let isMWeb = profile.name == "MWEB"
+                        let isMusic = profile.name == "WEB_REMIX"
+                        let useWebAuth = profile.supportsWebAuth && hasCompleteAuth
+                        var req = URLRequest(url: isMusic ? musicURL : (isMWeb ? mwebURL : wwwURL))
+                        req.httpMethod = "POST"
+                        req.timeoutInterval = 2.5
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+                        req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+                        req.setValue(profile.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+                        req.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+                        // Do not mix an anonymous logged-out visitorData with an authenticated YouTube session.
+                        if !useWebAuth, let visitorData {
+                            req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
                         }
-                    }
-                    var clientDict: [String: Any] = [
-                        "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",
-                    ]
-                    if !useWebAuth, let visitorData { clientDict["visitorData"] = visitorData }
-                    if let v = profile.deviceMake, !v.isEmpty { clientDict["deviceMake"] = v }
-                    if let v = profile.deviceModel, !v.isEmpty { clientDict["deviceModel"] = v }
-                    if let v = profile.osName, !v.isEmpty { clientDict["osName"] = v }
-                    if let v = profile.osVersion, !v.isEmpty { clientDict["osVersion"] = v }
-                    if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
-                    var context: [String: Any] = ["client": clientDict]
-                    if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
-                    let body: [String: Any] = ["context": context, "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
-                    req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-                    do {
-                        let (data, _) = try await URLSession.shared.data(for: req)
-                        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                            return (nil, "\(profile.name): 无效 JSON")
-                        }
-                        if let extracted = extractInnerTubeAudio(from: json) {
-                            let cleanURL = YouTubeWebExtractor.sanitizeGoogleVideoURL(extracted.url.absoluteString) ?? extracted.url
-                            let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue))"
-                            var streamHeaders: [String: String] = ["User-Agent": profile.userAgent]
-                            if profile.supportsWebAuth {
-                                let origin = isMusic ? "https://music.youtube.com" : (isMWeb ? "https://m.youtube.com" : "https://www.youtube.com")
-                                streamHeaders["Origin"] = origin
-                                streamHeaders["Referer"] = "\(origin)/"
+                        if useWebAuth {
+                            let headers = isMusic ? ytMusicAuthHeaders : (isMWeb ? ytMWebAuthHeaders : ytWebAuthHeaders)
+                            for (k, v) in headers {
+                                req.setValue(v, forHTTPHeaderField: k)
                             }
-                            let audio = ResolvedAudio(
-                                url: cleanURL,
-                                source: .youtube,
-                                format: extracted.format,
-                                providerDetail: detail,
-                                headers: streamHeaders
-                            )
-                            return (audio, nil)
                         }
-                        return (nil, "\(profile.name): \(summarizeInnerTubeRejection(from: json))")
-                    } catch {
-                        return (nil, "\(profile.name): \(error.localizedDescription)")
+                        var clientDict: [String: Any] = [
+                            "clientName": profile.name, "clientVersion": profile.version, "hl": "en", "gl": "US",
+                        ]
+                        if !useWebAuth, let visitorData { clientDict["visitorData"] = visitorData }
+                        if let v = profile.deviceMake, !v.isEmpty { clientDict["deviceMake"] = v }
+                        if let v = profile.deviceModel, !v.isEmpty { clientDict["deviceModel"] = v }
+                        if let v = profile.osName, !v.isEmpty { clientDict["osName"] = v }
+                        if let v = profile.osVersion, !v.isEmpty { clientDict["osVersion"] = v }
+                        if let v = profile.androidSdkVersion { clientDict["androidSdkVersion"] = v }
+                        var context: [String: Any] = ["client": clientDict]
+                        if let embed = profile.embedURL { context["thirdParty"] = ["embedUrl": embed] }
+                        let body: [String: Any] = ["context": context, "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
+                        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                        do {
+                            let (data, _) = try await URLSession.shared.data(for: req)
+                            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                                return (nil, "\(profile.name): 无效 JSON")
+                            }
+                            if let extracted = extractInnerTubeAudio(from: json) {
+                                let cleanURL = YouTubeWebExtractor.sanitizeGoogleVideoURL(extracted.url.absoluteString) ?? extracted.url
+                                let detail = "innertube:\(profile.name.lowercased())(\(extracted.format.rawValue)):\(videoID)"
+                                var streamHeaders: [String: String] = ["User-Agent": profile.userAgent]
+                                if profile.supportsWebAuth {
+                                    let origin = isMusic ? "https://music.youtube.com" : (isMWeb ? "https://m.youtube.com" : "https://www.youtube.com")
+                                    streamHeaders["Origin"] = origin
+                                    streamHeaders["Referer"] = "\(origin)/"
+                                }
+                                let audio = ResolvedAudio(
+                                    url: cleanURL,
+                                    source: .youtube,
+                                    format: extracted.format,
+                                    providerDetail: detail,
+                                    headers: streamHeaders,
+                                    candidateID: "yt:\(videoID)"
+                                )
+                                return (audio, nil)
+                            }
+                            return (nil, "\(profile.name): \(summarizeInnerTubeRejection(from: json))")
+                        } catch {
+                            return (nil, "\(profile.name): \(error.localizedDescription)")
+                        }
                     }
                 }
-            }
-            var reasons: [String] = []
-            for await result in group {
-                if let audio = result.0 {
-                    group.cancelAll()
-                    return (audio, "")
+                var reasons: [String] = []
+                for await result in group {
+                    if let audio = result.0 {
+                        group.cancelAll()
+                        return (audio, "")
+                    }
+                    if let r = result.1 {
+                        reasons.append(r)
+                    }
                 }
-                if let r = result.1 {
-                    reasons.append(r)
-                }
+                let summary = reasons.joined(separator: " | ")
+                return (nil, summary.isEmpty ? "未返回可用流" : summary)
             }
-            let summary = reasons.joined(separator: " | ")
-            return (nil, summary.isEmpty ? "未返回可用流" : summary)
-        }
+        } ?? (nil, "InnerTube 1.8s 快速超时，切换 WebKit")
 
         let authTag = "auth(\(ytAuthSummary))"
         let visitorTag = (visitorData?.isEmpty == false) ? "visitor=yes" : "visitor=no"

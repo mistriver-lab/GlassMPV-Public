@@ -82,11 +82,21 @@ private actor ITunesRateLimiter {
 enum PublicMetadataService {
     // MARK: - iTunes Search API (tracks, albums, artists)
 
-    static func searchTracks(query: String, limit: Int = 25, country: String = "cn") async -> [Track] {
+    /// Picks `"us"` directly when running over an overseas proxy (JP/US/SG/etc.) where iTunes `"cn"`
+    /// almost always returns 0 tracks and doubles request volume into HTTP 429 rate limits.
+    static func preferredITunesCountry(explicit: String? = nil) -> String {
+        if let explicit, !explicit.isEmpty {
+            return explicit
+        }
+        return NetworkRegionDetector.canUseOverseas ? "us" : "cn"
+    }
+
+    static func searchTracks(query: String, limit: Int = 25, country: String? = nil) async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let primary = await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: country)
-        if primary.isEmpty && country == "cn" {
+        let primaryCountry = preferredITunesCountry(explicit: country)
+        let primary = await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: primaryCountry)
+        if primary.isEmpty && primaryCountry == "cn" {
             let cooling = await ITunesRateLimiter.shared.isCoolingDown()
             if !cooling {
                 return await performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "us")
@@ -130,6 +140,14 @@ enum PublicMetadataService {
             }
             return []
         } catch {
+            let ns = error as NSError
+            if ns.domain == NSCocoaErrorDomain && ns.code == 3840
+                || ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCannotParseResponse {
+                if await ITunesRateLimiter.shared.triggerCooldown(seconds: 35) {
+                    await AppLogger.shared.log(.metadata, "iTunes search returned malformed body (likely rate-limited) — cooling down for 35s")
+                }
+                return []
+            }
             if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
                 await AppLogger.shared.log(.metadata, "iTunes search failed: \(error.localizedDescription)")
             }
@@ -137,16 +155,17 @@ enum PublicMetadataService {
         }
     }
 
-    static func searchAlbums(query: String, limit: Int = 15, country: String = "cn") async -> [PublicAlbum] {
+    static func searchAlbums(query: String, limit: Int = 15, country: String? = nil) async -> [PublicAlbum] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        let primaryCountry = preferredITunesCountry(explicit: country)
         var components = URLComponents(string: "https://itunes.apple.com/search")
         components?.queryItems = [
             URLQueryItem(name: "term", value: trimmed),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: "album"),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "country", value: primaryCountry),
             URLQueryItem(name: "lang", value: "zh_cn"),
         ]
         guard let url = components?.url else { return [] }
@@ -154,7 +173,7 @@ enum PublicMetadataService {
             let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
             let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
             let albums = (decoded.results ?? []).compactMap { $0.asAlbum() }
-            if albums.isEmpty && country == "cn" {
+            if albums.isEmpty && primaryCountry == "cn" {
                 return await searchAlbums(query: query, limit: limit, country: "us")
             }
             return albums

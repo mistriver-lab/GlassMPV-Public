@@ -12,6 +12,50 @@ struct ResolvedAudio: Sendable {
     let format: AudioStreamFormat
     let providerDetail: String
     let headers: [String: String]
+    let candidateID: String?
+    let sourceTitle: String?
+    let sourceArtist: String?
+
+    init(
+        url: URL,
+        source: AudioService.ResolvedSource,
+        format: AudioStreamFormat,
+        providerDetail: String,
+        headers: [String: String],
+        candidateID: String? = nil,
+        sourceTitle: String? = nil,
+        sourceArtist: String? = nil
+    ) {
+        self.url = url
+        self.source = source
+        self.format = format
+        self.providerDetail = providerDetail
+        self.headers = headers
+        self.candidateID = candidateID
+        self.sourceTitle = sourceTitle
+        self.sourceArtist = sourceArtist
+    }
+
+    func withCandidateMetadata(
+        id: String?,
+        title: String?,
+        artist: String?
+    ) -> ResolvedAudio {
+        ResolvedAudio(
+            url: url,
+            source: source,
+            format: format,
+            providerDetail: providerDetail,
+            headers: headers,
+            candidateID: id ?? candidateID,
+            sourceTitle: (title?.isEmpty == false ? title : nil) ?? sourceTitle,
+            sourceArtist: (artist?.isEmpty == false ? artist : nil) ?? sourceArtist
+        )
+    }
+
+    func withCandidateMetadata(_ candidate: AudioService.AudioCandidate) -> ResolvedAudio {
+        withCandidateMetadata(id: candidate.id, title: candidate.title, artist: candidate.artist)
+    }
 }
 
 enum AudioResolveError: Error, Sendable {

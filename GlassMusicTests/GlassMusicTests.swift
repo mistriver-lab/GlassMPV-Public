@@ -1300,4 +1300,68 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(first.source, .youtube)
         XCTAssertGreaterThanOrEqual(first.confidence, 0.85)
     }
+
+    func testShouldSkipStreamProbeOnlyForWebKitVideoSrcAndLocal() {
+        let dummyURL = URL(string: "https://rr1---sn-test.googlevideo.com/videoplayback")!
+        let webVideoSrc = ResolvedAudio(
+            url: dummyURL,
+            source: .youtube,
+            format: .aacMP4,
+            providerDetail: "yt-webkit:video-src(aacMP4):abc123",
+            headers: [:]
+        )
+        let webInitialFmt = ResolvedAudio(
+            url: dummyURL,
+            source: .youtube,
+            format: .aacMP4,
+            providerDetail: "yt-webkit:initial-fmt(aacMP4):abc123",
+            headers: [:]
+        )
+        let innerTube = ResolvedAudio(
+            url: dummyURL,
+            source: .youtube,
+            format: .aacMP4,
+            providerDetail: "innertube:web_remix(aacMP4):abc123",
+            headers: [:]
+        )
+        let bili = ResolvedAudio(
+            url: dummyURL,
+            source: .bilibili,
+            format: .aacMP4,
+            providerDetail: "bili:BV1xx411c7mD",
+            headers: [:]
+        )
+        XCTAssertTrue(AudioService.shouldSkipStreamProbe(for: webVideoSrc))
+        XCTAssertFalse(AudioService.shouldSkipStreamProbe(for: webInitialFmt))
+        XCTAssertFalse(AudioService.shouldSkipStreamProbe(for: innerTube))
+        XCTAssertFalse(AudioService.shouldSkipStreamProbe(for: bili))
+    }
+
+    func testResolvedAudioCarriesCandidateMetadataForSourcePickerHighlight() {
+        let dummyURL = URL(string: "https://example.com/audio.m4a")!
+        let base = ResolvedAudio(
+            url: dummyURL,
+            source: .youtube,
+            format: .aacMP4,
+            providerDetail: "yt-webkit:video-src(aacMP4):Z5qNTxRjIGQ",
+            headers: [:]
+        )
+        let candidate = AudioService.AudioCandidate(
+            id: "ytm:Z5qNTxRjIGQ",
+            title: "Without You",
+            artist: "高尔宣 OSN",
+            duration: 185,
+            source: .youtube,
+            confidence: 0.95,
+            videoID: "Z5qNTxRjIGQ",
+            neteaseSongID: nil,
+            isLikelyNonOriginal: false,
+            isYouTubeMusicSong: true
+        )
+        let enriched = base.withCandidateMetadata(candidate)
+        XCTAssertEqual(enriched.candidateID, "ytm:Z5qNTxRjIGQ")
+        XCTAssertEqual(enriched.sourceTitle, "Without You")
+        XCTAssertEqual(enriched.sourceArtist, "高尔宣 OSN")
+        XCTAssertTrue(enriched.providerDetail.contains("Z5qNTxRjIGQ"))
+    }
 }

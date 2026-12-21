@@ -252,8 +252,9 @@ final class YouTubeWebExtractor: NSObject {
             url: streamURL,
             source: .youtube,
             format: format,
-            providerDetail: "yt-webkit:\(kind)(\(format.rawValue))",
-            headers: headers
+            providerDetail: "yt-webkit:\(kind)(\(format.rawValue)):\(vid)",
+            headers: headers,
+            candidateID: "yt:\(vid)"
         )
         Task {
             await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta)]")

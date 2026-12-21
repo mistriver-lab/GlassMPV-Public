@@ -667,6 +667,15 @@ final class AudioPlayerManager: ObservableObject {
         userDidSeekNearEnd = false
         resolvedSource = resolved.source
         resolvedProviderDetail = resolved.providerDetail
+        if let cid = resolved.candidateID, !cid.isEmpty {
+            currentSourceCandidateID = cid
+        }
+        if let title = resolved.sourceTitle, !title.isEmpty {
+            currentSourceTitle = title
+        }
+        if let artist = resolved.sourceArtist, !artist.isEmpty {
+            currentSourceArtist = artist
+        }
         currentResolvedAudio = resolved
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers

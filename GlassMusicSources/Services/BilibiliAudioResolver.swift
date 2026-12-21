@@ -55,6 +55,33 @@ actor BilibiliCookieStore {
     }
 }
 
+private actor BilibiliSearchCache {
+    static let shared = BilibiliSearchCache()
+    private struct Entry {
+        let candidates: [AudioService.AudioCandidate]
+        let savedAt: Date
+    }
+    private var entries: [String: Entry] = [:]
+    private let ttl: TimeInterval = 60
+
+    func get(_ key: String) -> [AudioService.AudioCandidate]? {
+        guard let entry = entries[key] else { return nil }
+        if Date().timeIntervalSince(entry.savedAt) > ttl {
+            entries.removeValue(forKey: key)
+            return nil
+        }
+        return entry.candidates
+    }
+
+    func set(_ key: String, candidates: [AudioService.AudioCandidate]) {
+        if entries.count >= 40 {
+            let cutoff = Date().addingTimeInterval(-ttl)
+            entries = entries.filter { $0.value.savedAt > cutoff }
+        }
+        entries[key] = Entry(candidates: candidates, savedAt: Date())
+    }
+}
+
 enum BilibiliAudioResolver {
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -62,6 +89,10 @@ enum BilibiliAudioResolver {
     static func searchCandidates(track: Track, query: String) async -> [AudioService.AudioCandidate] {
         let primaryQuery = ArtistNormalizer.audioSearchQuery(title: track.title, artist: track.artist)
         let effectiveQuery = primaryQuery.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : primaryQuery
+        let cacheKey = "\(track.id)|\(effectiveQuery.lowercased())"
+        if let cached = await BilibiliSearchCache.shared.get(cacheKey) {
+            return cached
+        }
         var candidates = await fetchSearchBatch(track: track, query: effectiveQuery, pageSize: 12)
 
         // If first pass returned no clean original candidates, retry with explicit "原唱" hint
@@ -90,6 +121,9 @@ enum BilibiliAudioResolver {
                 return !lhs.isLikelyNonOriginal
             }
             return lhs.confidence > rhs.confidence
+        }
+        if !sorted.isEmpty {
+            await BilibiliSearchCache.shared.set(cacheKey, candidates: sorted)
         }
         await AppLogger.shared.log(.audio, "Bilibili search '\(effectiveQuery)' -> \(sorted.count) candidates (originals: \(sorted.filter { !$0.isLikelyNonOriginal }.count))")
         return sorted
@@ -222,7 +256,7 @@ enum BilibiliAudioResolver {
             if let bvid = candidate.bvid, let audio = await resolveBvid(bvid) {
                 let verdict = await AudioService.probePlayable(audio, expectedDuration: track.duration)
                 if verdict.isValid {
-                    return audio
+                    return audio.withCandidateMetadata(candidate)
                 }
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "bilibili:\(bvid)", reason: verdict.reason)
             }

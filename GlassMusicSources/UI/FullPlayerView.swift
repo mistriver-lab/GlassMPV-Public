@@ -1543,8 +1543,12 @@ private struct AlternativeSourcesSheet: View {
 
     private func isCurrentlyPlaying(_ item: AudioService.AudioCandidate) -> Bool {
         guard player.currentTrack?.id == track.id else { return false }
-        if let activeID = player.currentSourceCandidateID, activeID == item.id {
-            return true
+        if let activeID = player.currentSourceCandidateID {
+            if activeID == item.id { return true }
+            if let vid = item.videoID, !vid.isEmpty,
+               (activeID == "yt:\(vid)" || activeID == "ytm:\(vid)" || activeID.hasSuffix(":\(vid)")) {
+                return true
+            }
         }
         if let detail = player.resolvedProviderDetail?.lowercased() {
             if let bvid = item.bvid?.lowercased(), detail.contains(bvid) { return true }
@@ -1591,7 +1595,7 @@ private struct AlternativeSourcesSheet: View {
                                             .foregroundStyle(.white.opacity(0.9))
                                             .lineLimit(2)
                                     }
-                                    Text(player.resolvedProviderDetail ?? "默认优先 Bilibili DASH，失败时自动切换网易云 / Meting / YouTube")
+                                    Text(player.resolvedProviderDetail ?? "默认优先 YouTube Music，失败时自动切换 Bilibili / 网易云")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)

@@ -202,7 +202,7 @@ final class NetworkRegionStore: ObservableObject {
 
     func refresh(force: Bool = true) async {
         guard !isChecking else { return }
-        if !force, Date().timeIntervalSince(lastRefreshTime) < 60 { return }
+        if !force, Date().timeIntervalSince(lastRefreshTime) < 600 { return }
         isChecking = true
         let result = await NetworkRegionDetector.probe()
         lastRefreshTime = Date()
