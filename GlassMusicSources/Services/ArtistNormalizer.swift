@@ -418,7 +418,7 @@ enum ArtistNormalizer {
         return "\(cleanTitle) \(primary)"
     }
 
-    private static func containsChinese(_ text: String) -> Bool {
+    static func containsChinese(_ text: String) -> Bool {
         text.unicodeScalars.contains { scalar in
             (0x4E00...0x9FFF).contains(scalar.value)
         }
