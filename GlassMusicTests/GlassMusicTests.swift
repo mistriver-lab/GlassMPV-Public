@@ -1428,7 +1428,7 @@ final class GlassMusicTests: XCTestCase {
 
     func testSpotifyNativeHomeFeedMergingPreservesCachedShelvesOn429() {
         let cachedTrack = Track(id: "sp:1", title: "晴天", artist: "周杰伦")
-        let cachedPlaylist = SpotifyPlaylist(id: "pl1", name: "Daily Mix 1", description: nil, images: nil, tracks: nil)
+        let cachedPlaylist = SpotifyPlaylist(id: "pl1", name: "Daily Mix 1")
         let cached = SpotifyNativeHomeFeed(
             sections: [],
             madeForYou: [cachedPlaylist],
