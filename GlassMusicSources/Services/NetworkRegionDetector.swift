@@ -286,8 +286,8 @@ final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
     static let shared = YouTubeStreamCircuitBreaker()
 
     static let failureThreshold = 2
-    static let failureWindowSeconds: TimeInterval = 180
-    static let cooldownSeconds: TimeInterval = 300
+    static let failureWindowSeconds: TimeInterval = 900
+    static let cooldownSeconds: TimeInterval = 600
 
     private let lock = NSLock()
     private var consecutiveFailures: Int = 0

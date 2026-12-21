@@ -723,6 +723,7 @@ final class AudioPlayerManager: ObservableObject {
                         self.currentItemTransientRetryCount += 1
                         let resumePos = self.pendingResumeAt ?? (self.currentTime() > 1 ? self.currentTime() : nil)
                         await AppLogger.shared.log(.player, "Transient playback error (\(resolved.source.label)): \(errMsg) — retrying once")
+                        if resolved.source == .youtube { YouTubeStreamCircuitBreaker.shared.recordFailure() }
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         guard self.loadGeneration == generation else { return }
                         self.attachAndPlay(
@@ -759,6 +760,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.currentItemTransientRetryCount += 1
                     let resumePos = self.currentTime() > 1 ? self.currentTime() : self.pendingResumeAt
                     await AppLogger.shared.log(.player, "Transient mid-stream error (\(resolved.source.label)): \(errMsg) — retrying once")
+                    if resolved.source == .youtube { YouTubeStreamCircuitBreaker.shared.recordFailure() }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard self.loadGeneration == generation else { return }
                     self.attachAndPlay(

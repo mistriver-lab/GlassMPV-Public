@@ -1402,8 +1402,8 @@ final class GlassMusicTests: XCTestCase {
         // Second consecutive failure within window trips 300s cooldown
         XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(20)))
         XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(21)))
-        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(319)))
-        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(321)))
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(619)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(621)))
 
         // Demoted order moves YouTube right behind Bilibili while preserving fallback
         let baseOrder: [AudioService.ResolvedSource] = [.youtube, .bilibili, .netease]
@@ -1420,10 +1420,10 @@ final class GlassMusicTests: XCTestCase {
         breaker.recordSuccess()
         XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(30)))
 
-        // Failure outside 180s window resets counter to 1 instead of tripping
+        // Failure outside 900s window resets counter to 1 instead of tripping
         XCTAssertFalse(breaker.recordFailure(now: t0))
-        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(200)))
-        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(201)))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(1000)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(1001)))
     }
 
     func testSpotifyNativeHomeFeedMergingPreservesCachedShelvesOn429() {
