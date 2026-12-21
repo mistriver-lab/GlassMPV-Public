@@ -998,20 +998,22 @@ final class SpotifyService: ObservableObject {
 
     /// Fetches authentic Spotify native Home feed (Spotube-style Pathfinder home sections + real Spotify Web API),
     /// without mixing Apple RSS / iTunes fallback data.
-    func fetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
-        if let existing = activeHomeFeedTask {
+    func fetchNativeHomeFeed(forceRefresh: Bool = false) async -> SpotifyNativeHomeFeed {
+        if !forceRefresh, let existing = activeHomeFeedTask {
             return await existing.value
         }
         let task = Task<SpotifyNativeHomeFeed, Never> { @MainActor in
-            await self.performFetchNativeHomeFeed()
+            await self.performFetchNativeHomeFeed(forceRefresh: forceRefresh)
         }
         activeHomeFeedTask = task
         let feed = await task.value
-        activeHomeFeedTask = nil
+        if activeHomeFeedTask == task {
+            activeHomeFeedTask = nil
+        }
         return feed
     }
 
-    private func performFetchNativeHomeFeed() async -> SpotifyNativeHomeFeed {
+    private func performFetchNativeHomeFeed(forceRefresh: Bool) async -> SpotifyNativeHomeFeed {
         let rawCookie = KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cookieHeader: String? = (rawCookie?.isEmpty == false)
@@ -1027,7 +1029,8 @@ final class SpotifyService: ObservableObject {
         // eliminating the previous serial double-WKWebView startup penalty.
         async let pathfinderTask = SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
             usingCookieHeader: cookieHeader,
-            timeoutSeconds: 20.0
+            timeoutSeconds: 20.0,
+            forceRefresh: forceRefresh
         )
 
         var allPlaylists: [SpotifyPlaylist] = []
@@ -2259,7 +2262,7 @@ final class SpotifyWebTokenBridge: NSObject {
         await fetchNativeHomeCapture(usingCookieHeader: cookieHeader, timeoutSeconds: timeoutSeconds).sections
     }
 
-    func fetchNativeHomeCapture(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 12.0) async -> WebHomeCapture {
+    func fetchNativeHomeCapture(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 12.0, forceRefresh: Bool = false) async -> WebHomeCapture {
         finishHome(with: WebHomeCapture(sections: [], token: nil, clientToken: nil))
 
         return await withCheckedContinuation { cont in
@@ -2300,23 +2303,46 @@ final class SpotifyWebTokenBridge: NSObject {
                 Self.attachHiddenWebView(wv)
                 self.homeWebView = wv
 
-                let loadHome: @MainActor () -> Void = { [weak wv] in
+                let loadHome: @MainActor @Sendable () -> Void = { [weak wv] in
                     if let url = URL(string: "https://open.spotify.com/") {
-                        wv?.load(URLRequest(url: url))
+                        let req = URLRequest(
+                            url: url,
+                            cachePolicy: .reloadIgnoringLocalCacheData,
+                            timeoutInterval: timeoutSeconds
+                        )
+                        wv?.load(req)
                     }
                 }
 
-                if let header = cookieHeader, !header.isEmpty {
-                    let cookies = Self.makeHTTPCookies(from: header)
-                    if !cookies.isEmpty {
-                        Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
-                            Task { @MainActor in loadHome() }
+                let injectAndLoad: @MainActor @Sendable () -> Void = {
+                    if let header = cookieHeader, !header.isEmpty {
+                        let cookies = Self.makeHTTPCookies(from: header)
+                        if !cookies.isEmpty {
+                            Self.injectCookies(cookies, into: config.websiteDataStore.httpCookieStore) {
+                                Task { @MainActor in loadHome() }
+                            }
+                        } else {
+                            loadHome()
                         }
                     } else {
                         loadHome()
                     }
+                }
+
+                if forceRefresh {
+                    // Purge HTTP/Fetch/ServiceWorker cache only (preserve Cookies & LocalStorage login)
+                    // so Spotify Web fetches fresh Pathfinder Home sections from the server.
+                    let cacheTypes: Set<String> = [
+                        WKWebsiteDataTypeDiskCache,
+                        WKWebsiteDataTypeMemoryCache,
+                        WKWebsiteDataTypeFetchCache,
+                        WKWebsiteDataTypeServiceWorkerRegistrations
+                    ]
+                    config.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                        Task { @MainActor in injectAndLoad() }
+                    }
                 } else {
-                    loadHome()
+                    injectAndLoad()
                 }
             }
 

@@ -208,7 +208,11 @@ struct HomeView: View {
                 }
             }
             .refreshable {
-                await performLoad(forceRefresh: true)
+                // Decouple from SwiftUI's transient refreshable cancellation so scrolling while
+                // Spotify Pathfinder loads does not discard the freshly fetched feed.
+                await Task { @MainActor in
+                    await performLoad(forceRefresh: true)
+                }.value
             }
             .sheet(isPresented: $showCustomizeSheet) {
                 HomeCustomizationSheet()
@@ -2066,8 +2070,8 @@ struct HomeView: View {
         defer { isLoading = false }
 
         if targetSource == .spotify {
-            let feed = await spotify.fetchNativeHomeFeed()
-            guard !Task.isCancelled, activeSource == .spotify else { return }
+            let feed = await spotify.fetchNativeHomeFeed(forceRefresh: forceRefresh)
+            guard (forceRefresh || !Task.isCancelled), activeSource == .spotify else { return }
             if !feed.isEmpty {
                 withAnimation(.easeInOut(duration: 0.22)) {
                     spotifyHome = feed

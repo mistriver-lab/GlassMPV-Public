@@ -208,86 +208,34 @@ struct FullPlayerView: View {
     let namespace: Namespace.ID
     let onCollapse: () -> Void
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var router: AppNavigationRouter
 
     @State private var showLyrics = false
-    @State private var showQueue = false
-    @State private var showAddSheet = false
-    @State private var showSourcesSheet = false
-    @State private var showCreditsSheet = false
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var isCollapsing = false
-    @State private var artworkSwipeOffset: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
-            let dynamicCornerRadius: CGFloat = isDismissDragging ? 38 : 0
-            let windowInsets = Self.hardwareSafeAreaInsets
-            let safeTop = max(geo.safeAreaInsets.top, windowInsets.top)
-            let safeBottom = max(geo.safeAreaInsets.bottom, windowInsets.bottom)
-
-            ZStack {
-                AmbientArtworkBackground(
-                    url: player.currentTrack?.artworkURL,
-                    isPlaying: player.isPlaying,
-                    isPausedForGesture: isDismissDragging
-                )
-                .ignoresSafeArea()
-
-                if showLyrics {
-                    AppleMusicLyricsContent(
-                        onCloseLyrics: {
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                                showLyrics = false
-                            }
-                        },
-                        onShowQueue: { showQueue = true },
-                        showsQueueButton: true,
-                        onCollapsePlayer: {
-                            collapseSmoothly(screenHeight: geo.size.height)
-                        },
-                        onHeaderDragChanged: { dy in
-                            if !isDismissDragging { isDismissDragging = true }
-                            dismissDragOffset = max(0, dy)
-                        },
-                        onHeaderDragEnded: { dy, predicted in
-                            finishDismissDrag(dy: dy, predicted: predicted, screenHeight: geo.size.height)
-                        },
-                        onTapArtist: { artistName in
-                            collapseAndNavigate {
-                                router.openArtist(artistName)
-                            }
-                        }
-                    )
-                    .padding(.top, safeTop + 6)
-                    .padding(.bottom, max(safeBottom, 12))
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                } else {
-                    VStack(spacing: 12) {
-                        dragHandle(screenHeight: geo.size.height)
-                        Spacer(minLength: 2)
-                        artwork(width: min(geo.size.width - 52, geo.size.height * 0.37))
-                        Spacer(minLength: 2)
-                        titleRow
-                        PlayerProgressTimelineSection(
-                            qualityBadgeText: qualityBadgeText,
-                            onBadgeTap: { showSourcesSheet = true }
-                        )
-                        statusSection
-                        controlsRow
-                        volumeRow
-                        bottomRow
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.top, safeTop + 4)
-                    .padding(.bottom, max(safeBottom, 16) + 4)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .transition(.opacity)
+            FullPlayerContentView(
+                namespace: namespace,
+                screenSize: geo.size,
+                safeAreaInsets: geo.safeAreaInsets,
+                showLyrics: $showLyrics,
+                isDismissDragging: isDismissDragging,
+                onCollapseSmoothly: {
+                    collapseSmoothly(screenHeight: geo.size.height)
+                },
+                onHeaderDragChanged: { dy in
+                    if !isDismissDragging { isDismissDragging = true }
+                    dismissDragOffset = max(0, dy)
+                },
+                onHeaderDragEnded: { dy, predicted in
+                    finishDismissDrag(dy: dy, predicted: predicted, screenHeight: geo.size.height)
+                },
+                onCollapseAndNavigate: { navigate in
+                    collapseAndNavigate(navigate)
                 }
-            }
+            )
             .frame(width: geo.size.width, height: geo.size.height)
             .clipShape(RoundedRectangle(cornerRadius: (isDismissDragging || isCollapsing) ? 38 : 0, style: .continuous))
             .offset(y: max(dismissDragOffset, 0))
@@ -301,7 +249,6 @@ struct FullPlayerView: View {
                         if !isDismissDragging {
                             guard dy > 10, dy > dx * 1.15 else { return }
                             isDismissDragging = true
-                            artworkSwipeOffset = 0
                         }
                         dismissDragOffset = max(0, dy)
                     }
@@ -314,54 +261,6 @@ struct FullPlayerView: View {
                         )
                     }
             )
-            .sheet(isPresented: $showQueue) {
-                QueueSheet()
-                    .presentationDetents([.fraction(0.68), .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(34)
-                    .liquidGlassSheetPresentation()
-            }
-            .sheet(isPresented: $showAddSheet) {
-                if let track = player.currentTrack {
-                    AddToPlaylistSheet(track: track)
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                        .liquidGlassSheetPresentation()
-                }
-            }
-            .sheet(isPresented: $showSourcesSheet) {
-                if let track = player.currentTrack {
-                    AlternativeSourcesSheet(track: track)
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                        .liquidGlassSheetPresentation()
-                }
-            }
-            .sheet(isPresented: $showCreditsSheet) {
-                if let track = player.currentTrack {
-                    TrackCreditsSheet(
-                        track: track,
-                        onSelectArtist: { artistName in
-                            showCreditsSheet = false
-                            collapseAndNavigate {
-                                router.openArtist(artistName)
-                            }
-                        },
-                        onSelectAlbum: { album in
-                            showCreditsSheet = false
-                            collapseAndNavigate {
-                                router.openAlbum(album)
-                            }
-                        }
-                    )
-                    .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track)), .medium])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-                    .liquidGlassSheetPresentation()
-                }
-            }
         }
         .ignoresSafeArea()
     }
@@ -390,21 +289,12 @@ struct FullPlayerView: View {
         }
     }
 
-    private static var hardwareSafeAreaInsets: UIEdgeInsets {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? scenes.first?.windows.first
-        return window?.safeAreaInsets ?? UIEdgeInsets(top: 54, left: 0, bottom: 34, right: 0)
-    }
-
     private func finishDismissDrag(dy: CGFloat, predicted: CGFloat, screenHeight: CGFloat) {
         let shouldDismiss = dy > 105 || predicted > 220
         if shouldDismiss {
             collapseSmoothly(screenHeight: screenHeight)
         } else {
-            withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.84)) {
+            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
                 dismissDragOffset = 0
                 isDismissDragging = false
             }
@@ -425,8 +315,150 @@ struct FullPlayerView: View {
             onCollapse()
         }
     }
+}
 
-    private func dragHandle(screenHeight: CGFloat) -> some View {
+/// 独立隔离的全屏播放器内容层：不接收 `dismissDragOffset`，确保 120Hz 垂直下拉拖动时
+/// SwiftUI 零重建内部 2000 行视图树，仅驱动外层 CALayer 平移。
+private struct FullPlayerContentView: View {
+    let namespace: Namespace.ID
+    let screenSize: CGSize
+    let safeAreaInsets: EdgeInsets
+    @Binding var showLyrics: Bool
+    let isDismissDragging: Bool
+    let onCollapseSmoothly: () -> Void
+    let onHeaderDragChanged: (CGFloat) -> Void
+    let onHeaderDragEnded: (CGFloat, CGFloat) -> Void
+    let onCollapseAndNavigate: (@escaping () -> Void) -> Void
+
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var router: AppNavigationRouter
+
+    @State private var showQueue = false
+    @State private var showAddSheet = false
+    @State private var showSourcesSheet = false
+    @State private var showCreditsSheet = false
+
+    var body: some View {
+        let windowInsets = Self.hardwareSafeAreaInsets
+        let safeTop = max(safeAreaInsets.top, windowInsets.top)
+        let safeBottom = max(safeAreaInsets.bottom, windowInsets.bottom)
+
+        ZStack {
+            AmbientArtworkBackground(
+                url: player.currentTrack?.artworkURL,
+                isPlaying: player.isPlaying,
+                isPausedForGesture: isDismissDragging
+            )
+            .ignoresSafeArea()
+
+            if showLyrics {
+                AppleMusicLyricsContent(
+                    onCloseLyrics: {
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                            showLyrics = false
+                        }
+                    },
+                    onShowQueue: { showQueue = true },
+                    showsQueueButton: true,
+                    onCollapsePlayer: {
+                        onCollapseSmoothly()
+                    },
+                    onHeaderDragChanged: onHeaderDragChanged,
+                    onHeaderDragEnded: onHeaderDragEnded,
+                    onTapArtist: { artistName in
+                        onCollapseAndNavigate {
+                            router.openArtist(artistName)
+                        }
+                    }
+                )
+                .padding(.top, safeTop + 6)
+                .padding(.bottom, max(safeBottom, 12))
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else {
+                VStack(spacing: 12) {
+                    dragHandle
+                    Spacer(minLength: 2)
+                    artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
+                    Spacer(minLength: 2)
+                    titleRow
+                    PlayerProgressTimelineSection(
+                        qualityBadgeText: qualityBadgeText,
+                        onBadgeTap: { showSourcesSheet = true }
+                    )
+                    statusSection
+                    controlsRow
+                    volumeRow
+                    bottomRow
+                }
+                .padding(.horizontal, 26)
+                .padding(.top, safeTop + 4)
+                .padding(.bottom, max(safeBottom, 16) + 4)
+                .frame(width: screenSize.width, height: screenSize.height)
+                .transition(.opacity)
+            }
+        }
+        .sheet(isPresented: $showQueue) {
+            QueueSheet()
+                .presentationDetents([.fraction(0.68), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(34)
+                .liquidGlassSheetPresentation()
+        }
+        .sheet(isPresented: $showAddSheet) {
+            if let track = player.currentTrack {
+                AddToPlaylistSheet(track: track)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .liquidGlassSheetPresentation()
+            }
+        }
+        .sheet(isPresented: $showSourcesSheet) {
+            if let track = player.currentTrack {
+                AlternativeSourcesSheet(track: track)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .liquidGlassSheetPresentation()
+            }
+        }
+        .sheet(isPresented: $showCreditsSheet) {
+            if let track = player.currentTrack {
+                TrackCreditsSheet(
+                    track: track,
+                    onSelectArtist: { artistName in
+                        showCreditsSheet = false
+                        onCollapseAndNavigate {
+                            router.openArtist(artistName)
+                        }
+                    },
+                    onSelectAlbum: { album in
+                        showCreditsSheet = false
+                        onCollapseAndNavigate {
+                            router.openAlbum(album)
+                        }
+                    }
+                )
+                .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track)), .medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+                .liquidGlassSheetPresentation()
+            }
+        }
+    }
+
+    private static var hardwareSafeAreaInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        return window?.safeAreaInsets ?? UIEdgeInsets(top: 54, left: 0, bottom: 34, right: 0)
+    }
+
+    private var dragHandle: some View {
         Capsule()
             .fill(Color.white.opacity(isDismissDragging ? 0.58 : 0.36))
             .frame(width: isDismissDragging ? 44 : 38, height: 5)
@@ -434,7 +466,7 @@ struct FullPlayerView: View {
             .padding(.bottom, 4)
             .contentShape(Rectangle().inset(by: -16))
             .onTapGesture {
-                collapseSmoothly(screenHeight: screenHeight)
+                onCollapseSmoothly()
             }
             .animation(.easeOut(duration: 0.15), value: isDismissDragging)
     }
@@ -1968,7 +2000,16 @@ private struct TrackCreditsSheet: View {
         }
         .scrollContentBackground(.hidden)
         .task(id: track.id) {
-            let needsAlbumLookup = directAlbumTitle.isEmpty || track.spotifyAlbumID == nil
+            for name in artists {
+                if let cached = TrackCreditsCache.artistAvatars[name] {
+                    artistAvatars[name] = cached
+                }
+            }
+            if let cachedAlbum = TrackCreditsCache.resolvedAlbums[track.id] {
+                resolvedAlbum = cachedAlbum
+            }
+
+            let needsAlbumLookup = resolvedAlbum == nil && (directAlbumTitle.isEmpty || track.spotifyAlbumID == nil)
             async let spotifyAlbumTask: PublicAlbum? = needsAlbumLookup
                 ? spotify.fetchAlbumForTrack(track)
                 : nil
@@ -1978,12 +2019,14 @@ private struct TrackCreditsSheet: View {
                 if artistAvatars[name] != nil { continue }
                 let results = await AggregatedSearchService.searchAll(query: name)
                 if let matched = results.artists.first(where: { $0.artworkURL != nil })?.artworkURL {
+                    TrackCreditsCache.artistAvatars[name] = matched
                     artistAvatars[name] = matched
                 }
             }
 
             if !Task.isCancelled, needsAlbumLookup {
                 if let spAlbum = await spotifyAlbumTask {
+                    TrackCreditsCache.resolvedAlbums[track.id] = spAlbum
                     withAnimation(.easeInOut(duration: 0.2)) {
                         resolvedAlbum = spAlbum
                     }
@@ -1994,6 +2037,7 @@ private struct TrackCreditsSheet: View {
                         artist: primaryArtist,
                         fallbackArtwork: track.artworkURL
                     ), !Self.isLikelyPlaylistOrChartName(exact.title) {
+                        TrackCreditsCache.resolvedAlbums[track.id] = exact
                         withAnimation(.easeInOut(duration: 0.2)) {
                             resolvedAlbum = exact
                         }
@@ -2026,8 +2070,15 @@ private struct TrackCreditsSheet: View {
     }
 }
 
+@MainActor
+private enum TrackCreditsCache {
+    static var artistAvatars: [String: URL] = [:]
+    static var resolvedAlbums: [String: PublicAlbum] = [:]
+}
+
 /// 独立隔离的封面左右滑动切歌卡片：
-/// 手势状态完全局部化，120Hz 横向拖动时零触发 FullPlayerView 整页重绘，彻底消除切歌动画掉帧。
+/// 1) 轴对齐固定阴影 + compositingGroup 避免 120Hz 拖动时每帧离屏重算旋转阴影导致掉帧；
+/// 2) 软阻尼位移上限 + 渐隐缩放，防止封面滑出屏幕边缘被生硬切割。
 private struct SwipeableArtworkCard: View {
     let trackID: String
     let artworkURL: URL?
@@ -2038,39 +2089,46 @@ private struct SwipeableArtworkCard: View {
     let onPrevious: () -> Void
 
     @State private var dragOffset: CGFloat = 0
+    @State private var dragOpacity: Double = 1.0
     @State private var isHorizontalDragging = false
 
+    private func dampedOffset(for rawDX: CGFloat) -> CGFloat {
+        // Rubber-band curve capped well inside screen bounds so the cover never clips at left/right edges
+        let maxTravel = min(width * 0.24, 72)
+        let normalized = rawDX / max(width * 0.55, 1)
+        return maxTravel * CGFloat(tanh(Double(normalized)))
+    }
+
     var body: some View {
-        let progress = min(abs(dragOffset) / max(width * 0.65, 1), 1.0)
+        let maxTravel = max(min(width * 0.24, 72), 1)
+        let progress = min(abs(dragOffset) / maxTravel, 1.0)
         ArtworkView(
             url: artworkURL,
             size: width,
             cornerRadius: 16
         )
-        .id(trackID)
-        .transition(.opacity.animation(.easeOut(duration: 0.18)))
-        .scaleEffect((isPlaying ? 1.0 : 0.86) * (1.0 - progress * 0.04))
-        .offset(x: dragOffset)
-        .rotationEffect(.degrees(Double(dragOffset / max(width, 1)) * 4.5), anchor: .bottom)
+        .compositingGroup()
         .shadow(
-            color: Color.black.opacity(isPlaying ? 0.44 : 0.24),
-            radius: isHorizontalDragging ? 10 : (isPlaying ? 18 : 10),
+            color: Color.black.opacity(isPlaying ? 0.42 : 0.24),
+            radius: 14,
             x: 0,
-            y: isPlaying ? 10 : 6
+            y: 8
         )
-        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: isPlaying)
+        .scaleEffect((isPlaying ? 1.0 : 0.86) * (1.0 - progress * 0.06))
+        .opacity(dragOpacity * (1.0 - progress * 0.30))
+        .offset(x: dragOffset)
+        .animation(.interactiveSpring(response: 0.36, dampingFraction: 0.82), value: isPlaying)
         .highPriorityGesture(
-            DragGesture(minimumDistance: 18)
+            DragGesture(minimumDistance: 16)
                 .onChanged { value in
                     guard !isDismissDragging else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
                     if !isHorizontalDragging {
-                        guard abs(dx) > abs(dy) * 1.3 else { return }
+                        guard abs(dx) > abs(dy) * 1.25 else { return }
                         isHorizontalDragging = true
                     }
-                    // Smooth rubber-band damping for 120Hz responsiveness
-                    dragOffset = dx * 0.52
+                    dragOffset = dampedOffset(for: dx)
                 }
                 .onEnded { value in
                     guard isHorizontalDragging else { return }
@@ -2078,28 +2136,33 @@ private struct SwipeableArtworkCard: View {
                     let predicted = value.predictedEndTranslation.width
                     isHorizontalDragging = false
 
-                    let goNext = dx < -65 || predicted < -160
-                    let goPrev = dx > 65 || predicted > 160
+                    let goNext = dx < -58 || predicted < -145
+                    let goPrev = dx > 58 || predicted > 145
                     if goNext || goPrev {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            dragOffset = goNext ? -width * 0.42 : width * 0.42
+                        let exitOffset: CGFloat = goNext ? -min(width * 0.22, 64) : min(width * 0.22, 64)
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            dragOffset = exitOffset
+                            dragOpacity = 0.0
                         }
-                        if goNext { onNext() } else { onPrevious() }
                         Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 145_000_000)
+                            try? await Task.sleep(nanoseconds: 120_000_000)
+                            if goNext { onNext() } else { onPrevious() }
                             var tx = Transaction()
                             tx.disablesAnimations = true
                             withTransaction(tx) {
-                                dragOffset = goNext ? width * 0.18 : -width * 0.18
+                                dragOffset = goNext ? min(width * 0.14, 42) : -min(width * 0.14, 42)
+                                dragOpacity = 0.0
                             }
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
                                 dragOffset = 0
+                                dragOpacity = 1.0
                             }
                         }
                     } else {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.86)) {
                             dragOffset = 0
+                            dragOpacity = 1.0
                         }
                     }
                 }

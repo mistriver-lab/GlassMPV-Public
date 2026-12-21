@@ -235,6 +235,9 @@ final class NetworkRegionStore: ObservableObject {
     /// Re-probes connectivity in the background so dead proxies flip to `overseas=false` immediately
     /// instead of stalling subsequent tracks for 9~10s on unreachable overseas APIs.
     func triggerOverseasRecheckIfNeeded(reason: String) {
+        guard !Task.isCancelled,
+              !reason.contains("取消"),
+              !reason.localizedCaseInsensitiveContains("cancel") else { return }
         let elapsed = Date().timeIntervalSince(lastFailureRecheckTime)
         guard NetworkRegionDetector.shouldTriggerFailureRecheck(
             mode: overrideMode,

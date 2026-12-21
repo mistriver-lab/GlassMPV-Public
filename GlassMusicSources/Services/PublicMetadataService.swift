@@ -79,6 +79,37 @@ private actor ITunesRateLimiter {
     }
 }
 
+private actor ITunesQueryCache {
+    static let shared = ITunesQueryCache()
+    private struct TrackEntry {
+        let tracks: [Track]
+        let savedAt: Date
+    }
+    private var searchCache: [String: TrackEntry] = [:]
+    private var albumCache: [String: TrackEntry] = [:]
+    private let ttl: TimeInterval = 300
+
+    func cachedSearch(key: String) -> [Track]? {
+        guard let entry = searchCache[key], Date().timeIntervalSince(entry.savedAt) < ttl else { return nil }
+        return entry.tracks
+    }
+
+    func storeSearch(key: String, tracks: [Track]) {
+        if searchCache.count > 120 { searchCache.removeAll() }
+        searchCache[key] = TrackEntry(tracks: tracks, savedAt: Date())
+    }
+
+    func cachedAlbum(key: String) -> [Track]? {
+        guard let entry = albumCache[key], Date().timeIntervalSince(entry.savedAt) < ttl else { return nil }
+        return entry.tracks
+    }
+
+    func storeAlbum(key: String, tracks: [Track]) {
+        if albumCache.count > 80 { albumCache.removeAll() }
+        albumCache[key] = TrackEntry(tracks: tracks, savedAt: Date())
+    }
+}
+
 enum PublicMetadataService {
     // MARK: - iTunes Search API (tracks, albums, artists)
 
@@ -123,7 +154,13 @@ enum PublicMetadataService {
         let query = "\(cleanTitle) \(primaryArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return nil }
         let hasCJK = query.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
-        let countries = hasCJK ? ["hk", "cn", "us"] : [preferredITunesCountry(explicit: nil), "us"]
+        let hasKana = query.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+        let countries: [String]
+        if NetworkRegionDetector.canUseOverseas {
+            countries = hasKana ? ["jp", "hk", "us"] : (hasCJK ? ["hk", "us"] : [preferredITunesCountry(explicit: nil), "us"])
+        } else {
+            countries = hasCJK ? ["cn", "hk", "us"] : ["cn", "us"]
+        }
 
         let normTitle = ArtistNormalizer.toSimplifiedChinese(cleanTitle).lowercased().filter { $0.isLetter || $0.isNumber }
         let normArtist = ArtistNormalizer.toSimplifiedChinese(primaryArtist).lowercased().filter { $0.isLetter || $0.isNumber }
@@ -175,6 +212,10 @@ enum PublicMetadataService {
     }
 
     private static func performSearchTracksRequest(trimmed: String, limit: Int, country: String) async -> [Track] {
+        let cacheKey = "\(country)|\(limit)|\(trimmed.lowercased())"
+        if let cached = await ITunesQueryCache.shared.cachedSearch(key: cacheKey) {
+            return cached
+        }
         guard await ITunesRateLimiter.shared.acquire() else { return [] }
         defer { Task { await ITunesRateLimiter.shared.release() } }
 
@@ -201,6 +242,9 @@ enum PublicMetadataService {
             }
             let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
             let tracks = (decoded.results ?? []).compactMap { $0.asTrack() }
+            if !tracks.isEmpty {
+                await ITunesQueryCache.shared.storeSearch(key: cacheKey, tracks: tracks)
+            }
             await AppLogger.shared.log(.metadata, "iTunes search '\(trimmed)' (\(country)) -> \(tracks.count) tracks")
             return tracks
         } catch is DecodingError {
@@ -252,11 +296,16 @@ enum PublicMetadataService {
     }
 
     static func fetchAlbumTracks(collectionID: Int) async -> [Track] {
+        if collectionID == 0 { return [] }
         if collectionID < 0 {
             return await AggregatedSearchService.fetchNetEaseAlbumTracks(albumID: collectionID)
         }
         let cleanID = String(abs(collectionID))
-        for country in ["us", "cn", "hk"] {
+        if let cached = await ITunesQueryCache.shared.cachedAlbum(key: "id:\(cleanID)") {
+            return cached
+        }
+        let countries = NetworkRegionDetector.canUseOverseas ? ["us", "jp", "hk"] : ["cn", "hk", "us"]
+        for country in countries {
             var components = URLComponents(string: "https://itunes.apple.com/lookup")
             components?.queryItems = [
                 URLQueryItem(name: "id", value: cleanID),
@@ -272,6 +321,7 @@ enum PublicMetadataService {
                     .filter { ($0.wrapperType ?? "") == "track" }
                     .compactMap { $0.asTrack() }
                 if !tracks.isEmpty {
+                    await ITunesQueryCache.shared.storeAlbum(key: "id:\(cleanID)", tracks: tracks)
                     return tracks
                 }
             } catch {
@@ -281,7 +331,8 @@ enum PublicMetadataService {
         return []
     }
 
-    /// Fallback album track search when lookup by collectionID returns empty (common for region-restricted singles/EPs).
+    /// Fallback album track search when lookup by collectionID returns empty (common for region-restricted
+    /// or cross-language Japanese/Chinese/English albums such as anime OSTs).
     static func searchAlbumTracksFallback(albumName: String, artistName: String, artworkURL: URL?) async -> [Track] {
         let cleanAlbum = albumName
             .replacingOccurrences(of: " - Single", with: "", options: .caseInsensitive)
@@ -290,11 +341,53 @@ enum PublicMetadataService {
         let query = "\(cleanAlbum) \(artistName)".trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
 
+        let fallbackCacheKey = "fb:\(query.lowercased())"
+        if let cached = await ITunesQueryCache.shared.cachedAlbum(key: fallbackCacheKey) {
+            return cached
+        }
+
+        let hasKana = query.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+        let hasCJK = query.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        let countries: [String]
+        if NetworkRegionDetector.canUseOverseas {
+            countries = hasKana ? ["jp", "hk", "us"] : (hasCJK ? ["hk", "us", "jp"] : ["us", "hk"])
+        } else {
+            countries = hasKana ? ["jp", "cn", "hk", "us"] : ["cn", "hk", "us"]
+        }
+
         let normAlbum = ArtistNormalizer.toSimplifiedChinese(cleanAlbum).lowercased().filter { $0.isLetter || $0.isNumber }
         let normArtist = ArtistNormalizer.toSimplifiedChinese(artistName).lowercased().filter { $0.isLetter || $0.isNumber }
 
-        for country in ["hk", "cn", "us"] {
+        // 1. Prefer real iTunes album search -> lookup by collectionID so cross-language OSTs
+        //    (e.g. Japanese query matching English US/HK album title) still return the complete tracklist.
+        for country in countries {
+            let albumHits = await searchAlbums(query: query, limit: 5, country: country)
+            let fallbackHits: [PublicAlbum]
+            if albumHits.isEmpty && !cleanAlbum.isEmpty && cleanAlbum != query {
+                fallbackHits = await searchAlbums(query: cleanAlbum, limit: 5, country: country)
+            } else {
+                fallbackHits = albumHits
+            }
+            if let bestAlbum = fallbackHits.first(where: { $0.id > 0 }) {
+                let fullTracks = await fetchAlbumTracks(collectionID: bestAlbum.id)
+                if !fullTracks.isEmpty {
+                    let result = fullTracks.map { t in
+                        var copy = t
+                        if copy.artworkURL == nil { copy.artworkURL = artworkURL }
+                        return copy
+                    }
+                    await ITunesQueryCache.shared.storeAlbum(key: fallbackCacheKey, tracks: result)
+                    return result
+                }
+            }
+        }
+
+        // 2. Fallback to song search with strict -> relaxed -> dominant-album grouping
+        var bestRelaxed: [Track] = []
+        for country in countries {
             let candidates = await searchTracks(query: query, limit: 25, country: country)
+            guard !candidates.isEmpty else { continue }
+
             let exact = candidates.filter { cand in
                 let ca = ArtistNormalizer.toSimplifiedChinese(cand.album).lowercased().filter { $0.isLetter || $0.isNumber }
                 let cart = ArtistNormalizer.toSimplifiedChinese(cand.artist).lowercased().filter { $0.isLetter || $0.isNumber }
@@ -303,12 +396,45 @@ enum PublicMetadataService {
                 return albumMatch && artistMatch
             }
             if !exact.isEmpty {
-                return exact.map { t in
+                let result = exact.map { t in
                     var copy = t
                     if copy.artworkURL == nil { copy.artworkURL = artworkURL }
                     return copy
                 }
+                await ITunesQueryCache.shared.storeAlbum(key: fallbackCacheKey, tracks: result)
+                return result
             }
+
+            if bestRelaxed.isEmpty {
+                let loose = candidates.filter { cand in
+                    let ca = ArtistNormalizer.toSimplifiedChinese(cand.album).lowercased().filter { $0.isLetter || $0.isNumber }
+                    let cart = ArtistNormalizer.toSimplifiedChinese(cand.artist).lowercased().filter { $0.isLetter || $0.isNumber }
+                    let albumMatch = !normAlbum.isEmpty && (ca.contains(normAlbum) || normAlbum.contains(ca))
+                    let artistMatch = !normArtist.isEmpty && (cart.contains(normArtist) || normArtist.contains(cart))
+                    return albumMatch || artistMatch
+                }
+                if !loose.isEmpty {
+                    bestRelaxed = loose
+                } else {
+                    // Cross-language fallback: pick the dominant album returned by iTunes for this exact album query
+                    let grouped = Dictionary(grouping: candidates.filter { !$0.album.isEmpty }) {
+                        $0.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    }
+                    if let topGroup = grouped.values.max(by: { $0.count < $1.count }), !topGroup.isEmpty {
+                        bestRelaxed = topGroup
+                    }
+                }
+            }
+        }
+
+        if !bestRelaxed.isEmpty {
+            let result = bestRelaxed.map { t in
+                var copy = t
+                if copy.artworkURL == nil { copy.artworkURL = artworkURL }
+                return copy
+            }
+            await ITunesQueryCache.shared.storeAlbum(key: fallbackCacheKey, tracks: result)
+            return result
         }
         return []
     }
