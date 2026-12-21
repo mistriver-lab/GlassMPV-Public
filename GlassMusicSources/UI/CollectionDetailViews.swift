@@ -62,6 +62,29 @@ extension View {
     }
 }
 
+/// Stretches an immersive detail header gradient upward during pull-down overscroll so the top edge
+/// never reveals a black gap behind the navigation bar.
+private struct StretchyDetailHeaderBackground<Content: View>: View {
+    let topFillColor: Color
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { geo in
+            let minY = geo.frame(in: .global).minY
+            let extra = max(0, minY)
+            ZStack(alignment: .top) {
+                topFillColor
+                    .frame(width: geo.size.width, height: 260)
+                    .offset(y: -extra - 260)
+                content()
+                    .frame(width: geo.size.width, height: geo.size.height + extra)
+                    .offset(y: -extra)
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+    }
+}
+
 // MARK: - 1:1 Apple Music Album Detail View (Immersive Dominant Color Header)
 
 struct AppleMusicAlbumDetailView: View {
@@ -88,17 +111,6 @@ struct AppleMusicAlbumDetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
-                    LinearGradient(
-                        stops: [
-                            .init(color: dominantColor.opacity(0.85), location: 0.0),
-                            .init(color: dominantColor.opacity(0.38), location: 0.58),
-                            .init(color: Color(.systemBackground), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .top)
-
                     VStack(spacing: 14) {
                         ArtworkView(url: album.artworkURL, size: 232, cornerRadius: 14)
                             .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
@@ -177,6 +189,19 @@ struct AppleMusicAlbumDetailView: View {
                         }
                         .padding(.horizontal, 20)
                         .padding(.bottom, 10)
+                    }
+                }
+                .background {
+                    StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.85)) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: dominantColor.opacity(0.85), location: 0.0),
+                                .init(color: dominantColor.opacity(0.38), location: 0.58),
+                                .init(color: Color(.systemBackground), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     }
                 }
 
@@ -415,17 +440,6 @@ struct AppleMusicPlaylistDetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
-                    LinearGradient(
-                        stops: [
-                            .init(color: dominantColor.opacity(0.86), location: 0.0),
-                            .init(color: dominantColor.opacity(0.42), location: 0.56),
-                            .init(color: Color(.systemBackground), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .top)
-
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Spacer()
@@ -590,6 +604,19 @@ struct AppleMusicPlaylistDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
                 }
+                .background {
+                    StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.86)) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: dominantColor.opacity(0.86), location: 0.0),
+                                .init(color: dominantColor.opacity(0.42), location: 0.56),
+                                .init(color: Color(.systemBackground), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                }
 
                 if isLoading && displayedTracks.isEmpty {
                     ProgressView("正在加载歌单…")
@@ -700,12 +727,17 @@ struct AppleMusicPlaylistDetailView: View {
             .padding(.bottom, 110)
         }
         .refreshable {
-            if let local = liveLocalPlaylist, local.remoteSourceRaw != nil {
-                let count = await accounts.refreshPlaylist(local, in: library)
-                savedBanner = "已同步最新曲目（\(count) 首）"
-            } else if let remote = remotePlaylistToFetch {
-                tracks = await AggregatedSearchService.fetchNetEasePlaylistTracks(playlistID: remote.remoteID)
-            }
+            await Task { @MainActor in
+                if let local = liveLocalPlaylist, local.remoteSourceRaw != nil {
+                    let count = await accounts.refreshPlaylist(local, in: library)
+                    savedBanner = "已同步最新曲目（\(count) 首）"
+                } else if let remote = remotePlaylistToFetch {
+                    let fetched = await AggregatedSearchService.fetchNetEasePlaylistTracks(playlistID: remote.remoteID)
+                    if !fetched.isEmpty || tracks.isEmpty {
+                        tracks = fetched
+                    }
+                }
+            }.value
         }
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
@@ -1064,26 +1096,6 @@ struct SpotifyPlaylistDetailView: View {
             VStack(spacing: 0) {
                 // Full-bleed Spotify-style gradient header with ambient Liquid Glass aura
                 ZStack(alignment: .top) {
-                    ZStack {
-                        LinearGradient(
-                            stops: [
-                                .init(color: dominantColor.opacity(0.92), location: 0.0),
-                                .init(color: dominantColor.opacity(0.48), location: 0.50),
-                                .init(color: Color(.systemBackground), location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        RadialGradient(
-                            colors: [dominantColor.opacity(0.55), .clear],
-                            center: .init(x: 0.5, y: 0.28),
-                            startRadius: 20,
-                            endRadius: 260
-                        )
-                        .blur(radius: 28)
-                    }
-                    .ignoresSafeArea(edges: .top)
-
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Spacer()
@@ -1255,6 +1267,28 @@ struct SpotifyPlaylistDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
                 }
+                .background {
+                    StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.92)) {
+                        ZStack {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: dominantColor.opacity(0.92), location: 0.0),
+                                    .init(color: dominantColor.opacity(0.48), location: 0.50),
+                                    .init(color: Color(.systemBackground), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            RadialGradient(
+                                colors: [dominantColor.opacity(0.55), .clear],
+                                center: .init(x: 0.5, y: 0.28),
+                                startRadius: 20,
+                                endRadius: 260
+                            )
+                            .blur(radius: 28)
+                        }
+                    }
+                }
 
                 // Track List
                 if isLoading && tracks.isEmpty {
@@ -1367,7 +1401,9 @@ struct SpotifyPlaylistDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
-            await loadTracks(force: true)
+            await Task { @MainActor in
+                await loadTracks(force: true)
+            }.value
         }
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -1394,7 +1430,9 @@ struct SpotifyPlaylistDetailView: View {
             force: force
         )
         if !Task.isCancelled {
-            tracks = fast
+            if !fast.isEmpty || tracks.isEmpty {
+                tracks = fast
+            }
             isLoading = false
         }
         guard !fast.isEmpty, !Task.isCancelled else { return }

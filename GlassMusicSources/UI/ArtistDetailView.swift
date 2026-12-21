@@ -138,16 +138,23 @@ struct ArtistDetailView: View {
             AddToPlaylistSheet(track: track)
         }
         .refreshable {
-            await loadProfile()
+            await Task { @MainActor in
+                await loadProfile(isRefresh: true)
+            }.value
         }
         .animation(.easeInOut(duration: 0.25), value: isLoading)
         .task(id: normalizedName) {
-            await loadProfile()
+            await loadProfile(isRefresh: false)
         }
     }
 
-    private func loadProfile() async {
-        isLoading = true
+    private func loadProfile(isRefresh: Bool = false) async {
+        let hadContent = !(profile?.topTracks.isEmpty ?? true)
+            || !(profile?.albums.isEmpty ?? true)
+            || !(profile?.singlesAndEPs.isEmpty ?? true)
+        if !isRefresh || !hadContent {
+            isLoading = true
+        }
         sourceNotice = nil
         // Resolve cross-script canonical name & aggregate Spotify + NetEase + iTunes so tapping an artist
         // from a track ("Fei Xu") lands on the exact same full profile as searching ("许飞").
@@ -195,6 +202,17 @@ struct ArtistDetailView: View {
                 }
             }
             merged.singlesAndEPs = combinedSingles
+        }
+
+        let newHasContent = !merged.topTracks.isEmpty || !merged.albums.isEmpty || !merged.singlesAndEPs.isEmpty
+        if Task.isCancelled && hadContent {
+            isLoading = false
+            return
+        }
+        if !newHasContent && hadContent {
+            sourceNotice = "刷新受限（可能触发接口限流），已保留当前曲库"
+            isLoading = false
+            return
         }
         profile = merged
         isLoading = false

@@ -156,7 +156,6 @@ struct MiniPlayerView: View {
         }
         .padding(.horizontal, isInline ? 10 : 14)
         .padding(.vertical, isInline ? 4 : 6)
-        .background(Color.black.opacity(0.62), in: Capsule())
         .gesture(
             DragGesture(minimumDistance: 16)
                 .onEnded { value in
