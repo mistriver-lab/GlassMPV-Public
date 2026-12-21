@@ -12,6 +12,8 @@ on:
       - '.agents/**'
       - '.githooks/**'
       - 'scripts/**'
+      - 'pg_qos_boost/**'
+      - '.github/workflows/build-pg-qos-boost.yml'
   workflow_dispatch:
 
 concurrency:
