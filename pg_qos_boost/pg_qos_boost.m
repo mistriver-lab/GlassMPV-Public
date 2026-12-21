@@ -14,6 +14,7 @@ static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_log_path[1024] = {0};
 static int g_log_lines = 0;
 static const int kMaxLogLines = 240;
+static id g_latency_activity = nil;
 
 static void pg_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void pg_log_line(const char *fmt, ...) {
@@ -56,12 +57,11 @@ typedef enum {
 static pg_thread_role_t classify_thread_name(const char *name) {
     if (!name || name[0] == '\0') return PG_THREAD_NEUTRAL;
 
-    /* Critical frame-pipeline threads -> QOS_CLASS_USER_INTERACTIVE (P-cores) */
-    if (strncmp(name, "gta.engine.", 11) == 0 ||
+    /* Only the 4 frame-critical pipeline threads -> QOS_CLASS_USER_INTERACTIVE (A17 Pro has 2 P-cores) */
+    if (strcmp(name, "gta.engine.main") == 0 ||
         strncmp(name, "gta5port.metal", 14) == 0 ||
         strstr(name, "RenderThread") != NULL ||
-        strstr(name, "Dependency") != NULL ||
-        strncmp(name, "gtaSched", 8) == 0) {
+        strstr(name, "Dependency") != NULL) {
         return PG_THREAD_BOOST_P_CORE;
     }
 
@@ -85,10 +85,12 @@ static int hooked_pthread_setname_np(const char *name) {
     pg_thread_role_t role = classify_thread_name(name);
     if (role == PG_THREAD_BOOST_P_CORE) {
         int qrc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        pg_log_line("[BOOST]  thread='%s' -> USER_INTERACTIVE (rc=%d)", name ? name : "", qrc);
+        pg_log_line("[BOOST]   thread='%s' -> USER_INTERACTIVE (rc=%d)", name ? name : "", qrc);
     } else if (role == PG_THREAD_DEMOTE_E_CORE) {
         int qrc = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-        pg_log_line("[DEMOTE] thread='%s' -> UTILITY/E-core (rc=%d)", name ? name : "", qrc);
+        pg_log_line("[DEMOTE]  thread='%s' -> UTILITY/E-core (rc=%d)", name ? name : "", qrc);
+    } else if (name && name[0] != '\0') {
+        pg_log_line("[NEUTRAL] thread='%s' (kept default QoS)", name);
     }
     return rc;
 }
@@ -101,15 +103,12 @@ static int hooked_pthread_set_qos_class_self_np(qos_class_t qos_class, int relat
     qos_class_t target = qos_class;
     int target_prio = relative_priority;
 
+    /* Strict allowlist: never blindly promote unnamed/neutral threads to USER_INTERACTIVE */
     if (role == PG_THREAD_BOOST_P_CORE) {
         target = QOS_CLASS_USER_INTERACTIVE;
         target_prio = 0;
     } else if (role == PG_THREAD_DEMOTE_E_CORE) {
         target = QOS_CLASS_UTILITY;
-        target_prio = 0;
-    } else if (qos_class == QOS_CLASS_USER_INITIATED) {
-        /* Engine sets USER_INITIATED before naming worker threads; promote to USER_INTERACTIVE */
-        target = QOS_CLASS_USER_INTERACTIVE;
         target_prio = 0;
     }
 
@@ -122,17 +121,6 @@ static int hooked_pthread_set_qos_class_self_np(qos_class_t qos_class, int relat
     return pthread_set_qos_class_self_np(target, target_prio);
 }
 
-static int hooked_pthread_attr_set_qos_class_np(pthread_attr_t *attr, qos_class_t qos_class, int relative_priority) {
-    qos_class_t target = qos_class;
-    int target_prio = relative_priority;
-    if (qos_class == QOS_CLASS_USER_INITIATED) {
-        target = QOS_CLASS_USER_INTERACTIVE;
-        target_prio = 0;
-        pg_log_line("[QOS_ATTR] %s -> USER_INTERACTIVE", qos_name(qos_class));
-    }
-    return pthread_attr_set_qos_class_np(attr, target, target_prio);
-}
-
 __attribute__((constructor))
 static void pg_qos_boost_init(void) {
     @autoreleasepool {
@@ -143,18 +131,23 @@ static void pg_qos_boost_init(void) {
             strncpy(g_log_path, logFile.UTF8String, sizeof(g_log_path) - 1);
             FILE *fp = fopen(g_log_path, "w");
             if (fp) {
-                fprintf(fp, "pg_qos_boost v1.0 loaded at %ld\n", (long)time(NULL));
-                fprintf(fp, "policy: critical engine/render/metal/dependency -> USER_INTERACTIVE; audio/io -> UTILITY\n");
+                fprintf(fp, "pg_qos_boost v1.1 loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "policy: strict 4-thread USER_INTERACTIVE (main/metal/render/dependency) + LatencyCritical; audio/io -> UTILITY; unnamed untouched\n");
                 fclose(fp);
             }
         }
+
+        g_latency_activity = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                              reason:@"GTA V Port 60fps real-time frame pacing"];
+        pg_log_line("[ACTIVITY] NSActivityUserInitiated|NSActivityLatencyCritical active=%d",
+                    g_latency_activity != nil ? 1 : 0);
     }
 
-    struct rebinding rebs[3] = {
+    struct rebinding rebs[2] = {
         { "pthread_setname_np", (void *)hooked_pthread_setname_np, NULL },
         { "pthread_set_qos_class_self_np", (void *)hooked_pthread_set_qos_class_self_np, NULL },
-        { "pthread_attr_set_qos_class_np", (void *)hooked_pthread_attr_set_qos_class_np, NULL },
     };
-    int rc = rebind_symbols(rebs, 3);
-    pg_log_line("[INIT] fishhook rebind_symbols(3) rc=%d", rc);
+    int rc = rebind_symbols(rebs, 2);
+    pg_log_line("[INIT] fishhook rebind_symbols(2) rc=%d", rc);
 }
