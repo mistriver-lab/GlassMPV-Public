@@ -37,6 +37,7 @@ jobs:
             -fobjc-arc \
             -Wall -Wextra -Werror \
             -framework Foundation \
+            -framework UIKit \
             -install_name @executable_path/pg_qos_boost.dylib \
             pg_qos_boost/fishhook.c \
             pg_qos_boost/pg_qos_boost.m \

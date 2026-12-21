@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #include <ctype.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -33,6 +34,8 @@ static int g_log_lines = 0;
 static const int kMaxLogLines = 300;
 static id g_latency_activity = nil;
 static pg_boost_mode_t g_mode = PG_MODE_TIER3;
+static BOOL g_show_banner = YES;
+static BOOL g_ui_installed = NO;
 
 static void pg_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void pg_log_line(const char *fmt, ...) {
@@ -102,6 +105,28 @@ static void trim_whitespace(char *s) {
     }
 }
 
+static NSString *pg_ini_path(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length == 0) return nil;
+    return [docs stringByAppendingPathComponent:@"pg_qos_boost.ini"];
+}
+
+static void pg_write_config(const char *mode_str, BOOL show_banner) {
+    NSString *iniPath = pg_ini_path();
+    if (iniPath.length == 0) return;
+    FILE *wfp = fopen(iniPath.UTF8String, "w");
+    if (wfp) {
+        fprintf(wfp, "# pg_qos_boost v1.3 config (edit or 3-finger tap in-game, then restart)\n");
+        fprintf(wfp, "# mode=tier3   : main/metal=UI(0), Render=UI(-4), Dependency=USER_INITIATED(0) [default]\n");
+        fprintf(wfp, "# mode=metal2  : main/metal=UI(0), Render/Dependency=USER_INITIATED(0)\n");
+        fprintf(wfp, "# mode=strict4 : v1.1 baseline, all 4 threads=UI(0)\n");
+        fprintf(wfp, "# banner=1|0   : show/hide top island-style pill on launch\n");
+        fprintf(wfp, "mode=%s\n", mode_str ? mode_str : "tier3");
+        fprintf(wfp, "banner=%d\n", show_banner ? 1 : 0);
+        fclose(wfp);
+    }
+}
+
 static void load_or_create_config(NSString *docs, char *source_buf, size_t source_size) {
     snprintf(source_buf, source_size, "default");
 
@@ -109,16 +134,8 @@ static void load_or_create_config(NSString *docs, char *source_buf, size_t sourc
         NSString *iniPath = [docs stringByAppendingPathComponent:@"pg_qos_boost.ini"];
         FILE *fp = fopen(iniPath.UTF8String, "r");
         if (!fp) {
-            FILE *wfp = fopen(iniPath.UTF8String, "w");
-            if (wfp) {
-                fprintf(wfp, "# pg_qos_boost v1.2 config (edit and restart game to A/B test)\n");
-                fprintf(wfp, "# mode=tier3   : main/metal=UI(0), Render=UI(-4), Dependency=USER_INITIATED(0) [default]\n");
-                fprintf(wfp, "# mode=metal2  : main/metal=UI(0), Render/Dependency=USER_INITIATED(0)\n");
-                fprintf(wfp, "# mode=strict4 : v1.1 baseline, all 4 threads=UI(0)\n");
-                fprintf(wfp, "mode=tier3\n");
-                fclose(wfp);
-                snprintf(source_buf, source_size, "created-default-ini");
-            }
+            pg_write_config("tier3", YES);
+            snprintf(source_buf, source_size, "created-default-ini");
         } else {
             char line[256];
             while (fgets(line, sizeof(line), fp)) {
@@ -137,6 +154,8 @@ static void load_or_create_config(NSString *docs, char *source_buf, size_t sourc
                         g_mode = parsed;
                         snprintf(source_buf, source_size, "pg_qos_boost.ini");
                     }
+                } else if (strcasecmp(k, "banner") == 0 || strcasecmp(k, "popup") == 0) {
+                    g_show_banner = (atoi(v) != 0);
                 }
             }
             fclose(fp);
@@ -277,6 +296,172 @@ static int hooked_pthread_set_qos_class_self_np(qos_class_t qos_class, int relat
     return pthread_set_qos_class_self_np(target, target_prio);
 }
 
+/* ==================== Island Pill & Settings Popup UI ==================== */
+
+static UIWindow *pg_active_window(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive &&
+            [scene isKindOfClass:[UIWindowScene class]]) {
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            for (UIWindow *w in ws.windows) {
+                if (w.isKeyWindow) return w;
+            }
+            if (ws.windows.firstObject) return ws.windows.firstObject;
+        }
+    }
+    return nil;
+}
+
+static UIViewController *pg_top_vc(void) {
+    UIViewController *vc = pg_active_window().rootViewController;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static void pg_show_island_pill(NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = pg_active_window();
+        if (!win) return;
+
+        CGFloat topInset = MAX(win.safeAreaInsets.top, 10.0);
+        CGFloat width = MIN(win.bounds.size.width - 64.0, 310.0);
+        CGFloat height = 32.0;
+
+        UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - width) / 2.0,
+                                                                topInset + 2.0,
+                                                                width,
+                                                                height)];
+        pill.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.90];
+        pill.layer.cornerRadius = height / 2.0;
+        pill.layer.borderWidth = 0.5;
+        pill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        pill.userInteractionEnabled = NO;
+        pill.alpha = 0.0;
+        pill.transform = CGAffineTransformMakeScale(0.86, 0.86);
+
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectInset(pill.bounds, 14.0, 0.0)];
+        label.text = text;
+        label.textColor = UIColor.whiteColor;
+        label.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.75;
+        [pill addSubview:label];
+        [win addSubview:pill];
+
+        [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:0 animations:^{
+            pill.alpha = 1.0;
+            pill.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [UIView animateWithDuration:0.25 delay:2.6 options:0 animations:^{
+                pill.alpha = 0.0;
+                pill.transform = CGAffineTransformMakeScale(0.92, 0.92);
+            } completion:^(BOOL done) {
+                (void)done;
+                [pill removeFromSuperview];
+            }];
+        }];
+    });
+}
+
+static void pg_apply_and_save_mode(const char *new_mode_str, BOOL new_banner) {
+    pg_show_banner = new_banner;
+    pg_write_config(new_mode_str, new_banner);
+    pg_log_line("[UI] saved pg_qos_boost.ini mode=%s banner=%d", new_mode_str, new_banner ? 1 : 0);
+    pg_show_island_pill([NSString stringWithFormat:@"已保存 %s（重启生效）", new_mode_str]);
+}
+
+static void pg_show_settings_popup(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *vc = pg_top_vc();
+        if (!vc || [vc isKindOfClass:[UIAlertController class]]) return;
+
+        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+        BOOL hasGM = ([info[@"GCSupportsGameMode"] boolValue] || [info[@"LSSupportsGameMode"] boolValue]);
+        const char *env_cores = getenv("PG_ENGINE_CORES");
+
+        NSString *msg = [NSString stringWithFormat:
+                         @"当前模式: %s | 游戏模式键: %@ | Cores: %s\n选择策略写入 pg_qos_boost.ini，重启游戏生效：",
+                         mode_name(g_mode),
+                         hasGM ? @"已配置" : @"未配置",
+                         env_cores ? env_cores : "默认"];
+
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:@"pg_qos_boost v1.3 调度设置"
+                             message:msg
+                      preferredStyle:UIAlertControllerStyleAlert];
+
+        [alert addAction:[UIAlertAction actionWithTitle:@"tier3（推荐：双P核保 Main/Metal）"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+                                                    (void)a;
+                                                    pg_apply_and_save_mode("tier3", g_show_banner);
+                                                }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"metal2（激进：仅 Main+Metal 最高优）"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+                                                    (void)a;
+                                                    pg_apply_and_save_mode("metal2", g_show_banner);
+                                                }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"strict4（v1.1 基线：4线程平级）"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+                                                    (void)a;
+                                                    pg_apply_and_save_mode("strict4", g_show_banner);
+                                                }]];
+        NSString *bannerTitle = g_show_banner ? @"关闭启动灵动岛胶囊提示" : @"开启启动灵动岛胶囊提示";
+        [alert addAction:[UIAlertAction actionWithTitle:bannerTitle
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+                                                    (void)a;
+                                                    pg_apply_and_save_mode(mode_name(g_mode), !g_show_banner);
+                                                }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+                                                  style:UIAlertActionStyleCancel
+                                                handler:nil]];
+
+        [vc presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+@interface PGOverlayTrigger : NSObject
+@end
+
+@implementation PGOverlayTrigger
++ (void)onThreeFingerTap:(UITapGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateEnded) {
+        pg_show_settings_popup();
+    }
+}
+
++ (void)onAppDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    if (g_ui_installed) return;
+    g_ui_installed = YES;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIWindow *win = pg_active_window();
+        if (win) {
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+                initWithTarget:[PGOverlayTrigger class]
+                        action:@selector(onThreeFingerTap:)];
+            tap.numberOfTouchesRequired = 3;
+            tap.cancelsTouchesInView = NO;
+            tap.delaysTouchesBegan = NO;
+            tap.delaysTouchesEnded = NO;
+            [win addGestureRecognizer:tap];
+            pg_log_line("[UI] 3-finger tap settings trigger attached");
+        }
+        if (g_show_banner) {
+            pg_show_island_pill([NSString stringWithFormat:@"QoS v1.3 · %s · 三指轻点设置", mode_name(g_mode)]);
+        }
+    });
+}
+@end
+
 __attribute__((constructor))
 static void pg_qos_boost_init(void) {
     @autoreleasepool {
@@ -290,9 +475,9 @@ static void pg_qos_boost_init(void) {
             strncpy(g_log_path, logFile.UTF8String, sizeof(g_log_path) - 1);
             FILE *fp = fopen(g_log_path, "w");
             if (fp) {
-                fprintf(fp, "pg_qos_boost v1.2 loaded at %ld\n", (long)time(NULL));
-                fprintf(fp, "mode=%s (source=%s)\n", mode_name(g_mode), cfg_source);
-                fprintf(fp, "policy: tiered P-core (main/metal prio=0, Render/Dependency by mode) + LatencyCritical; audio/io/aux -> UTILITY\n");
+                fprintf(fp, "pg_qos_boost v1.3 loaded at %ld\n", (long)time(NULL));
+                fprintf(fp, "mode=%s banner=%d (source=%s)\n", mode_name(g_mode), g_show_banner ? 1 : 0, cfg_source);
+                fprintf(fp, "policy: tiered P-core + LatencyCritical + island pill & 3-finger popup; audio/io/aux -> UTILITY\n");
                 fclose(fp);
             }
         }
@@ -316,6 +501,11 @@ static void pg_qos_boost_init(void) {
                               reason:@"GTA V Port 60fps real-time frame pacing"];
         pg_log_line("[ACTIVITY] NSActivityUserInitiated|NSActivityLatencyCritical active=%d",
                     g_latency_activity != nil ? 1 : 0);
+
+        [[NSNotificationCenter defaultCenter] addObserver:[PGOverlayTrigger class]
+                                                 selector:@selector(onAppDidBecomeActive:)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
     }
 
     struct rebinding rebs[2] = {
