@@ -306,7 +306,9 @@ enum AggregatedSearchService {
 
         // Authoritative artist-ID albums (iTunes /lookup?entity=album + NetEase /artist/albums/<id>)
         // already belong to this artist — never drop them on a romanization/Chinese name mismatch!
-        var seenAlbums = Set<String>()
+        // Normalize titles (strip `- Single`/`- EP` suffixes, convert Hant->Hans, ignore punctuation/space)
+        // and prefer the cleanest / most complete entry when two sources carry the same release.
+        var albumIndexByKey: [String: Int] = [:]
         var allAlbums: [PublicAlbum] = []
         let albumJunk = ["伴奏", "instrumental", "中国新歌声", "中国好声音", "声生不息", "对唱冠军", "對唱冠軍", "新歌 + 精選", "新歌+精选"]
         let authoritativeAlbums = itIDAlbums + neIDAlbums
@@ -314,8 +316,14 @@ enum AggregatedSearchService {
         for a in (authoritativeAlbums + keywordAlbums) {
             let lowerTitle = a.name.lowercased()
             if albumJunk.contains(where: { lowerTitle.contains($0) }) { continue }
-            let key = toSimplifiedLower(a.name)
-            if seenAlbums.insert(key).inserted {
+            let key = albumDeduplicationKey(a.name)
+            guard !key.isEmpty else { continue }
+            if let existingIdx = albumIndexByKey[key] {
+                if shouldPreferAlbum(a, over: allAlbums[existingIdx]) {
+                    allAlbums[existingIdx] = a
+                }
+            } else {
+                albumIndexByKey[key] = allAlbums.count
                 allAlbums.append(a)
             }
         }
@@ -415,6 +423,69 @@ enum AggregatedSearchService {
         return converted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    /// Canonical deduplication key for albums/singles/EPs across iTunes, NetEase, and Spotify.
+    /// Strips Apple Music release-type suffixes (`- Single`, `- EP`, `(Single)`, `(EP)`) and normalizes
+    /// Traditional/Simplified Chinese, full-width punctuation, and whitespace so
+    /// `"敬你 (许飞版) - Single"` and `"敬你 (许飞版)"` collapse into the same release.
+    static func albumDeduplicationKey(_ rawTitle: String) -> String {
+        var s = toSimplifiedLower(rawTitle)
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+            .replacingOccurrences(of: "【", with: "[")
+            .replacingOccurrences(of: "】", with: "]")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let suffixes = [
+            " - single", "- single", "-single",
+            " - ep", "- ep", "-ep",
+            " (single)", "(single)", " [single]", "[single]",
+            " (ep)", "(ep)", " [ep]", "[ep]",
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            for suffix in suffixes where s.hasSuffix(suffix) {
+                s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+        }
+        let alnum = s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        let normalized = String(String.UnicodeScalarView(alnum))
+        return normalized.isEmpty ? s : normalized
+    }
+
+    static func shouldPreferAlbum(_ candidate: PublicAlbum, over existing: PublicAlbum) -> Bool {
+        let candHasSuffix = hasReleaseTypeSuffix(candidate.name)
+        let existHasSuffix = hasReleaseTypeSuffix(existing.name)
+        let candHasCJK = ArtistNormalizer.containsChinese(candidate.name)
+        let existHasCJK = ArtistNormalizer.containsChinese(existing.name)
+        // Prefer Chinese title over romanized/English title when merging cross-source duplicates.
+        if candHasCJK != existHasCJK {
+            return candHasCJK
+        }
+        // Prefer fuller tracklist when counts differ meaningfully (e.g. full album vs partial single).
+        if candidate.trackCount != existing.trackCount {
+            if candidate.trackCount > existing.trackCount { return true }
+            if existing.trackCount > candidate.trackCount { return false }
+        }
+        // Prefer cleaner title without redundant `- Single` / `- EP` suffix.
+        if candHasSuffix != existHasSuffix {
+            return !candHasSuffix
+        }
+        // Prefer entry with artwork.
+        if (candidate.artworkURL != nil) != (existing.artworkURL != nil) {
+            return candidate.artworkURL != nil
+        }
+        return false
+    }
+
+    private static func hasReleaseTypeSuffix(_ title: String) -> Bool {
+        let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasSuffix("- single") || lower.hasSuffix("- ep")
+            || lower.hasSuffix("(single)") || lower.hasSuffix("(ep)")
+            || lower.hasSuffix("（single）") || lower.hasSuffix("（ep）")
+    }
+
     /// Pure Apple Music US storefront artist catalog (zero NetEase mix).
     static func fetchAppleMusicUSArtistProfile(name: String) async -> ArtistProfileData {
         let normalizedName = ArtistNormalizer.normalizeSingle(name)
@@ -438,11 +509,17 @@ enum AggregatedSearchService {
             }
         }
 
-        var seenAlbums = Set<String>()
+        var albumIndexByKey: [String: Int] = [:]
         var allAlbums: [PublicAlbum] = []
         for a in itA {
-            let key = toSimplifiedLower(a.name)
-            if seenAlbums.insert(key).inserted {
+            let key = albumDeduplicationKey(a.name)
+            guard !key.isEmpty else { continue }
+            if let existingIdx = albumIndexByKey[key] {
+                if shouldPreferAlbum(a, over: allAlbums[existingIdx]) {
+                    allAlbums[existingIdx] = a
+                }
+            } else {
+                albumIndexByKey[key] = allAlbums.count
                 allAlbums.append(a)
             }
         }
@@ -520,7 +597,7 @@ enum AggregatedSearchService {
         let countryCode = resolvedCountry
 
         async let songsTask: [Track] = {
-            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=song&country=\(countryCode)&limit=50") else { return [] }
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=song&country=\(countryCode)&lang=zh_cn&limit=50") else { return [] }
             guard let (data, _) = try? await URLSession.shared.data(for: AudioService.request(url: url, timeout: 7)),
                   let resp = try? JSONDecoder().decode(ITunesLookupResp.self, from: data) else { return [] }
             return (resp.results ?? []).compactMap { item -> Track? in
@@ -540,7 +617,7 @@ enum AggregatedSearchService {
         }()
 
         async let albumsTask: [PublicAlbum] = {
-            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=album&country=\(countryCode)&limit=40") else { return [] }
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(artistID)&entity=album&country=\(countryCode)&lang=zh_cn&limit=40") else { return [] }
             guard let (data, _) = try? await URLSession.shared.data(for: AudioService.request(url: url, timeout: 7)),
                   let resp = try? JSONDecoder().decode(ITunesLookupResp.self, from: data) else { return [] }
             return (resp.results ?? []).compactMap { item -> PublicAlbum? in

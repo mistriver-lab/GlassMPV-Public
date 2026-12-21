@@ -203,7 +203,7 @@ struct HomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 let last = lastLoadedAt[activeSource]
-                if last == nil || Date().timeIntervalSince(last!) >= 600 {
+                if last == nil || Date().timeIntervalSince(last!) >= 300 {
                     scheduleLoad(forceRefresh: true)
                 }
             }
@@ -2061,7 +2061,7 @@ struct HomeView: View {
         let targetSource = activeSource
         if !forceRefresh,
            let last = lastLoadedAt[targetSource],
-           Date().timeIntervalSince(last) < 180,
+           Date().timeIntervalSince(last) < 90,
            (targetSource == .spotify ? !spotifyHome.isEmpty : (!platformHome.isEmpty || !platformTracks.isEmpty)) {
             return
         }
@@ -2080,6 +2080,13 @@ struct HomeView: View {
                 }
                 lastLoadedAt[.spotify] = Date()
                 networkWarning = nil
+                if forceRefresh {
+                    GlassToastCenter.shared.show(
+                        icon: "arrow.clockwise",
+                        title: "已刷新 Spotify 首页推荐",
+                        tint: .green
+                    )
+                }
             } else if spotifyHome.isEmpty {
                 networkWarning = "未能拉取 Spotify 原生首页，请检查网络或代理后重试"
             } else {
@@ -2116,12 +2123,18 @@ struct HomeView: View {
             secondary = nativeFeed.secondaryTracks
 
         case .youtube:
-            nativeFeed = await YouTubeSyncPlugin.fetchNativeHomeFeed()
+            nativeFeed = await YouTubeSyncPlugin.fetchNativeHomeFeed(forceRefresh: forceRefresh)
             primary = nativeFeed.dailyTracks
             secondary = nativeFeed.secondaryTracks
         }
 
-        guard !Task.isCancelled, activeSource == targetSource else { return }
+        guard (forceRefresh || !Task.isCancelled), activeSource == targetSource else { return }
+
+        if forceRefresh, !nativeFeed.isEmpty {
+            nativeFeed = nativeFeed.refreshedForPull()
+            primary = nativeFeed.dailyTracks
+            secondary = nativeFeed.secondaryTracks
+        }
 
         if primary.isEmpty && !secondary.isEmpty {
             primary = secondary
@@ -2142,8 +2155,21 @@ struct HomeView: View {
             saveCache(primary, for: targetSource)
             lastLoadedAt[targetSource] = Date()
             networkWarning = nil
+            if forceRefresh {
+                GlassToastCenter.shared.show(
+                    icon: "arrow.clockwise",
+                    title: "已刷新 \(targetSource.shortLabel) 首页推荐",
+                    tint: .green
+                )
+            }
         } else if platformTracks.isEmpty && platformHome.isEmpty {
             networkWarning = "\(targetSource.shortLabel) 当前网络请求受限，请检查网络或代理后重试"
+        } else if forceRefresh {
+            GlassToastCenter.shared.show(
+                icon: "wifi.exclamationmark",
+                title: "\(targetSource.shortLabel) 刷新失败，已保留上次内容",
+                tint: .orange
+            )
         }
     }
 }

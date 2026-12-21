@@ -343,7 +343,12 @@ struct AppleMusicAlbumDetailView: View {
             if let spID = album.spotifyAlbumID {
                 loaded = await spotify.fetchAlbumTracks(spID)
             } else {
-                loaded = await PublicMetadataService.fetchAlbumTracks(collectionID: album.id)
+                let preferCJK = ArtistNormalizer.containsChinese(album.name)
+                    || ArtistNormalizer.containsChinese(album.artist)
+                loaded = await PublicMetadataService.fetchAlbumTracks(
+                    collectionID: album.id,
+                    preferCJK: preferCJK
+                )
             }
             if loaded.isEmpty {
                 loaded = await PublicMetadataService.searchAlbumTracksFallback(

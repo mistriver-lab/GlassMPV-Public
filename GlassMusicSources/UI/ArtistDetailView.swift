@@ -178,26 +178,44 @@ struct ArtistDetailView: View {
             var seenTrackKeys = Set<String>()
             var combinedTracks: [Track] = []
             for t in sp.topTracks + merged.topTracks {
-                let key = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())|\(t.artist.lowercased())"
+                let normTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(t.title)).lowercased()
+                let normArtist = ArtistNormalizer.toSimplifiedChinese(t.artist).lowercased()
+                let key = "\(normTitle)|\(normArtist)"
                 if seenTrackKeys.insert(key).inserted {
                     combinedTracks.append(t)
                 }
             }
             merged.topTracks = combinedTracks
 
-            var seenAlbums = Set<String>()
+            var albumIndexByKey: [String: Int] = [:]
             var combinedAlbums: [PublicAlbum] = []
             for alb in sp.albums + merged.albums {
-                if seenAlbums.insert(alb.name.lowercased()).inserted {
+                let key = AggregatedSearchService.albumDeduplicationKey(alb.name)
+                guard !key.isEmpty else { continue }
+                if let existingIdx = albumIndexByKey[key] {
+                    if AggregatedSearchService.shouldPreferAlbum(alb, over: combinedAlbums[existingIdx]) {
+                        combinedAlbums[existingIdx] = alb
+                    }
+                } else {
+                    albumIndexByKey[key] = combinedAlbums.count
                     combinedAlbums.append(alb)
                 }
             }
             merged.albums = combinedAlbums
 
-            var seenSingles = Set<String>()
+            // Cross-shelf dedup: never repeat a release in Singles & EPs if it already exists in Albums.
+            let fullAlbumKeys = Set(albumIndexByKey.keys)
+            var singleIndexByKey: [String: Int] = [:]
             var combinedSingles: [PublicAlbum] = []
             for single in sp.singlesAndEPs + merged.singlesAndEPs {
-                if seenSingles.insert(single.name.lowercased()).inserted {
+                let key = AggregatedSearchService.albumDeduplicationKey(single.name)
+                guard !key.isEmpty, !fullAlbumKeys.contains(key) else { continue }
+                if let existingIdx = singleIndexByKey[key] {
+                    if AggregatedSearchService.shouldPreferAlbum(single, over: combinedSingles[existingIdx]) {
+                        combinedSingles[existingIdx] = single
+                    }
+                } else {
+                    singleIndexByKey[key] = combinedSingles.count
                     combinedSingles.append(single)
                 }
             }

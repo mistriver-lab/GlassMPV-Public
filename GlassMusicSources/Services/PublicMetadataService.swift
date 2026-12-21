@@ -271,7 +271,8 @@ enum PublicMetadataService {
     static func searchAlbums(query: String, limit: Int = 15, country: String? = nil) async -> [PublicAlbum] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let primaryCountry = preferredITunesCountry(explicit: country)
+        let hasCJK = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        let primaryCountry = explicitCountryOrBest(explicit: country, preferCJK: hasCJK)
         var components = URLComponents(string: "https://itunes.apple.com/search")
         components?.queryItems = [
             URLQueryItem(name: "term", value: trimmed),
@@ -286,7 +287,7 @@ enum PublicMetadataService {
             let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
             let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
             let albums = (decoded.results ?? []).compactMap { $0.asAlbum() }
-            if albums.isEmpty && primaryCountry == "cn" {
+            if albums.isEmpty && primaryCountry != "us" {
                 return await searchAlbums(query: query, limit: limit, country: "us")
             }
             return albums
@@ -295,24 +296,35 @@ enum PublicMetadataService {
         }
     }
 
-    static func fetchAlbumTracks(collectionID: Int) async -> [Track] {
+    static func fetchAlbumTracks(collectionID: Int, preferCJK: Bool = false) async -> [Track] {
         if collectionID == 0 { return [] }
         if collectionID < 0 {
             return await AggregatedSearchService.fetchNetEaseAlbumTracks(albumID: collectionID)
         }
         let cleanID = String(abs(collectionID))
-        if let cached = await ITunesQueryCache.shared.cachedAlbum(key: "id:\(cleanID)") {
+        let cacheKey = "id:\(cleanID):\(preferCJK ? "cjk" : "std")"
+        if let cached = await ITunesQueryCache.shared.cachedAlbum(key: cacheKey) {
             return cached
         }
-        let countries = NetworkRegionDetector.canUseOverseas ? ["us", "jp", "hk"] : ["cn", "hk", "us"]
+        let countries: [String]
+        if preferCJK {
+            countries = NetworkRegionDetector.canUseOverseas ? ["tw", "hk", "cn", "us"] : ["cn", "hk", "tw", "us"]
+        } else {
+            countries = NetworkRegionDetector.canUseOverseas ? ["us", "jp", "hk"] : ["cn", "hk", "us"]
+        }
+        var fallbackTracks: [Track] = []
         for country in countries {
             var components = URLComponents(string: "https://itunes.apple.com/lookup")
-            components?.queryItems = [
+            var queryItems = [
                 URLQueryItem(name: "id", value: cleanID),
                 URLQueryItem(name: "entity", value: "song"),
                 URLQueryItem(name: "limit", value: "100"),
                 URLQueryItem(name: "country", value: country),
             ]
+            if preferCJK || country == "cn" || country == "hk" || country == "tw" {
+                queryItems.append(URLQueryItem(name: "lang", value: "zh_cn"))
+            }
+            components?.queryItems = queryItems
             guard let url = components?.url else { continue }
             do {
                 let (data, _) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 8))
@@ -321,12 +333,27 @@ enum PublicMetadataService {
                     .filter { ($0.wrapperType ?? "") == "track" }
                     .compactMap { $0.asTrack() }
                 if !tracks.isEmpty {
-                    await ITunesQueryCache.shared.storeAlbum(key: "id:\(cleanID)", tracks: tracks)
+                    if preferCJK {
+                        let hasChineseTrack = tracks.contains { ArtistNormalizer.containsChinese($0.title) }
+                        if hasChineseTrack {
+                            await ITunesQueryCache.shared.storeAlbum(key: cacheKey, tracks: tracks)
+                            return tracks
+                        }
+                        if fallbackTracks.isEmpty {
+                            fallbackTracks = tracks
+                        }
+                        continue
+                    }
+                    await ITunesQueryCache.shared.storeAlbum(key: cacheKey, tracks: tracks)
                     return tracks
                 }
             } catch {
                 continue
             }
+        }
+        if !fallbackTracks.isEmpty {
+            await ITunesQueryCache.shared.storeAlbum(key: cacheKey, tracks: fallbackTracks)
+            return fallbackTracks
         }
         return []
     }
@@ -369,7 +396,7 @@ enum PublicMetadataService {
                 fallbackHits = albumHits
             }
             if let bestAlbum = fallbackHits.first(where: { $0.id > 0 }) {
-                let fullTracks = await fetchAlbumTracks(collectionID: bestAlbum.id)
+                let fullTracks = await fetchAlbumTracks(collectionID: bestAlbum.id, preferCJK: hasCJK)
                 if !fullTracks.isEmpty {
                     let result = fullTracks.map { t in
                         var copy = t

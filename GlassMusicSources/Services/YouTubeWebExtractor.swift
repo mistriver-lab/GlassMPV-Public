@@ -22,6 +22,7 @@ final class YouTubeWebExtractor: NSObject {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     private var activeWebView: WKWebView?
+    private var activeWebViewDisableMSE: Bool?
     private var activeHandler: MessageBridge?
     private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
     private var activeVideoID: String = ""
@@ -40,6 +41,7 @@ final class YouTubeWebExtractor: NSObject {
     private var lastNavError: String?
     private var lastLoadedURL: String?
     private var injectedCookieCount = 0
+    private var cookiesInjectedAt: Date = .distantPast
     /// Cooldown when YouTube enforces SABR or rejects probed pure-audio URLs for the current session.
     private var pureAudioCooldownUntil: Date = .distantPast
 
@@ -155,45 +157,62 @@ final class YouTubeWebExtractor: NSObject {
     }
 
     private func startWebViewLoad(videoID: String, disableMSE: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
-        teardownWebView()
+        embedFallbackTask?.cancel()
+        embedFallbackTask = nil
+        pureAudioFallbackTask?.cancel()
+        pureAudioFallbackTask = nil
 
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let prefs = WKWebpagePreferences()
-        prefs.preferredContentMode = .mobile
-        config.defaultWebpagePreferences = prefs
+        let webView: WKWebView
+        if let existing = activeWebView, activeWebViewDisableMSE == disableMSE {
+            // Reuse warm WKWebView (keeps WebContent process, TLS sockets & JS JIT hot — saves ~2-4s per song).
+            existing.stopLoading()
+            webView = existing
+        } else {
+            teardownWebView()
 
-        let bridge = MessageBridge { [weak self] payload in
-            self?.handleCapturedPayload(payload)
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .default()
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+            let prefs = WKWebpagePreferences()
+            prefs.preferredContentMode = .mobile
+            config.defaultWebpagePreferences = prefs
+
+            let bridge = MessageBridge { [weak self] payload in
+                self?.handleCapturedPayload(payload)
+            }
+            self.activeHandler = bridge
+
+            let ucc = WKUserContentController()
+            ucc.add(bridge, name: "ytAudio")
+            ucc.addUserScript(WKUserScript(
+                source: Self.makeHookScript(disableMSE: disableMSE),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            config.userContentController = ucc
+
+            let created = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
+            // 未挂载到窗口层级的 WKWebView 在 iOS 上会被节流（定时器/自动播放不执行），导致提取超时；
+            // 这里以近乎透明的视图挂到 key window，常驻复用并在提取完成后静默置空媒体元素。
+            created.alpha = 0.01
+            created.isUserInteractionEnabled = false
+            created.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+            created.customUserAgent = Self.mobileSafariUA
+            created.navigationDelegate = self
+            self.activeWebView = created
+            self.activeWebViewDisableMSE = disableMSE
+            webView = created
         }
-        self.activeHandler = bridge
 
-        let ucc = WKUserContentController()
-        ucc.add(bridge, name: "ytAudio")
-        ucc.addUserScript(WKUserScript(
-            source: Self.makeHookScript(disableMSE: disableMSE),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        ))
-        config.userContentController = ucc
-
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 300), configuration: config)
-        // 未挂载到窗口层级的 WKWebView 在 iOS 上会被节流（定时器/自动播放不执行），导致提取超时；
-        // 这里以近乎透明的视图挂到 key window，提取完成后移除。
-        webView.alpha = 0.01
-        webView.isUserInteractionEnabled = false
-        webView.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
-        webView.customUserAgent = Self.mobileSafariUA
-        webView.navigationDelegate = self
-        self.activeWebView = webView
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
-            .flatMap(\.windows)
-        if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) {
-            window.insertSubview(webView, at: 0)
+        if webView.superview == nil {
+            let windows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+                .flatMap(\.windows)
+            if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) {
+                window.insertSubview(webView, at: 0)
+            }
         }
 
         guard let watchURL = URL(string: "https://m.youtube.com/watch?v=\(videoID)&hl=en&app=m") else {
@@ -203,13 +222,15 @@ final class YouTubeWebExtractor: NSObject {
         var req = URLRequest(url: watchURL)
         req.timeoutInterval = max(4.0, timeoutSeconds)
         let initialRequest = req
-        if injectCookies {
+        let needsCookieInject = injectCookies && Date().timeIntervalSince(cookiesInjectedAt) > 600
+        if needsCookieInject {
             // WebLoginSheet uses `.nonPersistent()` so YouTube cookies only live in Keychain.
             // Inject them into this WKWebView's cookie store before loading so BotGuard sees the signed-in session.
-            Self.injectStoredCookies(into: config.websiteDataStore.httpCookieStore) { [weak self, weak webView] count in
+            Self.injectStoredCookies(into: webView.configuration.websiteDataStore.httpCookieStore) { [weak self, weak webView] count in
                 Task { @MainActor in
                     guard let self, self.activeContinuation != nil, let webView, self.activeWebView === webView else { return }
                     self.injectedCookieCount = count
+                    self.cookiesInjectedAt = Date()
                     webView.load(initialRequest)
                 }
             }
@@ -218,20 +239,20 @@ final class YouTubeWebExtractor: NSObject {
         }
 
         if !disableMSE {
-            // Stage 1 (pure-audio MSE probe): give YouTube's player up to 2.8s to request audio/mp4 (itag 140/141).
-            // If SABR is seen earlier or 2.8s elapses without pure audio, seamlessly switch to Stage 2 (progressive fallback).
+            // Stage 1 (pure-audio MSE probe): give YouTube's player up to 1.8s to request audio/mp4 (itag 140/141).
+            // If SABR is seen earlier or 1.8s elapses without pure audio, seamlessly switch to Stage 2 (progressive fallback).
             pureAudioFallbackTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 2_800_000_000)
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
                 await MainActor.run {
                     guard let self, self.activeContinuation != nil, self.isPureAudioStage else { return }
-                    self.switchToProgressiveStage(reason: "pure-audio timeout (2.8s)")
+                    self.switchToProgressiveStage(reason: "pure-audio timeout (1.8s)")
                 }
             }
         } else {
             // Stage 2 fallback: if mobile watch page hasn't yielded a stream (and didn't report OK playability),
             // switch to the lightweight embed player. If watchPlayability is already OK, let m.youtube.com finish loading.
             let remaining = max(4.0, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
-            let fallbackDelay = max(6.5, remaining * 0.58)
+            let fallbackDelay = max(5.5, remaining * 0.55)
             embedFallbackTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
                 await MainActor.run {
@@ -326,6 +347,21 @@ final class YouTubeWebExtractor: NSObject {
         finish(with: resolved)
     }
 
+    private func parkWarmWebView() {
+        embedFallbackTask?.cancel()
+        embedFallbackTask = nil
+        pureAudioFallbackTask?.cancel()
+        pureAudioFallbackTask = nil
+        if let webView = activeWebView {
+            webView.stopLoading()
+            webView.evaluateJavaScript(
+                "try{document.querySelectorAll('video,audio').forEach(function(v){v.pause();v.removeAttribute('src');v.load();});}catch(e){}",
+                completionHandler: nil
+            )
+            webView.loadHTMLString("<html></html>", baseURL: nil)
+        }
+    }
+
     private func teardownWebView() {
         embedFallbackTask?.cancel()
         embedFallbackTask = nil
@@ -339,13 +375,18 @@ final class YouTubeWebExtractor: NSObject {
             webView.removeFromSuperview()
         }
         activeWebView = nil
+        activeWebViewDisableMSE = nil
         activeHandler = nil
     }
 
     private func finish(with result: ResolvedAudio?) {
         timeoutTask?.cancel()
         timeoutTask = nil
-        teardownWebView()
+        if result != nil {
+            parkWarmWebView()
+        } else {
+            teardownWebView()
+        }
         if let cont = activeContinuation {
             activeContinuation = nil
             cont.resume(returning: result)
@@ -354,6 +395,8 @@ final class YouTubeWebExtractor: NSObject {
 
     /// Removes all `.youtube.com` cookies from the shared WKWebView store so stale or incomplete sessions never linger.
     static func clearStoredWebCookies() {
+        shared.cookiesInjectedAt = .distantPast
+        shared.teardownWebView()
         let store = WKWebsiteDataStore.default().httpCookieStore
         store.getAllCookies { cookies in
             for cookie in cookies where cookie.domain.lowercased().contains("youtube.com") {

@@ -1197,6 +1197,54 @@ enum AudioService {
         return visitorData
     }
 
+    private actor YouTubeResolveCache {
+        private struct CandidateEntry {
+            let candidate: AudioCandidate
+            let storedAt: Date
+        }
+        private struct StreamEntry {
+            let audio: ResolvedAudio
+            let storedAt: Date
+        }
+
+        private var candidates: [String: CandidateEntry] = [:]
+        private var streams: [String: StreamEntry] = [:]
+
+        func cachedCandidate(for key: String, maxAge: TimeInterval = 7200) -> AudioCandidate? {
+            guard let entry = candidates[key] else { return nil }
+            if Date().timeIntervalSince(entry.storedAt) > maxAge {
+                candidates.removeValue(forKey: key)
+                return nil
+            }
+            return entry.candidate
+        }
+
+        func storeCandidate(_ candidate: AudioCandidate, for key: String) {
+            if candidates.count >= 256 { candidates.removeAll() }
+            candidates[key] = CandidateEntry(candidate: candidate, storedAt: Date())
+        }
+
+        func cachedStream(for videoID: String, maxAge: TimeInterval = 1500) -> ResolvedAudio? {
+            guard let entry = streams[videoID] else { return nil }
+            if Date().timeIntervalSince(entry.storedAt) > maxAge {
+                streams.removeValue(forKey: videoID)
+                return nil
+            }
+            return entry.audio
+        }
+
+        func storeStream(_ audio: ResolvedAudio, for videoID: String) {
+            if streams.count >= 128 { streams.removeAll() }
+            streams[videoID] = StreamEntry(audio: audio, storedAt: Date())
+        }
+
+        func invalidateStream(for videoID: String) {
+            streams.removeValue(forKey: videoID)
+        }
+    }
+
+    private static let youtubeResolveCache = YouTubeResolveCache()
+
     static func resolveViaInnerTube(
         query: String,
         expectedTitle: String = "",
@@ -1204,11 +1252,39 @@ enum AudioService {
         expectedDuration: TimeInterval? = nil,
         knownVideoID: String? = nil
     ) async -> ResolvedAudio? {
+        let queryCacheKey = "\(expectedTitle.lowercased())|\(expectedArtist.lowercased())|\(query.lowercased())"
         if let knownVideoID, !knownVideoID.isEmpty {
+            if let cached = await youtubeResolveCache.cachedStream(for: knownVideoID) {
+                await AppLogger.shared.log(.audio, "YouTube stream cache hit \(knownVideoID)")
+                return cached
+            }
             if let audio = await innerTubeAudio(videoID: knownVideoID) {
+                let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
+                if alreadyValidated {
+                    await youtubeResolveCache.storeStream(audio, for: knownVideoID)
+                    return audio
+                }
                 let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
-                if verdict.isValid { return audio }
+                if verdict.isValid {
+                    await youtubeResolveCache.storeStream(audio, for: knownVideoID)
+                    return audio
+                }
                 await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "探活未通过：\(verdict.reason)")
+            }
+        }
+        if let cachedCand = await youtubeResolveCache.cachedCandidate(for: queryCacheKey),
+           let cachedVID = cachedCand.videoID, !cachedVID.isEmpty {
+            if let cachedStream = await youtubeResolveCache.cachedStream(for: cachedVID) {
+                await AppLogger.shared.log(.audio, "YouTube instant cache hit \(cachedVID) for '\(expectedTitle)'")
+                return cachedStream.withCandidateMetadata(cachedCand)
+            }
+            if let audio = await innerTubeAudio(videoID: cachedVID) {
+                let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
+                if alreadyValidated || (await probePlayable(audio, expectedDuration: expectedDuration)).isValid {
+                    await youtubeResolveCache.storeStream(audio, for: cachedVID)
+                    await AppLogger.shared.log(.audio, "YouTube videoID-cache hit \(cachedVID) via \(audio.providerDetail)")
+                    return audio.withCandidateMetadata(cachedCand)
+                }
             }
         }
         let targetTrack = Track(
@@ -1331,15 +1407,29 @@ enum AudioService {
             let isYTM = matchedCandidate?.isYouTubeMusicSong ?? false
             let tag = isYTM ? "[YTM-Songs]" : "[YT-Video]"
             if let audio = await innerTubeAudio(videoID: vid) {
-                let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
-                if verdict.isValid {
+                // Skip redundant second HTTP probe for streams already validated/exempted by directPureAudioFastPath or YouTubeWebExtractor.
+                let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
+                let isValid: Bool
+                if alreadyValidated {
+                    isValid = true
+                } else {
+                    let verdict = await probePlayable(audio, expectedDuration: expectedDuration)
+                    isValid = verdict.isValid
+                    if !isValid {
+                        await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "\(tag) 候选 \(vid) 探活未通过：\(verdict.reason)")
+                    }
+                }
+                if isValid {
+                    await youtubeResolveCache.storeStream(audio, for: vid)
+                    if let matchedCandidate {
+                        await youtubeResolveCache.storeCandidate(matchedCandidate, for: queryCacheKey)
+                    }
                     await AppLogger.shared.log(.audio, "YouTube matched \(tag) \(vid) via \(audio.providerDetail)")
                     if let matchedCandidate {
                         return audio.withCandidateMetadata(matchedCandidate)
                     }
                     return audio.withCandidateMetadata(id: "yt:\(vid)", title: expectedTitle, artist: expectedArtist)
                 }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: "\(tag) 候选 \(vid) 探活未通过：\(verdict.reason)")
             }
         }
         await MainActor.run {
@@ -1526,13 +1616,13 @@ enum AudioService {
             $0.name == "ANDROID_VR" || $0.name == "IOS" || $0.name == "IOS_MUSIC"
         }
         let visitorData = await fetchYouTubeVisitorData()
-        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 2.2) {
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 1.6) {
             await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
                 for profile in pureClients {
                     group.addTask {
                         var req = URLRequest(url: wwwURL)
                         req.httpMethod = "POST"
-                        req.timeoutInterval = 2.2
+                        req.timeoutInterval = 1.6
                         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                         req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -1591,7 +1681,7 @@ enum AudioService {
                 }
                 return (nil, reasons.joined(separator: " | "))
             }
-        } ?? (nil, "2.2s timeout")
+        } ?? (nil, "1.6s timeout")
 
         if let audio = outcome.audio {
             let verdict = await probePlayable(audio, expectedDuration: nil)

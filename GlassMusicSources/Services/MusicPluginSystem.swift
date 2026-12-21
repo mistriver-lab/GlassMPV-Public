@@ -81,6 +81,48 @@ struct PlatformNativeHomeFeed: Sendable, Codable {
     var isEmpty: Bool {
         shortcuts.isEmpty && shelves.isEmpty && dailyTracks.isEmpty
     }
+
+    /// Returns a freshly rotated view of daily/secondary recommendations and top artists
+    /// when the user explicitly pulls to refresh, while preserving official chart rankings in `shelves`.
+    func refreshedForPull() -> PlatformNativeHomeFeed {
+        var copy = self
+        var pool: [Track] = []
+        var seenIDs = Set<String>()
+        for t in dailyTracks + secondaryTracks {
+            if seenIDs.insert(t.id).inserted { pool.append(t) }
+        }
+        for shelf in shelves {
+            for card in shelf.cards {
+                for t in card.tracks {
+                    if seenIDs.insert(t.id).inserted { pool.append(t) }
+                }
+            }
+        }
+        if pool.count > 1 {
+            let shuffled = pool.shuffled()
+            let primaryCount = max(dailyTracks.count, min(24, shuffled.count))
+            copy.dailyTracks = Array(shuffled.prefix(primaryCount))
+            let rest = Array(shuffled.dropFirst(primaryCount))
+            if !rest.isEmpty {
+                copy.secondaryTracks = Array(rest.prefix(max(secondaryTracks.count, 20)))
+            } else {
+                copy.secondaryTracks = Array(shuffled.shuffled().prefix(max(secondaryTracks.count, 20)))
+            }
+            var artists: [String] = []
+            var seenArtists = Set<String>()
+            for t in copy.dailyTracks + copy.secondaryTracks {
+                let p = ArtistNormalizer.primaryArtist(from: t.displayArtist)
+                if !p.isEmpty, p != "未知艺人", p != "YouTube", seenArtists.insert(p).inserted {
+                    artists.append(p)
+                    if artists.count >= 12 { break }
+                }
+            }
+            if !artists.isEmpty {
+                copy.topArtists = artists
+            }
+        }
+        return copy
+    }
 }
 
 // MARK: - NetEase Cloud Music Playlist & Account Sync Plugin
@@ -1146,14 +1188,26 @@ enum YouTubeSyncPlugin {
         return tracks
     }
 
-    static func fetchNativeHomeFeed() async -> PlatformNativeHomeFeed {
+    static func fetchNativeHomeFeed(forceRefresh: Bool = false) async -> PlatformNativeHomeFeed {
         let year = Calendar.current.component(.year, from: Date())
-        // EgIIBA%3D%3D = YouTube "Uploaded this month" filter so results stay fresh instead of static all-time hits.
-        let thisMonthParam = "EgIIBA%3D%3D"
-        async let mvTask = fetchMusicSearchTracks(query: "Official Music Video \(year) 热门 MV", limit: 20, params: thisMonthParam)
-        async let cpopTask = fetchMusicSearchTracks(query: "华语流行 新歌 \(year) Official MV", limit: 18, params: thisMonthParam)
-        async let globalTask = fetchMusicSearchTracks(query: "Billboard Hot \(year) Official Audio", limit: 18, params: thisMonthParam)
-        async let jkTask = fetchMusicSearchTracks(query: "J-POP K-POP \(year) Official MV", limit: 18, params: thisMonthParam)
+        // EgIIAw%3D%3D = "Uploaded this week", EgIIBA%3D%3D = "Uploaded this month".
+        let filterParam = forceRefresh ? ["EgIIAw%3D%3D", "EgIIBA%3D%3D"].randomElement()! : "EgIIBA%3D%3D"
+        let mvQuery = forceRefresh
+            ? ["Official Music Video \(year) 热门 MV", "Trending Music Video \(year) Official", "新歌 Official MV \(year)"].randomElement()!
+            : "Official Music Video \(year) 热门 MV"
+        let cpopQuery = forceRefresh
+            ? ["华语流行 新歌 \(year) Official MV", "华语金曲 \(year) Official Audio", "国语流行 热门 \(year) MV"].randomElement()!
+            : "华语流行 新歌 \(year) Official MV"
+        let globalQuery = forceRefresh
+            ? ["Billboard Hot \(year) Official Audio", "Pop Hits \(year) Official Audio", "Top Global Songs \(year) Official"].randomElement()!
+            : "Billboard Hot \(year) Official Audio"
+        let jkQuery = forceRefresh
+            ? ["J-POP K-POP \(year) Official MV", "K-POP Trending \(year) MV", "J-POP Anime \(year) Official MV"].randomElement()!
+            : "J-POP K-POP \(year) Official MV"
+        async let mvTask = fetchMusicSearchTracks(query: mvQuery, limit: 20, params: filterParam)
+        async let cpopTask = fetchMusicSearchTracks(query: cpopQuery, limit: 18, params: filterParam)
+        async let globalTask = fetchMusicSearchTracks(query: globalQuery, limit: 18, params: filterParam)
+        async let jkTask = fetchMusicSearchTracks(query: jkQuery, limit: 18, params: filterParam)
 
         var (mv, cpop, global, jk) = await (mvTask, cpopTask, globalTask, jkTask)
         if mv.isEmpty { mv = await fetchMusicSearchTracks(query: "Official Music Video 热门 MV", limit: 20) }
