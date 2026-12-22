@@ -644,11 +644,11 @@ final class GlassMusicTests: XCTestCase {
     }
 
     func testLoginPlatformEndpointsForQQAndQishui() {
-        XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("y.qq.com"))
-        XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
+        XCTAssertTrue(LoginPlatform.qqMusic.loginURL.absoluteString.contains("qq.com"))
+        XCTAssertFalse(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
-        // Qishui uses mobile webview (phone + SMS) because Douyin blocks same-device album QR scanning.
-        XCTAssertFalse(LoginPlatform.qishui.prefersDesktopMode)
+        // Qishui uses desktop mode so music.douyin.com/qishui opens the full web login modal.
+        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
     }
 
     @MainActor
@@ -783,9 +783,9 @@ final class GlassMusicTests: XCTestCase {
     }
 
     func testLoginPlatformDesktopAndQRConfig() {
-        XCTAssertFalse(LoginPlatform.qishui.prefersDesktopMode)
+        XCTAssertTrue(LoginPlatform.qishui.prefersDesktopMode)
         XCTAssertTrue(LoginPlatform.qishui.loginURL.absoluteString.contains("douyin.com"))
-        XCTAssertTrue(LoginPlatform.qqMusic.prefersDesktopMode)
+        XCTAssertFalse(LoginPlatform.qqMusic.prefersDesktopMode)
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.qqMusic))
         XCTAssertTrue(PlatformQRLoginService.supportsNativeQR(.netease))
         XCTAssertFalse(PlatformQRLoginService.supportsNativeQR(.qishui))
