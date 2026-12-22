@@ -174,14 +174,14 @@ final class AudioSpectrumEngine: @unchecked Sendable {
             }
         )
 
-        var tapRef: Unmanaged<MTAudioProcessingTap>?
+        var tapRef: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault,
             &callbacks,
             kMTAudioProcessingTapCreationFlag_PostEffects,
             &tapRef
         )
-        guard status == noErr, let tap = tapRef?.takeRetainedValue() else { return nil }
+        guard status == noErr, let tap = tapRef else { return nil }
 
         let inputParams = AVMutableAudioMixInputParameters(track: track)
         inputParams.audioTapProcessor = tap
