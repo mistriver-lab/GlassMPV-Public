@@ -1,0 +1,16 @@
+{
+  "name": "GlassMusic 官方扩展源",
+  "plugins": [
+    {
+      "id": "glassmusic-aggregator",
+      "name": "GlassMusic 聚合音源",
+      "version": "1.0.0",
+      "description": "GlassMusic 自研免登录多通道播放音源：独立于任何平台账号与登录态，自动聚合 Bilibili 匿名音频流、网易云完整公开曲目与 Meting 公共通道，内置翻唱/伴奏/DJ 原创度过滤，跨平台自动匹配同一条录音。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-aggregator.glassplugin",
+      "sha256": "90cb7033de1f459b707ffb3aa17e97d05298161f818d34d60bdd6e2a7612e372",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    }
+  ]
+}

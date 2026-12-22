@@ -8,10 +8,12 @@ struct PluginsCenterView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: AudioPlayerManager
     @StateObject private var accounts = AccountSyncManager.shared
+    @StateObject private var extensions = GlassExtensionManager.shared
     @Environment(\.openURL) private var openURL
 
     @State private var selectedPlugin: MusicPluginInfo?
     @State private var loginPlatform: LoginPlatform?
+    @State private var repoURLInput: String = ""
     @State private var sourceOrder: [AudioService.ResolvedSource] = AudioSourcePriorityStore.allOrdered()
     @State private var disabledSources: Set<AudioService.ResolvedSource> = AudioSourcePriorityStore.disabledSources()
     @State private var allowYouTubeVideoFallback: Bool = AudioSourcePriorityStore.allowYouTubeVideoFallback
@@ -20,10 +22,10 @@ struct PluginsCenterView: View {
 
     var body: some View {
         List {
-            if let msg = statusBanner ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage {
+            if let msg = statusBanner ?? extensions.statusMessage ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage {
                 Section {
                     HStack(spacing: 10) {
-                        if plugins.isSyncing || accounts.isSyncing {
+                        if plugins.isSyncing || accounts.isSyncing || extensions.isWorking {
                             ProgressView()
                         } else {
                             Image(systemName: "checkmark.circle.fill")
@@ -220,6 +222,150 @@ struct PluginsCenterView: View {
                 Text("目录发现与音频播放完全解耦：可上下拖动调整匹配顺序，系统自动过滤伴奏与试听片段，手动换源后自动为该曲永久记忆。")
             }
 
+            // MARK: 扩展中心（账号数据与播放音源彻底分离）
+            Section {
+                HStack(spacing: 8) {
+                    TextField("粘贴扩展源 index.json 地址", text: $repoURLInput)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button("订阅") {
+                        let target = repoURLInput
+                        Task {
+                            do {
+                                _ = try await extensions.addOrRefreshRepository(urlString: target)
+                                repoURLInput = ""
+                                statusBanner = extensions.statusMessage
+                            } catch {
+                                statusBanner = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(WhitePillButtonStyle())
+                    .controlSize(.small)
+                    .tint(Color.appleMusicPink)
+                    .disabled(repoURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || extensions.isWorking)
+                }
+
+                if !extensions.audioSourceExtensions.isEmpty {
+                    ForEach(Array(extensions.audioSourceExtensions.enumerated()), id: \.element.id) { idx, ext in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(ext.manifest.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(ext.manifest.isStandaloneAudioSource ? "纯音源·免登录" : "音源轨道")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.appleMusicPink, in: Capsule())
+                                }
+                                Text("v\(ext.manifest.version)\(ext.manifest.author.map { " · \($0)" } ?? "")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if idx > 0 {
+                                Button("置顶") {
+                                    extensions.moveAudioExtensionToTop(id: ext.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            Toggle("", isOn: Binding(
+                                get: { ext.isAudioEnabled },
+                                set: { extensions.setAudioEnabled($0, for: ext.id) }
+                            ))
+                            .labelsHidden()
+                            .tint(Color.appleMusicPink)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("卸载", role: .destructive) {
+                                extensions.uninstall(id: ext.id)
+                            }
+                        }
+                    }
+                }
+
+                if !extensions.catalogExtensions.isEmpty {
+                    ForEach(extensions.catalogExtensions) { ext in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(ext.manifest.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("账号与曲库")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.indigo, in: Capsule())
+                                }
+                                Text("v\(ext.manifest.version) · 仅管歌单与目录，不强绑播放源")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { ext.isCatalogEnabled },
+                                set: { extensions.setCatalogEnabled($0, for: ext.id) }
+                            ))
+                            .labelsHidden()
+                            .tint(.indigo)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("卸载", role: .destructive) {
+                                extensions.uninstall(id: ext.id)
+                            }
+                        }
+                    }
+                }
+
+                ForEach(extensions.repositories) { repo in
+                    DisclosureGroup("\(repo.name)（\(repo.entries.count) 个扩展）") {
+                        ForEach(repo.entries) { entry in
+                            let installedExt = extensions.installed.first { $0.id == entry.id }
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(entry.name) v\(entry.version)")
+                                        .font(.subheadline.weight(.medium))
+                                    if let desc = entry.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                                Button(installedExt == nil ? "安装" : (installedExt?.manifest.version == entry.version ? "重装" : "更新")) {
+                                    Task {
+                                        do {
+                                            _ = try await extensions.install(entry: entry, from: repo.url)
+                                            statusBanner = extensions.statusMessage
+                                        } catch {
+                                            statusBanner = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(Color.appleMusicPink)
+                                .disabled(extensions.isWorking)
+                            }
+                        }
+                        Button("移除此订阅源", role: .destructive) {
+                            extensions.removeRepository(url: repo.url)
+                        }
+                        .font(.caption)
+                    }
+                }
+            } header: {
+                Text("扩展中心（账号数据与播放音源分离）")
+            } footer: {
+                Text("支持用户自主订阅标准 JSON 扩展源：账号曲库与播放音源各自独立开关，所有扩展流均经过宿主 4 层真实性探测与胜出源记忆。")
+            }
+
             // MARK: WebDAV 跨设备云同步
             Section {
                 TextField("WebDAV 目录地址（如坚果云 / Alist）", text: $accounts.webdavURL)
@@ -406,6 +552,7 @@ struct PluginsCenterView: View {
 
     private func sourceDescription(_ source: AudioService.ResolvedSource) -> String {
         switch source {
+        case .audioExtension: return "已启用的独立播放音源扩展 · 零登录解耦出流，经宿主 4 层质检兜底"
         case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快，已自动过滤翻唱/伴奏/付费视频"
         case .youtube: return "YouTube 双引擎直连 · 欧美/日韩与国际曲库，自动突破风控提取可播音频流"
         case .netease: return "网易云音乐 · 官方完整原唱流，已强拦截 30s/45s VIP 试听片段"

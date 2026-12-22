@@ -1,0 +1,39 @@
+{
+  "coda": 1,
+  "id": "glassmusic-aggregator",
+  "name": {
+    "zh-Hans": "GlassMusic 聚合音源",
+    "en": "GlassMusic Aggregator"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "GlassMusic 自研免登录多通道播放音源：独立于任何平台账号与登录态，自动聚合 Bilibili 匿名音频流、网易云完整公开曲目与 Meting 公共通道，内置翻唱/伴奏/DJ 原创度过滤，跨平台自动匹配同一条录音。",
+    "en": "Zero-login multi-channel audio source extension by GlassMusic. Decoupled from catalog accounts, aggregating Bilibili anonymous audio, NetEase full public tracks, and Meting fallback with non-original filtering."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "*"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-aggregator",
+      "name": {
+        "zh-Hans": "GlassMusic 聚合音源",
+        "en": "GlassMusic Aggregator"
+      },
+      "shortName": {
+        "zh-Hans": "聚合音源",
+        "en": "Aggregator"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}

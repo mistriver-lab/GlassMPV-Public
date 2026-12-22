@@ -538,6 +538,7 @@ private struct FullPlayerContentView: View {
     private var qualityBadgeText: String? {
         if let source = player.resolvedSource {
             switch source {
+            case .audioExtension: return "扩展音源 · HQ"
             case .local: return "离线无损"
             case .bilibili: return "Bilibili · HQ"
             case .netease: return "网易云 · HQ"

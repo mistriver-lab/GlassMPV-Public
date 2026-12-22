@@ -104,7 +104,7 @@ enum AudioSourcePriorityStore {
             return available
         }
         var mapped = raw.compactMap { AudioService.ResolvedSource(rawValue: $0) }
-            .filter { available.contains($0) || $0 == .meting }
+            .filter { available.contains($0) || $0 == .meting || $0 == .audioExtension }
         for item in available where !mapped.contains(item) {
             mapped.append(item)
         }

@@ -42,10 +42,11 @@ enum AudioService {
     }
 
     enum ResolvedSource: String, Hashable, Sendable {
-        case custom, demo, bilibili, piped, youtube, netease, meting, local
+        case audioExtension, custom, demo, bilibili, piped, youtube, netease, meting, local
 
         var label: String {
             switch self {
+            case .audioExtension: return "扩展播放音源"
             case .custom: return "自建解析器"
             case .demo: return "演示直链"
             case .bilibili: return "Bilibili"
@@ -111,16 +112,24 @@ enum AudioService {
         }
 
         let allowOverseas = NetworkRegionDetector.canUseOverseas
+        let hasAudioExtensions = await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions()
         let effectiveOrder = YouTubeStreamCircuitBreaker.effectiveSourceOrder(
             AudioSourcePriorityStore.currentOrder(),
             isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
         )
-        let eligibleSources = effectiveOrder.filter { source in
+        var eligibleSources = effectiveOrder.filter { source in
             if excludingSources.contains(source) { return false }
             if !allowOverseas && (source == .youtube || source == .piped) { return false }
             if source == .custom && !CustomResolverConfig.isConfigured { return false }
+            if source == .audioExtension && !hasAudioExtensions { return false }
             if source == .demo || source == .local { return false }
             return true
+        }
+        if hasAudioExtensions,
+           !excludingSources.contains(.audioExtension),
+           AudioSourcePriorityStore.isEnabled(.audioExtension),
+           !eligibleSources.contains(.audioExtension) {
+            eligibleSources.insert(.audioExtension, at: 0)
         }
         guard !eligibleSources.isEmpty else { return nil }
 
@@ -185,6 +194,11 @@ enum AudioService {
         resolvedVideoID: String?
     ) async -> ResolvedAudio? {
         switch source {
+        case .audioExtension:
+            return await withTimeout(seconds: 18.0, operation: {
+                await GlassExtensionAudioRegistry.shared.resolveAudio(track: track)
+            }) ?? nil
+
         case .custom:
             guard CustomResolverConfig.isConfigured else { return nil }
             let custom = CustomResolverProvider()

@@ -1,0 +1,392 @@
+import Foundation
+import SwiftUI
+
+// MARK: - GlassMusic Dual-Track Extension Repository & Lifecycle Manager
+//
+// Strictly separates:
+//   1. Catalog / Account Extensions (login, playlists, home feeds, search metadata)
+//   2. Audio Source Extensions (zero-login playback stream resolution)
+// Supports subscribing to standard JSON extension indexes and hot-installing
+// ZIP-packaged JS extensions with SHA-256 verification.
+
+struct GlassExtensionRepoEntry: Codable, Hashable, Sendable, Identifiable {
+    let id: String
+    let name: String
+    let version: String
+    let description: String?
+    let author: String?
+    let url: String
+    let sha256: String?
+    let channel: String?
+    let tag: String?
+}
+
+struct GlassExtensionRepoIndexPayload: Codable, Sendable {
+    let name: String?
+    let plugins: [GlassExtensionRepoEntry]
+}
+
+struct GlassExtensionRepo: Codable, Hashable, Sendable, Identifiable {
+    var id: String { url }
+    let url: String
+    var name: String
+    var lastUpdated: Date
+    var entries: [GlassExtensionRepoEntry]
+}
+
+struct GlassInstalledExtension: Codable, Hashable, Sendable, Identifiable {
+    var id: String { manifest.id }
+    let manifest: GlassExtensionManifest
+    let archiveFilename: String
+    let sha256: String
+    let sourceRepoURL: String?
+    let installedAt: Date
+    /// Track A: Independent toggle for account/catalog capabilities.
+    var isCatalogEnabled: Bool
+    /// Track B: Independent toggle for audio playback resolution.
+    var isAudioEnabled: Bool
+    /// Ordering weight for audio resolution (lower runs first).
+    var audioPriority: Int
+}
+
+enum GlassExtensionManagerError: Error, LocalizedError, Sendable {
+    case invalidURL(String)
+    case httpFailure(Int)
+    case checksumMismatch(expected: String, actual: String)
+    case missingManifest
+    case invalidManifest(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL(let raw): return "无效的订阅源地址：\(raw)"
+        case .httpFailure(let code): return "下载失败（HTTP \(code)）"
+        case .checksumMismatch(let expected, let actual):
+            return "SHA-256 校验失败（预期 \(expected.prefix(8))，实际 \(actual.prefix(8))）"
+        case .missingManifest: return "扩展包内缺少 plugin.json 清单"
+        case .invalidManifest(let msg): return "扩展清单解析失败：\(msg)"
+        }
+    }
+}
+
+/// Non-MainActor actor that holds active JS extension instances for zero-hop audio resolution.
+actor GlassExtensionAudioRegistry {
+    static let shared = GlassExtensionAudioRegistry()
+
+    private struct OrderedEntry {
+        let id: String
+        let priority: Int
+        let instance: GlassExtensionInstance
+    }
+
+    private var activeAudioEntries: [OrderedEntry] = []
+
+    func updateAudioInstances(_ items: [(id: String, priority: Int, instance: GlassExtensionInstance)]) {
+        activeAudioEntries = items
+            .map { OrderedEntry(id: $0.id, priority: $0.priority, instance: $0.instance) }
+            .sorted { $0.priority < $1.priority }
+    }
+
+    func hasActiveAudioExtensions() -> Bool {
+        !activeAudioEntries.isEmpty
+    }
+
+    /// Resolves playable audio sequentially across enabled audio extensions in priority order,
+    /// validating each returned stream through GlassMusic's 4-layer `probePlayable` verifier.
+    func resolveAudio(track: Track, quality: String = "lossless") async -> ResolvedAudio? {
+        let snapshot = activeAudioEntries
+        guard !snapshot.isEmpty else { return nil }
+
+        for entry in snapshot {
+            do {
+                let result = try await entry.instance.resolveAudio(track: track, quality: quality)
+                let detail = result.channelLabel.map { "扩展:\(entry.id)/\($0)" } ?? "扩展:\(entry.id)"
+                let candidate = ResolvedAudio(
+                    url: result.url,
+                    source: .audioExtension,
+                    format: result.format,
+                    providerDetail: detail,
+                    headers: result.headers
+                )
+                let verdict = await AudioService.probePlayable(candidate, expectedDuration: track.duration)
+                if verdict.isValid {
+                    await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
+                    await AppLogger.shared.log(.audio, "扩展音源命中：\(detail) [\(result.qualityLabel)]")
+                    return candidate
+                }
+                await AudioDiagnosticsStore.shared.recordFailure(provider: detail, reason: "探活未通过：\(verdict.reason)")
+            } catch {
+                await AudioDiagnosticsStore.shared.recordFailure(
+                    provider: "扩展:\(entry.id)",
+                    reason: error.localizedDescription
+                )
+            }
+        }
+        return nil
+    }
+}
+
+@MainActor
+final class GlassExtensionManager: ObservableObject {
+    static let shared = GlassExtensionManager()
+
+    @Published private(set) var repositories: [GlassExtensionRepo] = []
+    @Published private(set) var installed: [GlassInstalledExtension] = []
+    @Published var isWorking: Bool = false
+    @Published var statusMessage: String?
+
+    private let reposKey = "GlassMusic.extensions.repos.v1"
+    private let installedKey = "GlassMusic.extensions.installed.v1"
+    private var loadedInstances: [String: GlassExtensionInstance] = [:]
+
+    private init() {
+        loadState()
+        rebuildActiveInstances()
+    }
+
+    /// Separate view: Track A (Catalog & Account extensions)
+    var catalogExtensions: [GlassInstalledExtension] {
+        installed.filter { $0.manifest.providesCatalogData }
+    }
+
+    /// Separate view: Track B (Audio Source extensions, sorted by user priority)
+    var audioSourceExtensions: [GlassInstalledExtension] {
+        installed
+            .filter { $0.manifest.providesAudioSource }
+            .sorted { $0.audioPriority < $1.audioPriority }
+    }
+
+    var enabledAudioExtensionCount: Int {
+        audioSourceExtensions.filter(\.isAudioEnabled).count
+    }
+
+    // MARK: - Repository Subscriptions
+
+    func addOrRefreshRepository(urlString: String) async throws -> GlassExtensionRepo {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            throw GlassExtensionManagerError.invalidURL(trimmed)
+        }
+
+        isWorking = true
+        defer { isWorking = false }
+
+        let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 15))
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw GlassExtensionManagerError.httpFailure(http.statusCode)
+        }
+
+        let payload = try JSONDecoder().decode(GlassExtensionRepoIndexPayload.self, from: data)
+        let repoName = (payload.name?.isEmpty == false ? payload.name! : (url.host ?? "自定义扩展源"))
+        let repo = GlassExtensionRepo(
+            url: trimmed,
+            name: repoName,
+            lastUpdated: Date(),
+            entries: payload.plugins
+        )
+
+        if let idx = repositories.firstIndex(where: { $0.url == trimmed }) {
+            repositories[idx] = repo
+        } else {
+            repositories.append(repo)
+        }
+        persistState()
+        statusMessage = "已同步扩展源「\(repo.name)」（\(repo.entries.count) 个扩展）"
+        return repo
+    }
+
+    func removeRepository(url: String) {
+        repositories.removeAll { $0.url == url }
+        persistState()
+    }
+
+    // MARK: - Install / Uninstall
+
+    func install(entry: GlassExtensionRepoEntry, from repoURL: String?) async throws -> GlassInstalledExtension {
+        guard let url = URL(string: entry.url) else {
+            throw GlassExtensionManagerError.invalidURL(entry.url)
+        }
+        isWorking = true
+        defer { isWorking = false }
+
+        let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 25))
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw GlassExtensionManagerError.httpFailure(http.statusCode)
+        }
+
+        let record = try installFromArchiveData(data, expectedSHA256: entry.sha256, repoURL: repoURL)
+        statusMessage = "已安装「\(record.manifest.displayName)」v\(record.manifest.version)"
+        return record
+    }
+
+    /// Validates, unpacks, verifies checksum, persists, and registers an extension archive.
+    @discardableResult
+    func installFromArchiveData(
+        _ data: Data,
+        expectedSHA256: String? = nil,
+        repoURL: String? = nil
+    ) throws -> GlassInstalledExtension {
+        let actualSHA = GlassZipArchive.sha256Hex(of: data)
+        if let expected = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !expected.isEmpty,
+           expected != actualSHA {
+            throw GlassExtensionManagerError.checksumMismatch(expected: expected, actual: actualSHA)
+        }
+
+        let entries = try GlassZipArchive.extractEntries(from: data)
+        guard let manifestData = entries["plugin.json"] else {
+            throw GlassExtensionManagerError.missingManifest
+        }
+
+        let manifest: GlassExtensionManifest
+        do {
+            manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: manifestData)
+        } catch {
+            throw GlassExtensionManagerError.invalidManifest(error.localizedDescription)
+        }
+
+        guard entries[manifest.entryFile] != nil else {
+            throw GlassExtensionRuntimeError.missingEntryScript(manifest.entryFile)
+        }
+
+        let filename = "\(Self.sanitizedFilename(manifest.id)).glassplugin"
+        let destURL = try storageDirectory().appendingPathComponent(filename)
+        try data.write(to: destURL, options: .atomic)
+
+        let existing = installed.first { $0.id == manifest.id }
+        let nextPriority = existing?.audioPriority ?? ((installed.map(\.audioPriority).max() ?? -1) + 1)
+
+        // Default policy: standalone audio extensions enable audio immediately;
+        // catalog extensions enable catalog immediately (and audio if supported, user can toggle independently).
+        let record = GlassInstalledExtension(
+            manifest: manifest,
+            archiveFilename: filename,
+            sha256: actualSHA,
+            sourceRepoURL: repoURL ?? existing?.sourceRepoURL,
+            installedAt: Date(),
+            isCatalogEnabled: existing?.isCatalogEnabled ?? manifest.providesCatalogData,
+            isAudioEnabled: existing?.isAudioEnabled ?? manifest.providesAudioSource,
+            audioPriority: nextPriority
+        )
+
+        if let idx = installed.firstIndex(where: { $0.id == manifest.id }) {
+            installed[idx] = record
+        } else {
+            installed.append(record)
+        }
+
+        loadedInstances[manifest.id] = GlassExtensionInstance(manifest: manifest, entries: entries)
+        persistState()
+        syncAudioRegistry()
+        return record
+    }
+
+    func uninstall(id: String) {
+        if let existing = installed.first(where: { $0.id == id }),
+           let dir = try? storageDirectory() {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(existing.archiveFilename))
+        }
+        installed.removeAll { $0.id == id }
+        loadedInstances.removeValue(forKey: id)
+        persistState()
+        syncAudioRegistry()
+        statusMessage = "已卸载扩展"
+    }
+
+    // MARK: - Independent Dual-Track Toggles & Priority
+
+    func setCatalogEnabled(_ enabled: Bool, for id: String) {
+        guard let idx = installed.firstIndex(where: { $0.id == id }) else { return }
+        installed[idx].isCatalogEnabled = enabled
+        persistState()
+    }
+
+    func setAudioEnabled(_ enabled: Bool, for id: String) {
+        guard let idx = installed.firstIndex(where: { $0.id == id }) else { return }
+        installed[idx].isAudioEnabled = enabled
+        persistState()
+        syncAudioRegistry()
+    }
+
+    func moveAudioExtensionToTop(id: String) {
+        var ordered = audioSourceExtensions
+        guard let idx = ordered.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+        let moved = ordered.remove(at: idx)
+        ordered.insert(moved, at: 0)
+        for (rank, item) in ordered.enumerated() {
+            if let i = installed.firstIndex(where: { $0.id == item.id }) {
+                installed[i].audioPriority = rank
+            }
+        }
+        persistState()
+        syncAudioRegistry()
+    }
+
+    // MARK: - Persistence & Runtime Sync
+
+    private func storageDirectory() throws -> URL {
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let dir = base.appendingPathComponent("GlassMusic/Extensions", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func loadState() {
+        if let rawRepos = UserDefaults.standard.data(forKey: reposKey),
+           let decoded = try? JSONDecoder().decode([GlassExtensionRepo].self, from: rawRepos) {
+            repositories = decoded
+        }
+        if let rawInstalled = UserDefaults.standard.data(forKey: installedKey),
+           let decoded = try? JSONDecoder().decode([GlassInstalledExtension].self, from: rawInstalled) {
+            installed = decoded
+        }
+    }
+
+    private func persistState() {
+        if let data = try? JSONEncoder().encode(repositories) {
+            UserDefaults.standard.set(data, forKey: reposKey)
+        }
+        if let data = try? JSONEncoder().encode(installed) {
+            UserDefaults.standard.set(data, forKey: installedKey)
+        }
+    }
+
+    private func rebuildActiveInstances() {
+        guard let dir = try? storageDirectory() else { return }
+        for ext in installed {
+            let fileURL = dir.appendingPathComponent(ext.archiveFilename)
+            guard let archiveData = try? Data(contentsOf: fileURL),
+                  let entries = try? GlassZipArchive.extractEntries(from: archiveData) else {
+                continue
+            }
+            loadedInstances[ext.id] = GlassExtensionInstance(manifest: ext.manifest, entries: entries)
+        }
+        syncAudioRegistry()
+    }
+
+    private func syncAudioRegistry() {
+        let active: [(id: String, priority: Int, instance: GlassExtensionInstance)] = audioSourceExtensions
+            .filter(\.isAudioEnabled)
+            .compactMap { ext in
+                guard let instance = loadedInstances[ext.id] else { return nil }
+                return (id: ext.id, priority: ext.audioPriority, instance: instance)
+            }
+        Task {
+            await GlassExtensionAudioRegistry.shared.updateAudioInstances(active)
+        }
+    }
+
+    private static func sanitizedFilename(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        return String(cleaned)
+    }
+}
