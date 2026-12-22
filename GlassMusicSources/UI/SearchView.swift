@@ -52,8 +52,17 @@ struct SearchView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        PluginsCenterView()
+                    Menu {
+                        NavigationLink {
+                            PluginsCenterView()
+                        } label: {
+                            Label("账号与插件中心", systemImage: "puzzlepiece.extension.fill")
+                        }
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Label("个人与偏好设置", systemImage: "gearshape.fill")
+                        }
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.title2)
@@ -332,7 +341,16 @@ struct SearchView: View {
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(player.currentTrack?.id == track.id ? Color.nowPlayingAccent : .primary)
                                         .lineLimit(1)
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 5) {
+                                        if let platformLabel = track.sourcePlatformLabel {
+                                            Text(platformLabel)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(platformBadgeColor(for: platformLabel))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(platformBadgeColor(for: platformLabel).opacity(0.16), in: Capsule())
+                                                .fixedSize()
+                                        }
                                         Text(track.displayArtist)
                                         if !track.album.isEmpty {
                                             Text("· \(track.album)")
@@ -556,5 +574,18 @@ struct SearchView: View {
             }
         }
         searched = true
+    }
+
+    private func platformBadgeColor(for label: String) -> Color {
+        switch label {
+        case "网易云": return Color(red: 0.92, green: 0.24, blue: 0.27)
+        case "QQ音乐": return Color(red: 0.19, green: 0.78, blue: 0.50)
+        case "Spotify": return Color(red: 0.11, green: 0.76, blue: 0.35)
+        case "Bilibili": return Color(red: 0.98, green: 0.45, blue: 0.60)
+        case "YouTube": return Color(red: 1.00, green: 0.28, blue: 0.28)
+        case "汽水": return Color(red: 0.20, green: 0.85, blue: 0.80)
+        case "Apple Music": return Color(red: 0.98, green: 0.30, blue: 0.42)
+        default: return Color.white.opacity(0.85)
+        }
     }
 }

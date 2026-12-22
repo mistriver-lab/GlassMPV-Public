@@ -553,6 +553,21 @@ private struct FullPlayerContentView: View {
                     } label: {
                         Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    Menu {
+                        ForEach(MusicHapticsIntensity.allCases) { level in
+                            Button {
+                                MusicHapticsEngine.shared.intensity = level
+                            } label: {
+                                if MusicHapticsEngine.shared.intensity == level {
+                                    Label(level.title, systemImage: "checkmark")
+                                } else {
+                                    Text(level.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("音乐触感：\(MusicHapticsEngine.shared.intensity.title)", systemImage: "iphone.radiowaves.left.and.right")
+                    }
                     TrackMenuButtons(track: track) {
                         showAddSheet = true
                     }
@@ -584,7 +599,8 @@ private struct FullPlayerContentView: View {
     private var qualityBadgeText: String? {
         if let source = player.resolvedSource {
             switch source {
-            case .audioExtension: return "扩展音源 · HQ"
+            case .audioExtension:
+                return resolvedAggregatorBadgeLabel
             case .local: return "离线无损"
             case .bilibili: return "Bilibili · HQ"
             case .netease: return "网易云 · HQ"
@@ -596,6 +612,37 @@ private struct FullPlayerContentView: View {
             }
         }
         return nil
+    }
+
+    private var resolvedAggregatorBadgeLabel: String {
+        guard let detail = player.resolvedProviderDetail?.lowercased(), !detail.isEmpty else {
+            return "聚合音源 · HQ"
+        }
+        if detail.contains("netease") || detail.contains("163") {
+            return "聚合 · 网易云"
+        }
+        if detail.contains("bilibili") || detail.contains("bili") {
+            return "聚合 · Bilibili"
+        }
+        if detail.contains("qqmusic") || detail.contains("/qq") || detail.contains("tx") {
+            return "聚合 · QQ音乐"
+        }
+        if detail.contains("meting") {
+            return "聚合 · Meting"
+        }
+        if detail.contains("youtube") || detail.contains("yt") {
+            return "聚合 · YouTube"
+        }
+        if detail.contains("qishui") {
+            return "聚合 · 汽水"
+        }
+        if let slash = detail.lastIndex(of: "/") {
+            let channel = String(detail[detail.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !channel.isEmpty {
+                return "聚合 · \(channel)"
+            }
+        }
+        return "聚合音源 · HQ"
     }
 
     // MARK: Loading / error — 中文

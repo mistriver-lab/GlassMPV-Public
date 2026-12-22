@@ -76,6 +76,38 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         let base = title.isEmpty ? "未知歌曲" : title
         return TextDisplayConverter.display(base)
     }
+
+    /// Human-readable origin platform badge for aggregated search & playlist rows.
+    var sourcePlatformLabel: String? {
+        let lower = id.lowercased()
+        if lower.hasPrefix("ne:") || lower.hasPrefix("netease:") || lower.hasPrefix("netease-") {
+            return "网易云"
+        }
+        if lower.hasPrefix("qq:") || lower.hasPrefix("qqmusic:") || lower.hasPrefix("qq-") {
+            return "QQ音乐"
+        }
+        if lower.hasPrefix("qishui:") || lower.hasPrefix("qs:") {
+            return "汽水"
+        }
+        if lower.hasPrefix("bili:") || lower.hasPrefix("bilibili:") || lower.hasPrefix("bv") {
+            return "Bilibili"
+        }
+        if lower.hasPrefix("yt:") || lower.hasPrefix("ytm:") || lower.hasPrefix("youtube:") || youtubeVideoID != nil {
+            return "YouTube"
+        }
+        if lower.hasPrefix("sp:") || lower.hasPrefix("spotify:") || spotifyID != nil {
+            return "Spotify"
+        }
+        if lower.hasPrefix("itunes:") || lower.hasPrefix("am:") || lower.hasPrefix("apple:") {
+            return "Apple Music"
+        }
+        if lower.hasPrefix("ext:") {
+            let parts = id.split(separator: ":")
+            if parts.count >= 2 { return String(parts[1]) }
+            return "扩展"
+        }
+        return nil
+    }
 }
 
 // MARK: - Spotify models (all decodeIfPresent, never force-unwrap)

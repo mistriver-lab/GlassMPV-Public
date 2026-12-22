@@ -25,7 +25,13 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var currentTrack: Track?
     @Published private(set) var queue: [Track] = []
     @Published private(set) var currentIndex: Int = 0
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            if isPlaying != oldValue {
+                MusicHapticsEngine.shared.setPlaying(isPlaying)
+            }
+        }
+    }
     @Published private(set) var isResolving = false
     @Published private(set) var resolveError: String?
     @Published private(set) var resolvedSource: AudioService.ResolvedSource?

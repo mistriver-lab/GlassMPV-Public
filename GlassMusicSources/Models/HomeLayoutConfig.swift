@@ -111,6 +111,27 @@ enum HomeRecommendationSource: String, CaseIterable, Identifiable, Codable, Send
         Color.white
     }
 
+    /// Subtle Coda-style platform identity accent used for switcher indicator dots & badges.
+    var brandAccentColor: Color {
+        switch self {
+        case .spotify: return Color(red: 0.11, green: 0.73, blue: 0.33)   // Spotify Green
+        case .netease: return Color(red: 0.90, green: 0.18, blue: 0.22)   // NetEase Red
+        case .qqMusic: return Color(red: 0.19, green: 0.76, blue: 0.49)   // QQ Music Emerald
+        case .qishui: return Color(red: 0.18, green: 0.84, blue: 0.78)    // Qishui Cyan
+        case .youtube: return Color(red: 1.00, green: 0.23, blue: 0.23)   // YouTube Red
+        }
+    }
+
+    var platformSymbolName: String {
+        switch self {
+        case .spotify: return "dot.radiowaves.left.and.right"
+        case .netease: return "cloud.fill"
+        case .qqMusic: return "music.quarternote.3"
+        case .qishui: return "bubbles.and.sparkles.fill"
+        case .youtube: return "play.rectangle.fill"
+        }
+    }
+
     /// Spotube-style platform-native homepage section order & visual identity.
     var nativeSectionOrder: [HomeSectionID] {
         switch self {

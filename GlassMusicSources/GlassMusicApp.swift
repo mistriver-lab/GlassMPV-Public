@@ -112,6 +112,7 @@ struct ContentView: View {
     @EnvironmentObject private var router: AppNavigationRouter
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
+    @State private var showKeychainResidualAlert = false
     @Namespace private var playerNamespace
 
     var body: some View {
@@ -125,13 +126,12 @@ struct ContentView: View {
             Tab("搜索", systemImage: "magnifyingglass", value: 2) {
                 SearchView()
             }
-            Tab("设置", systemImage: "gearshape.fill", value: 3) {
-                SettingsView()
-            }
         }
         .onChange(of: selectedTab) { _, newValue in
             router.activeTab = newValue
+            UISelectionFeedbackGenerator().selectionChanged()
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
         .tint(Color.white)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
@@ -168,8 +168,25 @@ struct ContentView: View {
                     await AccountSyncManager.shared.syncNetEaseLikeStatus(track: track, like: false)
                 }
             }
+            if !UserDefaults.standard.bool(forKey: KeychainStore.currentInstallLaunchMarkerKey) {
+                UserDefaults.standard.set(true, forKey: KeychainStore.currentInstallLaunchMarkerKey)
+                if KeychainStore.hasAnyStoredCredentials() {
+                    showKeychainResidualAlert = true
+                }
+            }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
+        }
+        .alert("检测到卸载前的账号登录态", isPresented: $showKeychainResidualAlert) {
+            Button("保留登录态", role: .cancel) {}
+            Button("清空全部重新登录", role: .destructive) {
+                KeychainStore.clearAllCredentials()
+                spotify.signOut()
+                AccountSyncManager.shared.refreshAuthStates()
+                GlassToastCenter.shared.show("已清空全部历史登录凭证", systemImage: "trash.circle.fill")
+            }
+        } message: {
+            Text("iOS 卸载 App 后会自动保留系统 Keychain 中的加密凭证。你可以选择保留以继续使用，或一键清空重新登录。")
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
             FullPlayerView(namespace: playerNamespace) {
@@ -190,6 +207,7 @@ struct SettingsView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var homeLayout: HomeLayoutStore
+    @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
@@ -198,14 +216,14 @@ struct SettingsView: View {
     @State private var logEntries: [AppLogger.Entry] = []
     @State private var exportedLogText = ""
     @State private var showLogSheet = false
+    @State private var copiedLogs = false
     @State private var showHomeCustomize = false
     @State private var isSyncingLikes = false
     @State private var likeSyncNotice: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                // 1. 账号与音源管理
+        List {
+            // 1. 账号与音源管理
                 Section("账号与音源") {
                     NavigationLink {
                         PluginsCenterView()
@@ -330,6 +348,21 @@ struct SettingsView: View {
                     }
                 }
 
+                // 3. 音频与音乐触感反馈
+                Section("音乐触感反馈") {
+                    Picker("实时节拍触感", selection: $musicHaptics.intensity) {
+                        ForEach(MusicHapticsIntensity.allCases) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(musicHaptics.supportsHaptics
+                         ? "基于实时音频频谱与鼓点能量驱动 Taptic Engine，后台或暂停时自动休眠。"
+                         : "当前设备不支持 CoreHaptics 触感引擎。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 // 5. 高级与诊断（折叠收纳，保持主设置页清爽）
                 advancedDiagnosticsSection
 
@@ -370,7 +403,6 @@ struct SettingsView: View {
             .sheet(isPresented: $showHomeCustomize) {
                 HomeCustomizationSheet()
             }
-        }
     }
 
     @ViewBuilder
@@ -439,10 +471,21 @@ struct SettingsView: View {
                     Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
                 }
                 Button {
-                    UIPasteboard.general.string = exportedLogText
+                    Task {
+                        let text = await AppLogger.shared.exportText()
+                        exportedLogText = text
+                        UIPasteboard.general.string = text
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        copiedLogs = true
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedLogs = false
+                    }
                 } label: {
-                    Label("复制日志到剪贴板", systemImage: "doc.on.doc")
-                        .foregroundStyle(.secondary)
+                    Label(
+                        copiedLogs ? "已复制日志到剪贴板" : "复制日志到剪贴板",
+                        systemImage: copiedLogs ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .foregroundStyle(copiedLogs ? Color.green : Color.primary)
                 }
                 if !logEntries.isEmpty {
                     Button("清空诊断日志", role: .destructive) {
@@ -467,10 +510,27 @@ private struct LogViewerSheet: View {
     @State private var entries: [AppLogger.Entry] = []
     @State private var exportText = ""
     @State private var filter: AppLogger.Category? = nil
+    @State private var copiedNotice: String?
 
     private var filteredEntries: [AppLogger.Entry] {
         guard let filter else { return entries }
         return entries.filter { $0.category == filter }
+    }
+
+    private func copyText(_ text: String, notice: String) {
+        UIPasteboard.general.string = text
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            copiedNotice = notice
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if copiedNotice == notice { copiedNotice = nil }
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -479,16 +539,41 @@ private struct LogViewerSheet: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         filterChip(title: "全部", category: nil)
-                        ForEach([AppLogger.Category.audio, .player, .lyrics, .metadata, .spotify], id: \.rawValue) { cat in
+                        ForEach([AppLogger.Category.audio, .player, .lyrics, .home, .account, .metadata, .spotify], id: \.rawValue) { cat in
                             filterChip(title: cat.rawValue, category: cat)
                         }
                     }
                     .padding(.horizontal)
                 }
+                if let copiedNotice {
+                    Label(copiedNotice, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                        .transition(.opacity)
+                }
                 List(filteredEntries) { entry in
                     Text(entry.formatted)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
+                        .contextMenu {
+                            Button {
+                                copyText(entry.formatted, notice: "已复制单条日志")
+                            } label: {
+                                Label("复制此条日志", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                Task {
+                                    let text = await AppLogger.shared.exportText()
+                                    exportText = text
+                                    copyText(text, notice: "已复制全部日志")
+                                }
+                            } label: {
+                                Label("复制全部日志", systemImage: "doc.on.clipboard")
+                            }
+                        }
                 }
                 .listStyle(.plain)
             }
@@ -497,6 +582,25 @@ private struct LogViewerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Task {
+                            if let filter {
+                                let lines = entries
+                                    .filter { $0.category == filter }
+                                    .reversed()
+                                    .map(\.formatted)
+                                    .joined(separator: "\n")
+                                copyText(lines, notice: "已复制 \(filter.rawValue) 日志")
+                            } else {
+                                let text = await AppLogger.shared.exportText()
+                                exportText = text
+                                copyText(text, notice: "已复制全部日志")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: copiedNotice != nil ? "checkmark" : "doc.on.doc")
+                    }
+                    .accessibilityLabel("复制日志")
                     Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
                     Button {
                         Task {

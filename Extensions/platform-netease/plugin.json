@@ -37,7 +37,8 @@
         "auth@1",
         "coda.home@1",
         "library@1",
-        "search@1"
+        "search@1",
+        "lyrics@1"
       ]
     }
   ]

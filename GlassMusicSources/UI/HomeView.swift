@@ -98,8 +98,10 @@ struct HomeView: View {
     @State private var showCustomizeSheet = false
     @State private var showSpotifyLogin = false
     @State private var loadTask: Task<Void, Never>?
+    @State private var extensionChangeDebounceTask: Task<Void, Never>?
     @State private var loadGeneration: Int = 0
     @State private var lastLoadedAt: [HomeRecommendationSource: Date] = [:]
+    @Namespace private var homeSourceNamespace
 
     private var activeSource: HomeRecommendationSource {
         homeLayout.recommendationSource
@@ -156,33 +158,41 @@ struct HomeView: View {
                             .padding(.horizontal, 20)
                         }
 
-                        if activeSource == .spotify {
-                            spotifyNativeHomeBody
-                        } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
-                            HomeSkeletonView()
-                                .padding(.top, 8)
-                        } else if !platformHome.shelves.isEmpty {
-                            nativePlatformHomeBody
-                        } else if effectiveSections.isEmpty {
-                            VStack(spacing: 14) {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 38))
-                                    .foregroundStyle(.secondary)
-                                Text("当前隐藏了所有首页模块")
-                                    .font(.headline)
-                                Button("自定义首页展示") {
-                                    showCustomizeSheet = true
+                        Group {
+                            if activeSource == .spotify {
+                                spotifyNativeHomeBody
+                            } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
+                                HomeSkeletonView()
+                                    .padding(.top, 8)
+                            } else if !platformHome.shelves.isEmpty {
+                                nativePlatformHomeBody
+                            } else if effectiveSections.isEmpty {
+                                VStack(spacing: 14) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.system(size: 38))
+                                        .foregroundStyle(.secondary)
+                                    Text("当前隐藏了所有首页模块")
+                                        .font(.headline)
+                                    Button("自定义首页展示") {
+                                        showCustomizeSheet = true
+                                    }
+                                    .buttonStyle(WhitePillButtonStyle())
+                                    .tint(activeAccent)
                                 }
-                                .buttonStyle(WhitePillButtonStyle())
-                                .tint(activeAccent)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
-                        } else {
-                            ForEach(effectiveSections) { section in
-                                sectionView(for: section)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 60)
+                            } else {
+                                ForEach(effectiveSections) { section in
+                                    sectionView(for: section)
+                                }
                             }
                         }
+                        .id(activeSource)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: 8)),
+                            removal: .opacity
+                        ))
+                        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSource)
                     }
                 }
                 .padding(.top, 8)
@@ -218,8 +228,17 @@ struct HomeView: View {
                     .disabled(isLoading)
                     .accessibilityLabel("刷新首页")
 
-                    NavigationLink {
-                        PluginsCenterView()
+                    Menu {
+                        NavigationLink {
+                            PluginsCenterView()
+                        } label: {
+                            Label("账号与插件中心", systemImage: "puzzlepiece.extension.fill")
+                        }
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Label("个人与偏好设置", systemImage: "gearshape.fill")
+                        }
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.title2)
@@ -238,6 +257,7 @@ struct HomeView: View {
                 scheduleLoad(forceRefresh: false, trigger: "appear")
             }
             .onChange(of: extensions.enabledHomePlatforms) { _, newPlatforms in
+                extensionChangeDebounceTask?.cancel()
                 guard let first = newPlatforms.first else {
                     loadTask?.cancel()
                     isLoading = false
@@ -249,7 +269,12 @@ struct HomeView: View {
                 } else {
                     hydrateFromCache(for: activeSource)
                     hydratePlatformHomeCache(for: activeSource)
-                    scheduleLoad(forceRefresh: false, trigger: "extension_change")
+                    // 400ms 防抖：批量安装/切换多个插件时合并为单次首页拉取
+                    extensionChangeDebounceTask = Task {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard !Task.isCancelled else { return }
+                        scheduleLoad(forceRefresh: false, trigger: "extension_change")
+                    }
                 }
             }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
@@ -438,21 +463,42 @@ struct HomeView: View {
                     Button {
                         guard homeLayout.recommendationSource != source else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
                             homeLayout.recommendationSource = source
                         }
                     } label: {
-                        Text(source.shortLabel)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSel ? Color.black : Color.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .liquidGlassCapsule(selected: isSel, interactive: false)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(source.brandAccentColor)
+                                .frame(width: 6, height: 6)
+                                .opacity(isSel ? 1.0 : 0.72)
+                            Text(source.shortLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isSel ? Color.black : Color.white)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background {
+                            if isSel {
+                                Capsule(style: .continuous)
+                                    .fill(Color.white)
+                                    .matchedGeometryEffect(id: "activeHomeSourcePill", in: homeSourceNamespace)
+                                    .shadow(color: source.brandAccentColor.opacity(0.32), radius: 8, y: 2)
+                            } else {
+                                Capsule(style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                                    )
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.95))
                 }
             }
             .padding(.horizontal, 20)
+            .padding(.vertical, 2)
         }
         .onAppear {
             if let first = visibleHomeSources.first, !visibleHomeSources.contains(homeLayout.recommendationSource) {

@@ -46,6 +46,32 @@ enum KeychainStore {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
+    static let currentInstallLaunchMarkerKey = "GlassMusic.hasLaunchedCurrentInstall.v1"
+
+    /// Returns true if the iOS Keychain still holds any credential under GlassMusic's service namespace
+    /// (for example, persisted across an app uninstall/reinstall).
+    static func hasAnyStoredCredentials() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+        ]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
+    }
+
+    /// Deletes all stored platform cookies and tokens in GlassMusic's Keychain service namespace.
+    @discardableResult
+    static func clearAllCredentials() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
     /// Migrates a legacy plaintext UserDefaults value into Keychain once and removes it from UserDefaults.
     static func readOrMigrate(keychainKey: String, legacyDefaultsKey: String) -> String? {
         if let stored = read(forKey: keychainKey), !stored.isEmpty {

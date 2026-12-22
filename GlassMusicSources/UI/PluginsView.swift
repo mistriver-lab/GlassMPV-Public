@@ -207,18 +207,69 @@ struct PluginsCenterView: View {
         } footer: {
             Text("仅显示已安装并启用的平台扩展对应的账号；凭证加密保存于 iOS Keychain，歌单同步与红心聚合互不干扰。")
         }
+
+        Section {
+            Button(role: .destructive) {
+                KeychainStore.clearAllCredentials()
+                spotify.signOut()
+                accounts.refreshAuthStates()
+                statusBanner = "已清除所有平台的本地 Keychain 登录凭证"
+            } label: {
+                Label("一键清除全部平台登录凭证（Keychain）", systemImage: "trash.slash.fill")
+                    .font(.subheadline.weight(.medium))
+            }
+        } footer: {
+            Text("卸载重装 App 后系统 Keychain 会保留历史凭证；如需彻底重置所有平台登录态，可点击上方按钮一键清空。")
+        }
+    }
+
+    private func platformAuthMethodTag(_ platform: LoginPlatform) -> String {
+        switch platform {
+        case .netease: return "扫码 / 网页 / Cookie"
+        case .qqMusic: return "QQ·微信扫码 / 网页"
+        case .spotify: return "网页会话 / OAuth"
+        case .bilibili: return "B站扫码 / 网页"
+        case .youtube: return "Google 网页会话"
+        case .qishui: return "抖音·汽水扫码 / 短信"
+        }
+    }
+
+    private func platformBrandGradient(_ platform: LoginPlatform) -> [Color] {
+        switch platform {
+        case .netease:
+            return [Color(red: 0.78, green: 0.12, blue: 0.16), Color(red: 0.42, green: 0.06, blue: 0.10)]
+        case .qqMusic:
+            return [Color(red: 0.14, green: 0.68, blue: 0.40), Color(red: 0.07, green: 0.34, blue: 0.22)]
+        case .spotify:
+            return [Color(red: 0.10, green: 0.68, blue: 0.32), Color(red: 0.05, green: 0.28, blue: 0.15)]
+        case .bilibili:
+            return [Color(red: 0.94, green: 0.40, blue: 0.56), Color(red: 0.22, green: 0.52, blue: 0.80)]
+        case .youtube:
+            return [Color(red: 0.85, green: 0.14, blue: 0.16), Color(red: 0.36, green: 0.06, blue: 0.08)]
+        case .qishui:
+            return [Color(red: 0.10, green: 0.72, blue: 0.70), Color(red: 0.12, green: 0.30, blue: 0.46)]
+        }
     }
 
     @ViewBuilder
     private func accountCardRow(for platform: LoginPlatform) -> some View {
         let signedIn = isSignedIn(platform)
-        VStack(alignment: .leading, spacing: 10) {
+        let accent = platformColor(platform)
+        let grad = platformBrandGradient(platform)
+        VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 12) {
                 Image(systemName: platform.iconName)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(platformColor(platform), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(width: 42, height: 42)
+                    .background(
+                        LinearGradient(colors: grad, startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                    )
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -226,24 +277,33 @@ struct PluginsCenterView: View {
                             .font(.headline)
                         Text(signedIn ? "已连接" : "未登录")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(signedIn ? Color.green : Color.secondary)
+                            .foregroundStyle(signedIn ? Color.green : accent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background((signedIn ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                            .background((signedIn ? Color.green : accent).opacity(0.16), in: Capsule())
                     }
-                    Text(accountSubtitle(platform))
+                    Text(signedIn ? accountSubtitle(platform) : platformAuthMethodTag(platform))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
                 if !signedIn {
-                    Button("登录") {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         loginPlatform = platform
+                    } label: {
+                        Text("登录")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                LinearGradient(colors: grad, startPoint: .leading, endPoint: .trailing),
+                                in: Capsule()
+                            )
                     }
-                    .buttonStyle(WhitePillButtonStyle())
-                    .controlSize(.small)
-                    .tint(Color.appleMusicPink)
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -277,7 +337,7 @@ struct PluginsCenterView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .tint(Color.appleMusicPink)
+                        .tint(accent)
                     }
 
                     if platform == .qishui {
@@ -295,7 +355,7 @@ struct PluginsCenterView: View {
 
                     Spacer()
 
-                    Button("重新登录") {
+                    Button("切换账号") {
                         loginPlatform = platform
                     }
                     .buttonStyle(.borderless)
@@ -314,7 +374,21 @@ struct PluginsCenterView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(
+            LinearGradient(
+                colors: [grad[0].opacity(signedIn ? 0.14 : 0.10), Color(.secondarySystemGroupedBackground).opacity(0.65)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(accent.opacity(signedIn ? 0.34 : 0.18), lineWidth: 0.9)
+        )
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowBackground(Color.clear)
     }
 
     // MARK: - Tab 2: 扩展中心（保留纯空壳特色 · 音源 / 平台 / 订阅源三层分明）

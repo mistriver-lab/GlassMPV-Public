@@ -119,6 +119,34 @@ enum LyricsService {
     }
 
     static func fetch(for track: Track) async -> Result {
+        // 0. Coda-style plugin lyrics@1 priority: query enabled catalog extensions first.
+        if let extLyric = await GlassExtensionCatalogRegistry.shared.fetchLyrics(track: track) {
+            var lines = LyricParser.parse(extLyric.lrc)
+            var isSynced = !lines.isEmpty && LyricSyncDetector.isValidSyncedLines(lines, expectedDuration: track.duration)
+            if !isSynced {
+                lines = LyricParser.parsePlain(extLyric.lrc)
+                isSynced = false
+            }
+            if !lines.isEmpty && !LyricSyncDetector.isMismatchedHeader(lines, expectedTitle: track.title, expectedArtist: track.artist) {
+                var hasTranslation = false
+                if let transRaw = extLyric.translatedLrc, !transRaw.isEmpty {
+                    let transLines = LyricParser.parse(transRaw)
+                    if !transLines.isEmpty {
+                        lines = mergeTranslations(into: lines, from: transLines)
+                        hasTranslation = true
+                    }
+                }
+                let srcLabel = "插件 · \(extLyric.sourceID)"
+                await AppLogger.shared.log(.lyrics, "Extension lyric hit [\(srcLabel)] for '\(track.title)' (synced=\(isSynced), trans=\(hasTranslation))")
+                return convertForDisplay(Result(
+                    lines: lines,
+                    isSynced: isSynced,
+                    sourceName: srcLabel,
+                    hasTranslation: hasTranslation
+                ))
+            }
+        }
+
         let cleanTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(track.title))
         let primaryArtist = ArtistNormalizer.primaryArtist(from: track.artist)
         let isCJK = containsCJK(cleanTitle) || containsCJK(primaryArtist)
