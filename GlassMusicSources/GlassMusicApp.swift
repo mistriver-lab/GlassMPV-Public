@@ -183,7 +183,7 @@ struct ContentView: View {
                 KeychainStore.clearAllCredentials()
                 spotify.signOut()
                 AccountSyncManager.shared.refreshAuthStates()
-                GlassToastCenter.shared.show("已清空全部历史登录凭证", systemImage: "trash.circle.fill")
+                GlassToastCenter.shared.show(icon: "trash.circle.fill", title: "已清空全部历史登录凭证")
             }
         } message: {
             Text("iOS 卸载 App 后会自动保留系统 Keychain 中的加密凭证。你可以选择保留以继续使用，或一键清空重新登录。")
