@@ -49,6 +49,8 @@ struct AppleMusicLyricsContent: View {
     @AppStorage("GlassMusic.lyricsLargeFont") private var useLargeFont = false
     @AppStorage("GlassMusic.lyricsHaptics") private var enableLyricsHaptics = true
 
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSearchSheet = false
     @State private var isUserScrolling = false
     @State private var scrollResumeTask: Task<Void, Never>?
@@ -60,6 +62,10 @@ struct AppleMusicLyricsContent: View {
     @State private var showImmersiveExitPill = false
     @State private var immersiveHintTask: Task<Void, Never>?
     @State private var pinchTriggered = false
+    @State private var isTransportAutoHidden = false
+    @State private var scrollVisibilityAccumulated: CGFloat = 0
+    @State private var lastScrollOffsetY: CGFloat = 0
+    @State private var transportAutoHideTask: Task<Void, Never>?
     @State private var lastHapticAt: Date = .distantPast
     @State private var softHaptic = UIImpactFeedbackGenerator(style: .soft)
     @State private var lightHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -156,7 +162,7 @@ struct AppleMusicLyricsContent: View {
                                 }
                         )
                 }
-                if !isImmersiveFullscreen {
+                if !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled) {
                     bottomTransportSection
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -164,6 +170,23 @@ struct AppleMusicLyricsContent: View {
 
             if isImmersiveFullscreen {
                 immersiveTopOverlay
+            } else if isTransportAutoHidden && !isDraggingProgress && !voiceOverEnabled {
+                VStack {
+                    Spacer()
+                    Button {
+                        revealTransportControls(scheduleAutoHide: true)
+                    } label: {
+                        Capsule()
+                            .fill(Color.white.opacity(0.32))
+                            .frame(width: 44, height: 4)
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 6)
+                }
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -178,10 +201,12 @@ struct AppleMusicLyricsContent: View {
         .onAppear {
             softHaptic.prepare()
             lightHaptic.prepare()
+            scheduleTransportAutoHide()
         }
         .onDisappear {
             scrollResumeTask?.cancel()
             immersiveHintTask?.cancel()
+            transportAutoHideTask?.cancel()
         }
     }
 
@@ -516,12 +541,39 @@ struct AppleMusicLyricsContent: View {
                 }
                 .padding(.horizontal, 26)
             }
+            .onScrollGeometryChange(for: CGFloat.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top
+            } action: { oldOffset, newOffset in
+                guard isUserScrolling, !isImmersiveFullscreen, !voiceOverEnabled else {
+                    lastScrollOffsetY = newOffset
+                    return
+                }
+                // Ignore rubber-banding near top edge
+                if newOffset < 0 && oldOffset < 0 {
+                    lastScrollOffsetY = newOffset
+                    return
+                }
+                let delta = newOffset - oldOffset
+                lastScrollOffsetY = newOffset
+                if delta > 0 {
+                    scrollVisibilityAccumulated = max(0, scrollVisibilityAccumulated) + delta
+                    if scrollVisibilityAccumulated >= 200, !isTransportAutoHidden {
+                        hideTransportControls()
+                    }
+                } else if delta < -2 {
+                    scrollVisibilityAccumulated = min(0, scrollVisibilityAccumulated) + delta
+                    if scrollVisibilityAccumulated <= -36, isTransportAutoHidden {
+                        revealTransportControls(scheduleAutoHide: true)
+                    }
+                }
+            }
             .onScrollPhaseChange { _, newPhase in
                 switch newPhase {
                 case .interacting, .decelerating:
                     scrollResumeTask?.cancel()
                     if !isUserScrolling {
                         isUserScrolling = true
+                        scrollVisibilityAccumulated = 0
                     }
                 case .idle:
                     if isUserScrolling {
@@ -591,6 +643,49 @@ struct AppleMusicLyricsContent: View {
             await MainActor.run {
                 withAnimation(.easeInOut(duration: 0.28)) {
                     isUserScrolling = false
+                }
+            }
+        }
+    }
+
+    private func hideTransportControls() {
+        guard !voiceOverEnabled, !isDraggingProgress else { return }
+        transportAutoHideTask?.cancel()
+        scrollVisibilityAccumulated = 0
+        if reduceMotion {
+            isTransportAutoHidden = true
+        } else {
+            withAnimation(.easeInOut(duration: 0.24)) {
+                isTransportAutoHidden = true
+            }
+        }
+    }
+
+    private func revealTransportControls(scheduleAutoHide: Bool) {
+        scrollVisibilityAccumulated = 0
+        if reduceMotion {
+            isTransportAutoHidden = false
+        } else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                isTransportAutoHidden = false
+            }
+        }
+        if scheduleAutoHide {
+            scheduleTransportAutoHide()
+        } else {
+            transportAutoHideTask?.cancel()
+        }
+    }
+
+    private func scheduleTransportAutoHide() {
+        transportAutoHideTask?.cancel()
+        guard !voiceOverEnabled, !isImmersiveFullscreen else { return }
+        transportAutoHideTask = Task {
+            try? await Task.sleep(for: .seconds(3.0))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if player.isPlaying && !isDraggingProgress && !voiceOverEnabled && !isImmersiveFullscreen {
+                    hideTransportControls()
                 }
             }
         }

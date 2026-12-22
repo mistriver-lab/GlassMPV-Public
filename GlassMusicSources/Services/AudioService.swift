@@ -124,12 +124,27 @@ enum AudioService {
         }
         guard !eligibleSources.isEmpty else { return nil }
 
+        // BestOfferMemory fast-lane: if we already verified a winning source for this track,
+        // promote it to slot 0 (0s launch) while keeping staggered hedging intact so we never stall.
+        let orderedSources: [ResolvedSource]
+        if let remembered = await BestSourceMemory.shared.preferredSource(for: track),
+           let idx = eligibleSources.firstIndex(of: remembered),
+           idx > 0 {
+            var promoted = eligibleSources
+            promoted.remove(at: idx)
+            promoted.insert(remembered, at: 0)
+            orderedSources = promoted
+        } else {
+            orderedSources = eligibleSources
+        }
+
+        let startClock = ContinuousClock.now
+
         // Staggered Hedged Parallel Racing:
-        // Launch highest-priority source immediately (0s). If it hasn't resolved within 1.8s,
-        // concurrently hedge with the next source(s) so a slow YouTube/WKWebView fallback never blocks
-        // playback for 24s before trying Bilibili/NetEase. First valid stream wins and cancels the rest.
+        // Launch highest-priority (or BestSourceMemory-promoted) source immediately (0s). If it hasn't resolved
+        // within 1.8s, concurrently hedge with the next source(s) so a slow fallback never blocks playback.
         return await withTaskGroup(of: ResolvedAudio?.self) { group in
-            for (index, source) in eligibleSources.enumerated() {
+            for (index, source) in orderedSources.enumerated() {
                 let delaySeconds: Double
                 switch index {
                 case 0: delaySeconds = 0.0
@@ -153,6 +168,9 @@ enum AudioService {
             for await candidate in group {
                 if let winner = candidate {
                     group.cancelAll()
+                    let elapsed = ContinuousClock.now - startClock
+                    let latencyMs = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+                    await BestSourceMemory.shared.recordWin(track: track, source: winner.source, latencyMs: latencyMs)
                     return winner
                 }
             }
@@ -295,6 +313,7 @@ enum AudioService {
         "dance performance", "dance practice", "choreography", "performance video", "打歌", "舞台", "编舞版",
         "livehouse", "巡回", "音乐会", "跨年", "晚会", "春晚", "翻配", "混音版", "电音版", "摇滚版", "民谣版", "交响版", "抒情版", "慢速", "倍速", "卡点", "bgm版", "剪辑版",
         "试听", "片段", "预告", "花絮", "铃声", "snippet", "teaser", "preview", "type beat",
+        "高潮版", "高潮片段", "30秒", "60秒", "ringtone", "demo版", "试音版", "短版",
         "八音盒", "唢呐", "二胡版", "古筝版", "acapella", "acappella", "unplugged", "acoustic", "洛天依", "初音", "utau", "synthv", "svc", "rvc", "vits",
         "翻奏", "ai版", "饭拍", "live版", "一镜到底"
     ]
@@ -2315,4 +2334,81 @@ struct NetEasePlayerResponse: Decodable {
         data = try c.decodeIfPresent([NetEasePlayerItem].self, forKey: .data)
     }
     enum CodingKeys: String, CodingKey { case data }
+}
+
+// MARK: - BestSourceMemory (Per-Track Winning Source Fast-Lane + Lightweight LRU)
+
+/// Remembers the fastest verified winning audio source per track (persisted up to 120 entries)
+/// so subsequent plays promote the winning source to slot 0 without increasing API rate limits.
+actor BestSourceMemory {
+    static let shared = BestSourceMemory()
+
+    private struct Entry: Codable {
+        let sourceRaw: String
+        let latencyMs: Int
+        let updatedAt: TimeInterval
+    }
+
+    private let storageKey = "GlassMusic.bestSourceMemory.v1"
+    private let maxEntries = 120
+    private let ttlSeconds: TimeInterval = 7 * 24 * 3600
+    private var entries: [String: Entry] = [:]
+    private var loaded = false
+
+    private func ensureLoaded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        entries = decoded.filter { now - $0.value.updatedAt < ttlSeconds }
+    }
+
+    private func trackKey(for track: Track) -> String {
+        let title = ArtistNormalizer.toSimplifiedChinese(track.title).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = ArtistNormalizer.toSimplifiedChinese(track.artist).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(title)|\(artist)"
+    }
+
+    func preferredSource(for track: Track) -> AudioService.ResolvedSource? {
+        ensureLoaded()
+        let key = trackKey(for: track)
+        guard let entry = entries[key] else { return nil }
+        if Date().timeIntervalSince1970 - entry.updatedAt > ttlSeconds {
+            entries.removeValue(forKey: key)
+            return nil
+        }
+        return AudioService.ResolvedSource(rawValue: entry.sourceRaw)
+    }
+
+    func recordWin(track: Track, source: AudioService.ResolvedSource, latencyMs: Int) {
+        guard source != .local && source != .demo else { return }
+        ensureLoaded()
+        let key = trackKey(for: track)
+        entries[key] = Entry(sourceRaw: source.rawValue, latencyMs: latencyMs, updatedAt: Date().timeIntervalSince1970)
+        if entries.count > maxEntries {
+            let sortedKeys = entries.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maxEntries).map(\.key)
+            let keep = Set(sortedKeys)
+            entries = entries.filter { keep.contains($0.key) }
+        }
+        persist()
+    }
+
+    func invalidate(track: Track?, source: AudioService.ResolvedSource) {
+        guard let track else { return }
+        ensureLoaded()
+        let key = trackKey(for: track)
+        if entries[key]?.sourceRaw == source.rawValue {
+            entries.removeValue(forKey: key)
+            persist()
+        }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
 }

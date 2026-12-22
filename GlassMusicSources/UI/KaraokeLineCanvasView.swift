@@ -64,12 +64,40 @@ final class KaraokeLineCanvasUIView: UIView {
         let rect: CGRect
         let startTime: TimeInterval
         let endTime: TimeInterval
+        let isLongTone: Bool
+
+        var duration: TimeInterval { max(endTime - startTime, 0.05) }
 
         func reveal(at time: TimeInterval) -> CGFloat {
             if time <= startTime { return 0 }
             if time >= endTime { return 1 }
-            let span = max(endTime - startTime, 0.05)
-            return CGFloat(min(max((time - startTime) / span, 0), 1))
+            return CGFloat(min(max((time - startTime) / duration, 0), 1))
+        }
+
+        /// Smooth rise offset (0...1) while the syllable is actively sung, with gentle settle tail.
+        func riseProgress(at time: TimeInterval) -> CGFloat {
+            let tail: TimeInterval = 0.28
+            if time <= startTime || time >= endTime + tail { return 0 }
+            if time < endTime {
+                let p = CGFloat((time - startTime) / duration)
+                return sin(min(p, 1.0) * .pi * 0.85)
+            }
+            let decay = CGFloat(1.0 - (time - endTime) / tail)
+            return max(0, decay * decay * 0.45)
+        }
+
+        /// Soft luminous glow envelope emphasized on sustained long-tone syllables (>= 0.65s).
+        func glowIntensity(at time: TimeInterval) -> CGFloat {
+            let tail: TimeInterval = isLongTone ? 0.42 : 0.20
+            if time <= startTime || time >= endTime + tail { return 0 }
+            let baseStrength: CGFloat = isLongTone ? min(1.0, CGFloat((duration - 0.45) / 0.9)) : 0.28
+            if time < endTime {
+                let p = CGFloat((time - startTime) / duration)
+                let env = sin(min(p, 1.0) * .pi)
+                return baseStrength * (0.35 + 0.65 * env)
+            }
+            let decay = CGFloat(1.0 - (time - endTime) / tail)
+            return baseStrength * 0.45 * decay * decay
         }
     }
 
@@ -215,7 +243,13 @@ final class KaraokeLineCanvasUIView: UIView {
             setNeedsDisplay()
             return
         }
-        let quantized = tiles.map { Int16(($0.reveal(at: now) * 128).rounded()) }
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let quantized = tiles.map { tile -> Int16 in
+            let rev = Int16((tile.reveal(at: now) * 120).rounded())
+            if reduceMotion { return rev }
+            let glow = Int16((tile.glowIntensity(at: now) * 24).rounded())
+            return rev * 32 + glow
+        }
         if lastQuantized.count != quantized.count {
             lastQuantized = quantized
             setNeedsDisplay()
@@ -224,12 +258,12 @@ final class KaraokeLineCanvasUIView: UIView {
         var dirty = CGRect.null
         for i in quantized.indices where quantized[i] != lastQuantized[i] {
             let ctRect = tiles[i].rect
-            // Convert CoreText bottom-up rect to UIKit top-down rect.
+            // Convert CoreText bottom-up rect to UIKit top-down rect with glow/rise bleed margin.
             let uiRect = CGRect(
-                x: ctRect.minX - 2,
-                y: bounds.height - ctRect.maxY - 2,
-                width: ctRect.width + 4,
-                height: ctRect.height + 4
+                x: ctRect.minX - 8,
+                y: bounds.height - ctRect.maxY - 10,
+                width: ctRect.width + 16,
+                height: ctRect.height + 18
             )
             dirty = dirty.union(uiRect)
         }
@@ -261,27 +295,46 @@ final class KaraokeLineCanvasUIView: UIView {
         ctx.scaleBy(x: 1, y: -1)
 
         let clip = ctx.boundingBoxOfClipPath
-        for tile in tiles where tile.rect.insetBy(dx: -2, dy: -2).intersects(clip) {
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        for tile in tiles where tile.rect.insetBy(dx: -10, dy: -10).intersects(clip) {
             let reveal = tile.reveal(at: now)
+            let rise: CGFloat = reduceMotion ? 0 : tile.riseProgress(at: now) * (tile.isLongTone ? 2.4 : 1.5)
+            let glow: CGFloat = reduceMotion ? 0 : tile.glowIntensity(at: now)
+            let drawRect = tile.rect.offsetBy(dx: 0, dy: rise)
+
             // Unsung base ink
             ctx.saveGState()
             ctx.setAlpha(0.42)
-            ctx.draw(tile.image, in: tile.rect)
+            ctx.draw(tile.image, in: drawRect)
             ctx.restoreGState()
 
             if reveal >= 0.999 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                ctx.draw(tile.image, in: tile.rect)
+                if glow > 0.02 {
+                    ctx.setShadow(
+                        offset: .zero,
+                        blur: 4.0 + glow * 6.5,
+                        color: CGColor(gray: 1.0, alpha: min(0.85, 0.25 + glow * 0.55))
+                    )
+                }
+                ctx.draw(tile.image, in: drawRect)
                 ctx.restoreGState()
             } else if reveal > 0.001 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                ctx.beginTransparencyLayer(in: tile.rect, auxiliaryInfo: nil)
-                ctx.draw(tile.image, in: tile.rect)
+                if glow > 0.02 {
+                    ctx.setShadow(
+                        offset: .zero,
+                        blur: 3.5 + glow * 6.0,
+                        color: CGColor(gray: 1.0, alpha: min(0.80, 0.22 + glow * 0.50))
+                    )
+                }
+                ctx.beginTransparencyLayer(in: drawRect.insetBy(dx: -8, dy: -8), auxiliaryInfo: nil)
+                ctx.draw(tile.image, in: drawRect)
                 ctx.setBlendMode(.destinationIn)
-                let feather = min(tile.rect.width * 0.45, fontSize * 0.24)
-                let front = tile.rect.minX - feather + (tile.rect.width + 2 * feather) * reveal
+                let feather = min(drawRect.width * 0.45, fontSize * 0.24)
+                let front = drawRect.minX - feather + (drawRect.width + 2 * feather) * reveal
                 ctx.drawLinearGradient(
                     Self.wipeGradient,
                     start: CGPoint(x: front - feather, y: 0),
@@ -304,7 +357,10 @@ final class KaraokeLineCanvasUIView: UIView {
         } else {
             let chars = Array(Self.displayText(line.text))
             guard !chars.isEmpty else { return [] }
-            let totalDuration = max(nextLineTime - line.time, 0.4)
+            // Estimate realistic vocal duration so instrumental gaps do not stretch the last syllable into a fake long-tone glow.
+            let rawSpan = max(nextLineTime - line.time, 0.4)
+            let vocalCap = max(0.8, Double(chars.count) * 0.38 + 0.65)
+            let totalDuration = min(rawSpan, vocalCap)
             let step = totalDuration / Double(chars.count)
             pieces = chars.enumerated().map { idx, ch in
                 let start = line.time + Double(idx) * step
@@ -383,7 +439,13 @@ final class KaraokeLineCanvasUIView: UIView {
                     width: crop.width / scale,
                     height: crop.height / scale
                 )
-                result.append(GlyphTile(image: cropped, rect: tileRect, startTime: entry.start, endTime: entry.end))
+                result.append(GlyphTile(
+                    image: cropped,
+                    rect: tileRect,
+                    startTime: entry.start,
+                    endTime: entry.end,
+                    isLongTone: (entry.end - entry.start) >= 0.65
+                ))
             }
             lineTop = lineBottom
         }

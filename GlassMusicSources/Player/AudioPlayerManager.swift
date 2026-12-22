@@ -126,6 +126,7 @@ final class AudioPlayerManager: ObservableObject {
     private var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var activeAssetLoader: BilibiliDashAssetLoader?
+    private var volumeFadeTask: Task<Void, Never>?
     private let sessionStorageKey = "GlassMusic.playbackSession.v1"
 
     private struct PlaybackSessionSnapshot: Codable {
@@ -696,14 +697,15 @@ final class AudioPlayerManager: ObservableObject {
         lastResolvedURL = resolved.url
         lastResolvedHeaders = resolved.headers
         detachCurrentPlayerItem()
+        AudioSpectrumEngine.shared.reset()
+        let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
+            || resolved.url.pathExtension.lowercased() == "m4s"
         let item: AVPlayerItem
         if let readyItem = prewarmedItem {
             activeAssetLoader = prewarmedLoader
             item = readyItem
         } else {
             let asset: AVURLAsset
-            let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
-                || resolved.url.pathExtension.lowercased() == "m4s"
             if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
                 activeAssetLoader = proxied.loader
                 asset = proxied.asset
@@ -714,6 +716,11 @@ final class AudioPlayerManager: ObservableObject {
             }
             item = AVPlayerItem(asset: asset)
         }
+        AudioSpectrumEngine.attachTapIfSupported(
+            to: item,
+            format: resolved.format,
+            isDashProxied: needsDashProxy
+        )
         // 平衡起播延迟与前向缓冲：8 秒前向预缓冲保证快速起播且弱网不易卡顿
         item.preferredForwardBufferDuration = 8.0
         player.automaticallyWaitsToMinimizeStalling = true
@@ -830,7 +837,9 @@ final class AudioPlayerManager: ObservableObject {
                        let expected = self.currentTrack?.duration,
                        expected >= 75,
                        (assetSeconds <= 55 || assetSeconds < expected * 0.55) {
+                        let failedTrack = self.currentTrack
                         Task {
+                            await BestSourceMemory.shared.invalidate(track: failedTrack, source: resolved.source)
                             await self.handleItemFailed(
                                 generation: generation,
                                 source: resolved.source,
@@ -842,6 +851,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
+        fadePlayerVolume(from: 0.15, to: 1.0, duration: 0.18)
         player.play()
         isPlaying = true
         isResolving = false
@@ -898,11 +908,16 @@ final class AudioPlayerManager: ObservableObject {
 
     func playPause() {
         if isPlaying {
-            player.pause()
             isPlaying = false
+            fadePlayerVolume(from: player.volume, to: 0.0, duration: 0.09) { [weak self] in
+                guard let self, !self.isPlaying else { return }
+                self.player.pause()
+                self.player.volume = 1.0
+            }
             savePlaybackSession()
         } else if player.currentItem != nil {
             activateAudioSession()
+            fadePlayerVolume(from: 0.15, to: 1.0, duration: 0.14)
             player.play()
             isPlaying = true
         } else if let track = currentTrack {
@@ -912,6 +927,34 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         updateNowPlaying()
+    }
+
+    /// Smoothly ramps AVPlayer.volume on MainActor to avoid clicks/pops on track switch or pause.
+    private func fadePlayerVolume(
+        from start: Float,
+        to end: Float,
+        duration: TimeInterval,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        volumeFadeTask?.cancel()
+        guard duration > 0.01 else {
+            player.volume = end
+            completion?()
+            return
+        }
+        player.volume = start
+        let steps = 8
+        let stepNs = UInt64((duration / Double(steps)) * 1_000_000_000)
+        volumeFadeTask = Task<Void, Never> { @MainActor [weak self] in
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNs)
+                guard !Task.isCancelled, let self else { return }
+                let t = Float(i) / Float(steps)
+                let eased = t * t * (3.0 - 2.0 * t)
+                self.player.volume = start + (end - start) * eased
+            }
+            completion?()
+        }
     }
 
     func next() {

@@ -274,10 +274,13 @@ private struct FullPlayerContentView: View {
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var router: AppNavigationRouter
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showQueue = false
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var showCreditsSheet = false
+    @State private var lyricsFocusReady = false
+    @State private var lyricsReadyTask: Task<Void, Never>?
 
     var body: some View {
         let windowInsets = Self.hardwareSafeAreaInsets
@@ -295,7 +298,9 @@ private struct FullPlayerContentView: View {
             if showLyrics {
                 AppleMusicLyricsContent(
                     onCloseLyrics: {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        lyricsReadyTask?.cancel()
+                        lyricsFocusReady = false
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
                             showLyrics = false
                         }
                     },
@@ -314,7 +319,38 @@ private struct FullPlayerContentView: View {
                 )
                 .padding(.top, safeTop + 6)
                 .padding(.bottom, max(safeBottom, 12))
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                .scaleEffect(lyricsFocusReady || reduceMotion ? 1.0 : 0.90)
+                .opacity(lyricsFocusReady || reduceMotion ? 1.0 : 0.0)
+                .animation(
+                    reduceMotion ? nil : .interpolatingSpring(mass: 1.0, stiffness: 350, damping: 40, initialVelocity: 0),
+                    value: lyricsFocusReady
+                )
+                .animation(
+                    reduceMotion ? nil : .timingCurve(0.42, 0.0, 0.58, 1.0, duration: 0.18),
+                    value: lyricsFocusReady
+                )
+                .onAppear {
+                    lyricsReadyTask?.cancel()
+                    if reduceMotion {
+                        lyricsFocusReady = true
+                    } else {
+                        lyricsFocusReady = false
+                        // 0.07s focus readiness gate lets ScrollViewReader jump to active line before revealing
+                        lyricsReadyTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 70_000_000)
+                            guard !Task.isCancelled else { return }
+                            lyricsFocusReady = true
+                        }
+                    }
+                }
+                .onDisappear {
+                    lyricsReadyTask?.cancel()
+                    lyricsFocusReady = false
+                }
+                .transition(.asymmetric(
+                    insertion: .opacity,
+                    removal: .opacity.combined(with: .scale(scale: 0.92))
+                ))
             } else {
                 VStack(spacing: 12) {
                     dragHandle
@@ -335,7 +371,10 @@ private struct FullPlayerContentView: View {
                 .padding(.top, safeTop + 4)
                 .padding(.bottom, max(safeBottom, 16) + 4)
                 .frame(width: screenSize.width, height: screenSize.height)
-                .transition(.opacity)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: 28)),
+                    removal: .opacity.combined(with: .offset(y: -36))
+                ))
             }
         }
         .sheet(isPresented: $showQueue) {
@@ -665,7 +704,8 @@ private struct FullPlayerContentView: View {
     private var bottomRow: some View {
         HStack(spacing: 28) {
             Button {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
                     showLyrics = true
                 }
             } label: {
@@ -1961,9 +2001,27 @@ private struct SwipeableArtworkCard: View {
     let onNext: () -> Void
     let onPrevious: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragOffset: CGFloat = 0
     @State private var dragOpacity: Double = 1.0
     @State private var isHorizontalDragging = false
+    @State private var playBounceScale: CGFloat = 1.0
+    @State private var bounceTask: Task<Void, Never>?
+
+    private func triggerPlayBounce() {
+        guard !reduceMotion else { return }
+        bounceTask?.cancel()
+        bounceTask = Task { @MainActor in
+            withAnimation(.easeOut(duration: 0.17)) {
+                playBounceScale = 1.055
+            }
+            try? await Task.sleep(nanoseconds: 170_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(duration: 0.42, bounce: 0.24)) {
+                playBounceScale = 1.0
+            }
+        }
+    }
 
     private func dampedOffset(for rawDX: CGFloat) -> CGFloat {
         // Rubber-band curve capped well inside screen bounds so the cover never clips at left/right edges
@@ -1978,19 +2036,27 @@ private struct SwipeableArtworkCard: View {
         ArtworkView(
             url: artworkURL,
             size: width,
-            cornerRadius: 16
+            cornerRadius: 14
         )
         .compositingGroup()
         .shadow(
-            color: Color.black.opacity(isPlaying ? 0.42 : 0.24),
-            radius: 14,
+            color: Color.black.opacity(isPlaying ? 0.48 : 0.18),
+            radius: isPlaying ? 22 : 10,
             x: 0,
-            y: 8
+            y: isPlaying ? 12 : 5
         )
-        .scaleEffect((isPlaying ? 1.0 : 0.86) * (1.0 - progress * 0.06))
+        .scaleEffect((isPlaying ? 1.0 : 0.74) * playBounceScale * (1.0 - progress * 0.06))
         .opacity(dragOpacity * (1.0 - progress * 0.30))
         .offset(x: dragOffset)
-        .animation(.interactiveSpring(response: 0.36, dampingFraction: 0.82), value: isPlaying)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.48), value: isPlaying)
+        .onChange(of: isPlaying) { oldVal, newVal in
+            if !oldVal && newVal {
+                triggerPlayBounce()
+            }
+        }
+        .onDisappear {
+            bounceTask?.cancel()
+        }
         .highPriorityGesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in

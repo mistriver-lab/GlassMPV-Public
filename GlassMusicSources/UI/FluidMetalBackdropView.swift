@@ -23,6 +23,12 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
         var viewport: SIMD2<Float>
         var time: Float
         var blend: Float
+        var bandsLow: SIMD4<Float>
+        var bandsHigh: SIMD2<Float>
+        var energy: Float
+        var pulse: Float
+        var melody: Float
+        var melodyPulse: Float
         var dimFactor: Float
         var padding: Float = 0
     }
@@ -97,6 +103,12 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
         float2 viewport;
         float time;
         float blend;
+        float4 bandsLow;
+        float2 bandsHigh;
+        float energy;
+        float pulse;
+        float melody;
+        float melodyPulse;
         float dimFactor;
         float padding;
     };
@@ -111,34 +123,83 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
         return float2(c * p.x - s * p.y, s * p.x + c * p.y);
     }
 
-    float3 sampleSwirl(texture2d<float> tex, float2 uv, constant Uniforms &u) {
+    // 6-band acoustic lens field: low bands anchor broad bottom swells, high bands drive crisp upper eddies.
+    // Combined pull is capped at 0.44 so overlapping peaks magnify cleanly without ever folding the image.
+    float2 acousticLensWarp(float2 uv, constant Uniforms &u) {
+        constant float2 anchors[6] = {
+            float2(0.24, 0.80), float2(0.76, 0.74), float2(0.30, 0.48),
+            float2(0.72, 0.42), float2(0.45, 0.22), float2(0.80, 0.16)
+        };
+        constant float radii[6] = { 0.58, 0.52, 0.45, 0.41, 0.36, 0.31 };
+        constant float lensStrength[6] = { 0.38, 0.36, 0.31, 0.30, 0.28, 0.28 };
+        constant float twistAngles[6] = { 0.32, -0.29, 0.27, -0.27, 0.29, -0.31 };
+
+        float minSide = max(min(u.viewport.x, u.viewport.y), 1.0);
+        float2 aspect = u.viewport / minSide;
+        float2 totalShift = float2(0.0);
+        float totalPull = 0.0;
+
+        for (uint i = 0; i < 6; ++i) {
+            float lvl = (i < 4) ? u.bandsLow[i] : u.bandsHigh[i - 4];
+            if (lvl < 0.002) continue;
+            float phase = float(i) * 1.65;
+            float2 outward = normalize(anchors[i] - 0.5);
+            float2 center = anchors[i]
+                + float2(sin(u.time * 0.075 + phase), cos(u.time * 0.062 + phase * 1.25)) * 0.065
+                + outward * lvl * 0.11;
+            float2 delta = (uv - center) * aspect;
+            float2 local = rot2d(delta, u.time * 0.055 + float(i) * 1.05);
+            local *= float2(1.0 / (1.0 + lvl * 0.55), 1.0 + lvl * 0.18);
+            float r = radii[i] * (0.90 + lvl * 0.14);
+            float falloff = exp(-dot(local, local) / (r * r)) * lvl;
+            float2 twisted = rot2d(delta, twistAngles[i] * falloff);
+            float weight = falloff * lensStrength[i];
+            totalShift += (twisted * (1.0 - weight) - delta) / aspect;
+            totalPull += weight;
+        }
+        return uv + totalShift * min(1.0, 0.44 / max(totalPull, 0.001));
+    }
+
+    float3 sampleSwirl(texture2d<float> tex, float2 rawUV, constant Uniforms &u) {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-        float2 aspect = float2(u.viewport.x / max(u.viewport.y, 1.0), 1.0);
-        float2 centered = (uv - 0.5) * aspect;
+        float2 uv = acousticLensWarp(rawUV, u);
+        float2 point = (uv - 0.5) * u.viewport;
+        float diag = max(length(u.viewport), 1.0);
+        float longSide = max(max(u.viewport.x, u.viewport.y), 1.0);
+        float shortSide = max(min(u.viewport.x, u.viewport.y), 1.0);
         float t = u.time;
 
-        // Primary diagonal-safe slow rotation layer
-        float2 uv0 = rot2d(centered, t * 0.085) * 0.62 + 0.5;
+        float lowSwell = u.bandsLow.x * 0.60 + u.bandsLow.y * 0.40;
+        float zoom = 1.0 + u.energy * 0.025 + lowSwell * 0.055 + u.pulse * 0.06 + u.melodyPulse * 0.03;
+
+        // Diagonal-sized base layer never exposes rectangular corners in portrait or landscape.
+        float2 uv0 = rot2d(point, t * 0.068) / (diag * zoom) + 0.5;
         float3 col = tex.sample(s, uv0).rgb;
 
-        // Secondary counter-drifting harmonic lobes for organic Apple Music flow
-        float2 drift1 = float2(sin(t * 0.13) * 0.16, cos(t * 0.11) * 0.14);
-        float2 uv1 = rot2d(centered + drift1, -t * 0.065 + 1.4) * 0.58 + 0.5;
-        float3 c1 = tex.sample(s, uv1).rgb;
+        // Two counter-rotating feathered harmonic cover layers.
+        float2 off1 = float2(-0.34, -0.26) + float2(sin(t * 0.09 + 1.0), cos(t * 0.07 + 1.0)) * (0.11 + u.melody * 0.045);
+        float2 uv1 = rot2d(point / (longSide * zoom) - off1, -t * 0.082 + 1.7) + 0.5;
+        float edge1 = min(min(uv1.x, uv1.y), min(1.0 - uv1.x, 1.0 - uv1.y));
+        col = mix(col, tex.sample(s, uv1).rgb, smoothstep(0.0, 0.24, edge1) * 0.72);
 
-        float2 drift2 = float2(cos(t * 0.09 + 2.1) * 0.18, sin(t * 0.14 + 0.7) * 0.16);
-        float2 uv2 = rot2d(centered + drift2, t * 0.05 + 3.1) * 0.52 + 0.5;
-        float3 c2 = tex.sample(s, uv2).rgb;
+        float2 off2 = float2(0.30, 0.28) + float2(sin(t * 0.085 + 2.0), cos(t * 0.068 + 2.0)) * (0.11 + u.melody * 0.045);
+        float2 uv2 = rot2d(point / (longSide * zoom) - off2, t * 0.056 + 3.8) + 0.5;
+        float edge2 = min(min(uv2.x, uv2.y), min(1.0 - uv2.x, 1.0 - uv2.y));
+        col = mix(col, tex.sample(s, uv2).rgb, smoothstep(0.0, 0.24, edge2) * 0.68);
 
-        float w1 = 0.36 + 0.12 * sin(uv.x * 3.14159 + t * 0.21);
-        float w2 = 0.28 + 0.10 * cos(uv.y * 3.14159 - t * 0.17);
-        col = mix(col, c1, w1);
-        col = mix(col, c2, w2);
+        // Soft drifting & tilted motif overlay preserves original album composition identity.
+        float2 drift = float2(sin(t * 0.25) * 0.08, sin(t * 0.19) * 0.05) * shortSide;
+        float tilt = sin(t * 0.18) * 0.10;
+        float breath = 1.0 + u.energy * 0.015 + lowSwell * 0.055 + u.pulse * 0.028;
+        float2 motifUV = rot2d((uv - float2(0.5, 0.48)) * u.viewport - drift, tilt) / (shortSide * 1.40 * breath) + 0.5;
+        float2 margin = min(motifUV, 1.0 - motifUV);
+        float2 feather = smoothstep(float2(0.0), float2(0.18), margin);
+        col = mix(col, tex.sample(s, motifUV).rgb, 0.48 * feather.x * feather.y);
 
-        // Subtle saturation lift + vertical vignette for legibility
+        // Subtle saturation lift + unbent screen-space vignette so legibility never pumps with bass.
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        col = mix(float3(luma), col, 1.28);
-        float vignette = mix(0.84, 0.44, smoothstep(0.0, 1.0, uv.y));
+        col = mix(float3(luma), col, 1.24);
+        float vignette = mix(0.86, 0.44, smoothstep(0.0, 1.0, rawUV.y));
         return clamp(col * vignette * u.dimFactor, 0.0, 1.0);
     }
 
@@ -482,18 +543,20 @@ private final class FluidBackdropUIView: UIView {
 
     fileprivate func tick(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
+        let spec = AudioSpectrumEngine.shared.sample(isPlaying: isPlaying && !isPausedForGesture, time: flowTime)
         if let last = lastTickTime {
             let dt = min(max(now - last, 0), 0.1)
             if isPlaying && !isPausedForGesture && !UIAccessibility.isReduceMotionEnabled {
-                flowTime += dt * 1.15
+                let speed = 1.05 + Double(spec.energy) * 0.45 + Double(spec.pulse) * 0.55
+                flowTime += dt * speed
             }
         }
         lastTickTime = now
-        renderOnce()
+        renderOnce(spectrum: spec)
         updateDisplayLinkState()
     }
 
-    private func renderOnce() {
+    private func renderOnce(spectrum: AudioSpectrumSnapshot? = nil) {
         guard UIApplication.shared.applicationState != .background,
               window != nil,
               let pipeline,
@@ -511,10 +574,18 @@ private final class FluidBackdropUIView: UIView {
         let rawBlend = transitionStart.map { min(1.0, max(0.0, (CACurrentMediaTime() - $0) / 0.55)) } ?? 1.0
         let smoothBlend = rawBlend * rawBlend * (3.0 - 2.0 * rawBlend)
         let prev = previousTexture
+        let spec = spectrum ?? AudioSpectrumEngine.shared.sample(isPlaying: isPlaying && !isPausedForGesture, time: flowTime)
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let uniforms = FluidBackdropPipeline.Uniforms(
             viewport: SIMD2(Float(bounds.width), Float(bounds.height)),
             time: Float(flowTime),
             blend: Float(smoothBlend),
+            bandsLow: reduceMotion ? .zero : spec.bandsLow,
+            bandsHigh: reduceMotion ? .zero : spec.bandsHigh,
+            energy: reduceMotion ? 0 : spec.energy,
+            pulse: reduceMotion ? 0 : spec.pulse,
+            melody: reduceMotion ? 0 : spec.melody,
+            melodyPulse: reduceMotion ? 0 : spec.melodyPulse,
             dimFactor: 0.92
         )
 
