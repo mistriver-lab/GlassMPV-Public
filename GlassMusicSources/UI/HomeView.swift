@@ -259,14 +259,26 @@ struct HomeView: View {
                 HomeCustomizationSheet()
             }
             .sheet(isPresented: $showSpotifyLogin) {
-                WebLoginSheet(platform: .spotify) { result in
+                WebLoginSheet(
+                    platform: .spotify,
+                    customStartURL: spotify.inAppPKCEAuthorizationURL(),
+                    finishURLPrefixes: [SpotifyConfig.loopbackRedirectURI]
+                ) { result in
                     Task {
-                        _ = await spotify.applyWebSession(
-                            accessToken: result.spotifyAccessToken,
-                            clientToken: result.spotifyClientToken,
-                            expiresAtMs: result.spotifyExpiresAtMs,
-                            spDcCookie: result.cookieHeader
-                        )
+                        if let code = result.spotifyAuthCode, !code.isEmpty {
+                            _ = await spotify.handleInAppPKCECallback(
+                                code: code,
+                                state: result.spotifyAuthState,
+                                capturedCookie: result.cookieHeader
+                            )
+                        } else {
+                            _ = await spotify.applyWebSession(
+                                accessToken: result.spotifyAccessToken,
+                                clientToken: result.spotifyClientToken,
+                                expiresAtMs: result.spotifyExpiresAtMs,
+                                spDcCookie: result.cookieHeader
+                            )
+                        }
                         scheduleLoad(forceRefresh: true, trigger: "spotify_login")
                     }
                 }
@@ -401,22 +413,22 @@ struct HomeView: View {
             }
             .padding(.horizontal, 20)
 
-            if !spotify.isLoggedIn {
+            if !spotify.isLoggedIn || spotify.needsReauthentication {
                 HStack(spacing: 12) {
-                    Image(systemName: "music.note.house.fill")
+                    Image(systemName: spotify.needsReauthentication ? "exclamationmark.triangle.fill" : "music.note.house.fill")
                         .font(.title3)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(spotify.needsReauthentication ? .orange : .white)
                         .frame(width: 40, height: 40)
                         .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("登录 Spotify 获取专属原生首页")
+                        Text(spotify.needsReauthentication ? "Spotify 授权已过期，请重新登录" : "登录 Spotify 获取专属原生首页")
                             .font(.subheadline.weight(.semibold))
-                        Text("同步 Daily Mix、已点赞歌曲、最近播放与个人歌单")
+                        Text(spotify.needsReauthentication ? "免配置应用内 PKCE 一键续签，保留已同步歌单与红心" : "应用内免配置登录，同步 Daily Mix、已点赞歌曲、最近播放与个人歌单")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
-                    Button("登录") {
+                    Button(spotify.needsReauthentication ? "重新登录" : "登录") {
                         showSpotifyLogin = true
                     }
                     .font(.caption.weight(.bold))

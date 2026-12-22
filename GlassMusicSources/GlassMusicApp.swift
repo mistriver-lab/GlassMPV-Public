@@ -155,9 +155,12 @@ struct ContentView: View {
             player.recentTrackIDsProvider = {
                 library.recentTracks.map(\.id)
             }
-            // Spotify 红心双向同步：本地新增红心实时推送；启动后延迟拉取并回写。
+            // Spotify 红心双向同步：本地新增/取消红心实时推送；启动后延迟拉取并回写。
             library.onLikeAdded = { track in
                 Task { await spotify.pushLikedTracksToSpotify([track]) }
+            }
+            library.onLikeRemoved = { track in
+                Task { await spotify.removeLikedTrackFromSpotify(track) }
             }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             if spotify.isLoggedIn {

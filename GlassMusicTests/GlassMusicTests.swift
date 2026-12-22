@@ -1047,6 +1047,37 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertNil(SpotifyService.extractSpotifyTrackID(from: "itunes:123456789"))
     }
 
+    @MainActor
+    func testSpotifyInAppPKCEAuthorizationURLUsesLoopbackAndS256() {
+        XCTAssertTrue(SpotifyConfig.isConfigured)
+        XCTAssertFalse(SpotifyConfig.clientID.isEmpty)
+        let service = SpotifyService()
+        guard let url = service.inAppPKCEAuthorizationURL(),
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems else {
+            return XCTFail("Expected valid in-app PKCE authorization URL")
+        }
+        let dict = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, String)? in
+            guard let v = item.value else { return nil }
+            return (item.name, v)
+        })
+        XCTAssertEqual(comps.host, "accounts.spotify.com")
+        XCTAssertEqual(dict["response_type"], "code")
+        XCTAssertEqual(dict["redirect_uri"], SpotifyConfig.loopbackRedirectURI)
+        XCTAssertEqual(dict["code_challenge_method"], "S256")
+        XCTAssertFalse((dict["code_challenge"] ?? "").isEmpty)
+        XCTAssertFalse((dict["state"] ?? "").isEmpty)
+        XCTAssertTrue((dict["scope"] ?? "").contains("user-library-modify"))
+    }
+
+    func testSpotifyTokenResponseDecodesInvalidGrantError() throws {
+        let json = #"{"error":"invalid_grant","error_description":"Refresh token revoked"}"#
+        let decoded = try JSONDecoder().decode(SpotifyTokenResponse.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.accessToken)
+        XCTAssertEqual(decoded.error, "invalid_grant")
+        XCTAssertEqual(decoded.errorDescription, "Refresh token revoked")
+    }
+
     func testCustomResolverTokenClearsLegacyPlaintextDefaults() {
         let key = CustomResolverConfig.tokenKey
         let previous = UserDefaults.standard.string(forKey: key)

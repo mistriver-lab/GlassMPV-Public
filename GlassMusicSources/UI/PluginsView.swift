@@ -307,17 +307,32 @@ struct PluginsCenterView: View {
             PluginConfigSheet(plugin: plugin)
         }
         .sheet(item: $loginPlatform) { platform in
-            WebLoginSheet(platform: platform) { result in
-                accounts.saveCookie(result.cookieHeader, for: platform)
+            WebLoginSheet(
+                platform: platform,
+                customStartURL: platform == .spotify ? spotify.inAppPKCEAuthorizationURL() : nil,
+                finishURLPrefixes: platform == .spotify ? [SpotifyConfig.loopbackRedirectURI] : []
+            ) { result in
+                if !result.cookieHeader.isEmpty {
+                    accounts.saveCookie(result.cookieHeader, for: platform)
+                }
                 if platform == .spotify {
-                    statusBanner = "正在验证 Spotify 会话并同步账号信息…"
+                    statusBanner = "正在换取 Spotify PKCE 授权令牌并同步账号信息…"
                     Task {
-                        let ok = await spotify.applyWebSession(
-                            accessToken: result.spotifyAccessToken,
-                            clientToken: result.spotifyClientToken,
-                            expiresAtMs: result.spotifyExpiresAtMs,
-                            spDcCookie: result.cookieHeader
-                        )
+                        let ok: Bool
+                        if let code = result.spotifyAuthCode, !code.isEmpty {
+                            ok = await spotify.handleInAppPKCECallback(
+                                code: code,
+                                state: result.spotifyAuthState,
+                                capturedCookie: result.cookieHeader
+                            )
+                        } else {
+                            ok = await spotify.applyWebSession(
+                                accessToken: result.spotifyAccessToken,
+                                clientToken: result.spotifyClientToken,
+                                expiresAtMs: result.spotifyExpiresAtMs,
+                                spDcCookie: result.cookieHeader
+                            )
+                        }
                         if ok {
                             accounts.spotifyAccountName = spotify.userProfile?.displayName ?? spotify.userProfile?.id
                             statusBanner = "Spotify 登录成功：\(accounts.spotifyAccountName ?? "已连接")"

@@ -19,17 +19,23 @@ import WebKit
 
 enum SpotifyConfig {
     static let clientIDStorageKey = "GlassMusic.plugin.spotify.clientID"
+    /// Built-in public Spotify PKCE Client ID (no client secret required; users can still override via Settings).
+    static let defaultPublicClientID = "65b708073fc0480ea92a077233ca87bd"
+    static let loopbackRedirectURI = "http://127.0.0.1:5588/login"
     static let redirectURI = "glassmusic://spotify-callback"
-    static let scopes = "user-library-read playlist-read-private user-read-private"
+    static let scopes = "user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-read-private user-read-email user-top-read user-read-recently-played user-follow-read"
 
     static var clientID: String {
         let saved = UserDefaults.standard.string(forKey: clientIDStorageKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return saved
+        if !saved.isEmpty && saved != "YOUR_SPOTIFY_CLIENT_ID" {
+            return saved
+        }
+        return defaultPublicClientID
     }
 
     static var isConfigured: Bool {
-        !clientID.isEmpty && clientID != "YOUR_SPOTIFY_CLIENT_ID"
+        !clientID.isEmpty
     }
 }
 
@@ -38,6 +44,8 @@ struct SpotifyTokenResponse: Decodable {
     var refreshToken: String?
     var expiresIn: Int?
     var tokenType: String?
+    var error: String?
+    var errorDescription: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -45,6 +53,8 @@ struct SpotifyTokenResponse: Decodable {
         refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken)
         expiresIn = try c.decodeIfPresent(Int.self, forKey: .expiresIn)
         tokenType = try c.decodeIfPresent(String.self, forKey: .tokenType)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        errorDescription = try c.decodeIfPresent(String.self, forKey: .errorDescription)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -52,12 +62,15 @@ struct SpotifyTokenResponse: Decodable {
         case refreshToken = "refresh_token"
         case expiresIn = "expires_in"
         case tokenType = "token_type"
+        case error = "error"
+        case errorDescription = "error_description"
     }
 }
 
 @MainActor
 final class SpotifyService: ObservableObject {
     @Published private(set) var isLoggedIn = false
+    @Published private(set) var needsReauthentication = false
     @Published private(set) var userProfile: SpotifyUserProfile?
     @Published var isSyncingPlaylists = false
     @Published var syncProgressMessage: String?
@@ -67,6 +80,8 @@ final class SpotifyService: ObservableObject {
     private var refreshToken: String?
     private var tokenExpiry: Date?
     private var codeVerifier: String?
+    private var pendingOAuthState: String?
+    private var pendingRedirectURI: String?
 
     private let tokenKey = "GlassMusic.spotify.accessToken"
     private let clientTokenKey = "GlassMusic.spotify.clientToken"
@@ -81,7 +96,8 @@ final class SpotifyService: ObservableObject {
             tokenExpiry = ts
         }
         let hasCookie = !(KeychainStore.read(forKey: LoginPlatform.spotify.keychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
-        isLoggedIn = (accessToken != nil && !(accessToken ?? "").isEmpty) || hasCookie
+        let hasRefresh = !(refreshToken ?? "").isEmpty
+        isLoggedIn = !(accessToken ?? "").isEmpty || hasRefresh || hasCookie
     }
 
     private func persistSecret(_ value: String?, forKey key: String) {
@@ -95,19 +111,34 @@ final class SpotifyService: ObservableObject {
 
     // MARK: - PKCE auth
 
+    /// Standard external-browser PKCE URL (`glassmusic://spotify-callback`).
     func authorizationURL() -> URL? {
+        buildPKCEAuthorizationURL(redirectURI: SpotifyConfig.redirectURI)
+    }
+
+    /// Coda-style in-app WKWebView PKCE URL (`http://127.0.0.1:5588/login`), intercepted in-process without starting a local server.
+    func inAppPKCEAuthorizationURL() -> URL? {
+        buildPKCEAuthorizationURL(redirectURI: SpotifyConfig.loopbackRedirectURI)
+    }
+
+    private func buildPKCEAuthorizationURL(redirectURI: String) -> URL? {
         guard SpotifyConfig.isConfigured else { return nil }
         let verifier = Self.randomVerifier()
+        let state = Self.randomState()
         codeVerifier = verifier
+        pendingOAuthState = state
+        pendingRedirectURI = redirectURI
         let challenge = Self.codeChallenge(for: verifier)
         var components = URLComponents(string: "https://accounts.spotify.com/authorize")
         components?.queryItems = [
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: SpotifyConfig.clientID),
             URLQueryItem(name: "scope", value: SpotifyConfig.scopes),
-            URLQueryItem(name: "redirect_uri", value: SpotifyConfig.redirectURI),
+            URLQueryItem(name: "redirect_uri", value: redirectURI),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "show_dialog", value: "false"),
         ]
         return components?.url
     }
@@ -116,34 +147,72 @@ final class SpotifyService: ObservableObject {
     func handleCallback(url: URL) async -> Bool {
         guard
             url.scheme == "glassmusic",
-            let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "code" })?.value,
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+            let code = items.first(where: { $0.name == "code" })?.value,
             let verifier = codeVerifier
         else { return false }
-        return await exchangeCode(code, verifier: verifier)
+        let returnedState = items.first(where: { $0.name == "state" })?.value
+        if let expectedState = pendingOAuthState, !expectedState.isEmpty, returnedState != expectedState {
+            await AppLogger.shared.log(.spotify, "PKCE callback rejected: OAuth state mismatch")
+            return false
+        }
+        let redirect = pendingRedirectURI ?? SpotifyConfig.redirectURI
+        return await exchangeCode(code, verifier: verifier, redirectURI: redirect)
     }
 
-    private func exchangeCode(_ code: String, verifier: String) async -> Bool {
+    /// Completes in-app WKWebView PKCE login after intercepting `http://127.0.0.1:5588/login?code=...`.
+    /// Also persists any co-captured `sp_dc`/`sp_t` cookie so Pathfinder personalized feeds work immediately.
+    func handleInAppPKCECallback(code: String, state: String?, capturedCookie: String? = nil) async -> Bool {
+        if let rawCookie = capturedCookie?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCookie.isEmpty {
+            KeychainStore.save(rawCookie, forKey: LoginPlatform.spotify.keychainKey)
+        }
+        if let expectedState = pendingOAuthState, !expectedState.isEmpty, let state, !state.isEmpty, state != expectedState {
+            await AppLogger.shared.log(.spotify, "In-app PKCE callback rejected: OAuth state mismatch")
+            return false
+        }
+        guard let verifier = codeVerifier, !verifier.isEmpty else {
+            await AppLogger.shared.log(.spotify, "In-app PKCE callback missing verifier")
+            return false
+        }
+        let redirect = pendingRedirectURI ?? SpotifyConfig.loopbackRedirectURI
+        let ok = await exchangeCode(code, verifier: verifier, redirectURI: redirect)
+        if ok {
+            codeVerifier = nil
+            pendingOAuthState = nil
+            pendingRedirectURI = nil
+            needsReauthentication = false
+            await AppLogger.shared.log(.spotify, "In-app PKCE login succeeded (refreshToken=\(refreshToken != nil), cookie=\(!(capturedCookie ?? "").isEmpty))")
+        }
+        return ok
+    }
+
+    private func exchangeCode(_ code: String, verifier: String, redirectURI: String = SpotifyConfig.redirectURI) async -> Bool {
         guard let tokenURL = URL(string: "https://accounts.spotify.com/api/token") else { return false }
         var request = URLRequest(url: tokenURL)
         request.httpMethod = "POST"
+        request.timeoutInterval = 15
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let body: [String: String] = [
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": SpotifyConfig.redirectURI,
+            "redirect_uri": redirectURI,
             "client_id": SpotifyConfig.clientID,
             "code_verifier": verifier,
         ]
         request.httpBody = Self.formEncoded(body)
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
             let token = try JSONDecoder().decode(SpotifyTokenResponse.self, from: data)
-            guard let access = token.accessToken, !access.isEmpty else { return false }
+            guard let access = token.accessToken, !access.isEmpty else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                await AppLogger.shared.log(.spotify, "PKCE token exchange failed HTTP \(status): \(token.error ?? "unknown") \(token.errorDescription ?? "")")
+                return false
+            }
             store(token: token)
             await fetchProfile()
             return true
         } catch {
+            await AppLogger.shared.log(.spotify, "PKCE token exchange error: \(error.localizedDescription)")
             return false
         }
     }
@@ -153,8 +222,12 @@ final class SpotifyService: ObservableObject {
         clientToken = nil
         refreshToken = nil
         tokenExpiry = nil
+        codeVerifier = nil
+        pendingOAuthState = nil
+        pendingRedirectURI = nil
         userProfile = nil
         isLoggedIn = false
+        needsReauthentication = false
         syncProgressMessage = nil
         persistSecret(nil, forKey: tokenKey)
         persistSecret(nil, forKey: clientTokenKey)
@@ -167,14 +240,17 @@ final class SpotifyService: ObservableObject {
 
     private func store(token: SpotifyTokenResponse) {
         accessToken = token.accessToken
-        if let refresh = token.refreshToken { refreshToken = refresh }
+        if let refresh = token.refreshToken, !refresh.isEmpty {
+            refreshToken = refresh
+        }
         if let seconds = token.expiresIn {
-            tokenExpiry = Date().addingTimeInterval(TimeInterval(seconds - 60))
+            tokenExpiry = Date().addingTimeInterval(TimeInterval(max(60, seconds - 60)))
         }
         persistSecret(accessToken, forKey: tokenKey)
         persistSecret(refreshToken, forKey: refreshKey)
         if let expiry = tokenExpiry { UserDefaults.standard.set(expiry, forKey: expiryKey) }
         isLoggedIn = accessToken != nil
+        if isLoggedIn { needsReauthentication = false }
     }
 
     private func validAccessToken() async -> String? {
@@ -278,11 +354,19 @@ final class SpotifyService: ObservableObject {
         return false
     }
 
-    private func refreshAccessToken() async -> Bool {
-        guard let refresh = refreshToken else { return false }
-        guard let tokenURL = URL(string: "https://accounts.spotify.com/api/token") else { return false }
+    private enum PKCERefreshOutcome {
+        case refreshed
+        case invalidGrant
+        case transientFailure
+        case noRefreshToken
+    }
+
+    private func refreshAccessTokenDetailed() async -> PKCERefreshOutcome {
+        guard let refresh = refreshToken, !refresh.isEmpty else { return .noRefreshToken }
+        guard let tokenURL = URL(string: "https://accounts.spotify.com/api/token") else { return .transientFailure }
         var request = URLRequest(url: tokenURL)
         request.httpMethod = "POST"
+        request.timeoutInterval = 12
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let body: [String: String] = [
             "grant_type": "refresh_token",
@@ -291,13 +375,25 @@ final class SpotifyService: ObservableObject {
         ]
         request.httpBody = Self.formEncoded(body)
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            let token = try JSONDecoder().decode(SpotifyTokenResponse.self, from: data)
-            guard token.accessToken != nil else { return false }
-            store(token: token)
-            return true
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let token = try? JSONDecoder().decode(SpotifyTokenResponse.self, from: data)
+            if let token, let access = token.accessToken, !access.isEmpty {
+                store(token: token)
+                return .refreshed
+            }
+            let errCode = token?.error?.lowercased() ?? ""
+            let rawText = String(data: data, encoding: .utf8)?.lowercased() ?? ""
+            if errCode == "invalid_grant" || (status == 400 && rawText.contains("invalid_grant")) {
+                await AppLogger.shared.log(.spotify, "PKCE refresh_token revoked (invalid_grant), clearing stale refresh token")
+                refreshToken = nil
+                persistSecret(nil, forKey: refreshKey)
+                return .invalidGrant
+            }
+            await AppLogger.shared.log(.spotify, "PKCE refresh transient failure HTTP \(status): \(errCode)")
+            return .transientFailure
         } catch {
-            return false
+            return .transientFailure
         }
     }
 
@@ -366,11 +462,22 @@ final class SpotifyService: ObservableObject {
             return await existing.value
         }
         let task = Task<Bool, Never> { @MainActor in
-            var refreshed = await self.refreshAccessToken()
-            if !refreshed && !self.isRefreshingWebToken {
+            let pkceOutcome = await self.refreshAccessTokenDetailed()
+            if pkceOutcome == .refreshed {
+                self.needsReauthentication = false
+                return true
+            }
+            var refreshed = false
+            if !self.isRefreshingWebToken {
                 self.isRefreshingWebToken = true
                 refreshed = await self.refreshFromWebCookieIfAvailable()
                 self.isRefreshingWebToken = false
+            }
+            if refreshed {
+                self.needsReauthentication = false
+            } else if pkceOutcome == .invalidGrant {
+                // Only flag re-authentication when Spotify explicitly revoked the refresh token and web cookie fallback also failed.
+                self.needsReauthentication = true
             }
             return refreshed
         }
@@ -405,13 +512,18 @@ final class SpotifyService: ObservableObject {
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
-        request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
         request.setValue("zh-CN,zh-Hans;q=0.9,zh-TW;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         if let ct = clientToken, !ct.isEmpty {
+            request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+            request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+            request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
             request.setValue(ct, forHTTPHeaderField: "client-token")
+        } else if (refreshToken ?? "").isEmpty {
+            request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+            request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+            request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 429 {
@@ -1383,21 +1495,29 @@ final class SpotifyService: ObservableObject {
         var pathfinderSections = await directHomeTask
         var shelves = await shelvesTask
 
-        // Phase 2: Only launch hidden WKWebView if Direct Pathfinder Home returned empty (e.g. first boot or rotated hash).
-        if pathfinderSections.isEmpty {
+        // Phase 2: Only launch hidden WKWebView if Direct Pathfinder Home returned empty AND we have a web cookie.
+        // Pure PKCE users without sp_dc skip the hidden WKWebView wait and render personal shelves immediately.
+        if pathfinderSections.isEmpty, let cookieHeader, !cookieHeader.isEmpty {
+            let hasUsefulShelves = !shelves.playlists.isEmpty || !shelves.liked.isEmpty || !shelves.recent.isEmpty
+            let bridgeTimeout: TimeInterval = hasUsefulShelves ? 8.0 : 14.0
             let homeCapture = await SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
                 usingCookieHeader: cookieHeader,
-                timeoutSeconds: 18.0,
+                timeoutSeconds: bridgeTimeout,
                 forceRefresh: forceRefresh
             )
             pathfinderSections = homeCapture.sections
             if let freshToken = homeCapture.token, !freshToken.isEmpty {
-                _ = await applyWebSession(
-                    accessToken: freshToken,
-                    clientToken: homeCapture.clientToken,
-                    expiresAtMs: nil,
-                    spDcCookie: cookieHeader ?? ""
-                )
+                if (refreshToken ?? "").isEmpty {
+                    _ = await applyWebSession(
+                        accessToken: freshToken,
+                        clientToken: homeCapture.clientToken,
+                        expiresAtMs: nil,
+                        spDcCookie: cookieHeader
+                    )
+                } else if let ct = homeCapture.clientToken, !ct.isEmpty {
+                    self.clientToken = ct
+                    persistSecret(ct, forKey: clientTokenKey)
+                }
                 if shelves.playlists.isEmpty && shelves.liked.isEmpty {
                     shelves = await fetchHomeWebAPIShelves(forceRefresh: forceRefresh)
                 }
@@ -1890,7 +2010,17 @@ final class SpotifyService: ObservableObject {
 
     // MARK: - PKCE helpers
 
-    private static func randomVerifier() -> String {        var bytes = [UInt8](repeating: 0, count: 48)
+    private static func randomVerifier() -> String {
+        var bytes = [UInt8](repeating: 0, count: 48)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func randomState() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
@@ -3895,12 +4025,17 @@ extension SpotifyService {
         request.timeoutInterval = 12
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
-        request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
-        request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         if let ct = clientToken, !ct.isEmpty {
+            request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+            request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+            request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
             request.setValue(ct, forHTTPHeaderField: "client-token")
+        } else if (refreshToken ?? "").isEmpty {
+            request.setValue("WebPlayer", forHTTPHeaderField: "app-platform")
+            request.setValue("https://open.spotify.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://open.spotify.com/", forHTTPHeaderField: "Referer")
+            request.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: jsonBody)
         guard let (_, response) = try? await URLSession.shared.data(for: request),
@@ -4089,5 +4224,21 @@ extension SpotifyService {
         }
         await AppLogger.shared.log(.spotify, msg)
         return msg
+    }
+
+    /// 取消本地红心时同步取消 Spotify 远端喜欢（PKCE `user-library-modify` 权限）。
+    @discardableResult
+    func removeLikedTrackFromSpotify(_ track: Track) async -> Bool {
+        guard isLoggedIn || accessToken != nil || refreshToken != nil else { return false }
+        guard let trackID = await matchSpotifyTrackID(for: track) else { return false }
+        let res = await authorizedWrite(method: "DELETE", path: "/me/tracks", jsonBody: ["ids": [trackID]])
+        if res.ok {
+            cachedLikedTracks.removeAll { $0.id == track.id || Self.extractSpotifyTrackID(from: $0.id) == trackID }
+            var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
+            pushedKeys.remove(track.id)
+            UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
+            await AppLogger.shared.log(.spotify, "Liked remove synced: \(track.displayTitle) (\(trackID))")
+        }
+        return res.ok
     }
 }

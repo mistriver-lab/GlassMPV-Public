@@ -8,17 +8,23 @@ struct WebLoginResult: Sendable {
     let spotifyAccessToken: String?
     let spotifyClientToken: String?
     let spotifyExpiresAtMs: Int64?
+    let spotifyAuthCode: String?
+    let spotifyAuthState: String?
 
     init(
         cookieHeader: String,
         spotifyAccessToken: String? = nil,
         spotifyClientToken: String? = nil,
-        spotifyExpiresAtMs: Int64? = nil
+        spotifyExpiresAtMs: Int64? = nil,
+        spotifyAuthCode: String? = nil,
+        spotifyAuthState: String? = nil
     ) {
         self.cookieHeader = cookieHeader
         self.spotifyAccessToken = spotifyAccessToken
         self.spotifyClientToken = spotifyClientToken
         self.spotifyExpiresAtMs = spotifyExpiresAtMs
+        self.spotifyAuthCode = spotifyAuthCode
+        self.spotifyAuthState = spotifyAuthState
     }
 }
 
@@ -30,6 +36,8 @@ struct WebLoginSheet: View {
     }
 
     let platform: LoginPlatform
+    let customStartURL: URL?
+    let finishURLPrefixes: [String]
     let onCaptured: (WebLoginResult) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var captured = false
@@ -39,10 +47,20 @@ struct WebLoginSheet: View {
     @State private var manualCookieText = ""
     @State private var loginMode: LoginMode
 
-    init(platform: LoginPlatform, onCaptured: @escaping (WebLoginResult) -> Void) {
+    init(
+        platform: LoginPlatform,
+        customStartURL: URL? = nil,
+        finishURLPrefixes: [String] = [],
+        onCaptured: @escaping (WebLoginResult) -> Void
+    ) {
         self.platform = platform
+        self.customStartURL = customStartURL
+        self.finishURLPrefixes = finishURLPrefixes
         self.onCaptured = onCaptured
-        self._statusTip = State(initialValue: platform.loginHint)
+        let defaultTip = (platform == .spotify && !finishURLPrefixes.isEmpty)
+            ? "登录后点击同意，应用内自动截获 PKCE 授权令牌（免配置 Client ID）"
+            : platform.loginHint
+        self._statusTip = State(initialValue: defaultTip)
         self._loginMode = State(initialValue: PlatformQRLoginService.supportsNativeQR(platform) ? .qr : .web)
     }
 
@@ -130,6 +148,8 @@ struct WebLoginSheet: View {
                 } else {
                     LoginWebViewContainer(
                         platform: platform,
+                        customStartURL: customStartURL,
+                        finishURLPrefixes: finishURLPrefixes,
                         manualCheckToken: manualCheckToken,
                         onStatusUpdate: { tip in
                             if !captured {
@@ -205,6 +225,8 @@ struct WebLoginSheet: View {
 
 private struct LoginWebViewContainer: UIViewRepresentable {
     let platform: LoginPlatform
+    let customStartURL: URL?
+    let finishURLPrefixes: [String]
     let manualCheckToken: Int
     let onStatusUpdate: (String) -> Void
     let onResultCaptured: (WebLoginResult) -> Void
@@ -213,7 +235,12 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(platform: platform, onStatusUpdate: onStatusUpdate, onResultCaptured: onResultCaptured)
+        Coordinator(
+            platform: platform,
+            finishURLPrefixes: finishURLPrefixes,
+            onStatusUpdate: onStatusUpdate,
+            onResultCaptured: onResultCaptured
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -244,7 +271,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             : Self.mobileSafariUA
         context.coordinator.webView = webView
         context.coordinator.startPeriodicCookieCheck()
-        webView.load(URLRequest(url: platform.loginURL))
+        webView.load(URLRequest(url: customStartURL ?? platform.loginURL))
         return webView
     }
 
@@ -264,6 +291,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let platform: LoginPlatform
+        let finishURLPrefixes: [String]
         let onStatusUpdate: (String) -> Void
         let onResultCaptured: (WebLoginResult) -> Void
         weak var webView: WKWebView?
@@ -280,10 +308,12 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
         init(
             platform: LoginPlatform,
+            finishURLPrefixes: [String] = [],
             onStatusUpdate: @escaping (String) -> Void,
             onResultCaptured: @escaping (WebLoginResult) -> Void
         ) {
             self.platform = platform
+            self.finishURLPrefixes = finishURLPrefixes
             self.onStatusUpdate = onStatusUpdate
             self.onResultCaptured = onResultCaptured
         }
@@ -324,6 +354,23 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .allow }
+            let rawURL = url.absoluteString
+            // Coda-style in-app OAuth PKCE loopback interception (no local HTTP server needed).
+            if !finishURLPrefixes.isEmpty,
+               finishURLPrefixes.contains(where: { rawURL.hasPrefix($0) }) {
+                if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
+                    if let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty {
+                        let state = items.first(where: { $0.name == "state" })?.value
+                        completeSpotifyPKCE(in: webView, code: code, state: state)
+                        return .cancel
+                    }
+                    if let err = items.first(where: { $0.name == "error" })?.value, !err.isEmpty {
+                        onStatusUpdate("Spotify 授权已取消（\(err)），请重新登录")
+                        return .cancel
+                    }
+                }
+                return .cancel
+            }
             let scheme = (url.scheme ?? "").lowercased()
             // Allow native QQ quick-auth handoff only during QQ Music login; block all other app deep-links.
             if scheme != "http" && scheme != "https" && scheme != "about" {
@@ -370,6 +417,41 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                 completeSpotify(cookie: cookie)
             } else if let webView {
                 inspectCookies(in: webView, forceComplete: false)
+            }
+        }
+
+        private func completeSpotifyPKCE(in webView: WKWebView, code: String, state: String?) {
+            guard !didCapture else { return }
+            didCapture = true
+            cancelPendingFallback()
+            let allowedDomains = platform.cookieDomains
+            let callback = onResultCaptured
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                var deduped: [String: String] = [:]
+                var orderedNames: [String] = []
+                for cookie in cookies where !cookie.value.isEmpty {
+                    let domain = cookie.domain.lowercased()
+                    guard allowedDomains.contains(where: { domain.contains($0) }) else { continue }
+                    if deduped[cookie.name] == nil {
+                        orderedNames.append(cookie.name)
+                    }
+                    deduped[cookie.name] = cookie.value
+                }
+                let header = orderedNames.compactMap { name -> String? in
+                    guard let val = deduped[name] else { return nil }
+                    return "\(name)=\(val)"
+                }.joined(separator: "; ")
+                let result = WebLoginResult(
+                    cookieHeader: header,
+                    spotifyAccessToken: nil,
+                    spotifyClientToken: nil,
+                    spotifyExpiresAtMs: nil,
+                    spotifyAuthCode: code,
+                    spotifyAuthState: state
+                )
+                Task { @MainActor in
+                    callback(result)
+                }
             }
         }
 
@@ -469,6 +551,12 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                     guard let self, !self.didCapture else { return }
                     if self.platform == .spotify {
                         self.capturedSpotifyCookie = header
+                        // In PKCE loopback mode, wait for the OAuth redirect (`127.0.0.1:5588/login?code=...`)
+                        // unless the user explicitly taps "检测凭证" (`forceComplete`) to fall back to web cookie mode.
+                        if !self.finishURLPrefixes.isEmpty && !forceComplete {
+                            self.onStatusUpdate("账号已登录，请点击页面上的「同意 / Agree」完成授权…")
+                            return
+                        }
                         if self.capturedSpotifyToken != nil || forceComplete {
                             self.completeSpotify(cookie: header)
                             return

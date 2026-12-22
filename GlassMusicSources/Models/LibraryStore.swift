@@ -136,8 +136,9 @@ final class LibraryStore: ObservableObject {
         likedTracks.contains { $0.id == track.id }
     }
 
-    /// 新增红心时的外部回调（用于把本地点赞推送回 Spotify）。
+    /// 新增/取消红心时的外部回调（用于把本地点赞双向推送回 Spotify）。
     var onLikeAdded: ((Track) -> Void)?
+    var onLikeRemoved: ((Track) -> Void)?
 
     func toggleLike(_ track: Track) {
         var added = false
@@ -148,7 +149,11 @@ final class LibraryStore: ObservableObject {
             added = true
         }
         save()
-        if added { onLikeAdded?(track) }
+        if added {
+            onLikeAdded?(track)
+        } else {
+            onLikeRemoved?(track)
+        }
     }
 
     /// 把远端（如 Spotify）已点赞歌曲并入本地红心，返回新增数量。
