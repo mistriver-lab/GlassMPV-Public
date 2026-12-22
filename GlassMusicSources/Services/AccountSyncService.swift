@@ -574,7 +574,7 @@ final class AccountSyncManager: ObservableObject {
         var totalAdded = 0
 
         // 1. Spotify（双向同步）
-        if spotify.isLoggedIn || spotify.accessToken != nil || SpotifyService.storedCookieHeader() != nil {
+        if spotify.isLoggedIn || isSpotifySignedIn {
             let spMsg = await spotify.syncLikesBothWays(library: library)
             parts.append(spMsg)
         }
