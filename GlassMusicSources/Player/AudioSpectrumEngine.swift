@@ -126,6 +126,7 @@ final class AudioSpectrumEngine: @unchecked Sendable {
 
     /// Asynchronously attaches an MTAudioProcessingTap to a non-HLS AVPlayerItem when safe.
     /// Never throws or blocks playback; silently skips HLS and unsupported custom resource loaders.
+    @MainActor
     static func attachTapIfSupported(
         to item: AVPlayerItem,
         format: AudioStreamFormat,
@@ -134,17 +135,16 @@ final class AudioSpectrumEngine: @unchecked Sendable {
         // HLS streams do not support MTAudioProcessingTap and custom DASH loaders are safest untouched.
         guard format != .hls, !isDashProxied else { return }
         let asset = item.asset
-        Task.detached(priority: .utility) {
+        Task { @MainActor in
             guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio),
                   let track = audioTracks.first else {
                 return
             }
-            guard let mix = AudioSpectrumEngine.shared.makeAudioMix(for: track) else { return }
-            await MainActor.run {
-                if item.status != .failed {
-                    item.audioMix = mix
-                }
+            guard item.status != .failed,
+                  let mix = AudioSpectrumEngine.shared.makeAudioMix(for: track) else {
+                return
             }
+            item.audioMix = mix
         }
     }
 
