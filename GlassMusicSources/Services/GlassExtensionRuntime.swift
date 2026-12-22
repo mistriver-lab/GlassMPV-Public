@@ -336,6 +336,7 @@ final class GlassExtensionInstance: @unchecked Sendable {
     private let entries: [String: Data]
     private var context: JSContext?
     private var registeredSources: [String: JSValue] = [:]
+    private var pendingFetchPromises: [UUID: (resolve: JSValue?, reject: JSValue?)] = [:]
     private var isActivated = false
 
     init(manifest: GlassExtensionManifest, entries: [String: Data]) {
@@ -633,23 +634,32 @@ final class GlassExtensionInstance: @unchecked Sendable {
                     req.httpBody = Data(bodyStr.utf8)
                 }
 
-                Task {
+                let promiseID = UUID()
+                self.pendingFetchPromises[promiseID] = (resolve, reject)
+                let request = req
+                let originalURLStr = urlStr
+
+                Task { [weak self] in
+                    guard let self else { return }
                     do {
-                        let (data, response) = try await URLSession.shared.data(for: req)
+                        let (data, response) = try await URLSession.shared.data(for: request)
                         let http = response as? HTTPURLResponse
                         let status = http?.statusCode ?? 200
-                        var respHeaders: [String: String] = [:]
+                        var mutableHeaders: [String: String] = [:]
                         if let all = http?.allHeaderFields {
                             for (k, v) in all {
-                                respHeaders[String(describing: k).lowercased()] = String(describing: v)
+                                mutableHeaders[String(describing: k).lowercased()] = String(describing: v)
                             }
                         }
+                        let respHeaders = mutableHeaders
                         let textBody = String(data: data, encoding: .utf8)
                             ?? String(data: data, encoding: .isoLatin1)
                             ?? ""
-                        let finalURL = http?.url?.absoluteString ?? urlStr
-                        self.queue.async {
-                            guard let liveCtx = self.context else { return }
+                        let finalURL = http?.url?.absoluteString ?? originalURLStr
+                        self.queue.async { [weak self] in
+                            guard let self,
+                                  let callbacks = self.pendingFetchPromises.removeValue(forKey: promiseID),
+                                  let liveCtx = self.context else { return }
                             let payload: [String: Any] = [
                                 "ok": (200...299).contains(status),
                                 "status": status,
@@ -673,15 +683,17 @@ final class GlassExtensionInstance: @unchecked Sendable {
                             })
                             """),
                                let jsResp = wrapper.call(withArguments: [payload]) {
-                                _ = resolve?.call(withArguments: [jsResp])
+                                _ = callbacks.resolve?.call(withArguments: [jsResp])
                             } else {
-                                _ = resolve?.call(withArguments: [payload])
+                                _ = callbacks.resolve?.call(withArguments: [payload])
                             }
                         }
                     } catch {
                         let errDesc = error.localizedDescription
-                        self.queue.async {
-                            _ = reject?.call(withArguments: [errDesc])
+                        self.queue.async { [weak self] in
+                            guard let self,
+                                  let callbacks = self.pendingFetchPromises.removeValue(forKey: promiseID) else { return }
+                            _ = callbacks.reject?.call(withArguments: [errDesc])
                         }
                     }
                 }
