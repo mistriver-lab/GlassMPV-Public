@@ -75,8 +75,8 @@ struct AppleMusicLyricsContent: View {
             VStack(spacing: 0) {
                 if !isImmersiveFullscreen {
                     VStack(spacing: 0) {
-                        dragHandle
                         headerBar
+                            .padding(.top, 10)
                         if player.lyricsSyncReport.isSuspicious,
                            let reason = player.lyricsSyncReport.reason,
                            dismissedSyncTrackID != player.currentTrack?.id {
@@ -176,20 +176,18 @@ struct AppleMusicLyricsContent: View {
                     Button {
                         revealTransportControls(scheduleAutoHide: true)
                     } label: {
-                        Capsule()
-                            .fill(Color.white.opacity(0.32))
-                            .frame(width: 44, height: 4)
-                            .padding(.vertical, 10)
-                            .padding(.horizontal, 28)
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .padding(.bottom, 6)
                 }
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $showSearchSheet) {
             LyricsSearchSheet(initialQuery: defaultQuery)
         }
@@ -244,10 +242,8 @@ struct AppleMusicLyricsContent: View {
     /// - Minimal Liquid Glass exit pill auto-fades out after 2.6s so lyrics stay 100% pure
     private var immersiveTopOverlay: some View {
         VStack(spacing: 8) {
-            Capsule()
-                .fill(Color.white.opacity(showImmersiveExitPill ? 0.42 : 0.20))
-                .frame(width: 38, height: 4)
-                .padding(.top, 10)
+            Color.clear
+                .frame(height: 16)
 
             if showImmersiveExitPill {
                 Button {

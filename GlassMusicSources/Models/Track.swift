@@ -40,6 +40,8 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
     var youtubeVideoID: String?
     /// Spotube-style match confidence 0.0–1.0, nil for demo/Spotify tracks.
     var matchConfidence: Double?
+    /// International Standard Recording Code (ISRC) used for iOS Music Haptics (MAMusicHapticsManager / NowPlaying).
+    var isrc: String? = nil
 
     init(
         id: String,
@@ -52,7 +54,8 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         spotifyAlbumID: String? = nil,
         directAudioURL: URL? = nil,
         youtubeVideoID: String? = nil,
-        matchConfidence: Double? = nil
+        matchConfidence: Double? = nil,
+        isrc: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -65,6 +68,7 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
         self.directAudioURL = directAudioURL
         self.youtubeVideoID = youtubeVideoID
         self.matchConfidence = matchConfidence
+        self.isrc = isrc
     }
 
     var displayArtist: String {

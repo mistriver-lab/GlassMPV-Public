@@ -167,6 +167,13 @@ struct WebLoginSheet: View {
                             }
                         }
                     )
+                    .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .onChange(of: loginMode) { _, newMode in
+                guard !captured else { return }
+                if newMode == .web {
+                    statusTip = platform.loginHint
                 }
             }
             .navigationTitle("登录 \(platform.title)")
@@ -266,6 +273,10 @@ private struct LoginWebViewContainer: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = .systemBackground
+        webView.scrollView.backgroundColor = .systemBackground
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
         webView.customUserAgent = platform.prefersDesktopMode
             ? BilibiliAudioResolver.desktopUA
             : Self.mobileSafariUA
@@ -392,6 +403,18 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             inspectCookies(in: webView, forceComplete: false)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            guard nsErr.code != NSURLErrorCancelled else { return }
+            onStatusUpdate("页面加载受限（\(nsErr.localizedDescription)），可尝试切换扫码或手动导入")
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            guard nsErr.code != NSURLErrorCancelled else { return }
+            onStatusUpdate("页面加载受限（\(nsErr.localizedDescription)），可尝试刷新或切换扫码")
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
@@ -668,11 +691,15 @@ private struct NativeQRLoginPane: View {
                     }
                 }
 
-                // Live status capsule
+                // Live status capsule (only spin while loading QR or confirming scan; stay calm once QR is ready)
                 HStack(spacing: 8) {
-                    if !isExpiredOrFailed && !isLoading {
+                    if isLoading || isScanned {
                         ProgressView()
                             .controlSize(.mini)
+                    } else if !isExpiredOrFailed {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
                     }
                     Text(stateText)
                         .font(.subheadline.weight(.medium))

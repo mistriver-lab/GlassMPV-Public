@@ -1,14 +1,18 @@
 import CoreHaptics
 import Foundation
+import MediaAccessibility
 import QuartzCore
 import SwiftUI
 import UIKit
 
-// MARK: - Real-Time Music Haptics Engine (CoreHaptics + AudioSpectrumEngine)
+// MARK: - Native iOS Music Haptics (MediaAccessibility) + CoreHaptics Fallback Engine
 //
-// Translates real-time low-end kick pulses and mid/high melodic transients from
-// AudioSpectrumEngine into Taptic Engine haptic patterns, inspired by iOS Music Haptics.
-// Automatically pauses when backgrounded or paused, and safely no-ops on unsupported hardware.
+// 1. Declares `MusicHapticsSupported = YES` in Info.plist so GlassMusic appears in
+//    iOS Settings -> 辅助功能 -> 音乐触感反馈 -> 可用 App.
+// 2. Monitors `MAMusicHapticsManager.shared` and feeds track ISRC to MPNowPlayingInfoCenter
+//    so iOS plays Apple's official synced Music Haptics track whenever available.
+// 3. When a track has no official Apple Haptics track (or system Music Haptics is off),
+//    falls back to real-time AudioSpectrumEngine + CoreHaptics Taptic Engine pulses.
 
 enum MusicHapticsIntensity: String, CaseIterable, Identifiable, Sendable {
     case off = "off"
@@ -71,6 +75,9 @@ final class MusicHapticsEngine: ObservableObject {
         }
     }
 
+    @Published private(set) var isSystemMusicHapticsActive: Bool = false
+    @Published private(set) var systemTrackHasAppleHaptics: Bool = false
+
     let supportsHaptics: Bool
 
     private var engine: CHHapticEngine?
@@ -79,14 +86,28 @@ final class MusicHapticsEngine: ObservableObject {
     private var isForeground = true
     private var lastKickTime: CFTimeInterval = 0
     private var lastMelodyTime: CFTimeInterval = 0
+    private var currentISRC: String?
 
     private init() {
         self.supportsHaptics = CHHapticEngine.capabilitiesForHardware().supportsHaptics
+        self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
         if let raw = UserDefaults.standard.string(forKey: Self.storageKey),
            let saved = MusicHapticsIntensity(rawValue: raw) {
             self.intensity = saved
         } else {
             self.intensity = .standard
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: MAMusicHapticsManager.activeStatusDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
+                self.reconcileRunningState()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -107,7 +128,26 @@ final class MusicHapticsEngine: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.isForeground = true
+                self?.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
                 self?.reconcileRunningState()
+            }
+        }
+    }
+
+    func updateTrack(isrc: String?) {
+        let cleaned = isrc?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (cleaned?.isEmpty == false) ? cleaned : nil
+        guard normalized != currentISRC else { return }
+        currentISRC = normalized
+        systemTrackHasAppleHaptics = false
+        reconcileRunningState()
+
+        guard let code = normalized else { return }
+        MAMusicHapticsManager.shared.checkHapticTrackAvailability(forMediaMatchingCode: code) { [weak self] available in
+            Task { @MainActor [weak self] in
+                guard let self, self.currentISRC == code else { return }
+                self.systemTrackHasAppleHaptics = available
+                self.reconcileRunningState()
             }
         }
     }
@@ -126,6 +166,12 @@ final class MusicHapticsEngine: ObservableObject {
     }
 
     private func reconcileRunningState() {
+        // When Apple's native iOS Music Haptics is active and has an official haptic track for this ISRC,
+        // yield to the system Taptic Engine track so there is never double-vibration.
+        if isSystemMusicHapticsActive && systemTrackHasAppleHaptics {
+            stopEngine()
+            return
+        }
         guard supportsHaptics, intensity != .off, isPlaying, isForeground else {
             stopEngine()
             return

@@ -217,6 +217,7 @@ struct FullPlayerView: View {
     @State private var showLyrics = false
     @State private var dismissDragOffset: CGFloat = 0
     @State private var isVerticalDismissActive = false
+    @State private var isDismissing = false
 
     private var dismissProgress: CGFloat {
         min(max(dismissDragOffset / 340, 0), 1)
@@ -224,70 +225,103 @@ struct FullPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            FullPlayerContentView(
-                namespace: namespace,
-                screenSize: geo.size,
-                safeAreaInsets: geo.safeAreaInsets,
-                showLyrics: $showLyrics,
-                isDismissDragging: dismissDragOffset > 1,
-                onCollapseSmoothly: {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onCollapse()
-                },
-                onHeaderDragChanged: { dy in
-                    dismissDragOffset = max(0, dy)
-                },
-                onHeaderDragEnded: { dy, predicted in
-                    if dy > 90 || predicted > 200 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        dismissDragOffset = 0
-                        onCollapse()
-                    } else {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            dismissDragOffset = 0
-                        }
-                    }
-                },
-                onCollapseAndNavigate: { navigate in
-                    collapseAndNavigate(navigate)
+            ZStack {
+                if dismissDragOffset > 1 {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(max(0.08, 1.0 - dismissProgress * 0.78))
+                        .ignoresSafeArea()
                 }
-            )
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 1 ? 32 * dismissProgress : 0, style: .continuous))
-            .scaleEffect(1.0 - 0.04 * dismissProgress)
-            .offset(y: dismissDragOffset)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .onChanged { value in
-                        // 歌词页保留给内部 ScrollView 与顶部拖拽条，避免和滚动歌词冲突
-                        guard !showLyrics else { return }
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        if !isVerticalDismissActive {
-                            // 仅在明确向下滑动时接管（不抢封面左右滑切歌）
-                            guard dy > 14, dy > abs(dx) * 1.25 else { return }
-                            isVerticalDismissActive = true
-                        }
+
+                FullPlayerContentView(
+                    namespace: namespace,
+                    screenSize: geo.size,
+                    safeAreaInsets: geo.safeAreaInsets,
+                    showLyrics: $showLyrics,
+                    isDismissDragging: dismissDragOffset > 1,
+                    onCollapseSmoothly: {
+                        guard !isDismissing else { return }
+                        isDismissing = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onCollapse()
+                    },
+                    onHeaderDragChanged: { dy in
+                        guard !isDismissing else { return }
                         dismissDragOffset = max(0, dy)
-                    }
-                    .onEnded { value in
-                        guard isVerticalDismissActive else { return }
-                        isVerticalDismissActive = false
-                        let dy = value.translation.height
-                        let predicted = value.predictedEndTranslation.height
+                    },
+                    onHeaderDragEnded: { dy, predicted in
+                        guard !isDismissing else { return }
                         if dy > 90 || predicted > 200 {
+                            isDismissing = true
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            dismissDragOffset = 0
                             onCollapse()
                         } else {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                                 dismissDragOffset = 0
                             }
                         }
+                    },
+                    onCollapseAndNavigate: { navigate in
+                        collapseAndNavigate(navigate)
                     }
-            )
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 1 ? 36 * dismissProgress : 0, style: .continuous))
+                .overlay {
+                    if dismissDragOffset > 1 {
+                        RoundedRectangle(cornerRadius: 36 * dismissProgress, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18 * dismissProgress), lineWidth: 0.8)
+                    }
+                }
+                .scaleEffect(1.0 - 0.04 * dismissProgress)
+                .offset(y: dismissDragOffset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        .onChanged { value in
+                            // 歌词页保留给内部 ScrollView 与顶部拖拽区，避免和滚动歌词冲突
+                            guard !showLyrics, !isDismissing else { return }
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if !isVerticalDismissActive {
+                                // 仅在明确向下滑动时接管（不抢封面左右滑切歌）
+                                guard dy > 14, dy > abs(dx) * 1.25 else { return }
+                                isVerticalDismissActive = true
+                            }
+                            dismissDragOffset = max(0, dy)
+                        }
+                        .onEnded { value in
+                            guard isVerticalDismissActive, !isDismissing else {
+                                isVerticalDismissActive = false
+                                return
+                            }
+                            isVerticalDismissActive = false
+                            let dy = value.translation.height
+                            let predicted = value.predictedEndTranslation.height
+                            if dy > 90 || predicted > 200 {
+                                isDismissing = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onCollapse()
+                            } else {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    dismissDragOffset = 0
+                                }
+                            }
+                        }
+                )
+            }
         }
         .ignoresSafeArea()
+        .persistentSystemOverlays(.hidden)
+        .onAppear {
+            dismissDragOffset = 0
+            isVerticalDismissActive = false
+            isDismissing = false
+        }
+        .onDisappear {
+            dismissDragOffset = 0
+            isVerticalDismissActive = false
+            isDismissing = false
+        }
     }
 
     private func collapseAndNavigate(_ navigate: @escaping () -> Void) {
@@ -359,7 +393,7 @@ private struct FullPlayerContentView: View {
                     onHeaderDragEnded: onHeaderDragEnded,
                     onTapArtist: { artistName in
                         onCollapseAndNavigate {
-                            router.openArtist(artistName)
+                            router.openArtist(artistName, returnToPlayer: true)
                         }
                     }
                 )
@@ -399,8 +433,7 @@ private struct FullPlayerContentView: View {
                 ))
             } else {
                 VStack(spacing: 12) {
-                    dragHandle
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 6)
                     artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
                     Spacer(minLength: 2)
                     titleRow
@@ -426,7 +459,7 @@ private struct FullPlayerContentView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .presentationDetents([.fraction(0.68), .large])
-                .presentationDragIndicator(.visible)
+                .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(34)
                 .liquidGlassSheetPresentation()
         }
@@ -434,7 +467,7 @@ private struct FullPlayerContentView: View {
             if let track = player.currentTrack {
                 AddToPlaylistSheet(track: track)
                     .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+                    .presentationDragIndicator(.hidden)
                     .presentationCornerRadius(28)
                     .liquidGlassSheetPresentation()
             }
@@ -443,7 +476,7 @@ private struct FullPlayerContentView: View {
             if let track = player.currentTrack {
                 AlternativeSourcesSheet(track: track)
                     .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
+                    .presentationDragIndicator(.hidden)
                     .presentationCornerRadius(28)
                     .liquidGlassSheetPresentation()
             }
@@ -455,18 +488,18 @@ private struct FullPlayerContentView: View {
                     onSelectArtist: { artistName in
                         showCreditsSheet = false
                         onCollapseAndNavigate {
-                            router.openArtist(artistName)
+                            router.openArtist(artistName, returnToPlayer: true)
                         }
                     },
                     onSelectAlbum: { album in
                         showCreditsSheet = false
                         onCollapseAndNavigate {
-                            router.openAlbum(album)
+                            router.openAlbum(album, returnToPlayer: true)
                         }
                     }
                 )
                 .presentationDetents([.height(TrackCreditsSheet.preferredHeight(for: track)), .medium])
-                .presentationDragIndicator(.visible)
+                .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(28)
                 .liquidGlassSheetPresentation()
             }
@@ -1119,7 +1152,7 @@ private struct QueueSheet: View {
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistSheet(track: track)
                 .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(28)
                 .liquidGlassSheetPresentation()
         }

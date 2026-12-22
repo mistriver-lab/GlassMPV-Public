@@ -22,7 +22,15 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    @Published private(set) var currentTrack: Track?
+    @Published private(set) var currentTrack: Track? {
+        didSet {
+            if currentTrack?.id != oldValue?.id {
+                handleTrackISRCUpdate(for: currentTrack)
+            }
+        }
+    }
+    private var resolvedISRCByTrackID: [String: String] = [:]
+    private var isrcLookupTask: Task<Void, Never>?
     @Published private(set) var queue: [Track] = []
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var isPlaying = false {
@@ -1650,6 +1658,10 @@ final class AudioPlayerManager: ObservableObject {
             info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = currentIndex
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
+            let activeISRC = track.isrc ?? resolvedISRCByTrackID[track.id]
+            if let isrc = activeISRC, !isrc.isEmpty {
+                info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc
+            }
             if nowPlayingArtworkTrackID == track.id {
                 if let art = nowPlayingArtwork {
                     info[MPMediaItemPropertyArtwork] = art
@@ -1660,6 +1672,56 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func handleTrackISRCUpdate(for track: Track?) {
+        isrcLookupTask?.cancel()
+        isrcLookupTask = nil
+        guard let track else {
+            MusicHapticsEngine.shared.updateTrack(isrc: nil)
+            return
+        }
+        if let existing = track.isrc ?? resolvedISRCByTrackID[track.id], !existing.isEmpty {
+            MusicHapticsEngine.shared.updateTrack(isrc: existing)
+            updateNowPlaying()
+            return
+        }
+        MusicHapticsEngine.shared.updateTrack(isrc: nil)
+        let trackID = track.id
+        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        isrcLookupTask = Task { [weak self] in
+            guard let isrc = await Self.fetchISRCFromDeezer(query: query), !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.resolvedISRCByTrackID[trackID] = isrc
+                if self.currentTrack?.id == trackID {
+                    MusicHapticsEngine.shared.updateTrack(isrc: isrc)
+                    self.updateNowPlaying()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func fetchISRCFromDeezer(query: String) async -> String? {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://api.deezer.com/search?q=\(encoded)&limit=3") else {
+            return nil
+        }
+        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return nil
+        }
+        for item in list {
+            if let isrc = item["isrc"] as? String, !isrc.isEmpty {
+                return isrc
+            }
+        }
+        return nil
     }
 
     private func setupRemoteCommands() {

@@ -30,7 +30,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .youtube: return URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Dzh-CN%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F%26noapp%3D1&hl=zh-CN")!
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
-        case .qqMusic: return URL(string: "https://y.qq.com/")!
+        case .qqMusic:
+            return URL(string: "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&login_text=%E7%99%BB%E5%BD%95&hide_title_bar=1&hide_border=1&target=self&s_url=https%3A%2F%2Fi.y.qq.com%2Fn2%2Fm%2Findex.html&pt_3rd_aid=100497308")!
         // 锚定 Coda 汽水登录方案：直接进入汽水音乐官方 Web 端（桌面模式），由 WKWebView 原生承载
         // 官方 bdms / msToken / 短信验证码 / 汽水扫码及 2046 安全验证，自动采集 qishui.com 会话 Cookie。
         case .qishui: return URL(string: "https://music.douyin.com/qishui")!
@@ -42,8 +43,8 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
     /// instead of a mobile "Download App" landing wall.
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili, .qqMusic, .qishui: return true
-        case .spotify, .youtube, .netease: return false
+        case .bilibili, .qishui: return true
+        case .spotify, .youtube, .netease, .qqMusic: return false
         }
     }
 

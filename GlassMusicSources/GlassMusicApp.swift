@@ -18,17 +18,34 @@ final class AppNavigationRouter: ObservableObject {
     var activeTab: Int = 0
     @Published var artistRoute: ArtistRoute?
     @Published var albumRoute: AlbumRoute?
+    var returnToPlayerTab: Int?
+    @Published var reopenPlayerTrigger: Int = 0
 
-    func openArtist(_ name: String) {
+    func openArtist(_ name: String, returnToPlayer: Bool = false) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if returnToPlayer {
+            returnToPlayerTab = activeTab
+        }
         albumRoute = nil
         artistRoute = ArtistRoute(tab: activeTab, name: trimmed)
     }
 
-    func openAlbum(_ album: PublicAlbum) {
+    func openAlbum(_ album: PublicAlbum, returnToPlayer: Bool = false) {
+        if returnToPlayer {
+            returnToPlayerTab = activeTab
+        }
         artistRoute = nil
         albumRoute = AlbumRoute(tab: activeTab, album: album)
+    }
+
+    func handleRootRoutePopped(for tabIndex: Int) {
+        guard artistRoute == nil, albumRoute == nil, returnToPlayerTab == tabIndex else { return }
+        returnToPlayerTab = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self?.reopenPlayerTrigger &+= 1
+        }
     }
 }
 
@@ -44,6 +61,7 @@ private struct AppGlobalNavigationModifier: ViewModifier {
                     set: { newValue in
                         if newValue == nil, router.artistRoute?.tab == tabIndex {
                             router.artistRoute = nil
+                            router.handleRootRoutePopped(for: tabIndex)
                         }
                     }
                 )
@@ -56,6 +74,7 @@ private struct AppGlobalNavigationModifier: ViewModifier {
                     set: { newValue in
                         if newValue == nil, router.albumRoute?.tab == tabIndex {
                             router.albumRoute = nil
+                            router.handleRootRoutePopped(for: tabIndex)
                         }
                     }
                 )
@@ -129,7 +148,12 @@ struct ContentView: View {
         }
         .onChange(of: selectedTab) { _, newValue in
             router.activeTab = newValue
+            router.returnToPlayerTab = nil
             UISelectionFeedbackGenerator().selectionChanged()
+        }
+        .onChange(of: router.reopenPlayerTrigger) { _, _ in
+            guard player.currentTrack != nil, !showFullPlayer else { return }
+            showFullPlayer = true
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
         .tint(Color.white)
@@ -192,6 +216,7 @@ struct ContentView: View {
             FullPlayerView(namespace: playerNamespace) {
                 showFullPlayer = false
             }
+            .presentationBackground(.ultraThinMaterial)
             .navigationTransition(.zoom(sourceID: "miniPlayerZoom", in: playerNamespace))
         }
         .overlay(alignment: .top) {
@@ -350,14 +375,21 @@ struct SettingsView: View {
 
                 // 3. 音频与音乐触感反馈
                 Section("音乐触感反馈") {
-                    Picker("实时节拍触感", selection: $musicHaptics.intensity) {
+                    HStack {
+                        Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                        Spacer()
+                        Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
+                    }
+                    Picker("兜底实时节拍触感", selection: $musicHaptics.intensity) {
                         ForEach(MusicHapticsIntensity.allCases) { level in
                             Text(level.title).tag(level)
                         }
                     }
                     .pickerStyle(.segmented)
                     Text(musicHaptics.supportsHaptics
-                         ? "基于实时音频频谱与鼓点能量驱动 Taptic Engine，后台或暂停时自动休眠。"
+                         ? "已向 iOS 系统注册「设置 → 辅助功能 → 音乐触感反馈」并上报曲目 ISRC；系统未命中官方触感轨时自动由实时频谱引擎补足。"
                          : "当前设备不支持 CoreHaptics 触感引擎。")
                         .font(.caption)
                         .foregroundStyle(.secondary)

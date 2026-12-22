@@ -573,8 +573,8 @@ enum AudioService {
         }
     }
 
-    /// Streams candidate batches as each provider finishes (4.5s hard timeout per provider),
-    /// eliminating the 30-60s spinner freeze caused by dead Piped instances.
+    /// Streams candidate batches as each provider finishes so the user can manually pick
+    /// from all available audio sources (Extension / Custom / Bilibili / NetEase / YouTube).
     static func searchCandidatesStream(for track: Track) -> AsyncStream<[AudioCandidate]> {
         let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
         return AsyncStream { continuation in
@@ -583,37 +583,71 @@ enum AudioService {
                 return
             }
             let producer = Task {
-                var batch: [AudioCandidate] = []
-                if await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions() {
-                    batch.append(AudioCandidate(
-                        id: "ext:\(track.id)",
-                        title: track.displayTitle,
-                        artist: track.displayArtist,
-                        duration: track.duration,
-                        source: .audioExtension,
-                        confidence: 0.99,
-                        videoID: track.youtubeVideoID,
-                        neteaseSongID: nil,
-                        bvid: nil,
-                        isLikelyNonOriginal: false
-                    ))
-                }
-                if CustomResolverConfig.isConfigured {
-                    batch.append(AudioCandidate(
-                        id: "custom:\(track.id)",
-                        title: track.displayTitle,
-                        artist: track.displayArtist,
-                        duration: track.duration,
-                        source: .custom,
-                        confidence: 0.98,
-                        videoID: track.youtubeVideoID,
-                        neteaseSongID: nil,
-                        bvid: nil,
-                        isLikelyNonOriginal: false
-                    ))
-                }
-                if !batch.isEmpty {
-                    continuation.yield(batch)
+                await withTaskGroup(of: [AudioCandidate].self) { group in
+                    group.addTask {
+                        guard await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions() else { return [] }
+                        return [AudioCandidate(
+                            id: "ext:\(track.id)",
+                            title: track.displayTitle,
+                            artist: track.displayArtist,
+                            duration: track.duration,
+                            source: .audioExtension,
+                            confidence: 0.99,
+                            videoID: track.youtubeVideoID,
+                            neteaseSongID: nil,
+                            bvid: nil,
+                            isLikelyNonOriginal: false
+                        )]
+                    }
+                    if CustomResolverConfig.isConfigured {
+                        group.addTask {
+                            [AudioCandidate(
+                                id: "custom:\(track.id)",
+                                title: track.displayTitle,
+                                artist: track.displayArtist,
+                                duration: track.duration,
+                                source: .custom,
+                                confidence: 0.98,
+                                videoID: track.youtubeVideoID,
+                                neteaseSongID: nil,
+                                bvid: nil,
+                                isLikelyNonOriginal: false
+                            )]
+                        }
+                    }
+                    group.addTask {
+                        await withTimeout(seconds: 9.0) {
+                            await BilibiliAudioResolver.searchCandidates(track: track, query: query)
+                        } ?? []
+                    }
+                    group.addTask {
+                        await withTimeout(seconds: 6.5) {
+                            await searchNetEaseCandidates(track: track, query: query)
+                        } ?? []
+                    }
+                    if NetworkRegionDetector.canUseOverseas {
+                        group.addTask {
+                            await withTimeout(seconds: 7.5) {
+                                async let ytmTask = searchYouTubeMusicCandidates(track: track, query: query)
+                                async let ytTask = searchInnerTubeCandidates(track: track, query: query)
+                                let (ytm, yt) = await (ytmTask, ytTask)
+                                var merged: [AudioCandidate] = []
+                                var seen = Set<String>()
+                                for item in ytm + yt {
+                                    let key = item.videoID ?? item.id
+                                    if seen.insert(key).inserted {
+                                        merged.append(item)
+                                    }
+                                }
+                                return merged
+                            } ?? []
+                        }
+                    }
+                    for await batch in group {
+                        if !batch.isEmpty {
+                            continuation.yield(batch)
+                        }
+                    }
                 }
                 continuation.finish()
             }

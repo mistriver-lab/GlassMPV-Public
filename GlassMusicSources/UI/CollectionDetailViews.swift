@@ -682,6 +682,7 @@ struct AppleMusicPlaylistDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
                 }
+                .frame(maxWidth: .infinity)
                 .background {
                     StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.86)) {
                         LinearGradient(
@@ -817,6 +818,7 @@ struct AppleMusicPlaylistDetailView: View {
                 }
             }.value
         }
+        .contentMargins(.top, 0, for: .scrollContent)
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }
@@ -1345,6 +1347,7 @@ struct SpotifyPlaylistDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
                 }
+                .frame(maxWidth: .infinity)
                 .background {
                     StretchyDetailHeaderBackground(topFillColor: dominantColor.opacity(0.92)) {
                         ZStack {
@@ -1473,6 +1476,7 @@ struct SpotifyPlaylistDetailView: View {
             }
             .padding(.bottom, 160)
         }
+        .contentMargins(.top, 0, for: .scrollContent)
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }

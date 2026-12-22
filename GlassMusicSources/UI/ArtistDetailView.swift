@@ -90,6 +90,7 @@ struct ArtistDetailView: View {
             }
             .padding(.bottom, 110)
         }
+        .contentMargins(.top, 0, for: .scrollContent)
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) {
             LocateNowPlayingButton(tracks: profile?.topTracks ?? [], proxy: scrollProxy)
@@ -242,27 +243,33 @@ struct ArtistDetailView: View {
         GeometryReader { geo in
             let minY = geo.frame(in: .global).minY
             let baseHeight: CGFloat = 360
-            let height = max(baseHeight, baseHeight + max(0, minY))
+            // Extend upward well past the status bar / pull-to-refresh bounce so overscroll never exposes a black strip
+            let topOvershoot: CGFloat = max(0, minY) + 120
+            let bgHeight = baseHeight + topOvershoot
             ZStack(alignment: .bottomLeading) {
-                if let url = profile?.artworkURL {
-                    ArtworkView(url: url, size: max(geo.size.width, height), cornerRadius: 0)
-                        .frame(width: geo.size.width, height: height, alignment: .top)
-                        .clipped()
-                } else {
-                    LinearGradient(
-                        colors: [Color.appleMusicPink.opacity(0.65), Color(red: 0.10, green: 0.09, blue: 0.14)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .frame(width: geo.size.width, height: height)
-                }
+                ZStack(alignment: .top) {
+                    if let url = profile?.artworkURL {
+                        ArtworkView(url: url, size: max(geo.size.width, bgHeight), cornerRadius: 0)
+                            .frame(width: geo.size.width, height: bgHeight, alignment: .top)
+                            .clipped()
+                    } else {
+                        LinearGradient(
+                            colors: [Color.appleMusicPink.opacity(0.65), Color(red: 0.10, green: 0.09, blue: 0.14)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .frame(width: geo.size.width, height: bgHeight)
+                    }
 
-                LinearGradient(
-                    colors: [Color.black.opacity(0.28), .clear, Color.black.opacity(0.22), Color.black.opacity(0.86)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(width: geo.size.width, height: height)
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.28), .clear, Color.black.opacity(0.22), Color.black.opacity(0.86)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(width: geo.size.width, height: bgHeight)
+                }
+                .frame(width: geo.size.width, height: bgHeight)
+                .offset(y: -topOvershoot)
 
                 HStack(alignment: .bottom, spacing: 14) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -317,7 +324,7 @@ struct ArtistDetailView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
             }
-            .offset(y: minY > 0 ? -minY : 0)
+            .frame(width: geo.size.width, height: baseHeight, alignment: .bottomLeading)
         }
         .frame(height: 360)
     }
