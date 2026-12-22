@@ -31,19 +31,19 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .bilibili: return URL(string: "https://passport.bilibili.com/login")!
         case .netease: return URL(string: "https://music.163.com/#/login")!
         case .qqMusic: return URL(string: "https://y.qq.com/")!
-        // 汽水音乐官网只有下载落地页，没有登录入口；改走抖音统一账号（与汽水共用 SSO / sessionid），
-        // 桌面版首页对未登录用户会自动弹出「扫码 / 手机号验证码」登录窗。
-        case .qishui: return URL(string: "https://www.douyin.com/")!
+        // 锚定 Coda 汽水登录方案：直接进入汽水音乐官方 Web 端（桌面模式），由 WKWebView 原生承载
+        // 官方 bdms / msToken / 短信验证码 / 汽水扫码及 2046 安全验证，自动采集 qishui.com 会话 Cookie。
+        case .qishui: return URL(string: "https://music.douyin.com/qishui")!
         }
     }
 
     /// Uses desktop browser mode for platforms with mobile "Download App" landing walls or QR flows.
-    /// Qishui (Douyin) uses mobile mode so users get phone + SMS code login instead of desktop QR
-    /// (Douyin officially blocks same-device photo-album QR scanning).
+    /// Qishui uses desktop mode so `music.douyin.com/qishui` opens the full web login modal
+    /// instead of a mobile "Download App" landing wall.
     var prefersDesktopMode: Bool {
         switch self {
-        case .bilibili, .qqMusic: return true
-        case .spotify, .youtube, .netease, .qishui: return false
+        case .bilibili, .qqMusic, .qishui: return true
+        case .spotify, .youtube, .netease: return false
         }
     }
 
@@ -60,7 +60,7 @@ enum LoginPlatform: String, CaseIterable, Identifiable, Sendable {
         case .qqMusic:
             return "推荐使用「扫码登录」避开密码风控；也可点右侧「QQ号同步」免密拉取公开歌单"
         case .qishui:
-            return "抖音官方禁止本机相册扫二维码；请使用「手机号 + 验证码」登录，或点右侧「手动导入」粘贴 Cookie"
+            return "已直连汽水音乐官方 Web 登录页（原生承载安全验证），支持手机号验证码/扫码，也可点右侧「手动导入」粘贴 sessionid"
         }
     }
 
@@ -274,8 +274,30 @@ final class AccountSyncManager: ObservableObject {
                 await BilibiliCookieStore.shared.invalidate()
                 await verifyBilibiliSession()
             }
+        } else if platform == .qishui {
+            Task {
+                await verifyQishuiSession()
+            }
         }
         refreshAuthStates()
+    }
+
+    /// Verifies Qishui session cookie via Luna PC user info endpoint and populates `qishuiAccountName`.
+    @discardableResult
+    func verifyQishuiSession() async -> Bool {
+        guard let cookie = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey), !cookie.isEmpty else {
+            qishuiAccountName = nil
+            return false
+        }
+        if let nickname = await QishuiSyncPlugin.verifySession(cookie: cookie) {
+            qishuiAccountName = nickname
+            syncStatusMessage = "汽水音乐已验证登录：\(nickname)"
+            await AppLogger.shared.log(.account, "Qishui login verified as \(nickname)")
+            return true
+        }
+        let hasSessionCookie = cookie.contains("sessionid=") || cookie.contains("sessionid_ss=")
+        await AppLogger.shared.log(.account, "Qishui profile verify returned empty (hasSession=\(hasSessionCookie))")
+        return hasSessionCookie
     }
 
     /// Verifies that the stored Bilibili SESSDATA actually authenticates via `/x/web-interface/nav`.
@@ -505,6 +527,123 @@ final class AccountSyncManager: ObservableObject {
         return msg
     }
 
+    // MARK: - Unified Cross-Platform Like Sync (Coda-style Aggregate + Live Writeback)
+
+    /// 实时把本地红心/取消红心同步到网易云音乐（仅当已登录且曲目具备/可匹配网易云 ID）。
+    @discardableResult
+    func syncNetEaseLikeStatus(track: Track, like: Bool) async -> Bool {
+        guard isNetEaseSignedIn, let cookie = AudioService.neteaseCookieHeader() else { return false }
+        var songID: String?
+        if track.id.hasPrefix("netease:") {
+            let raw = String(track.id.dropFirst("netease:".count)).filter(\.isNumber)
+            if !raw.isEmpty { songID = raw }
+        }
+        if songID == nil {
+            let candidates = await AggregatedSearchService.searchNetEaseSongs(query: "\(track.title) \(track.artist)", limit: 5)
+            let normTitle = track.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let hit = candidates.first(where: { $0.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normTitle }) {
+                let raw = String(hit.id.dropFirst("netease:".count)).filter(\.isNumber)
+                if !raw.isEmpty { songID = raw }
+            }
+        }
+        guard let sid = songID,
+              let url = URL(string: "https://music.163.com/api/radio/like?alg=itembased&trackId=\(sid)&like=\(like ? "true" : "false")&time=25") else {
+            return false
+        }
+        var req = AudioService.request(url: url, timeout: 8)
+        req.httpMethod = "POST"
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? Int) == 200 else {
+            return false
+        }
+        await AppLogger.shared.log(.account, "NetEase like writeback ok: \(track.displayTitle) like=\(like) id=\(sid)")
+        return true
+    }
+
+    /// 聚合同步所有已登录平台的「我喜欢 / 已点赞」歌曲到本地资料库（Spotify 双向 + 网易云/QQ/汽水拉取去重合并）。
+    @discardableResult
+    func syncAllPlatformLikes(library: LibraryStore, spotify: SpotifyService) async -> String {
+        isSyncing = true
+        defer { isSyncing = false }
+
+        var parts: [String] = []
+        var totalAdded = 0
+
+        // 1. Spotify（双向同步）
+        if spotify.isLoggedIn || spotify.accessToken != nil || SpotifyService.storedCookieHeader() != nil {
+            let spMsg = await spotify.syncLikesBothWays(library: library)
+            parts.append(spMsg)
+        }
+
+        // 2. 网易云音乐（「我喜欢的音乐」specialType == 5 或首位喜欢歌单）
+        if isNetEaseSignedIn, let cookie = AudioService.neteaseCookieHeader(),
+           let statusURL = URL(string: "https://music.163.com/api/nuser/account/get") {
+            var statusReq = AudioService.request(url: statusURL, timeout: 8)
+            statusReq.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            statusReq.setValue(cookie, forHTTPHeaderField: "Cookie")
+            if let (accData, _) = try? await URLSession.shared.data(for: statusReq),
+               let accResp = try? JSONDecoder().decode(NEAccountStatusResp.self, from: accData),
+               let uid = accResp.profile?.userId {
+                neteaseAccountName = accResp.profile?.nickname
+                if let plURL = URL(string: "https://music.163.com/api/user/playlist?uid=\(uid)&limit=10&offset=0") {
+                    var plReq = AudioService.request(url: plURL, timeout: 8)
+                    plReq.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+                    plReq.setValue(cookie, forHTTPHeaderField: "Cookie")
+                    if let (plData, _) = try? await URLSession.shared.data(for: plReq),
+                       let plResp = try? JSONDecoder().decode(NEUserPlaylistsResp.self, from: plData),
+                       let fav = (plResp.playlist ?? []).first(where: { $0.specialType == 5 || ($0.name?.contains("喜欢") ?? false) }) ?? plResp.playlist?.first,
+                       let pid = fav.id {
+                        let tracks = await AggregatedSearchService.fetchNetEasePlaylistTracks(playlistID: String(pid))
+                        if !tracks.isEmpty {
+                            let added = library.mergeLikedFromRemote(tracks)
+                            totalAdded += added
+                            parts.append("网易云 +\(added)/\(tracks.count)")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. QQ 音乐（「我喜欢」歌单）
+        if isQQMusicSignedIn, let cookie = KeychainStore.read(forKey: LoginPlatform.qqMusic.keychainKey), !cookie.isEmpty {
+            let uin = (extractCookieValue(named: "uin", from: cookie)
+                ?? extractCookieValue(named: "p_uin", from: cookie)
+                ?? extractCookieValue(named: "wxuin", from: cookie) ?? "").filter(\.isNumber)
+            if !uin.isEmpty {
+                let playlists = await QQMusicSyncPlugin.fetchUserPlaylists(uin: uin, cookie: cookie)
+                if let fav = playlists.first(where: { $0.name.contains("喜欢") || $0.name.contains("红心") }) ?? playlists.first,
+                   let detail = await QQMusicSyncPlugin.fetchPlaylistTracks(playlistID: fav.id, cookie: cookie),
+                   !detail.tracks.isEmpty {
+                    let added = library.mergeLikedFromRemote(detail.tracks)
+                    totalAdded += added
+                    parts.append("QQ音乐 +\(added)/\(detail.tracks.count)")
+                }
+            }
+        }
+
+        // 4. 汽水音乐（「我喜欢 / 收藏」）
+        if isQishuiSignedIn, let cookie = KeychainStore.read(forKey: LoginPlatform.qishui.keychainKey), !cookie.isEmpty {
+            let personal = await QishuiSyncPlugin.fetchPersonalPlaylists(cookie: cookie)
+            if let fav = personal.first(where: { $0.name.contains("喜欢") || $0.name.contains("收藏") }) ?? personal.first,
+               !fav.tracks.isEmpty {
+                let added = library.mergeLikedFromRemote(fav.tracks)
+                totalAdded += added
+                parts.append("汽水 +\(added)/\(fav.tracks.count)")
+            }
+        }
+
+        let summary = parts.isEmpty
+            ? "未检测到已登录平台，请先在账号管理中登录"
+            : "聚合喜欢同步完成（新增 \(totalAdded) 首）：\(parts.joined(separator: " · "))"
+        syncStatusMessage = summary
+        await AppLogger.shared.log(.account, summary)
+        return summary
+    }
+
     // MARK: - Sync Qishui Music Personal & Hot Feed
 
     func syncQishuiPlaylists(into library: LibraryStore) async -> String {
@@ -650,6 +789,6 @@ private struct NEAccountStatusResp: Decodable {
     var profile: Profile?
 }
 private struct NEUserPlaylistsResp: Decodable {
-    struct Item: Decodable { var id: Int?; var name: String? }
+    struct Item: Decodable { var id: Int?; var name: String?; var specialType: Int? }
     var playlist: [Item]?
 }

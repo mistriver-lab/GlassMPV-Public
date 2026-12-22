@@ -384,7 +384,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
             if host.contains("apps.apple.com") || host.contains("itunes.apple.com") || path.contains("/download") {
                 return .cancel
             }
-            if platform == .qishui && host.contains("douyin.com") && path == "/download" {
+            if platform == .qishui && (host.contains("douyin.com") || host.contains("qishui.com")) && (path == "/download" || path.contains("/app-download")) {
                 return .cancel
             }
             return .allow
@@ -493,8 +493,10 @@ private struct LoginWebViewContainer: UIViewRepresentable {
                     if deduped[cookie.name] == nil {
                         orderedNames.append(cookie.name)
                     }
-                    // Prefer root domain cookie (e.g. `.youtube.com`) when duplicates exist across subdomains.
-                    if deduped[cookie.name] == nil || domain == ".youtube.com" || domain == "youtube.com" {
+                    // Prefer root domain cookie (e.g. `.youtube.com` / `.qishui.com`) when duplicates exist across subdomains.
+                    if deduped[cookie.name] == nil
+                        || domain == ".youtube.com" || domain == "youtube.com"
+                        || (targetPlatform == .qishui && domain.contains("qishui.com")) {
                         deduped[cookie.name] = cookie.value
                     }
                 }

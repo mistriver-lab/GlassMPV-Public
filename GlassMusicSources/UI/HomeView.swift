@@ -534,46 +534,6 @@ struct HomeView: View {
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 16)
                 .padding(.horizontal, 20)
-            } else {
-                // Explicit one-tap Spotify playlist sync bar
-                HStack(spacing: 10) {
-                    if spotify.isSyncingPlaylists {
-                        ProgressView().controlSize(.small).tint(.white)
-                    } else {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .foregroundStyle(.white)
-                            .font(.title3)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(spotify.isSyncingPlaylists ? "正在同步 Spotify 歌单…" : "Spotify 歌单同步")
-                            .font(.caption.weight(.semibold))
-                        Text(spotify.syncProgressMessage ?? "一键将你的 Spotify 歌单与已点赞歌曲同步到资料库")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Button(spotify.isSyncingPlaylists ? "同步中" : "同步到资料库") {
-                        Task {
-                            let result = await spotify.syncPersonalPlaylists(into: library, fallbackFeed: spotifyHome)
-                            GlassToastCenter.shared.show(
-                                icon: result.hasPrefix("已同步") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                                title: result,
-                                tint: .white
-                            )
-                        }
-                    }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.white, in: Capsule())
-                    .disabled(spotify.isSyncingPlaylists)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .liquidGlassCard(cornerRadius: 14)
-                .padding(.horizontal, 20)
             }
 
             if isLoading && spotifyHome.isEmpty {

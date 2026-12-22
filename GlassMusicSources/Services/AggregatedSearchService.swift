@@ -726,7 +726,7 @@ enum AggregatedSearchService {
 
     // MARK: - NetEase Search Endpoints (type 1=song, 10=album, 100=artist, 1000=playlist)
 
-    private static func searchNetEaseSongs(query: String, limit: Int, offset: Int) async -> [Track] {
+    static func searchNetEaseSongs(query: String, limit: Int, offset: Int = 0) async -> [Track] {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=1&limit=\(limit)&offset=\(offset)") else {
             return []

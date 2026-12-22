@@ -141,7 +141,13 @@ final class YouTubeWebExtractor: NSObject {
             )
 
             timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                } catch {
+                    // Task cancelled (e.g. superseded by next track or finished cleanly) — do not log 0.0s false timeout.
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.activeContinuation != nil else { return }
                     let vid = self.activeVideoID

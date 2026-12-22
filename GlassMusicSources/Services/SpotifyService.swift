@@ -1321,11 +1321,10 @@ final class SpotifyService: ObservableObject {
             operationName: "libraryV3",
             variables: variables,
             defaultHash: SpotifyPathfinder.Hashes.libraryV3
-        ) {
-            let pfAlbums = SpotifyPathfinder.parseLibraryAlbumsJSON(root)
-            if !pfAlbums.isEmpty {
-                return pfAlbums
-            }
+        ), root["data"] != nil {
+            // Pathfinder libraryV3 succeeded — trust its result even when empty (0 saved albums)
+            // so we never hammer Web API GET /me/albums and trigger HTTP 429 cooldowns.
+            return SpotifyPathfinder.parseLibraryAlbumsJSON(root)
         }
         guard !isWebAPIRateLimited else { return [] }
         do {
@@ -2273,6 +2272,7 @@ enum SpotifyPathfinder {
         static let libraryV3 = "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"
         static let fetchPlaylist = "cd2275433b29f7316176e7b5b5e098ae7744724e1a52d63549c76636b3257749"
         static let addToLibrary = "a3c1ff58e6a36fec5fe1e3a193dc95d9071d96b9ba53c5ba9c1494fb1ee73915"
+        static let removeFromLibrary = "a3c1ff58e6a36fec5fe1e3a193dc95d9071d96b9ba53c5ba9c1494fb1ee73915"
         static let profileAttributes = "53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced"
         static let searchTracks = "bc1ca2fcd0ba1013a0fc88e6cc4f190af501851e3dafd3e1ef85840297694428"
     }
@@ -4226,19 +4226,30 @@ extension SpotifyService {
         return msg
     }
 
-    /// 取消本地红心时同步取消 Spotify 远端喜欢（PKCE `user-library-modify` 权限）。
+    /// 取消本地红心时同步取消 Spotify 远端喜欢（优先 Pathfinder `removeFromLibrary`，免疫 Web API 429）。
     @discardableResult
     func removeLikedTrackFromSpotify(_ track: Track) async -> Bool {
-        guard isLoggedIn || accessToken != nil || refreshToken != nil else { return false }
+        guard isLoggedIn || accessToken != nil || refreshToken != nil || storedCookieHeader() != nil else { return false }
         guard let trackID = await matchSpotifyTrackID(for: track) else { return false }
-        let res = await authorizedWrite(method: "DELETE", path: "/me/tracks", jsonBody: ["ids": [trackID]])
-        if res.ok {
+        var removed = false
+        if let pfResp = await pathfinderQuery(
+            operationName: "removeFromLibrary",
+            variables: ["uris": ["spotify:track:\(trackID)"]],
+            defaultHash: SpotifyPathfinder.Hashes.removeFromLibrary
+        ), (pfResp["errors"] as? [[String: Any]])?.isEmpty ?? true {
+            removed = true
+        }
+        if !removed {
+            let res = await authorizedWrite(method: "DELETE", path: "/me/tracks", jsonBody: ["ids": [trackID]])
+            removed = res.ok
+        }
+        if removed {
             cachedLikedTracks.removeAll { $0.id == track.id || Self.extractSpotifyTrackID(from: $0.id) == trackID }
             var pushedKeys = Set(UserDefaults.standard.stringArray(forKey: Self.pushedLikeKeysKey) ?? [])
             pushedKeys.remove(track.id)
             UserDefaults.standard.set(Array(pushedKeys), forKey: Self.pushedLikeKeysKey)
             await AppLogger.shared.log(.spotify, "Liked remove synced: \(track.displayTitle) (\(trackID))")
         }
-        return res.ok
+        return removed
     }
 }

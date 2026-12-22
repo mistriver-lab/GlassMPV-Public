@@ -3,6 +3,13 @@
 // MARK: - Plugin Center View (Spotube-style Modular Sync & Provider Hub)
 
 struct PluginsCenterView: View {
+    private enum CenterTab: String, CaseIterable, Identifiable {
+        case accounts = "账号"
+        case extensions = "扩展"
+        case cloud = "云同步"
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
@@ -11,6 +18,8 @@ struct PluginsCenterView: View {
     @StateObject private var extensions = GlassExtensionManager.shared
     @Environment(\.openURL) private var openURL
 
+    @State private var selectedTab: CenterTab = .accounts
+    @State private var didSelectInitialTab = false
     @State private var loginPlatform: LoginPlatform?
     @State private var repoURLInput: String = ""
     @State private var pinnedCount: Int = PinnedSourceStore.allPinned().count
@@ -18,6 +27,17 @@ struct PluginsCenterView: View {
 
     var body: some View {
         List {
+            Section {
+                Picker("管理视图", selection: $selectedTab) {
+                    ForEach(CenterTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
             if let msg = statusBanner ?? extensions.statusMessage ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage {
                 Section {
                     HStack(spacing: 10) {
@@ -33,387 +53,16 @@ struct PluginsCenterView: View {
                 }
             }
 
-            // MARK: 扩展中心（纯空壳核心：音源与平台扩展均按需安装）
-            Section {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("GlassMusic 官方扩展源")
-                            .font(.subheadline.weight(.semibold))
-                        Text(extensions.repositories.contains { $0.url == GlassExtensionManager.officialRepositoryURL }
-                             ? "已订阅官方源，可在下方按需安装音源与各平台扩展"
-                             : "一键订阅官方源，获取免登录聚合音源与各平台登录/首页扩展")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(extensions.repositories.contains { $0.url == GlassExtensionManager.officialRepositoryURL } ? "刷新源" : "订阅官方源") {
-                        Task {
-                            do {
-                                _ = try await extensions.syncOfficialRepository()
-                                statusBanner = extensions.statusMessage
-                            } catch {
-                                statusBanner = error.localizedDescription
-                            }
-                        }
-                    }
-                    .buttonStyle(WhitePillButtonStyle())
-                    .controlSize(.small)
-                    .tint(Color.appleMusicPink)
-                    .disabled(extensions.isWorking)
-                }
-                .padding(.vertical, 2)
-
-                if !extensions.isOfficialAggregatorInstalled {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("快捷安装：官方免登录聚合音源")
-                                .font(.subheadline.weight(.semibold))
-                            Text("纯空壳模式无内置音源，安装后即可播放全平台曲目")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("一键安装") {
-                            Task {
-                                do {
-                                    _ = try await extensions.installOfficialAggregator()
-                                    statusBanner = extensions.statusMessage
-                                } catch {
-                                    statusBanner = error.localizedDescription
-                                }
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(Color.appleMusicPink)
-                        .disabled(extensions.isWorking)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                HStack(spacing: 8) {
-                    TextField("粘贴第三方扩展源 index.json 地址", text: $repoURLInput)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("订阅") {
-                        let target = repoURLInput
-                        Task {
-                            do {
-                                _ = try await extensions.addOrRefreshRepository(urlString: target)
-                                repoURLInput = ""
-                                statusBanner = extensions.statusMessage
-                            } catch {
-                                statusBanner = error.localizedDescription
-                            }
-                        }
-                    }
-                    .buttonStyle(WhitePillButtonStyle())
-                    .controlSize(.small)
-                    .tint(Color.appleMusicPink)
-                    .disabled(repoURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || extensions.isWorking)
-                }
-
-                if extensions.audioSourceExtensions.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "waveform.slash")
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("未安装播放音源扩展")
-                                .font(.subheadline.weight(.semibold))
-                            Text("纯空壳模式下不内置任何音源，安装音源扩展后方可播放。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                } else {
-                    ForEach(Array(extensions.audioSourceExtensions.enumerated()), id: \.element.id) { idx, ext in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("\(idx + 1). \(ext.manifest.displayName)")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(ext.manifest.isStandaloneAudioSource ? "纯音源·免登录" : "音源轨道")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.black)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.appleMusicPink, in: Capsule())
-                                }
-                                Text("v\(ext.manifest.version)\(ext.manifest.author.map { " · \($0)" } ?? "")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if idx > 0 {
-                                Button("置顶") {
-                                    extensions.moveAudioExtensionToTop(id: ext.id)
-                                    player.reloadCurrentTrackWithNewPriority()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                            }
-                            Toggle("", isOn: Binding(
-                                get: { ext.isAudioEnabled },
-                                set: { extensions.setAudioEnabled($0, for: ext.id) }
-                            ))
-                            .labelsHidden()
-                            .tint(Color.appleMusicPink)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button("卸载", role: .destructive) {
-                                extensions.uninstall(id: ext.id)
-                            }
-                        }
-                    }
-                }
-
-                if !extensions.catalogExtensions.isEmpty {
-                    ForEach(extensions.catalogExtensions) { ext in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(ext.manifest.displayName)
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("平台与首页")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.indigo, in: Capsule())
-                                }
-                                Text("v\(ext.manifest.version) · 控制该平台登录页与首页频道显示")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { ext.isCatalogEnabled },
-                                set: { extensions.setCatalogEnabled($0, for: ext.id) }
-                            ))
-                            .labelsHidden()
-                            .tint(.indigo)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button("卸载", role: .destructive) {
-                                extensions.uninstall(id: ext.id)
-                            }
-                        }
-                    }
-                }
-
-                ForEach(extensions.repositories) { repo in
-                    DisclosureGroup("\(repo.name)（\(repo.entries.count) 个扩展）") {
-                        ForEach(repo.entries) { entry in
-                            let installedExt = extensions.installed.first { $0.id == entry.id }
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text("\(entry.name) v\(entry.version)")
-                                            .font(.subheadline.weight(.medium))
-                                        if let tag = entry.tag, !tag.isEmpty {
-                                            Text(tag)
-                                                .font(.system(size: 9, weight: .bold))
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.white.opacity(0.1), in: Capsule())
-                                        }
-                                    }
-                                    if let desc = entry.description, !desc.isEmpty {
-                                        Text(desc)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                Spacer()
-                                Button(installedExt == nil ? "安装" : (installedExt?.manifest.version == entry.version ? "重装" : "更新")) {
-                                    Task {
-                                        do {
-                                            _ = try await extensions.install(entry: entry, from: repo.url)
-                                            statusBanner = extensions.statusMessage
-                                        } catch {
-                                            statusBanner = error.localizedDescription
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .tint(Color.appleMusicPink)
-                                .disabled(extensions.isWorking)
-                            }
-                        }
-                        HStack(spacing: 16) {
-                            Button("刷新此源") {
-                                Task {
-                                    do {
-                                        _ = try await extensions.addOrRefreshRepository(urlString: repo.url)
-                                        statusBanner = extensions.statusMessage
-                                    } catch {
-                                        statusBanner = error.localizedDescription
-                                    }
-                                }
-                            }
-                            .font(.caption)
-                            .disabled(extensions.isWorking)
-
-                            Button("移除此订阅源", role: .destructive) {
-                                extensions.removeRepository(url: repo.url)
-                            }
-                            .font(.caption)
-                        }
-                    }
-                }
-
-                if pinnedCount > 0 {
-                    Button(role: .destructive) {
-                        PinnedSourceStore.clearAll()
-                        pinnedCount = 0
-                        statusBanner = "已清空所有单曲换源记忆"
-                    } label: {
-                        HStack {
-                            Label("清除单曲换源记忆（已记住 \(pinnedCount) 首）", systemImage: "pin.slash")
-                            Spacer()
-                        }
-                    }
-                }
-            } header: {
-                Text("扩展中心（纯空壳模式 · 音源与平台解耦）")
-            } footer: {
-                Text("装包默认零内置音源、零平台入口：安装「音源扩展」解锁音频播放，安装对应「平台扩展」解锁该平台的首页频道与账号登录。")
-            }
-
-            // MARK: 已安装平台的账号登录与个人歌单同步（仅随对应平台扩展动态显示）
-            Section {
-                if extensions.enabledLoginPlatforms.isEmpty {
-                    HStack(spacing: 12) {
-                        Image(systemName: "puzzlepiece.extension")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("尚未安装平台扩展")
-                                .font(.subheadline.weight(.semibold))
-                            Text("在上方扩展中心安装对应平台扩展（如网易云、QQ音乐、汽水音乐、Spotify、YouTube、Bilibili）后，此处将显示登录入口并在首页启用对应频道。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } else {
-                    ForEach(extensions.enabledLoginPlatforms) { platform in
-                        let signedIn = isSignedIn(platform)
-                        HStack(spacing: 12) {
-                            Image(systemName: platform.iconName)
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(platformColor(platform), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(platform.title)
-                                    .font(.headline)
-                                Text(accountSubtitle(platform))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if signedIn {
-                                if platform == .youtube && accounts.isYouTubeSessionIncomplete {
-                                    Button("重新登录") {
-                                        loginPlatform = .youtube
-                                    }
-                                    .buttonStyle(WhitePillButtonStyle())
-                                    .controlSize(.small)
-                                    .tint(.orange)
-                                } else {
-                                    Button("同步歌单") {
-                                        Task {
-                                            switch platform {
-                                            case .netease:
-                                                statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
-                                            case .bilibili:
-                                                statusBanner = await accounts.syncBilibiliFavorites(into: library)
-                                            case .spotify:
-                                                statusBanner = await spotify.syncPersonalPlaylists(into: library)
-                                            case .youtube:
-                                                statusBanner = "YouTube 完整会话已就绪（含 LOGIN_INFO + SAPISID）"
-                                            case .qqMusic:
-                                                statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
-                                            case .qishui:
-                                                statusBanner = await accounts.syncQishuiPlaylists(into: library)
-                                            }
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .tint(Color.appleMusicPink)
-                                }
-                                Button("退出", role: .destructive) {
-                                    accounts.signOut(platform)
-                                    if platform == .spotify {
-                                        spotify.signOut()
-                                    }
-                                    statusBanner = "已退出 \(platform.title)"
-                                }
-                                .buttonStyle(.borderless)
-                                .font(.caption)
-                            } else {
-                                Button("一键登录") {
-                                    loginPlatform = platform
-                                }
-                                .buttonStyle(WhitePillButtonStyle())
-                                .controlSize(.small)
-                                .tint(Color.appleMusicPink)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            } header: {
-                Text("平台账号登录与歌单同步")
-            } footer: {
-                Text("仅显示已安装并启用的平台扩展对应的登录入口，凭证加密保存于 iOS Keychain。")
-            }
-
-            // MARK: WebDAV 跨设备云同步
-            Section {
-                TextField("WebDAV 目录地址（如坚果云 / Alist）", text: $accounts.webdavURL)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                TextField("用户名 / 邮箱", text: $accounts.webdavUsername)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                SecureField("应用密码（存 Keychain）", text: $accounts.webdavPassword)
-                HStack(spacing: 12) {
-                    Button {
-                        Task { statusBanner = await accounts.uploadLibraryToWebDAV(library) }
-                    } label: {
-                        Label("备份到云端", systemImage: "icloud.and.arrow.up")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(WhitePillButtonStyle())
-                    .tint(Color.appleMusicPink)
-                    .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
-
-                    Button {
-                        Task { statusBanner = await accounts.pullLibraryFromWebDAV(library) }
-                    } label: {
-                        Label("从云端合并", systemImage: "icloud.and.arrow.down")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
-                }
-            } header: {
-                Text("WebDAV 跨设备云同步")
-            } footer: {
-                Text("专为无签自签 IPA 打造，无需 iCloud 付费容器即可跨设备双向同步所有歌单、红心收藏与黑名单。")
+            switch selectedTab {
+            case .accounts:
+                accountsTabSections
+            case .extensions:
+                extensionsTabSections
+            case .cloud:
+                cloudTabSections
             }
         }
-        .navigationTitle("扩展与账号中心")
+        .navigationTitle("账号与扩展中心")
         .sheet(item: $loginPlatform) { platform in
             WebLoginSheet(
                 platform: platform,
@@ -454,6 +103,16 @@ struct PluginsCenterView: View {
                     } else {
                         statusBanner = "已保存 YouTube Cookie，但缺少 LOGIN_INFO，若播放仍受限请重新网页登录至 YouTube 首页"
                     }
+                } else if platform == .qishui {
+                    statusBanner = "汽水音乐凭证已保存，正在校验账号资料…"
+                    Task {
+                        let ok = await accounts.verifyQishuiSession()
+                        if ok {
+                            statusBanner = "汽水音乐登录成功：\(accounts.qishuiAccountName ?? "已连接")"
+                        } else {
+                            statusBanner = "已保存汽水音乐会话 Cookie（如需拉取完整个人歌单，请确保在汽水网页登录完成）"
+                        }
+                    }
                 } else {
                     statusBanner = "\(platform.title) 登录成功，凭证已安全保存至 Keychain"
                 }
@@ -462,6 +121,530 @@ struct PluginsCenterView: View {
         .onAppear {
             accounts.refreshAuthStates()
             pinnedCount = PinnedSourceStore.allPinned().count
+            if !didSelectInitialTab {
+                didSelectInitialTab = true
+                // 空壳首次进入若未装任何平台或音源扩展，直接落到「扩展」Tab 引导安装
+                selectedTab = (extensions.enabledLoginPlatforms.isEmpty || extensions.audioSourceExtensions.isEmpty)
+                    ? .extensions
+                    : .accounts
+            }
+        }
+    }
+
+    // MARK: - Tab 1: 账号管理（Coda 风格清晰账号卡片 + 聚合喜欢同步）
+
+    @ViewBuilder
+    private var accountsTabSections: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: "heart.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.appleMusicPink)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("跨平台聚合喜欢同步")
+                        .font(.subheadline.weight(.semibold))
+                    Text("本地已收藏 \(library.likedTracks.count) 首 · 同步 Spotify 双向红心及网易云/QQ/汽水「我喜欢」")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                Button(accounts.isSyncing ? "同步中" : "立即同步") {
+                    Task {
+                        statusBanner = await accounts.syncAllPlatformLikes(library: library, spotify: spotify)
+                    }
+                }
+                .buttonStyle(WhitePillButtonStyle())
+                .controlSize(.small)
+                .tint(Color.appleMusicPink)
+                .disabled(accounts.isSyncing)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("喜欢与收藏聚合")
+        }
+
+        Section {
+            if extensions.enabledLoginPlatforms.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "puzzlepiece.extension")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("尚未安装平台扩展")
+                                .font(.subheadline.weight(.semibold))
+                            Text("纯空壳模式下，请先在「扩展」标签安装对应平台扩展（网易云、QQ音乐、汽水音乐、Spotify、YouTube、Bilibili），再在此登录管理账号。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        selectedTab = .extensions
+                    } label: {
+                        Label("前往扩展中心安装平台扩展", systemImage: "arrow.right.circle.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.appleMusicPink)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 4)
+            } else {
+                ForEach(extensions.enabledLoginPlatforms) { platform in
+                    accountCardRow(for: platform)
+                }
+            }
+        } header: {
+            HStack {
+                Text("已启用平台账号（\(extensions.enabledLoginPlatforms.count)）")
+                Spacer()
+                Button("管理平台扩展") {
+                    selectedTab = .extensions
+                }
+                .font(.caption.weight(.semibold))
+                .textCase(nil)
+            }
+        } footer: {
+            Text("仅显示已安装并启用的平台扩展对应的账号；凭证加密保存于 iOS Keychain，歌单同步与红心聚合互不干扰。")
+        }
+    }
+
+    @ViewBuilder
+    private func accountCardRow(for platform: LoginPlatform) -> some View {
+        let signedIn = isSignedIn(platform)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: platform.iconName)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(platformColor(platform), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(platform.title)
+                            .font(.headline)
+                        Text(signedIn ? "已连接" : "未登录")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(signedIn ? Color.green : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((signedIn ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+                    }
+                    Text(accountSubtitle(platform))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if !signedIn {
+                    Button("登录") {
+                        loginPlatform = platform
+                    }
+                    .buttonStyle(WhitePillButtonStyle())
+                    .controlSize(.small)
+                    .tint(Color.appleMusicPink)
+                }
+            }
+
+            if signedIn {
+                HStack(spacing: 8) {
+                    if platform == .youtube && accounts.isYouTubeSessionIncomplete {
+                        Button("重新登录") {
+                            loginPlatform = .youtube
+                        }
+                        .buttonStyle(WhitePillButtonStyle())
+                        .controlSize(.small)
+                        .tint(.orange)
+                    } else {
+                        Button("同步歌单") {
+                            Task {
+                                switch platform {
+                                case .netease:
+                                    statusBanner = await accounts.syncNetEasePersonalPlaylists(into: library)
+                                case .bilibili:
+                                    statusBanner = await accounts.syncBilibiliFavorites(into: library)
+                                case .spotify:
+                                    statusBanner = await spotify.syncPersonalPlaylists(into: library)
+                                case .youtube:
+                                    statusBanner = "YouTube 完整会话已就绪（含 LOGIN_INFO + SAPISID）"
+                                case .qqMusic:
+                                    statusBanner = await accounts.syncQQMusicPersonalPlaylists(into: library)
+                                case .qishui:
+                                    statusBanner = await accounts.syncQishuiPlaylists(into: library)
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(Color.appleMusicPink)
+                    }
+
+                    if platform == .qishui {
+                        Button("校验登录态") {
+                            Task {
+                                let ok = await accounts.verifyQishuiSession()
+                                statusBanner = ok
+                                    ? "汽水音乐会话有效：\(accounts.qishuiAccountName ?? "已连接")"
+                                    : "汽水音乐会话已过期或未生效，请重新登录"
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Spacer()
+
+                    Button("重新登录") {
+                        loginPlatform = platform
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    Button("退出", role: .destructive) {
+                        accounts.signOut(platform)
+                        if platform == .spotify {
+                            spotify.signOut()
+                        }
+                        statusBanner = "已退出 \(platform.title)"
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Tab 2: 扩展中心（保留纯空壳特色 · 音源 / 平台 / 订阅源三层分明）
+
+    @ViewBuilder
+    private var extensionsTabSections: some View {
+        // 2.1 播放音源扩展
+        Section {
+            if !extensions.isOfficialAggregatorInstalled {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("快捷安装：官方免登录聚合音源")
+                            .font(.subheadline.weight(.semibold))
+                        Text("纯空壳模式无内置音源，安装后即可播放全平台曲目")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("一键安装") {
+                        Task {
+                            do {
+                                _ = try await extensions.installOfficialAggregator()
+                                statusBanner = extensions.statusMessage
+                            } catch {
+                                statusBanner = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(WhitePillButtonStyle())
+                    .controlSize(.small)
+                    .tint(Color.appleMusicPink)
+                    .disabled(extensions.isWorking)
+                }
+                .padding(.vertical, 2)
+            }
+
+            if extensions.audioSourceExtensions.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform.slash")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("未安装播放音源扩展")
+                            .font(.subheadline.weight(.semibold))
+                        Text("装包默认零内置音源，安装音源扩展后方可播放。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+            } else {
+                ForEach(Array(extensions.audioSourceExtensions.enumerated()), id: \.element.id) { idx, ext in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("\(idx + 1). \(ext.manifest.displayName)")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(ext.manifest.isStandaloneAudioSource ? "纯音源·免登录" : "音源轨道")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.appleMusicPink, in: Capsule())
+                            }
+                            Text("v\(ext.manifest.version)\(ext.manifest.author.map { " · \($0)" } ?? "")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if idx > 0 {
+                            Button("置顶") {
+                                extensions.moveAudioExtensionToTop(id: ext.id)
+                                player.reloadCurrentTrackWithNewPriority()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { ext.isAudioEnabled },
+                            set: { extensions.setAudioEnabled($0, for: ext.id) }
+                        ))
+                        .labelsHidden()
+                        .tint(Color.appleMusicPink)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button("卸载", role: .destructive) {
+                            extensions.uninstall(id: ext.id)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("播放音源扩展（纯空壳核心 · 优先级从上到下）")
+        }
+
+        // 2.2 平台与首页扩展
+        Section {
+            if extensions.catalogExtensions.isEmpty {
+                Text("暂未安装平台扩展，可在下方官方扩展源中按需安装。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(extensions.catalogExtensions) { ext in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(ext.manifest.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("平台频道")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo, in: Capsule())
+                            }
+                            Text("v\(ext.manifest.version) · 控制该平台首页频道与账号入口")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let rawPlatform = ext.manifest.resolvedPlatformID,
+                           let platform = LoginPlatform(rawValue: rawPlatform),
+                           ext.isCatalogEnabled {
+                            Button(isSignedIn(platform) ? "已登录" : "去登录") {
+                                if isSignedIn(platform) {
+                                    selectedTab = .accounts
+                                } else {
+                                    loginPlatform = platform
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(isSignedIn(platform) ? .green : Color.appleMusicPink)
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { ext.isCatalogEnabled },
+                            set: { extensions.setCatalogEnabled($0, for: ext.id) }
+                        ))
+                        .labelsHidden()
+                        .tint(.indigo)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button("卸载", role: .destructive) {
+                            extensions.uninstall(id: ext.id)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("平台与首页扩展（决定首页频道与登录入口）")
+        }
+
+        // 2.3 扩展源与市场
+        Section {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GlassMusic 官方扩展源")
+                        .font(.subheadline.weight(.semibold))
+                    Text(extensions.repositories.contains { $0.url == GlassExtensionManager.officialRepositoryURL }
+                         ? "已订阅官方源，可展开下方目录按需安装或更新"
+                         : "一键订阅官方源，获取免登录聚合音源与各平台扩展")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(extensions.repositories.contains { $0.url == GlassExtensionManager.officialRepositoryURL } ? "刷新源" : "订阅官方源") {
+                    Task {
+                        do {
+                            _ = try await extensions.syncOfficialRepository()
+                            statusBanner = extensions.statusMessage
+                        } catch {
+                            statusBanner = error.localizedDescription
+                        }
+                    }
+                }
+                .buttonStyle(WhitePillButtonStyle())
+                .controlSize(.small)
+                .tint(Color.appleMusicPink)
+                .disabled(extensions.isWorking)
+            }
+            .padding(.vertical, 2)
+
+            HStack(spacing: 8) {
+                TextField("粘贴第三方扩展源 index.json 地址", text: $repoURLInput)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                Button("订阅") {
+                    let target = repoURLInput
+                    Task {
+                        do {
+                            _ = try await extensions.addOrRefreshRepository(urlString: target)
+                            repoURLInput = ""
+                            statusBanner = extensions.statusMessage
+                        } catch {
+                            statusBanner = error.localizedDescription
+                        }
+                    }
+                }
+                .buttonStyle(WhitePillButtonStyle())
+                .controlSize(.small)
+                .tint(Color.appleMusicPink)
+                .disabled(repoURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || extensions.isWorking)
+            }
+
+            ForEach(extensions.repositories) { repo in
+                DisclosureGroup("\(repo.name)（\(repo.entries.count) 个扩展）") {
+                    ForEach(repo.entries) { entry in
+                        let installedExt = extensions.installed.first { $0.id == entry.id }
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("\(entry.name) v\(entry.version)")
+                                        .font(.subheadline.weight(.medium))
+                                    if let tag = entry.tag, !tag.isEmpty {
+                                        Text(tag)
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.white.opacity(0.1), in: Capsule())
+                                    }
+                                }
+                                if let desc = entry.description, !desc.isEmpty {
+                                    Text(desc)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            Button(installedExt == nil ? "安装" : (installedExt?.manifest.version == entry.version ? "重装" : "更新")) {
+                                Task {
+                                    do {
+                                        _ = try await extensions.install(entry: entry, from: repo.url)
+                                        statusBanner = extensions.statusMessage
+                                    } catch {
+                                        statusBanner = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(Color.appleMusicPink)
+                            .disabled(extensions.isWorking)
+                        }
+                    }
+                    HStack(spacing: 16) {
+                        Button("刷新此源") {
+                            Task {
+                                do {
+                                    _ = try await extensions.addOrRefreshRepository(urlString: repo.url)
+                                    statusBanner = extensions.statusMessage
+                                } catch {
+                                    statusBanner = error.localizedDescription
+                                }
+                            }
+                        }
+                        .font(.caption)
+                        .disabled(extensions.isWorking)
+
+                        Button("移除此订阅源", role: .destructive) {
+                            extensions.removeRepository(url: repo.url)
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        } header: {
+            Text("扩展源与市场")
+        } footer: {
+            Text("音源与平台彻底解耦：安装音源扩展解锁全网播放，安装平台扩展解锁该平台首页频道与账号登录。")
+        }
+    }
+
+    // MARK: - Tab 3: 云同步与缓存维护
+
+    @ViewBuilder
+    private var cloudTabSections: some View {
+        Section {
+            TextField("WebDAV 目录地址（如坚果云 / Alist）", text: $accounts.webdavURL)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            TextField("用户名 / 邮箱", text: $accounts.webdavUsername)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            SecureField("应用密码（存 Keychain）", text: $accounts.webdavPassword)
+            HStack(spacing: 12) {
+                Button {
+                    Task { statusBanner = await accounts.uploadLibraryToWebDAV(library) }
+                } label: {
+                    Label("备份到云端", systemImage: "icloud.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(WhitePillButtonStyle())
+                .tint(Color.appleMusicPink)
+                .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
+
+                Button {
+                    Task { statusBanner = await accounts.pullLibraryFromWebDAV(library) }
+                } label: {
+                    Label("从云端合并", systemImage: "icloud.and.arrow.down")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!accounts.isWebDAVConfigured || accounts.isSyncing)
+            }
+        } header: {
+            Text("WebDAV 跨设备云同步")
+        } footer: {
+            Text("专为无签自签 IPA 打造，无需 iCloud 付费容器即可跨设备双向同步所有歌单、红心收藏与黑名单。")
+        }
+
+        Section("音源缓存维护") {
+            if pinnedCount > 0 {
+                Button(role: .destructive) {
+                    PinnedSourceStore.clearAll()
+                    pinnedCount = 0
+                    statusBanner = "已清空所有单曲换源记忆"
+                } label: {
+                    HStack {
+                        Label("清除单曲换源记忆（已记住 \(pinnedCount) 首）", systemImage: "pin.slash")
+                        Spacer()
+                    }
+                }
+            } else {
+                Text("暂无单曲换源记忆")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

@@ -155,17 +155,21 @@ struct ContentView: View {
             player.recentTrackIDsProvider = {
                 library.recentTracks.map(\.id)
             }
-            // Spotify 红心双向同步：本地新增/取消红心实时推送；启动后延迟拉取并回写。
+            // 多平台红心双向同步：本地新增/取消红心实时推送回 Spotify & 网易云；启动后延迟聚合同步所有已登录平台。
             library.onLikeAdded = { track in
-                Task { await spotify.pushLikedTracksToSpotify([track]) }
+                Task {
+                    await spotify.pushLikedTracksToSpotify([track])
+                    await AccountSyncManager.shared.syncNetEaseLikeStatus(track: track, like: true)
+                }
             }
             library.onLikeRemoved = { track in
-                Task { await spotify.removeLikedTrackFromSpotify(track) }
+                Task {
+                    await spotify.removeLikedTrackFromSpotify(track)
+                    await AccountSyncManager.shared.syncNetEaseLikeStatus(track: track, like: false)
+                }
             }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            if spotify.isLoggedIn {
-                await spotify.syncLikesBothWays(library: library)
-            }
+            await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
             FullPlayerView(namespace: playerNamespace) {
@@ -222,26 +226,24 @@ struct SettingsView: View {
                         }
                     }
 
-                    if spotify.isLoggedIn {
-                        Button {
-                            guard !isSyncingLikes else { return }
-                            isSyncingLikes = true
-                            Task {
-                                likeSyncNotice = await spotify.syncLikesBothWays(library: library)
-                                isSyncingLikes = false
-                            }
-                        } label: {
-                            HStack {
-                                Label("双向同步 Spotify 已点赞歌曲", systemImage: "arrow.triangle.2.circlepath")
-                                Spacer()
-                                if isSyncingLikes { ProgressView() }
-                            }
+                    Button {
+                        guard !isSyncingLikes else { return }
+                        isSyncingLikes = true
+                        Task {
+                            likeSyncNotice = await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
+                            isSyncingLikes = false
                         }
-                        if let notice = likeSyncNotice {
-                            Text(notice)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    } label: {
+                        HStack {
+                            Label("聚合同步各平台已喜欢歌曲", systemImage: "heart.circle.fill")
+                            Spacer()
+                            if isSyncingLikes { ProgressView() }
                         }
+                    }
+                    if let notice = likeSyncNotice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 

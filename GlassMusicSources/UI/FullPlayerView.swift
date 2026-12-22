@@ -215,6 +215,12 @@ struct FullPlayerView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     @State private var showLyrics = false
+    @State private var dismissDragOffset: CGFloat = 0
+    @State private var isVerticalDismissActive = false
+
+    private var dismissProgress: CGFloat {
+        min(max(dismissDragOffset / 340, 0), 1)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -223,16 +229,23 @@ struct FullPlayerView: View {
                 screenSize: geo.size,
                 safeAreaInsets: geo.safeAreaInsets,
                 showLyrics: $showLyrics,
-                isDismissDragging: false,
+                isDismissDragging: dismissDragOffset > 1,
                 onCollapseSmoothly: {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onCollapse()
                 },
-                onHeaderDragChanged: { _ in },
+                onHeaderDragChanged: { dy in
+                    dismissDragOffset = max(0, dy)
+                },
                 onHeaderDragEnded: { dy, predicted in
-                    if dy > 105 || predicted > 220 {
+                    if dy > 90 || predicted > 200 {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        dismissDragOffset = 0
                         onCollapse()
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            dismissDragOffset = 0
+                        }
                     }
                 },
                 onCollapseAndNavigate: { navigate in
@@ -240,6 +253,39 @@ struct FullPlayerView: View {
                 }
             )
             .frame(width: geo.size.width, height: geo.size.height)
+            .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 1 ? 32 * dismissProgress : 0, style: .continuous))
+            .scaleEffect(1.0 - 0.04 * dismissProgress)
+            .offset(y: dismissDragOffset)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in
+                        // 歌词页保留给内部 ScrollView 与顶部拖拽条，避免和滚动歌词冲突
+                        guard !showLyrics else { return }
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        if !isVerticalDismissActive {
+                            // 仅在明确向下滑动时接管（不抢封面左右滑切歌）
+                            guard dy > 14, dy > abs(dx) * 1.25 else { return }
+                            isVerticalDismissActive = true
+                        }
+                        dismissDragOffset = max(0, dy)
+                    }
+                    .onEnded { value in
+                        guard isVerticalDismissActive else { return }
+                        isVerticalDismissActive = false
+                        let dy = value.translation.height
+                        let predicted = value.predictedEndTranslation.height
+                        if dy > 90 || predicted > 200 {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismissDragOffset = 0
+                            onCollapse()
+                        } else {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                dismissDragOffset = 0
+                            }
+                        }
+                    }
+            )
         }
         .ignoresSafeArea()
     }

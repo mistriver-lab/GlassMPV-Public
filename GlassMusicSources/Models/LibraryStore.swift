@@ -156,17 +156,39 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// 把远端（如 Spotify）已点赞歌曲并入本地红心，返回新增数量。
+    /// 把远端（Spotify / 网易云 / QQ音乐 / 汽水等）已点赞歌曲幂等并入本地红心，
+    /// 同时按 ID 与标准化「歌名+歌手」跨平台去重，返回新增数量。
     @discardableResult
     func mergeLikedFromRemote(_ tracks: [Track]) -> Int {
         var ids = Set(likedTracks.map(\.id))
+        var signatures = Set(likedTracks.map { Self.likeMatchSignature(for: $0) })
         var added = 0
-        for t in tracks where ids.insert(t.id).inserted {
+        for t in tracks {
+            let sig = Self.likeMatchSignature(for: t)
+            guard !ids.contains(t.id), !signatures.contains(sig) else { continue }
+            ids.insert(t.id)
+            signatures.insert(sig)
             likedTracks.append(t)
             added += 1
         }
         if added > 0 { save() }
         return added
+    }
+
+    private static func likeMatchSignature(for track: Track) -> String {
+        let normalize: (String) -> String = { raw in
+            raw.lowercased()
+                .replacingOccurrences(of: #"\s*\([^)]*\)"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s*（[^）]*）"#, with: "", options: .regularExpression)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .joined()
+        }
+        let title = normalize(track.title)
+        let primaryArtist = track.artist
+            .components(separatedBy: CharacterSet(charactersIn: "/,&、"))
+            .first
+            .map(normalize) ?? normalize(track.artist)
+        return "\(title)||\(primaryArtist)"
     }
 
     // MARK: - Local playlists

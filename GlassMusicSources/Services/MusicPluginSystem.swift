@@ -1159,6 +1159,51 @@ enum QishuiSyncPlugin {
         }
     }
 
+    /// Verifies a Qishui / Douyin session cookie via Luna PC user-info endpoints (Coda-aligned validation).
+    /// Returns the account nickname when the session is valid, or nil if expired / unauthenticated.
+    static func verifySession(cookie: String) async -> String? {
+        let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let endpoints = [
+            "https://api.qishui.com/luna/pc/user/info",
+            "https://beta-luna.douyin.com/luna/pc/user/info",
+            "https://music.douyin.com/luna/pc/user/info"
+        ]
+        for ep in endpoints {
+            guard let url = URL(string: ep) else { continue }
+            var req = AudioService.request(url: url, timeout: 8)
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://music.douyin.com/qishui", forHTTPHeaderField: "Referer")
+            req.setValue("https://music.douyin.com", forHTTPHeaderField: "Origin")
+            req.setValue(trimmed, forHTTPHeaderField: "Cookie")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            if let statusCode = json["status_code"] as? Int, statusCode != 0 {
+                continue
+            }
+            let userDict = (json["user"] as? [String: Any])
+                ?? (json["user_info"] as? [String: Any])
+                ?? ((json["data"] as? [String: Any])?["user"] as? [String: Any])
+                ?? ((json["data"] as? [String: Any])?["user_info"] as? [String: Any])
+                ?? (json["data"] as? [String: Any])
+            let nickname = (userDict?["nickname"] as? String)
+                ?? (userDict?["nick_name"] as? String)
+                ?? (userDict?["name"] as? String)
+            if let nickname, !nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // If user_id / uid is present without nickname, still confirm valid session
+            if let uid = (userDict?["id"] as? String) ?? (userDict?["uid"] as? String) ?? (userDict?["id"] as? Int).map(String.init),
+               !uid.isEmpty, uid != "0" {
+                return "汽水用户 \(uid.suffix(4))"
+            }
+        }
+        return nil
+    }
+
     /// Attempts to fetch the signed-in user's personal Qishui / Douyin playlists via Luna PC endpoints.
     static func fetchPersonalPlaylists(cookie: String) async -> [(id: String, name: String, tracks: [Track])] {
         let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
