@@ -143,7 +143,7 @@ final class MusicHapticsEngine: ObservableObject {
         reconcileRunningState()
 
         guard let code = normalized else { return }
-        MAMusicHapticsManager.shared.checkHapticTrackAvailability(forMediaMatchingCode: code) { [weak self] available in
+        MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] (available: Bool) in
             Task { @MainActor [weak self] in
                 guard let self, self.currentISRC == code else { return }
                 self.systemTrackHasAppleHaptics = available
