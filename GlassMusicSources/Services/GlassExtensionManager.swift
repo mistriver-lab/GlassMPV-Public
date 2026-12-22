@@ -190,8 +190,8 @@ actor GlassExtensionCatalogRegistry {
 @MainActor
 final class GlassExtensionManager: ObservableObject {
     static let shared = GlassExtensionManager()
-    static let officialRepositoryURL = "https://raw.githubusercontent.com/mistriver-lab/GlassMPV-Public/main/Extensions/dist/index.json"
-    static let officialAggregatorExtensionID = "glassmusic-aggregator"
+    nonisolated static let officialRepositoryURL = "https://raw.githubusercontent.com/mistriver-lab/GlassMPV-Public/main/Extensions/dist/index.json"
+    nonisolated static let officialAggregatorExtensionID = "glassmusic-aggregator"
 
     @Published private(set) var repositories: [GlassExtensionRepo] = []
     @Published private(set) var installed: [GlassInstalledExtension] = []
@@ -228,7 +228,7 @@ final class GlassExtensionManager: ObservableObject {
     }
 
     /// Resolves relative package URLs (e.g. `./glassmusic-aggregator.glassplugin`) against the repository index URL.
-    static func resolvePackageURL(entryURL: String, relativeTo repoURL: String?) -> URL? {
+    nonisolated static func resolvePackageURL(entryURL: String, relativeTo repoURL: String?) -> URL? {
         let trimmed = entryURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if let abs = URL(string: trimmed),
            let scheme = abs.scheme?.lowercased(),
