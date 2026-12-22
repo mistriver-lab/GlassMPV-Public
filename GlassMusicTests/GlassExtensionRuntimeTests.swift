@@ -308,19 +308,21 @@ final class GlassExtensionRuntimeTests: XCTestCase {
 
         let tracks = try await instance.searchTracks(query: "枫", page: 1, limit: 10)
         XCTAssertEqual(tracks.count, 1)
-        XCTAssertEqual(tracks[0].id, "ext:test-catalog-ext:t-1")
-        XCTAssertEqual(tracks[0].title, "枫 (Live)")
-        XCTAssertEqual(tracks[0].artist, "周杰伦 / 杨瑞代")
-        XCTAssertEqual(tracks[0].duration ?? 0, 245.0, accuracy: 0.1)
+        let firstTrack = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(firstTrack.id, "ext:test-catalog-ext:t-1")
+        XCTAssertEqual(firstTrack.title, "枫 (Live)")
+        XCTAssertEqual(firstTrack.artist, "周杰伦 / 杨瑞代")
+        XCTAssertEqual(firstTrack.duration ?? 0, 245.0, accuracy: 0.1)
 
-        let lyrics = try await instance.fetchLyrics(track: tracks[0])
+        let lyrics = try await instance.fetchLyrics(track: firstTrack)
         XCTAssertEqual(lyrics.lrc, "[00:01.00]枫 (Live)")
         XCTAssertEqual(lyrics.translatedLrc, "[00:01.00]Translated")
 
         let playlists = try await instance.fetchPlaylists()
         XCTAssertEqual(playlists.count, 1)
-        XCTAssertEqual(playlists[0].name, "深夜歌单")
-        XCTAssertEqual(playlists[0].tracks.first?.title, "夜曲")
+        let firstPlaylist = try XCTUnwrap(playlists.first)
+        XCTAssertEqual(firstPlaylist.name, "深夜歌单")
+        XCTAssertEqual(firstPlaylist.tracks.first?.title, "夜曲")
     }
 
     @MainActor

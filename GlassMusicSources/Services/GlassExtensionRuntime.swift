@@ -548,7 +548,7 @@ final class GlassExtensionInstance: @unchecked Sendable {
             },
             parse: { val, _ in
                 let rawItems: [Any]
-                if let arr = val.toArray() {
+                if val.isArray, let arr = val.toArray() {
                     rawItems = arr
                 } else if let dict = val.toDictionary() {
                     rawItems = (dict["items"] as? [Any])
@@ -621,7 +621,7 @@ final class GlassExtensionInstance: @unchecked Sendable {
             buildArguments: { _ in [] },
             parse: { val, sourceID in
                 let rawItems: [Any]
-                if let arr = val.toArray() {
+                if val.isArray, let arr = val.toArray() {
                     rawItems = arr
                 } else if let dict = val.toDictionary() {
                     rawItems = (dict["items"] as? [Any])
