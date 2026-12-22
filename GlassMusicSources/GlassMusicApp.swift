@@ -376,9 +376,12 @@ struct SettingsView: View {
         Section("高级与诊断") {
             DisclosureGroup("音源状态与自建解析器") {
                 HStack {
-                    Text("当前优先级")
+                    Text("已启用音源扩展")
                     Spacer()
-                    Text(AudioSourcePriorityStore.currentOrder().map(\.label).joined(separator: " → "))
+                    let activeNames = GlassExtensionManager.shared.audioSourceExtensions
+                        .filter(\.isAudioEnabled)
+                        .map(\.manifest.displayName)
+                    Text(activeNames.isEmpty ? "纯空壳模式（未安装音源扩展）" : activeNames.joined(separator: " → "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

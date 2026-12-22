@@ -42,6 +42,22 @@ def package_all() -> dict:
                     zf.write(file_path, arcname)
 
         sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        all_reqs = {
+            req
+            for src in manifest.get("sources", [])
+            for req in src.get("requires", [])
+        }
+        has_audio = "playback.audio@1" in all_reqs or "audio@1" in all_reqs
+        has_catalog = bool(manifest.get("platform")) or any(
+            cap in all_reqs
+            for cap in ("auth@1", "coda.home@1", "home@1", "library@1", "search@1", "catalog@1")
+        )
+        if has_audio and not has_catalog:
+            tag = "自研免登录音源"
+        elif has_catalog and not has_audio:
+            tag = "平台登录与首页"
+        else:
+            tag = "综合扩展"
         entries.append(
             {
                 "id": ext_id,
@@ -52,7 +68,7 @@ def package_all() -> dict:
                 "url": f"./{archive_path.name}",
                 "sha256": sha256,
                 "channel": "stable",
-                "tag": "自研免登录音源",
+                "tag": tag,
             }
         )
 

@@ -1,0 +1,45 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-youtube",
+  "platform": "youtube",
+  "name": {
+    "zh-Hans": "YouTube Music 平台扩展",
+    "en": "YouTube Music Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 YouTube Music 首页频道、账号登录会话与潮流音乐发现（播放由独立音源扩展承接）。",
+    "en": "Enables YouTube Music home feed, account login session, and discovery."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "music.youtube.com",
+    "www.youtube.com",
+    "accounts.google.com"
+  ],
+  "sources": [
+    {
+      "id": "youtube",
+      "name": {
+        "zh-Hans": "YouTube Music",
+        "en": "YouTube Music"
+      },
+      "shortName": {
+        "zh-Hans": "YouTube",
+        "en": "YouTube"
+      },
+      "requires": [
+        "auth@1",
+        "coda.home@1",
+        "library@1",
+        "search@1"
+      ]
+    }
+  ]
+}

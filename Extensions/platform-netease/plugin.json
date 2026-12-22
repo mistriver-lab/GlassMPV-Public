@@ -1,0 +1,44 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-netease",
+  "platform": "netease",
+  "name": {
+    "zh-Hans": "网易云音乐平台扩展",
+    "en": "NetEase Cloud Music Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用网易云音乐首页频道、账号扫码/网页登录与个人歌单同步（仅提供平台目录与登录，播放由独立音源扩展承接）。",
+    "en": "Enables NetEase Cloud Music home feed, account login, and personal playlist sync."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "music.163.com",
+    "interface.music.163.com"
+  ],
+  "sources": [
+    {
+      "id": "netease",
+      "name": {
+        "zh-Hans": "网易云音乐",
+        "en": "NetEase Cloud Music"
+      },
+      "shortName": {
+        "zh-Hans": "网易云",
+        "en": "NetEase"
+      },
+      "requires": [
+        "auth@1",
+        "coda.home@1",
+        "library@1",
+        "search@1"
+      ]
+    }
+  ]
+}

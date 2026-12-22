@@ -83,28 +83,22 @@ enum AudioSourcePriorityStore {
         }
     }
 
-    /// Streamlined 3-core audio engines: YouTube Music (global official tracks), Bilibili (Chinese originals), NetEase (official full tracks).
+    /// Pure-shell default: zero built-in audio engines; playback strictly relies on user-installed audio extensions.
     static let defaultOrder: [AudioService.ResolvedSource] = [
-        .youtube,
-        .bilibili,
-        .netease,
+        .audioExtension,
     ]
 
-    /// All configurable sources in user-defined order (for Settings UI).
-    /// Keeps custom resolver and meting fallback accessible when configured or explicitly saved.
+    /// All configurable sources in user-defined order (pure-shell: installed extensions + optional custom resolver).
     static func allOrdered() -> [AudioService.ResolvedSource] {
-        let available: [AudioService.ResolvedSource] = {
-            var base = defaultOrder
-            if CustomResolverConfig.isConfigured && !base.contains(.custom) {
-                base.insert(.custom, at: 0)
-            }
-            return base
-        }()
+        var available: [AudioService.ResolvedSource] = defaultOrder
+        if CustomResolverConfig.isConfigured && !available.contains(.custom) {
+            available.insert(.custom, at: 0)
+        }
         guard let raw = UserDefaults.standard.stringArray(forKey: storageKey) else {
             return available
         }
         var mapped = raw.compactMap { AudioService.ResolvedSource(rawValue: $0) }
-            .filter { available.contains($0) || $0 == .meting || $0 == .audioExtension }
+            .filter { available.contains($0) }
         for item in available where !mapped.contains(item) {
             mapped.append(item)
         }

@@ -63,6 +63,7 @@ struct HomeView: View {
     @EnvironmentObject private var homeLayout: HomeLayoutStore
     @ObservedObject private var region = NetworkRegionStore.shared
     @ObservedObject private var accountSync = AccountSyncManager.shared
+    @ObservedObject private var extensions = GlassExtensionManager.shared
     @Environment(\.openURL) private var openURL
 
     enum DiscoveryChannel: String, CaseIterable, Identifiable {
@@ -130,60 +131,64 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    homeSourceSwitcherBar
-
-                    let isCurrentEmpty = activeSource == .spotify ? spotifyHome.isEmpty : (platformTracks.isEmpty && platformHome.isEmpty)
-                    if let warning = networkWarning, isCurrentEmpty {
-                        HStack(spacing: 10) {
-                            Image(systemName: "wifi.exclamationmark")
-                                .foregroundStyle(activeAccent)
-                            Text(warning)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("重试") {
-                                scheduleLoad(forceRefresh: true, trigger: "retry_banner")
-                            }
-                            .font(.caption.bold())
-                            .foregroundStyle(activeAccent)
-                        }
-                        .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal, 20)
-                    }
-
-                    if activeSource == .spotify {
-                        spotifyNativeHomeBody
-                    } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
-                        HomeSkeletonView()
-                            .padding(.top, 8)
-                    } else if !platformHome.shelves.isEmpty {
-                        nativePlatformHomeBody
-                    } else if effectiveSections.isEmpty {
-                        VStack(spacing: 14) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 38))
-                                .foregroundStyle(.secondary)
-                            Text("当前隐藏了所有首页模块")
-                                .font(.headline)
-                            Button("自定义首页展示") {
-                                showCustomizeSheet = true
-                            }
-                            .buttonStyle(WhitePillButtonStyle())
-                            .tint(activeAccent)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 60)
+                    if visibleHomeSources.isEmpty {
+                        emptyShellHomeView
                     } else {
-                        ForEach(effectiveSections) { section in
-                            sectionView(for: section)
+                        homeSourceSwitcherBar
+
+                        let isCurrentEmpty = activeSource == .spotify ? spotifyHome.isEmpty : (platformTracks.isEmpty && platformHome.isEmpty)
+                        if let warning = networkWarning, isCurrentEmpty {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wifi.exclamationmark")
+                                    .foregroundStyle(activeAccent)
+                                Text(warning)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("重试") {
+                                    scheduleLoad(forceRefresh: true, trigger: "retry_banner")
+                                }
+                                .font(.caption.bold())
+                                .foregroundStyle(activeAccent)
+                            }
+                            .padding(12)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 20)
+                        }
+
+                        if activeSource == .spotify {
+                            spotifyNativeHomeBody
+                        } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
+                            HomeSkeletonView()
+                                .padding(.top, 8)
+                        } else if !platformHome.shelves.isEmpty {
+                            nativePlatformHomeBody
+                        } else if effectiveSections.isEmpty {
+                            VStack(spacing: 14) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 38))
+                                    .foregroundStyle(.secondary)
+                                Text("当前隐藏了所有首页模块")
+                                    .font(.headline)
+                                Button("自定义首页展示") {
+                                    showCustomizeSheet = true
+                                }
+                                .buttonStyle(WhitePillButtonStyle())
+                                .tint(activeAccent)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 60)
+                        } else {
+                            ForEach(effectiveSections) { section in
+                                sectionView(for: section)
+                            }
                         }
                     }
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 110)
             }
-            .navigationTitle(activeSource.shortLabel)
+            .navigationTitle(visibleHomeSources.isEmpty ? "GlassMusic" : activeSource.shortLabel)
             .appGlobalNavigationDestinations(tabIndex: 0)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -224,11 +229,31 @@ struct HomeView: View {
             }
             .task {
                 accountSync.refreshAuthStates()
+                guard let first = visibleHomeSources.first else { return }
+                if !visibleHomeSources.contains(homeLayout.recommendationSource) {
+                    homeLayout.recommendationSource = first
+                }
                 hydrateFromCache(for: activeSource)
                 hydratePlatformHomeCache(for: activeSource)
                 scheduleLoad(forceRefresh: false, trigger: "appear")
             }
+            .onChange(of: extensions.enabledHomePlatforms) { _, newPlatforms in
+                guard let first = newPlatforms.first else {
+                    loadTask?.cancel()
+                    isLoading = false
+                    networkWarning = nil
+                    return
+                }
+                if !newPlatforms.contains(homeLayout.recommendationSource) {
+                    homeLayout.recommendationSource = first
+                } else {
+                    hydrateFromCache(for: activeSource)
+                    hydratePlatformHomeCache(for: activeSource)
+                    scheduleLoad(forceRefresh: false, trigger: "extension_change")
+                }
+            }
             .onChange(of: homeLayout.recommendationSource) { _, newSource in
+                guard visibleHomeSources.contains(newSource) else { return }
                 shelfChip = "全部"
                 hydrateFromCache(for: newSource)
                 hydratePlatformHomeCache(for: newSource)
@@ -327,13 +352,82 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Intuitive Single-Tap Top Platform Switcher (Region-Aware)
+    // MARK: - Plugin-Driven Top Platform Switcher (Pure-Shell Mode)
 
     private var visibleHomeSources: [HomeRecommendationSource] {
-        if region.isOverseasAvailable {
-            return HomeRecommendationSource.allCases
+        extensions.enabledHomePlatforms
+    }
+
+    @ViewBuilder
+    private var emptyShellHomeView: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(Color.appleMusicPink.opacity(0.22), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("纯空壳播放器模式")
+                            .font(.title3.bold())
+                        Text("未内置任何音源或平台入口，按需安装扩展后启用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: extensions.hasEnabledAudioExtension ? "checkmark.circle.fill" : "waveform.slash")
+                            .foregroundStyle(extensions.hasEnabledAudioExtension ? Color.green : Color.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放音源扩展")
+                                .font(.subheadline.weight(.semibold))
+                            Text(extensions.hasEnabledAudioExtension
+                                 ? "已启用 \(extensions.enabledAudioExtensionCount) 个播放音源扩展"
+                                 : "尚未安装：安装音源扩展后方可播放音频")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    Divider()
+                    HStack(spacing: 10) {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                            .foregroundStyle(Color.appleMusicPink)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("平台首页与登录扩展")
+                                .font(.subheadline.weight(.semibold))
+                            Text("安装网易云、QQ音乐、汽水音乐、Spotify 或 YouTube 扩展后，首页将自动显示对应频道与登录入口")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(14)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                NavigationLink {
+                    PluginsCenterView()
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text("前往扩展中心安装")
+                            .font(.subheadline.bold())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(WhitePillButtonStyle())
+                .tint(Color.appleMusicPink)
+            }
+            .padding(20)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
         }
-        return HomeRecommendationSource.allCases.filter { $0 != .spotify && $0 != .youtube }
     }
 
     private var homeSourceSwitcherBar: some View {
@@ -361,8 +455,8 @@ struct HomeView: View {
             .padding(.horizontal, 20)
         }
         .onAppear {
-            if !visibleHomeSources.contains(homeLayout.recommendationSource) {
-                homeLayout.recommendationSource = .netease
+            if let first = visibleHomeSources.first, !visibleHomeSources.contains(homeLayout.recommendationSource) {
+                homeLayout.recommendationSource = first
             }
         }
     }
@@ -2112,6 +2206,9 @@ struct HomeView: View {
 
     private func performLoad(forceRefresh: Bool, trigger: String = "manual") async {
         let targetSource = activeSource
+        guard extensions.isHomePlatformEnabled(targetSource) else {
+            return
+        }
         let signedIn = isSignedIn(for: targetSource)
         let startedAt = Date()
         if !forceRefresh,
@@ -2271,6 +2368,7 @@ extension SpotifyPlaylist: Identifiable {}
 struct HomeCustomizationSheet: View {
     @EnvironmentObject private var homeLayout: HomeLayoutStore
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var extensions = GlassExtensionManager.shared
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .active
 
@@ -2278,23 +2376,29 @@ struct HomeCustomizationSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(HomeRecommendationSource.allCases) { source in
-                        Button {
-                            homeLayout.recommendationSource = source
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.title)
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Color.primary)
-                                    Text(source.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if homeLayout.recommendationSource == source {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.appleMusicPink)
+                    if extensions.enabledHomePlatforms.isEmpty {
+                        Text("尚未安装任何平台扩展，请先前往扩展中心安装。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(extensions.enabledHomePlatforms) { source in
+                            Button {
+                                homeLayout.recommendationSource = source
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(source.title)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(Color.primary)
+                                        Text(source.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if homeLayout.recommendationSource == source {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.appleMusicPink)
+                                    }
                                 }
                             }
                         }
@@ -2302,7 +2406,7 @@ struct HomeCustomizationSheet: View {
                 } header: {
                     Text("首页推荐主源与风格")
                 } footer: {
-                    Text("决定整个首页的推荐内容与歌单风格（仅影响首页推荐目录，实际播放仍自动优选 B站等最佳音源）。")
+                    Text("仅显示已安装并启用的平台扩展；播放仍由已安装的独立音源扩展承接。")
                 }
 
                 Section {

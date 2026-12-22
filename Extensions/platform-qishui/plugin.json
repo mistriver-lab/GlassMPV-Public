@@ -1,0 +1,45 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-qishui",
+  "platform": "qishui",
+  "name": {
+    "zh-Hans": "汽水音乐平台扩展",
+    "en": "Qishui Music Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用汽水音乐首页频道、抖音统一账号登录与收藏歌单同步（仅提供平台目录与登录，播放由独立音源扩展承接）。",
+    "en": "Enables Qishui Music home feed, Douyin SSO login, and playlist sync."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "www.douyin.com",
+    "music.douyin.com",
+    "qishui.douyin.com"
+  ],
+  "sources": [
+    {
+      "id": "qishui",
+      "name": {
+        "zh-Hans": "汽水音乐",
+        "en": "Qishui Music"
+      },
+      "shortName": {
+        "zh-Hans": "汽水音乐",
+        "en": "Qishui"
+      },
+      "requires": [
+        "auth@1",
+        "coda.home@1",
+        "library@1",
+        "search@1"
+      ]
+    }
+  ]
+}

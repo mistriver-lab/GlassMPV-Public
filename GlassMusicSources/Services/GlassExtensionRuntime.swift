@@ -228,6 +228,7 @@ struct GlassExtensionSourceSpec: Codable, Hashable, Sendable, Identifiable {
 
 struct GlassExtensionManifest: Codable, Hashable, Sendable, Identifiable {
     let id: String
+    let platform: String?
     let name: GlassLocalizedText
     let version: String
     let author: String?
@@ -258,6 +259,34 @@ struct GlassExtensionManifest: Codable, Hashable, Sendable, Identifiable {
         return out
     }
 
+    /// Canonical platform identifier (`spotify` / `netease` / `qq_music` / `qishui` / `youtube` / `bilibili`)
+    /// resolved from explicit `platform`, `sources[].id`, or `manifest.id` (for Track A platform plugins).
+    var resolvedPlatformID: String? {
+        if let explicit = Self.normalizePlatformToken(platform) {
+            return explicit
+        }
+        guard providesCatalogData else { return nil }
+        for src in sources ?? [] {
+            if let mapped = Self.normalizePlatformToken(src.id) {
+                return mapped
+            }
+        }
+        return Self.normalizePlatformToken(id)
+    }
+
+    static func normalizePlatformToken(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty else { return nil }
+        if s == "spotify" || s.contains("spotify") { return "spotify" }
+        if s == "netease" || s.contains("netease") || s.contains("163") || s.contains("ncm") { return "netease" }
+        if s == "qq_music" || s == "qqmusic" || s == "qq-music" || s.contains("qqmusic") || s.contains("qq_music") { return "qq_music" }
+        if s == "qishui" || s.contains("qishui") || s.contains("douyin") { return "qishui" }
+        if s == "youtube" || s == "ytm" || s.contains("youtube") { return "youtube" }
+        if s == "bilibili" || s == "bili" || s.contains("bilibili") { return "bilibili" }
+        return nil
+    }
+
     /// Track B: Can resolve playable audio streams independently of catalog login.
     var providesAudioSource: Bool {
         allCapabilities.contains("playback.audio@1") || allCapabilities.contains("audio@1")
@@ -265,6 +294,9 @@ struct GlassExtensionManifest: Codable, Hashable, Sendable, Identifiable {
 
     /// Track A: Provides catalog metadata, search, account auth, home feed, or playlists.
     var providesCatalogData: Bool {
+        if Self.normalizePlatformToken(platform) != nil {
+            return true
+        }
         let catalogCaps: Set<String> = [
             "auth@1", "search@1", "library@1", "catalog@1",
             "coda.home@1", "home@1", "lyrics@1", "recommendations@1", "explore@1"

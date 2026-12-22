@@ -1,0 +1,45 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-qqmusic",
+  "platform": "qq_music",
+  "name": {
+    "zh-Hans": "QQ音乐平台扩展",
+    "en": "QQ Music Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 QQ音乐首页频道、扫码/QQ号免密同步与个人歌单导入（仅提供平台目录与登录，播放由独立音源扩展承接）。",
+    "en": "Enables QQ Music home feed, account login, and playlist sync."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "y.qq.com",
+    "c.y.qq.com",
+    "u.y.qq.com"
+  ],
+  "sources": [
+    {
+      "id": "qq_music",
+      "name": {
+        "zh-Hans": "QQ音乐",
+        "en": "QQ Music"
+      },
+      "shortName": {
+        "zh-Hans": "QQ音乐",
+        "en": "QQ Music"
+      },
+      "requires": [
+        "auth@1",
+        "coda.home@1",
+        "library@1",
+        "search@1"
+      ]
+    }
+  ]
+}

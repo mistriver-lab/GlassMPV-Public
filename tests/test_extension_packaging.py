@@ -46,3 +46,30 @@ def test_build_extensions_packages_zero_login_aggregator():
         }
         assert "playback.audio@1" in all_reqs
         assert "auth@1" not in all_reqs
+
+    # Verify all 6 official platform extensions are packaged with valid SHA-256 and platform metadata
+    expected_platforms = {
+        "glassmusic-platform-netease": "netease",
+        "glassmusic-platform-qqmusic": "qq_music",
+        "glassmusic-platform-qishui": "qishui",
+        "glassmusic-platform-spotify": "spotify",
+        "glassmusic-platform-youtube": "youtube",
+        "glassmusic-platform-bilibili": "bilibili",
+    }
+    for ext_id, expected_platform in expected_platforms.items():
+        assert ext_id in entries, f"Missing platform extension {ext_id}"
+        entry = entries[ext_id]
+        assert entry["tag"] == "平台登录与首页"
+        pkg_path = dist_dir / f"{ext_id}.glassplugin"
+        assert pkg_path.exists()
+        assert entry["sha256"] == hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+        with zipfile.ZipFile(pkg_path, "r") as zf:
+            manifest = json.loads(zf.read("plugin.json").decode("utf-8"))
+            assert manifest.get("platform") == expected_platform
+            reqs = {
+                req
+                for src in manifest.get("sources", [])
+                for req in src.get("requires", [])
+            }
+            assert "auth@1" in reqs
+            assert "playback.audio@1" not in reqs

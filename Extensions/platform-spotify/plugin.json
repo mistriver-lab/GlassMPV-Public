@@ -1,0 +1,46 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-spotify",
+  "platform": "spotify",
+  "name": {
+    "zh-Hans": "Spotify 平台扩展",
+    "en": "Spotify Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 Spotify 原生首页频道、应用内 PKCE 账号登录、Daily Mix 与个人歌单同步（播放由独立音源扩展承接）。",
+    "en": "Enables Spotify native home feed, in-app PKCE login, Daily Mix, and personal playlist sync."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "accounts.spotify.com",
+    "api.spotify.com",
+    "open.spotify.com",
+    "api-partner.spotify.com"
+  ],
+  "sources": [
+    {
+      "id": "spotify",
+      "name": {
+        "zh-Hans": "Spotify",
+        "en": "Spotify"
+      },
+      "shortName": {
+        "zh-Hans": "Spotify",
+        "en": "Spotify"
+      },
+      "requires": [
+        "auth@1",
+        "coda.home@1",
+        "library@1",
+        "search@1"
+      ]
+    }
+  ]
+}

@@ -375,6 +375,58 @@ final class GlassExtensionRuntimeTests: XCTestCase {
         let catalogIDsWhenCatalogOff = await GlassExtensionCatalogRegistry.shared.activeCatalogIDs()
         XCTAssertFalse(catalogIDsWhenCatalogOff.contains(record.id))
     }
+
+    @MainActor
+    func testPureShellAudioResolveReturnsNilWithoutAudioExtensions() async {
+        let savedBaseURL = CustomResolverConfig.baseURLString
+        CustomResolverConfig.baseURLString = ""
+        defer { CustomResolverConfig.baseURLString = savedBaseURL }
+
+        await GlassExtensionAudioRegistry.shared.updateAudioInstances([])
+        let track = Track(id: "ut-shell-1", title: "晴天", artist: "周杰伦", album: "叶惠美", duration: 269)
+        let resolved = await AudioService.resolve(track)
+        XCTAssertNil(resolved)
+        let diag = await AudioDiagnosticsStore.shared.snapshot()
+        XCTAssertTrue(diag.lastResolveError?.contains("尚未安装播放音源扩展") == true)
+    }
+
+    @MainActor
+    func testPlatformExtensionGatesHomeAndLoginVisibility() throws {
+        let manager = GlassExtensionManager.shared
+        let neteaseManifestJSON = """
+        {
+          "id": "ut-platform-netease",
+          "platform": "netease",
+          "name": { "zh-Hans": "网易云平台测试扩展" },
+          "version": "1.0.0",
+          "main": "index.js",
+          "sources": [{ "id": "netease", "requires": ["auth@1", "coda.home@1"] }]
+        }
+        """
+        let scriptJS = "module.exports.activate = function(h) { h.sources.register({ id: 'netease', capabilities: {} }); };"
+        let zip = makeZip(entries: [
+            ("plugin.json", Data(neteaseManifestJSON.utf8), true),
+            ("index.js", Data(scriptJS.utf8), true),
+        ])
+
+        XCTAssertFalse(manager.isHomePlatformEnabled(.netease))
+        XCTAssertFalse(manager.isLoginPlatformEnabled(.netease))
+
+        let record = try manager.installFromArchiveData(zip)
+        defer { manager.uninstall(id: record.id) }
+
+        XCTAssertEqual(record.manifest.resolvedPlatformID, "netease")
+        XCTAssertTrue(manager.isHomePlatformEnabled(.netease))
+        XCTAssertTrue(manager.isLoginPlatformEnabled(.netease))
+        XCTAssertTrue(manager.enabledHomePlatforms.contains(.netease))
+        XCTAssertTrue(manager.enabledLoginPlatforms.contains(.netease))
+        XCTAssertFalse(manager.isHomePlatformEnabled(.spotify))
+
+        // Disabling catalog track immediately hides platform from Home & Login
+        manager.setCatalogEnabled(false, for: record.id)
+        XCTAssertFalse(manager.isHomePlatformEnabled(.netease))
+        XCTAssertFalse(manager.isLoginPlatformEnabled(.netease))
+    }
 }
 
 private extension Data {

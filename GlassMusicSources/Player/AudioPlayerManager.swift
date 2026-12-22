@@ -1352,12 +1352,18 @@ final class AudioPlayerManager: ObservableObject {
             isResolving = false
             isPlaying = false
             PinnedSourceStore.unpin(for: track)
+            let hasExt = await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions()
+            if !hasExt && !CustomResolverConfig.isConfigured {
+                guard generation == loadGeneration else { return }
+                resolveError = "尚未安装播放音源扩展，请前往「扩展中心」安装后再播放。"
+                return
+            }
             let snap = await AudioDiagnosticsStore.shared.snapshot()
             guard generation == loadGeneration else { return }
             if let detail = snap.lastResolveError, !detail.isEmpty {
                 resolveError = "无法播放“\(track.displayTitle)”：\(detail)"
             } else {
-                resolveError = "无法播放“\(track.displayTitle)”——所有音源均不可用。"
+                resolveError = "无法播放“\(track.displayTitle)”——已安装的音源扩展均未能解析出有效音频流。"
             }
             scheduleAutoSkipIfPossible(generation: generation, failedTitle: track.displayTitle)
             return

@@ -72,10 +72,11 @@ enum AudioService {
             return ResolvedAudio(url: direct, source: .custom, format: .mp3, providerDetail: "direct", headers: [:])
         }
 
-        // Step 1: Try user-pinned source first (if not excluded)
+        // Step 1: Try user-pinned source first (pure-shell: only honor user-configured custom resolver)
         if let pinned = PinnedSourceStore.pinned(for: track),
            let pinnedSource = ResolvedSource(rawValue: pinned.sourceRaw),
-           !excludingSources.contains(pinnedSource) {
+           !excludingSources.contains(pinnedSource),
+           pinnedSource == .custom && CustomResolverConfig.isConfigured {
             let pinnedID: String = {
                 if let vid = pinned.videoID, !vid.isEmpty { return "yt:\(vid)" }
                 if let bvid = pinned.bvid, !bvid.isEmpty { return "bili:\(bvid)" }
@@ -111,27 +112,25 @@ enum AudioService {
             resolvedVideoID = nil
         }
 
-        let allowOverseas = NetworkRegionDetector.canUseOverseas
+        // Pure-shell playback gate: NO built-in audio sources (.youtube/.bilibili/.netease/.meting/.piped).
+        // Only user-installed audio extensions (or an explicitly configured custom resolver) may play audio.
         let hasAudioExtensions = await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions()
-        let effectiveOrder = YouTubeStreamCircuitBreaker.effectiveSourceOrder(
-            AudioSourcePriorityStore.currentOrder(),
-            isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
-        )
-        var eligibleSources = effectiveOrder.filter { source in
-            if excludingSources.contains(source) { return false }
-            if !allowOverseas && (source == .youtube || source == .piped) { return false }
-            if source == .custom && !CustomResolverConfig.isConfigured { return false }
-            if source == .audioExtension && !hasAudioExtensions { return false }
-            if source == .demo || source == .local { return false }
-            return true
+        var eligibleSources: [ResolvedSource] = []
+        if hasAudioExtensions, !excludingSources.contains(.audioExtension) {
+            eligibleSources.append(.audioExtension)
         }
-        if hasAudioExtensions,
-           !excludingSources.contains(.audioExtension),
-           AudioSourcePriorityStore.isEnabled(.audioExtension),
-           !eligibleSources.contains(.audioExtension) {
-            eligibleSources.insert(.audioExtension, at: 0)
+        if CustomResolverConfig.isConfigured, !excludingSources.contains(.custom) {
+            eligibleSources.append(.custom)
         }
-        guard !eligibleSources.isEmpty else { return nil }
+        guard !eligibleSources.isEmpty else {
+            if !hasAudioExtensions && !CustomResolverConfig.isConfigured {
+                await AudioDiagnosticsStore.shared.recordFailure(
+                    provider: "纯空壳模式",
+                    reason: "尚未安装播放音源扩展，请前往「扩展中心」安装后再播放"
+                )
+            }
+            return nil
+        }
 
         // BestOfferMemory fast-lane: if we already verified a winning source for this track,
         // promote it to slot 0 (0s launch) while keeping staggered hedging intact so we never stall.
@@ -584,56 +583,37 @@ enum AudioService {
                 return
             }
             let producer = Task {
-                await withTaskGroup(of: [AudioCandidate].self) { group in
-                    if CustomResolverConfig.isConfigured {
-                        group.addTask {
-                            [AudioCandidate(
-                                id: "custom:\(track.id)",
-                                title: track.displayTitle,
-                                artist: track.displayArtist,
-                                duration: track.duration,
-                                source: .custom,
-                                confidence: 0.99,
-                                videoID: track.youtubeVideoID,
-                                neteaseSongID: nil,
-                                bvid: nil,
-                                isLikelyNonOriginal: false
-                            )]
-                        }
-                    }
-                    group.addTask {
-                        await withTimeout(seconds: 9.0) {
-                            await BilibiliAudioResolver.searchCandidates(track: track, query: query)
-                        } ?? []
-                    }
-                    group.addTask {
-                        await withTimeout(seconds: 6.5) {
-                            await searchNetEaseCandidates(track: track, query: query)
-                        } ?? []
-                    }
-                    if NetworkRegionDetector.canUseOverseas {
-                        group.addTask {
-                            await withTimeout(seconds: 7.5) {
-                                async let ytmTask = searchYouTubeMusicCandidates(track: track, query: query)
-                                async let ytTask = searchInnerTubeCandidates(track: track, query: query)
-                                let (ytm, yt) = await (ytmTask, ytTask)
-                                var merged: [AudioCandidate] = []
-                                var seen = Set<String>()
-                                for item in ytm + yt {
-                                    let key = item.videoID ?? item.id
-                                    if seen.insert(key).inserted {
-                                        merged.append(item)
-                                    }
-                                }
-                                return merged
-                            } ?? []
-                        }
-                    }
-                    for await batch in group {
-                        if !batch.isEmpty {
-                            continuation.yield(batch)
-                        }
-                    }
+                var batch: [AudioCandidate] = []
+                if await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions() {
+                    batch.append(AudioCandidate(
+                        id: "ext:\(track.id)",
+                        title: track.displayTitle,
+                        artist: track.displayArtist,
+                        duration: track.duration,
+                        source: .audioExtension,
+                        confidence: 0.99,
+                        videoID: track.youtubeVideoID,
+                        neteaseSongID: nil,
+                        bvid: nil,
+                        isLikelyNonOriginal: false
+                    ))
+                }
+                if CustomResolverConfig.isConfigured {
+                    batch.append(AudioCandidate(
+                        id: "custom:\(track.id)",
+                        title: track.displayTitle,
+                        artist: track.displayArtist,
+                        duration: track.duration,
+                        source: .custom,
+                        confidence: 0.98,
+                        videoID: track.youtubeVideoID,
+                        neteaseSongID: nil,
+                        bvid: nil,
+                        isLikelyNonOriginal: false
+                    ))
+                }
+                if !batch.isEmpty {
+                    continuation.yield(batch)
                 }
                 continuation.finish()
             }
@@ -695,6 +675,14 @@ enum AudioService {
             resolved = await withTimeout(seconds: 6.0) {
                 await resolveMetingNetEaseSong(id: sid)
             } ?? nil
+        case .audioExtension:
+            let dummy = Track(id: candidate.id, title: candidate.title, artist: candidate.artist, duration: candidate.duration, youtubeVideoID: candidate.videoID)
+            if let extAudio = await withTimeout(seconds: 18.0, operation: {
+                await GlassExtensionAudioRegistry.shared.resolveAudio(track: dummy)
+            }) ?? nil {
+                return (extAudio.withCandidateMetadata(candidate), nil)
+            }
+            return (nil, "已安装的音源扩展未能解析出有效音频流")
         default:
             return (nil, "不支持的音源类型")
         }

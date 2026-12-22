@@ -1,0 +1,43 @@
+{
+  "coda": 1,
+  "id": "glassmusic-platform-bilibili",
+  "platform": "bilibili",
+  "name": {
+    "zh-Hans": "Bilibili 平台扩展",
+    "en": "Bilibili Platform"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 Bilibili 账号登录与个人收藏夹歌单同步（仅提供账号与歌单目录，播放由独立音源扩展承接）。",
+    "en": "Enables Bilibili account login and personal favorites playlist sync."
+  },
+  "main": "index.js",
+  "host": ">=0.1.0",
+  "permissions": [
+    "net",
+    "storage"
+  ],
+  "hosts": [
+    "passport.bilibili.com",
+    "api.bilibili.com",
+    "www.bilibili.com"
+  ],
+  "sources": [
+    {
+      "id": "bilibili",
+      "name": {
+        "zh-Hans": "Bilibili",
+        "en": "Bilibili"
+      },
+      "shortName": {
+        "zh-Hans": "B站",
+        "en": "Bilibili"
+      },
+      "requires": [
+        "auth@1",
+        "library@1"
+      ]
+    }
+  ]
+}

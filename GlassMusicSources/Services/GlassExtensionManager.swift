@@ -223,6 +223,39 @@ final class GlassExtensionManager: ObservableObject {
         audioSourceExtensions.filter(\.isAudioEnabled).count
     }
 
+    var hasEnabledAudioExtension: Bool {
+        enabledAudioExtensionCount > 0
+    }
+
+    /// Canonical platform IDs currently unlocked by installed & enabled Track A platform extensions.
+    var enabledPlatformIDs: Set<String> {
+        Set(
+            catalogExtensions
+                .filter(\.isCatalogEnabled)
+                .compactMap { $0.manifest.resolvedPlatformID }
+        )
+    }
+
+    /// Pure-shell Home channels: ONLY platforms whose corresponding extension is installed & enabled.
+    var enabledHomePlatforms: [HomeRecommendationSource] {
+        let active = enabledPlatformIDs
+        return HomeRecommendationSource.allCases.filter { active.contains($0.rawValue) }
+    }
+
+    /// Pure-shell Account Login entries: ONLY platforms whose corresponding extension is installed & enabled.
+    var enabledLoginPlatforms: [LoginPlatform] {
+        let active = enabledPlatformIDs
+        return LoginPlatform.allCases.filter { active.contains($0.rawValue) }
+    }
+
+    func isHomePlatformEnabled(_ source: HomeRecommendationSource) -> Bool {
+        enabledPlatformIDs.contains(source.rawValue)
+    }
+
+    func isLoginPlatformEnabled(_ platform: LoginPlatform) -> Bool {
+        enabledPlatformIDs.contains(platform.rawValue)
+    }
+
     var isOfficialAggregatorInstalled: Bool {
         installed.contains { $0.id == Self.officialAggregatorExtensionID }
     }

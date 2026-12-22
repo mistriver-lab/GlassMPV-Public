@@ -1220,8 +1220,8 @@ final class GlassMusicTests: XCTestCase {
 
     // MARK: YouTube Music primary source & bidirectional pinyin matching
 
-    func testDefaultAudioSourceOrderPrefersYouTubeThenBilibiliThenNetEase() {
-        XCTAssertEqual(AudioSourcePriorityStore.defaultOrder, [.youtube, .bilibili, .netease])
+    func testDefaultAudioSourceOrderIsPureShellExtensionOnly() {
+        XCTAssertEqual(AudioSourcePriorityStore.defaultOrder, [.audioExtension])
     }
 
     func testAllowYouTubeVideoFallbackDefaultsTrueAndPersists() {
