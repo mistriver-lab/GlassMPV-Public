@@ -125,9 +125,73 @@ actor GlassExtensionAudioRegistry {
     }
 }
 
+/// Non-MainActor actor that holds active Track A (Account & Catalog) JS extension instances,
+/// strictly decoupled from `GlassExtensionAudioRegistry`.
+actor GlassExtensionCatalogRegistry {
+    static let shared = GlassExtensionCatalogRegistry()
+
+    private struct CatalogEntry {
+        let id: String
+        let instance: GlassExtensionInstance
+    }
+
+    private var activeCatalogEntries: [CatalogEntry] = []
+
+    func updateCatalogInstances(_ items: [(id: String, instance: GlassExtensionInstance)]) {
+        activeCatalogEntries = items.map { CatalogEntry(id: $0.id, instance: $0.instance) }
+    }
+
+    func activeCatalogIDs() -> [String] {
+        activeCatalogEntries.map(\.id)
+    }
+
+    func hasActiveCatalogExtensions() -> Bool {
+        !activeCatalogEntries.isEmpty
+    }
+
+    func searchTracks(query: String, limit: Int = 20) async -> [Track] {
+        let snapshot = activeCatalogEntries
+        guard !snapshot.isEmpty else { return [] }
+        var combined: [Track] = []
+        var seen: Set<String> = []
+        for entry in snapshot {
+            guard let tracks = try? await entry.instance.searchTracks(query: query, limit: limit) else {
+                continue
+            }
+            for t in tracks where seen.insert(t.id).inserted {
+                combined.append(t)
+            }
+        }
+        return combined
+    }
+
+    func fetchLyrics(track: Track) async -> GlassExtensionLyricResult? {
+        let snapshot = activeCatalogEntries
+        for entry in snapshot {
+            if let result = try? await entry.instance.fetchLyrics(track: track), !result.lrc.isEmpty {
+                return result
+            }
+        }
+        return nil
+    }
+
+    func fetchPlaylists() async -> [GlassExtensionPlaylistSummary] {
+        let snapshot = activeCatalogEntries
+        var out: [GlassExtensionPlaylistSummary] = []
+        for entry in snapshot {
+            if let lists = try? await entry.instance.fetchPlaylists() {
+                out.append(contentsOf: lists)
+            }
+        }
+        return out
+    }
+}
+
 @MainActor
 final class GlassExtensionManager: ObservableObject {
     static let shared = GlassExtensionManager()
+    static let officialRepositoryURL = "https://raw.githubusercontent.com/mistriver-lab/GlassMPV-Public/main/Extensions/dist/index.json"
+    static let officialAggregatorExtensionID = "glassmusic-aggregator"
 
     @Published private(set) var repositories: [GlassExtensionRepo] = []
     @Published private(set) var installed: [GlassInstalledExtension] = []
@@ -159,7 +223,44 @@ final class GlassExtensionManager: ObservableObject {
         audioSourceExtensions.filter(\.isAudioEnabled).count
     }
 
+    var isOfficialAggregatorInstalled: Bool {
+        installed.contains { $0.id == Self.officialAggregatorExtensionID }
+    }
+
+    /// Resolves relative package URLs (e.g. `./glassmusic-aggregator.glassplugin`) against the repository index URL.
+    static func resolvePackageURL(entryURL: String, relativeTo repoURL: String?) -> URL? {
+        let trimmed = entryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let abs = URL(string: trimmed),
+           let scheme = abs.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return abs
+        }
+        if let repoURL,
+           let base = URL(string: repoURL),
+           let resolved = URL(string: trimmed, relativeTo: base)?.absoluteURL,
+           let scheme = resolved.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return resolved
+        }
+        return nil
+    }
+
     // MARK: - Repository Subscriptions
+
+    @discardableResult
+    func syncOfficialRepository() async throws -> GlassExtensionRepo {
+        try await addOrRefreshRepository(urlString: Self.officialRepositoryURL)
+    }
+
+    /// One-tap sync & install/update for GlassMusic's built-in zero-login aggregator audio extension.
+    @discardableResult
+    func installOfficialAggregator() async throws -> GlassInstalledExtension {
+        let repo = try await syncOfficialRepository()
+        guard let entry = repo.entries.first(where: { $0.id == Self.officialAggregatorExtensionID }) ?? repo.entries.first else {
+            throw GlassExtensionManagerError.missingManifest
+        }
+        return try await install(entry: entry, from: repo.url)
+    }
 
     func addOrRefreshRepository(urlString: String) async throws -> GlassExtensionRepo {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,7 +305,7 @@ final class GlassExtensionManager: ObservableObject {
     // MARK: - Install / Uninstall
 
     func install(entry: GlassExtensionRepoEntry, from repoURL: String?) async throws -> GlassInstalledExtension {
-        guard let url = URL(string: entry.url) else {
+        guard let url = Self.resolvePackageURL(entryURL: entry.url, relativeTo: repoURL) else {
             throw GlassExtensionManagerError.invalidURL(entry.url)
         }
         isWorking = true
@@ -279,6 +380,7 @@ final class GlassExtensionManager: ObservableObject {
         loadedInstances[manifest.id] = GlassExtensionInstance(manifest: manifest, entries: entries)
         persistState()
         syncAudioRegistry()
+        syncCatalogRegistry()
         return record
     }
 
@@ -291,6 +393,7 @@ final class GlassExtensionManager: ObservableObject {
         loadedInstances.removeValue(forKey: id)
         persistState()
         syncAudioRegistry()
+        syncCatalogRegistry()
         statusMessage = "已卸载扩展"
     }
 
@@ -300,6 +403,7 @@ final class GlassExtensionManager: ObservableObject {
         guard let idx = installed.firstIndex(where: { $0.id == id }) else { return }
         installed[idx].isCatalogEnabled = enabled
         persistState()
+        syncCatalogRegistry()
     }
 
     func setAudioEnabled(_ enabled: Bool, for id: String) {
@@ -370,6 +474,7 @@ final class GlassExtensionManager: ObservableObject {
             loadedInstances[ext.id] = GlassExtensionInstance(manifest: ext.manifest, entries: entries)
         }
         syncAudioRegistry()
+        syncCatalogRegistry()
     }
 
     private func syncAudioRegistry() {
@@ -381,6 +486,36 @@ final class GlassExtensionManager: ObservableObject {
             }
         Task {
             await GlassExtensionAudioRegistry.shared.updateAudioInstances(active)
+        }
+    }
+
+    /// Awaits synchronization of both Track A and Track B runtime registries (useful for deterministic verification).
+    func flushRegistrySync() async {
+        let activeAudio: [(id: String, priority: Int, instance: GlassExtensionInstance)] = audioSourceExtensions
+            .filter(\.isAudioEnabled)
+            .compactMap { ext in
+                guard let instance = loadedInstances[ext.id] else { return nil }
+                return (id: ext.id, priority: ext.audioPriority, instance: instance)
+            }
+        let activeCatalog: [(id: String, instance: GlassExtensionInstance)] = catalogExtensions
+            .filter(\.isCatalogEnabled)
+            .compactMap { ext in
+                guard let instance = loadedInstances[ext.id] else { return nil }
+                return (id: ext.id, instance: instance)
+            }
+        await GlassExtensionAudioRegistry.shared.updateAudioInstances(activeAudio)
+        await GlassExtensionCatalogRegistry.shared.updateCatalogInstances(activeCatalog)
+    }
+
+    private func syncCatalogRegistry() {
+        let active: [(id: String, instance: GlassExtensionInstance)] = catalogExtensions
+            .filter(\.isCatalogEnabled)
+            .compactMap { ext in
+                guard let instance = loadedInstances[ext.id] else { return nil }
+                return (id: ext.id, instance: instance)
+            }
+        Task {
+            await GlassExtensionCatalogRegistry.shared.updateCatalogInstances(active)
         }
     }
 

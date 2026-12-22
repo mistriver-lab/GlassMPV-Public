@@ -278,7 +278,7 @@ struct GlassExtensionManifest: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-// MARK: - Audio Resolution Result from an Extension
+// MARK: - Audio & Catalog Results from an Extension
 
 struct GlassExtensionAudioResult: Sendable {
     let url: URL
@@ -286,6 +286,23 @@ struct GlassExtensionAudioResult: Sendable {
     let format: AudioStreamFormat
     let qualityLabel: String
     let channelLabel: String?
+    let extensionID: String
+    let sourceID: String
+}
+
+struct GlassExtensionLyricResult: Sendable {
+    let lrc: String
+    let translatedLrc: String?
+    let extensionID: String
+    let sourceID: String
+}
+
+struct GlassExtensionPlaylistSummary: Sendable, Identifiable {
+    let id: String
+    let name: String
+    let coverURL: URL?
+    let trackCount: Int
+    let tracks: [Track]
     let extensionID: String
     let sourceID: String
 }
@@ -502,6 +519,299 @@ final class GlassExtensionInstance: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    // MARK: - Track A Capabilities (search@1, lyrics@1, library@1)
+
+    /// Invokes `search@1.search(query, page, limit)` (or `searchTracks`) on any registered catalog source.
+    func searchTracks(
+        query: String,
+        page: Int = 1,
+        limit: Int = 20,
+        timeoutSeconds: Double = 15.0
+    ) async throws -> [Track] {
+        try await activateIfNeeded()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let extID = manifest.id
+
+        return try await invokeCapabilityOnQueue(
+            capabilityNames: ["search@1", "catalog@1"],
+            methodNames: ["search", "searchTracks"],
+            timeoutSeconds: timeoutSeconds,
+            buildArguments: { ctx in
+                [
+                    JSValue(object: trimmed, in: ctx) as Any,
+                    JSValue(int32: Int32(page), in: ctx) as Any,
+                    JSValue(int32: Int32(limit), in: ctx) as Any
+                ]
+            },
+            parse: { val, _ in
+                let rawItems: [Any]
+                if let arr = val.toArray() {
+                    rawItems = arr
+                } else if let dict = val.toDictionary() {
+                    rawItems = (dict["items"] as? [Any])
+                        ?? (dict["tracks"] as? [Any])
+                        ?? (dict["list"] as? [Any])
+                        ?? []
+                } else {
+                    rawItems = []
+                }
+                let tracks = rawItems.compactMap { item -> Track? in
+                    guard let dict = item as? [AnyHashable: Any] else { return nil }
+                    return Self.parseTrack(from: dict, extensionID: extID)
+                }
+                return .success(tracks)
+            }
+        )
+    }
+
+    /// Invokes `lyrics@1.getLyrics(item)` (or `fetchLyrics`) on any registered catalog source.
+    func fetchLyrics(
+        track: Track,
+        timeoutSeconds: Double = 12.0
+    ) async throws -> GlassExtensionLyricResult {
+        try await activateIfNeeded()
+        let itemJSONString = Self.makeTrackJSONPayload(track)
+        let extID = manifest.id
+
+        return try await invokeCapabilityOnQueue(
+            capabilityNames: ["lyrics@1"],
+            methodNames: ["getLyrics", "fetchLyrics"],
+            timeoutSeconds: timeoutSeconds,
+            buildArguments: { ctx in
+                [ctx.evaluateScript("JSON.parse(\(Self.jsStringLiteral(itemJSONString)))") as Any]
+            },
+            parse: { val, sourceID in
+                if val.isString, let raw = val.toString(), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .success(GlassExtensionLyricResult(lrc: raw, translatedLrc: nil, extensionID: extID, sourceID: sourceID))
+                }
+                guard let dict = val.toDictionary() else {
+                    return .failure(GlassExtensionRuntimeError.invalidAudioResponse("歌词返回格式无效"))
+                }
+                let lrc = ((dict["lrc"] as? String) ?? (dict["lyric"] as? String) ?? (dict["lyrics"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !lrc.isEmpty else {
+                    return .failure(GlassExtensionRuntimeError.invalidAudioResponse("未返回有效歌词文本"))
+                }
+                let tlyric = ((dict["tlyric"] as? String) ?? (dict["translated"] as? String) ?? (dict["translatedLrc"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return .success(GlassExtensionLyricResult(
+                    lrc: lrc,
+                    translatedLrc: (tlyric?.isEmpty == false) ? tlyric : nil,
+                    extensionID: extID,
+                    sourceID: sourceID
+                ))
+            }
+        )
+    }
+
+    /// Invokes `library@1.getPlaylists()` (or `getUserPlaylists`) on any registered catalog source.
+    func fetchPlaylists(
+        timeoutSeconds: Double = 18.0
+    ) async throws -> [GlassExtensionPlaylistSummary] {
+        try await activateIfNeeded()
+        let extID = manifest.id
+
+        return try await invokeCapabilityOnQueue(
+            capabilityNames: ["library@1", "catalog@1"],
+            methodNames: ["getPlaylists", "getUserPlaylists"],
+            timeoutSeconds: timeoutSeconds,
+            buildArguments: { _ in [] },
+            parse: { val, sourceID in
+                let rawItems: [Any]
+                if let arr = val.toArray() {
+                    rawItems = arr
+                } else if let dict = val.toDictionary() {
+                    rawItems = (dict["items"] as? [Any])
+                        ?? (dict["playlists"] as? [Any])
+                        ?? (dict["list"] as? [Any])
+                        ?? []
+                } else {
+                    rawItems = []
+                }
+                let playlists: [GlassExtensionPlaylistSummary] = rawItems.enumerated().compactMap { idx, item in
+                    guard let dict = item as? [AnyHashable: Any] else { return nil }
+                    let rawID = (dict["id"] as? String) ?? (dict["id"].map { String(describing: $0) }) ?? "pl-\(idx)"
+                    let name = ((dict["name"] as? String) ?? (dict["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return nil }
+                    let coverStr = (dict["coverURL"] as? String) ?? (dict["cover"] as? String) ?? (dict["artworkURL"] as? String)
+                    let coverURL = coverStr.flatMap { URL(string: $0) }
+                    let rawTracks = (dict["tracks"] as? [Any]) ?? []
+                    let tracks = rawTracks.compactMap { t -> Track? in
+                        guard let td = t as? [AnyHashable: Any] else { return nil }
+                        return Self.parseTrack(from: td, extensionID: extID)
+                    }
+                    let count = (dict["trackCount"] as? Int)
+                        ?? (dict["trackCount"] as? Double).map(Int.init)
+                        ?? tracks.count
+                    return GlassExtensionPlaylistSummary(
+                        id: "ext:\(extID):\(rawID)",
+                        name: name,
+                        coverURL: coverURL,
+                        trackCount: count,
+                        tracks: tracks,
+                        extensionID: extID,
+                        sourceID: sourceID
+                    )
+                }
+                return .success(playlists)
+            }
+        )
+    }
+
+    private func invokeCapabilityOnQueue<T: Sendable>(
+        capabilityNames: [String],
+        methodNames: [String],
+        timeoutSeconds: Double,
+        buildArguments: @escaping @Sendable (JSContext) -> [Any],
+        parse: @escaping @Sendable (JSValue, String) -> Result<T, Error>
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            let once = GlassOnceContinuation(continuation)
+
+            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                once.resume(with: .failure(GlassExtensionRuntimeError.invocationTimeout))
+            }
+
+            queue.async { [weak self] in
+                guard let self, let ctx = self.context else {
+                    once.resume(with: .failure(GlassExtensionRuntimeError.activationFailed("上下文未就绪")))
+                    return
+                }
+
+                var matchedSourceID: String?
+                var matchedCap: JSValue?
+                outer: for (sourceID, sourceObj) in self.registeredSources {
+                    guard let caps = sourceObj.objectForKeyedSubscript("capabilities"), !caps.isUndefined else {
+                        continue
+                    }
+                    for capName in capabilityNames {
+                        if let cap = caps.objectForKeyedSubscript(capName), !cap.isUndefined && !cap.isNull {
+                            matchedSourceID = sourceID
+                            matchedCap = cap
+                            break outer
+                        }
+                    }
+                }
+
+                guard let sourceID = matchedSourceID, let cap = matchedCap else {
+                    once.resume(with: .failure(GlassExtensionRuntimeError.capabilityUnavailable(capabilityNames.first ?? "unknown")))
+                    return
+                }
+
+                var matchedFn: JSValue?
+                for methodName in methodNames {
+                    if let fn = cap.objectForKeyedSubscript(methodName), !fn.isUndefined && !fn.isNull {
+                        matchedFn = fn
+                        break
+                    }
+                }
+                guard let fn = matchedFn else {
+                    once.resume(with: .failure(GlassExtensionRuntimeError.capabilityUnavailable(methodNames.first ?? "method")))
+                    return
+                }
+
+                let args = buildArguments(ctx)
+                let ret = fn.call(withArguments: args)
+                if let exc = ctx.exception {
+                    ctx.exception = nil
+                    once.resume(with: .failure(GlassExtensionRuntimeError.invalidAudioResponse(exc.toString() ?? "JS 异常")))
+                    return
+                }
+                guard let ret, !ret.isUndefined, !ret.isNull else {
+                    once.resume(with: .failure(GlassExtensionRuntimeError.invalidAudioResponse("返回空结果")))
+                    return
+                }
+
+                if let thenFn = ret.objectForKeyedSubscript("then"), !thenFn.isUndefined && !thenFn.isNull {
+                    let onFulfilled: @convention(block) (JSValue) -> Void = { resolvedVal in
+                        once.resume(with: parse(resolvedVal, sourceID))
+                    }
+                    let onRejected: @convention(block) (JSValue) -> Void = { errVal in
+                        let msg = errVal.objectForKeyedSubscript("message")?.toString() ?? errVal.toString() ?? "未知错误"
+                        once.resume(with: .failure(GlassExtensionRuntimeError.invalidAudioResponse(msg)))
+                    }
+                    let fulfilledJS = JSValue(object: onFulfilled, in: ctx) as Any
+                    let rejectedJS = JSValue(object: onRejected, in: ctx) as Any
+                    ret.invokeMethod("then", withArguments: [fulfilledJS, rejectedJS])
+                } else {
+                    once.resume(with: parse(ret, sourceID))
+                }
+            }
+        }
+    }
+
+    private static func makeTrackJSONPayload(_ track: Track) -> String {
+        let itemPayload: [String: Any] = [
+            "id": track.id,
+            "title": track.title,
+            "name": track.title,
+            "artist": track.artist,
+            "artists": track.artist
+                .components(separatedBy: CharacterSet(charactersIn: "/,&、"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty },
+            "album": track.album,
+            "duration": Int((track.duration ?? 0) * 1000),
+            "durationMs": Int((track.duration ?? 0) * 1000),
+            "platform": inferredPlatform(for: track),
+            "youtubeVideoID": track.youtubeVideoID ?? ""
+        ]
+        let itemJSONData = (try? JSONSerialization.data(withJSONObject: itemPayload)) ?? Data("{}".utf8)
+        return String(data: itemJSONData, encoding: .utf8) ?? "{}"
+    }
+
+    private static func parseTrack(from dict: [AnyHashable: Any], extensionID: String) -> Track? {
+        let title = ((dict["title"] as? String) ?? (dict["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+
+        let artist: String = {
+            if let s = dict["artist"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let arr = dict["artists"] as? [String], !arr.isEmpty {
+                return arr.joined(separator: " / ")
+            }
+            if let arr = dict["artists"] as? [[AnyHashable: Any]] {
+                let names = arr.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
+                if !names.isEmpty { return names.joined(separator: " / ") }
+            }
+            return "未知艺人"
+        }()
+
+        let album: String = {
+            if let s = dict["album"] as? String { return s }
+            if let d = dict["album"] as? [AnyHashable: Any], let n = d["name"] as? String { return n }
+            return ""
+        }()
+
+        let rawID = (dict["id"] as? String)
+            ?? (dict["id"].map { String(describing: $0) })
+            ?? "\(title)-\(artist)"
+        let trackID = rawID.hasPrefix("ext:") ? rawID : "ext:\(extensionID):\(rawID)"
+
+        let durationSec: TimeInterval? = {
+            if let ms = dict["durationMs"] as? Double, ms > 0 { return ms / 1000.0 }
+            if let ms = dict["durationMs"] as? Int, ms > 0 { return Double(ms) / 1000.0 }
+            if let d = dict["duration"] as? Double, d > 0 { return d > 1000 ? d / 1000.0 : d }
+            if let d = dict["duration"] as? Int, d > 0 { return d > 1000 ? Double(d) / 1000.0 : Double(d) }
+            return nil
+        }()
+
+        let artworkStr = (dict["artworkURL"] as? String) ?? (dict["cover"] as? String) ?? (dict["pic"] as? String)
+        let artworkURL = artworkStr.flatMap { URL(string: $0) }
+
+        return Track(
+            id: trackID,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: durationSec,
+            artworkURL: artworkURL
+        )
     }
 
     // MARK: - Private Bootstrap on Serial Queue

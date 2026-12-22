@@ -224,6 +224,38 @@ struct PluginsCenterView: View {
 
             // MARK: 扩展中心（账号数据与播放音源彻底分离）
             Section {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(extensions.isOfficialAggregatorInstalled ? "GlassMusic 官方扩展源" : "官方免登录聚合音源")
+                            .font(.subheadline.weight(.semibold))
+                        Text(extensions.isOfficialAggregatorInstalled
+                             ? "已安装官方聚合音源，可随时检查热更新"
+                             : "一键订阅官方源并安装免登录多通道播放音源")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(extensions.isOfficialAggregatorInstalled ? "检查更新" : "一键安装") {
+                        Task {
+                            do {
+                                if extensions.isOfficialAggregatorInstalled {
+                                    _ = try await extensions.syncOfficialRepository()
+                                } else {
+                                    _ = try await extensions.installOfficialAggregator()
+                                }
+                                statusBanner = extensions.statusMessage
+                            } catch {
+                                statusBanner = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(WhitePillButtonStyle())
+                    .controlSize(.small)
+                    .tint(Color.appleMusicPink)
+                    .disabled(extensions.isWorking)
+                }
+                .padding(.vertical, 2)
+
                 HStack(spacing: 8) {
                     TextField("粘贴扩展源 index.json 地址", text: $repoURLInput)
                         .keyboardType(.URL)
@@ -354,10 +386,25 @@ struct PluginsCenterView: View {
                                 .disabled(extensions.isWorking)
                             }
                         }
-                        Button("移除此订阅源", role: .destructive) {
-                            extensions.removeRepository(url: repo.url)
+                        HStack(spacing: 16) {
+                            Button("刷新此源") {
+                                Task {
+                                    do {
+                                        _ = try await extensions.addOrRefreshRepository(urlString: repo.url)
+                                        statusBanner = extensions.statusMessage
+                                    } catch {
+                                        statusBanner = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .font(.caption)
+                            .disabled(extensions.isWorking)
+
+                            Button("移除此订阅源", role: .destructive) {
+                                extensions.removeRepository(url: repo.url)
+                            }
+                            .font(.caption)
                         }
-                        .font(.caption)
                     }
                 }
             } header: {

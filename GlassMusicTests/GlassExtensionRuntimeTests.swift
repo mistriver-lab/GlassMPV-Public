@@ -224,6 +224,155 @@ final class GlassExtensionRuntimeTests: XCTestCase {
         XCTAssertEqual(updated?.isCatalogEnabled, true)
         XCTAssertEqual(updated?.isAudioEnabled, false)
     }
+
+    func testResolveRelativePackageURLAgainstRepoIndex() {
+        let repo = GlassExtensionManager.officialRepositoryURL
+        let relative = GlassExtensionManager.resolvePackageURL(
+            entryURL: "./glassmusic-aggregator.glassplugin",
+            relativeTo: repo
+        )
+        XCTAssertEqual(
+            relative?.absoluteString,
+            "https://raw.githubusercontent.com/mistriver-lab/GlassMPV-Public/main/Extensions/dist/glassmusic-aggregator.glassplugin"
+        )
+
+        let absolute = GlassExtensionManager.resolvePackageURL(
+            entryURL: "https://cdn.example.com/plugins/demo.glassplugin",
+            relativeTo: repo
+        )
+        XCTAssertEqual(absolute?.absoluteString, "https://cdn.example.com/plugins/demo.glassplugin")
+
+        let invalid = GlassExtensionManager.resolvePackageURL(
+            entryURL: "file:///etc/passwd",
+            relativeTo: repo
+        )
+        XCTAssertNil(invalid)
+    }
+
+    func testJavaScriptSandboxTrackASearchLyricsAndLibraryCapabilities() async throws {
+        let manifestJSON = """
+        {
+          "id": "test-catalog-ext",
+          "name": "Test Catalog",
+          "version": "1.0.0",
+          "main": "index.js",
+          "sources": [{ "id": "cat-src", "requires": ["search@1", "lyrics@1", "library@1"] }]
+        }
+        """
+        let scriptJS = """
+        module.exports.activate = function(host) {
+          host.sources.register({
+            id: 'cat-src',
+            capabilities: {
+              'search@1': {
+                async search(query, page, limit) {
+                  return {
+                    items: [{
+                      id: 't-1',
+                      title: query + ' (Live)',
+                      artists: ['周杰伦', '杨瑞代'],
+                      album: '十一月的萧邦',
+                      durationMs: 245000,
+                      cover: 'https://cdn.example.com/c1.jpg'
+                    }]
+                  };
+                }
+              },
+              'lyrics@1': {
+                async getLyrics(item) {
+                  return {
+                    lrc: '[00:01.00]' + item.title,
+                    tlyric: '[00:01.00]Translated'
+                  };
+                }
+              },
+              'library@1': {
+                async getPlaylists() {
+                  return [{
+                    id: 'pl-1',
+                    name: '深夜歌单',
+                    trackCount: 1,
+                    tracks: [{ id: 't-9', title: '夜曲', artist: '周杰伦', duration: 226 }]
+                  }];
+                }
+              }
+            }
+          });
+        };
+        """
+        let manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: Data(manifestJSON.utf8))
+        let instance = GlassExtensionInstance(
+            manifest: manifest,
+            entries: ["index.js": Data(scriptJS.utf8)]
+        )
+
+        let tracks = try await instance.searchTracks(query: "枫", page: 1, limit: 10)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].id, "ext:test-catalog-ext:t-1")
+        XCTAssertEqual(tracks[0].title, "枫 (Live)")
+        XCTAssertEqual(tracks[0].artist, "周杰伦 / 杨瑞代")
+        XCTAssertEqual(tracks[0].duration ?? 0, 245.0, accuracy: 0.1)
+
+        let lyrics = try await instance.fetchLyrics(track: tracks[0])
+        XCTAssertEqual(lyrics.lrc, "[00:01.00]枫 (Live)")
+        XCTAssertEqual(lyrics.translatedLrc, "[00:01.00]Translated")
+
+        let playlists = try await instance.fetchPlaylists()
+        XCTAssertEqual(playlists.count, 1)
+        XCTAssertEqual(playlists[0].name, "深夜歌单")
+        XCTAssertEqual(playlists[0].tracks.first?.title, "夜曲")
+    }
+
+    @MainActor
+    func testDualTrackRegistryIsolationBetweenCatalogAndAudio() async throws {
+        let manifestJSON = """
+        {
+          "id": "ut-registry-isolation",
+          "name": "Dual Track Registry Test",
+          "version": "1.0.0",
+          "main": "index.js",
+          "sources": [{ "id": "iso-src", "requires": ["search@1", "playback.audio@1"] }]
+        }
+        """
+        let scriptJS = """
+        module.exports.activate = function(host) {
+          host.sources.register({
+            id: 'iso-src',
+            capabilities: {
+              'search@1': {
+                search(q) { return [{ id: 's1', title: q, artist: 'Tester' }]; }
+              },
+              'playback.audio@1': {
+                getAudioSource() { return { url: 'https://cdn.example.com/a.mp3', format: 'mp3' }; }
+              }
+            }
+          });
+        };
+        """
+        let zip = makeZip(entries: [
+            ("plugin.json", Data(manifestJSON.utf8), true),
+            ("index.js", Data(scriptJS.utf8), true),
+        ])
+        let manager = GlassExtensionManager.shared
+        let record = try manager.installFromArchiveData(zip)
+        defer { manager.uninstall(id: record.id) }
+
+        // Turn off Track B (audio) while keeping Track A (catalog) on
+        manager.setAudioEnabled(false, for: record.id)
+        manager.setCatalogEnabled(true, for: record.id)
+        await manager.flushRegistrySync()
+
+        let catalogIDsWhenAudioOff = await GlassExtensionCatalogRegistry.shared.activeCatalogIDs()
+        XCTAssertTrue(catalogIDsWhenAudioOff.contains(record.id))
+        let searchHits = await GlassExtensionCatalogRegistry.shared.searchTracks(query: "晴天")
+        XCTAssertTrue(searchHits.contains { $0.id == "ext:ut-registry-isolation:s1" })
+
+        // Turn off Track A (catalog)
+        manager.setCatalogEnabled(false, for: record.id)
+        await manager.flushRegistrySync()
+        let catalogIDsWhenCatalogOff = await GlassExtensionCatalogRegistry.shared.activeCatalogIDs()
+        XCTAssertFalse(catalogIDsWhenCatalogOff.contains(record.id))
+    }
 }
 
 private extension Data {
