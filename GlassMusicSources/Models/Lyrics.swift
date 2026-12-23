@@ -348,18 +348,22 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         } else {
             // Preserve inline spaces between sibling word `<span>` elements (e.g. English lyrics)
             // while ignoring XML pretty-print newlines/indentation.
-            if let lastWord = currentLine?.words.last,
+            if var line = currentLine,
+               let lastIdx = line.words.indices.last,
                !string.contains("\n"), !string.contains("\r"),
                string.contains(" "),
-               !lastWord.text.hasSuffix(" ") {
-                let updated = LyricWord(
+               !line.words[lastIdx].text.hasSuffix(" ") {
+                let lastWord = line.words[lastIdx]
+                line.words[lastIdx] = LyricWord(
                     startTime: lastWord.startTime,
                     duration: lastWord.duration,
                     text: lastWord.text + " "
                 )
-                currentLine?.words[currentLine!.words.count - 1] = updated
+                line.directText += string
+                currentLine = line
+            } else {
+                currentLine?.directText += string
             }
-            currentLine?.directText += string
         }
     }
 
