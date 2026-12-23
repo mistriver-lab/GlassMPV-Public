@@ -2086,24 +2086,18 @@ private struct SwipeableArtworkCard: View {
         .onDisappear {
             bounceTask?.cancel()
         }
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 16)
-                .onChanged { value in
-                    guard !isDismissDragging else { return }
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    if !isHorizontalDragging {
-                        guard abs(dx) > abs(dy) * 1.25 else { return }
-                        isHorizontalDragging = true
-                    }
+        .overlay {
+            HorizontalArtworkPanOverlay(
+                isEnabled: !isDismissDragging,
+                onChanged: { dx in
+                    isHorizontalDragging = true
                     dragOffset = dampedOffset(for: dx)
-                }
-                .onEnded { value in
+                },
+                onEnded: { dx, velocityX in
                     guard isHorizontalDragging else { return }
-                    let dx = value.translation.width
-                    let predicted = value.predictedEndTranslation.width
                     isHorizontalDragging = false
 
+                    let predicted = dx + velocityX * 0.22
                     let goNext = dx < -58 || predicted < -145
                     let goPrev = dx > 58 || predicted > 145
                     if goNext || goPrev {
@@ -2134,6 +2128,72 @@ private struct SwipeableArtworkCard: View {
                         }
                     }
                 }
-        )
+            )
+        }
+    }
+}
+
+/// Direction-locked UIKit horizontal pan overlay for the artwork card.
+/// Unlike SwiftUI `DragGesture`, `gestureRecognizerShouldBegin(_:)` rejects vertical drags
+/// up-front so pulling down on the album cover seamlessly drives iOS 26's native zoom dismiss.
+private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
+    let isEnabled: Bool
+    let onChanged: @MainActor (CGFloat) -> Void
+    let onEnded: @MainActor (CGFloat, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, onChanged: onChanged, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled: Bool
+        var onChanged: @MainActor (CGFloat) -> Void
+        var onEnded: @MainActor (CGFloat, CGFloat) -> Void
+
+        init(
+            isEnabled: Bool,
+            onChanged: @escaping @MainActor (CGFloat) -> Void,
+            onEnded: @escaping @MainActor (CGFloat, CGFloat) -> Void
+        ) {
+            self.isEnabled = isEnabled
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y) * 1.25 && abs(v.x) > 12
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let translation = pan.translation(in: pan.view)
+            let velocity = pan.velocity(in: pan.view)
+            switch pan.state {
+            case .began, .changed:
+                onChanged(translation.x)
+            case .ended, .cancelled, .failed:
+                onEnded(translation.x, velocity.x)
+            default:
+                break
+            }
+        }
     }
 }

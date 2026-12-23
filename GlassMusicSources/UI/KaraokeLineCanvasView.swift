@@ -64,9 +64,12 @@ final class KaraokeLineCanvasUIView: UIView {
         let rect: CGRect
         let startTime: TimeInterval
         let endTime: TimeInterval
+        let emphasisStartTime: TimeInterval
+        let emphasisEndTime: TimeInterval
         let isLongTone: Bool
 
         var duration: TimeInterval { max(endTime - startTime, 0.05) }
+        var emphasisDuration: TimeInterval { max(emphasisEndTime - emphasisStartTime, 0.05) }
 
         func reveal(at time: TimeInterval) -> CGFloat {
             if time <= startTime { return 0 }
@@ -74,29 +77,44 @@ final class KaraokeLineCanvasUIView: UIView {
             return CGFloat(min(max((time - startTime) / duration, 0), 1))
         }
 
-        /// Smooth rise offset (0...1) while the syllable is actively sung, with gentle settle tail.
+        /// Smooth rise offset (0...1) while the syllable is actively sung, with staggered long-tone swell.
         func riseProgress(at time: TimeInterval) -> CGFloat {
-            let tail: TimeInterval = 0.28
-            if time <= startTime || time >= endTime + tail { return 0 }
-            if time < endTime {
-                let p = CGFloat((time - startTime) / duration)
+            let tail: TimeInterval = isLongTone ? 0.34 : 0.26
+            if time <= emphasisStartTime || time >= emphasisEndTime + tail { return 0 }
+            if time < emphasisEndTime {
+                let p = CGFloat((time - emphasisStartTime) / emphasisDuration)
                 return sin(min(p, 1.0) * .pi * 0.85)
             }
-            let decay = CGFloat(1.0 - (time - endTime) / tail)
+            let decay = CGFloat(1.0 - (time - emphasisEndTime) / tail)
             return max(0, decay * decay * 0.45)
+        }
+
+        /// Subtle vertical-centered scale expansion (0...1) for Apple Music-style sustained long tones.
+        func longToneExpansion(at time: TimeInterval) -> CGFloat {
+            guard isLongTone else { return 0 }
+            let tail: TimeInterval = 0.36
+            if time <= emphasisStartTime || time >= emphasisEndTime + tail { return 0 }
+            let strength = min(1.0, CGFloat((emphasisDuration - 0.50) / 0.95))
+            guard strength > 0 else { return 0 }
+            if time < emphasisEndTime {
+                let p = CGFloat((time - emphasisStartTime) / emphasisDuration)
+                return strength * sin(min(p, 1.0) * .pi)
+            }
+            let decay = CGFloat(1.0 - (time - emphasisEndTime) / tail)
+            return strength * 0.35 * decay * decay
         }
 
         /// Soft luminous glow envelope emphasized on sustained long-tone syllables (>= 0.65s).
         func glowIntensity(at time: TimeInterval) -> CGFloat {
-            let tail: TimeInterval = isLongTone ? 0.42 : 0.20
-            if time <= startTime || time >= endTime + tail { return 0 }
-            let baseStrength: CGFloat = isLongTone ? min(1.0, CGFloat((duration - 0.45) / 0.9)) : 0.28
-            if time < endTime {
-                let p = CGFloat((time - startTime) / duration)
+            let tail: TimeInterval = isLongTone ? 0.44 : 0.20
+            if time <= emphasisStartTime || time >= emphasisEndTime + tail { return 0 }
+            let baseStrength: CGFloat = isLongTone ? min(1.0, CGFloat((emphasisDuration - 0.45) / 0.9)) : 0.28
+            if time < emphasisEndTime {
+                let p = CGFloat((time - emphasisStartTime) / emphasisDuration)
                 let env = sin(min(p, 1.0) * .pi)
                 return baseStrength * (0.35 + 0.65 * env)
             }
-            let decay = CGFloat(1.0 - (time - endTime) / tail)
+            let decay = CGFloat(1.0 - (time - emphasisEndTime) / tail)
             return baseStrength * 0.45 * decay * decay
         }
     }
@@ -298,9 +316,20 @@ final class KaraokeLineCanvasUIView: UIView {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         for tile in tiles where tile.rect.insetBy(dx: -10, dy: -10).intersects(clip) {
             let reveal = tile.reveal(at: now)
-            let rise: CGFloat = reduceMotion ? 0 : tile.riseProgress(at: now) * (tile.isLongTone ? 2.4 : 1.5)
+            let rise: CGFloat = reduceMotion ? 0 : tile.riseProgress(at: now) * (tile.isLongTone ? 2.6 : 1.5)
+            let expansion: CGFloat = reduceMotion ? 0 : tile.longToneExpansion(at: now) * 0.055
             let glow: CGFloat = reduceMotion ? 0 : tile.glowIntensity(at: now)
             let drawRect = tile.rect.offsetBy(dx: 0, dy: rise)
+
+            ctx.saveGState()
+            if expansion > 0.001 {
+                let cx = drawRect.midX
+                let cy = drawRect.midY
+                let s = 1.0 + expansion
+                ctx.translateBy(x: cx, y: cy)
+                ctx.scaleBy(x: s, y: s)
+                ctx.translateBy(x: -cx, y: -cy)
+            }
 
             // Unsung base ink
             ctx.saveGState()
@@ -344,16 +373,64 @@ final class KaraokeLineCanvasUIView: UIView {
                 ctx.endTransparencyLayer()
                 ctx.restoreGState()
             }
+            ctx.restoreGState()
         }
         ctx.restoreGState()
     }
 
+    private struct PieceSpec {
+        let text: String
+        let start: TimeInterval
+        let end: TimeInterval
+        let emphasisStart: TimeInterval
+        let emphasisEnd: TimeInterval
+        let isLongTone: Bool
+    }
+
     private func buildTiles(for line: LyricLine, in bounds: CGRect, scale: CGFloat) -> [GlyphTile] {
-        let pieces: [(text: String, start: TimeInterval, end: TimeInterval)]
+        let pieces: [PieceSpec]
         if !line.words.isEmpty {
-            pieces = line.words.map { word in
-                (Self.displayText(word.text), word.startTime, word.startTime + max(word.duration, 0.06))
+            var expanded: [PieceSpec] = []
+            for word in line.words {
+                let text = Self.displayText(word.text)
+                let start = word.startTime
+                let dur = max(word.duration, 0.06)
+                let end = start + dur
+                let chars = Array(text)
+                let isLong = dur >= 0.65
+                // Stagger per-character long-tone emphasis for multi-character sustained syllables
+                // so glyphs swell in a continuous wave rather than popping as one rigid block.
+                if isLong && chars.count >= 2 && chars.count <= 16 {
+                    let count = Double(chars.count)
+                    let revealStep = dur / count
+                    let totalStagger = min(dur * 0.42, Double(chars.count - 1) * 0.095)
+                    let staggerStep = totalStagger / max(count - 1, 1)
+                    for (idx, ch) in chars.enumerated() {
+                        let cStart = start + Double(idx) * revealStep
+                        let cEnd = min(end, cStart + revealStep * 1.15)
+                        let eStart = start + Double(idx) * staggerStep
+                        let eEnd = end + Double(idx) * staggerStep * 0.35
+                        expanded.append(PieceSpec(
+                            text: String(ch),
+                            start: cStart,
+                            end: max(cEnd, cStart + 0.05),
+                            emphasisStart: eStart,
+                            emphasisEnd: max(eEnd, eStart + 0.55),
+                            isLongTone: true
+                        ))
+                    }
+                } else {
+                    expanded.append(PieceSpec(
+                        text: text,
+                        start: start,
+                        end: end,
+                        emphasisStart: start,
+                        emphasisEnd: end,
+                        isLongTone: isLong
+                    ))
+                }
             }
+            pieces = expanded
         } else {
             let chars = Array(Self.displayText(line.text))
             guard !chars.isEmpty else { return [] }
@@ -364,7 +441,15 @@ final class KaraokeLineCanvasUIView: UIView {
             let step = totalDuration / Double(chars.count)
             pieces = chars.enumerated().map { idx, ch in
                 let start = line.time + Double(idx) * step
-                return (String(ch), start, start + max(step * 1.35, 0.08))
+                let end = start + max(step * 1.35, 0.08)
+                return PieceSpec(
+                    text: String(ch),
+                    start: start,
+                    end: end,
+                    emphasisStart: start,
+                    emphasisEnd: end,
+                    isLongTone: (end - start) >= 0.65
+                )
             }
         }
 
@@ -398,11 +483,11 @@ final class KaraokeLineCanvasUIView: UIView {
         var origins = [CGPoint](repeating: .zero, count: ctLines.count)
         CTFrameGetLineOrigins(ctFrame, CFRangeMake(0, 0), &origins)
 
-        var pieceRanges: [(range: NSRange, start: TimeInterval, end: TimeInterval)] = []
+        var pieceRanges: [(range: NSRange, spec: PieceSpec)] = []
         var utf16Offset = 0
         for p in pieces {
             let len = (p.text as NSString).length
-            pieceRanges.append((NSRange(location: utf16Offset, length: len), p.start, p.end))
+            pieceRanges.append((NSRange(location: utf16Offset, length: len), p))
             utf16Offset += len
         }
 
@@ -442,9 +527,11 @@ final class KaraokeLineCanvasUIView: UIView {
                 result.append(GlyphTile(
                     image: cropped,
                     rect: tileRect,
-                    startTime: entry.start,
-                    endTime: entry.end,
-                    isLongTone: (entry.end - entry.start) >= 0.65
+                    startTime: entry.spec.start,
+                    endTime: entry.spec.end,
+                    emphasisStartTime: entry.spec.emphasisStart,
+                    emphasisEndTime: entry.spec.emphasisEnd,
+                    isLongTone: entry.spec.isLongTone
                 ))
             }
             lineTop = lineBottom

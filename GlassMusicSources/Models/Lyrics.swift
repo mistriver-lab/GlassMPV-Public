@@ -205,6 +205,46 @@ enum LyricParser {
         return lines.enumerated().map { LyricLine(index: $0.offset, time: -1, text: $0.element) }
     }
 
+    /// Parses AMLL / Apple Music TTML word-timed XML lyrics (`<p begin="..." end="...">`
+    /// with nested `<span begin="..." end="...">` syllables and `ttm:role="x-translation"`).
+    /// Malformed or unsupported XML returns an empty array cleanly without throwing.
+    static func parseTTML(_ xml: String?) -> [LyricLine] {
+        guard let xml, !xml.isEmpty, let data = xml.data(using: .utf8) else { return [] }
+        let delegate = TTMLParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        guard parser.parse() else { return [] }
+        return delegate.buildLines()
+    }
+
+    /// Parses TTML timestamp strings: `hh:mm:ss.fff`, `mm:ss.fff`, `ss.fff`, `12.5s`, `12500ms`.
+    static func parseTTMLTimestamp(_ raw: String?) -> TimeInterval? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if s.hasSuffix("ms"), let val = Double(s.dropLast(2)) {
+            return val >= 0 ? val / 1000.0 : nil
+        }
+        if s.hasSuffix("s"), !s.contains(":"), let val = Double(s.dropLast()) {
+            return val >= 0 ? val : nil
+        }
+        let parts = s.split(separator: ":")
+        switch parts.count {
+        case 1:
+            guard let sec = Double(parts[0]), sec >= 0 else { return nil }
+            return sec
+        case 2:
+            guard let min = Double(parts[0]), let sec = Double(parts[1]), min >= 0, sec >= 0 else { return nil }
+            return min * 60.0 + sec
+        case 3:
+            guard let hr = Double(parts[0]), let min = Double(parts[1]), let sec = Double(parts[2]),
+                  hr >= 0, min >= 0, sec >= 0 else { return nil }
+            return hr * 3600.0 + min * 60.0 + sec
+        default:
+            return nil
+        }
+    }
+
     /// Index of the line active at `time`, or nil when there are no timed lines.
     static func lineIndex(at time: TimeInterval, in lines: [LyricLine]) -> Int? {
         guard !lines.isEmpty, lines[0].time >= 0 else { return nil }
@@ -237,5 +277,160 @@ struct LRCLIBResponse: Decodable {
         case plainLyrics = "plainLyrics"
         case trackName = "trackName"
         case artistName = "artistName"
+    }
+}
+
+// MARK: - Clean-room TTML XML Parser Delegate
+
+private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
+    private struct PendingLine {
+        var startTime: TimeInterval
+        var endTime: TimeInterval?
+        var directText: String = ""
+        var words: [LyricWord] = []
+        var translation: String?
+    }
+
+    private struct ActiveSpan {
+        enum Role {
+            case word(start: TimeInterval, end: TimeInterval?)
+            case translation
+            case ignored
+        }
+        let role: Role
+        var buffer: String = ""
+    }
+
+    private var lines: [PendingLine] = []
+    private var currentLine: PendingLine?
+    private var spanStack: [ActiveSpan] = []
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let localName = elementName.split(separator: ":").last.map(String.init)?.lowercased() ?? elementName.lowercased()
+        if localName == "p" {
+            let begin = LyricParser.parseTTMLTimestamp(attributeDict["begin"])
+            let end = LyricParser.parseTTMLTimestamp(attributeDict["end"])
+            if let begin {
+                currentLine = PendingLine(startTime: begin, endTime: end)
+                spanStack.removeAll(keepingCapacity: true)
+            }
+            return
+        }
+
+        guard currentLine != nil, localName == "span" else { return }
+        let roleAttr = (attributeDict["ttm:role"] ?? attributeDict["role"] ?? "").lowercased()
+        if roleAttr == "x-translation" {
+            spanStack.append(ActiveSpan(role: .translation))
+        } else if roleAttr == "x-bg" || roleAttr == "x-roman" {
+            spanStack.append(ActiveSpan(role: .ignored))
+        } else if let begin = LyricParser.parseTTMLTimestamp(attributeDict["begin"]) {
+            let end = LyricParser.parseTTMLTimestamp(attributeDict["end"])
+            spanStack.append(ActiveSpan(role: .word(start: begin, end: end)))
+        } else {
+            spanStack.append(ActiveSpan(role: .ignored))
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard currentLine != nil else { return }
+        if !spanStack.isEmpty {
+            // Preserve whitespace inside word/translation spans unless inside an ignored parent span.
+            if spanStack.contains(where: { if case .ignored = $0.role { return true }; return false }) {
+                return
+            }
+            spanStack[spanStack.count - 1].buffer += string
+        } else {
+            // Preserve inline spaces between sibling word `<span>` elements (e.g. English lyrics)
+            // while ignoring XML pretty-print newlines/indentation.
+            if let lastWord = currentLine?.words.last,
+               !string.contains("\n"), !string.contains("\r"),
+               string.contains(" "),
+               !lastWord.text.hasSuffix(" ") {
+                let updated = LyricWord(
+                    startTime: lastWord.startTime,
+                    duration: lastWord.duration,
+                    text: lastWord.text + " "
+                )
+                currentLine?.words[currentLine!.words.count - 1] = updated
+            }
+            currentLine?.directText += string
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let localName = elementName.split(separator: ":").last.map(String.init)?.lowercased() ?? elementName.lowercased()
+        if localName == "span", let finished = spanStack.popLast() {
+            guard var line = currentLine else { return }
+            switch finished.role {
+            case let .word(start, end):
+                if !finished.buffer.isEmpty {
+                    let dur: TimeInterval
+                    if let end, end > start {
+                        dur = max(end - start, 0.05)
+                    } else if let lineEnd = line.endTime, lineEnd > start {
+                        dur = max(lineEnd - start, 0.05)
+                    } else {
+                        dur = 0.35
+                    }
+                    line.words.append(LyricWord(startTime: start, duration: dur, text: finished.buffer))
+                }
+            case .translation:
+                let cleaned = finished.buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    if let existing = line.translation, !existing.isEmpty {
+                        line.translation = existing + " " + cleaned
+                    } else {
+                        line.translation = cleaned
+                    }
+                }
+            case .ignored:
+                break
+            }
+            currentLine = line
+            return
+        }
+
+        if localName == "p", let finishedLine = currentLine {
+            currentLine = nil
+            spanStack.removeAll(keepingCapacity: true)
+            lines.append(finishedLine)
+        }
+    }
+
+    func buildLines() -> [LyricLine] {
+        let sorted = lines.sorted { $0.startTime < $1.startTime }
+        var result: [LyricLine] = []
+        for item in sorted {
+            let text: String
+            let normalizedWords: [LyricWord]
+            if !item.words.isEmpty {
+                let rawJoined = item.words.map(\.text).joined()
+                text = rawJoined.trimmingCharacters(in: .whitespacesAndNewlines)
+                normalizedWords = item.words
+            } else {
+                text = item.directText.trimmingCharacters(in: .whitespacesAndNewlines)
+                normalizedWords = []
+            }
+            guard !text.isEmpty else { continue }
+            result.append(LyricLine(
+                index: result.count,
+                time: item.startTime,
+                text: text,
+                translation: item.translation,
+                words: normalizedWords
+            ))
+        }
+        return result
     }
 }

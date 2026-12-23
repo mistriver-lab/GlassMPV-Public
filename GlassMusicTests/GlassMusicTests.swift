@@ -1634,4 +1634,68 @@ final class GlassMusicTests: XCTestCase {
         let f2 = SpotifyNativeHomeFeed(sections: sections, likedTracks: [Track(id: "sp:1", title: "A", artist: "B")])
         XCTAssertNotEqual(f1.contentSignature, f2.contentSignature)
     }
+
+    // MARK: AMLL-TTML Word-Timed Lyrics & Candidate Extraction
+
+    func testTTMLTimestampParsingSupportsAllStandardFormats() {
+        XCTAssertEqual(LyricParser.parseTTMLTimestamp("01:02.500") ?? -1, 62.5, accuracy: 0.001)
+        XCTAssertEqual(LyricParser.parseTTMLTimestamp("01:02:03.250") ?? -1, 3723.25, accuracy: 0.001)
+        XCTAssertEqual(LyricParser.parseTTMLTimestamp("12.5s") ?? -1, 12.5, accuracy: 0.001)
+        XCTAssertEqual(LyricParser.parseTTMLTimestamp("1250ms") ?? -1, 1.25, accuracy: 0.001)
+        XCTAssertEqual(LyricParser.parseTTMLTimestamp("45.2") ?? -1, 45.2, accuracy: 0.001)
+        XCTAssertNil(LyricParser.parseTTMLTimestamp("invalid"))
+        XCTAssertNil(LyricParser.parseTTMLTimestamp(""))
+    }
+
+    func testTTMLParserExtractsWordTimingTranslationsAndEnglishSpaces() {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <body>
+            <div>
+              <p begin="00:01.000" end="00:03.200">
+                <span begin="00:01.000" end="00:01.800">Hello</span> <span begin="00:01.800" end="00:03.200">world</span>
+                <span ttm:role="x-bg"><span begin="00:02.000" end="00:03.000">(oh)</span></span>
+                <span ttm:role="x-translation">你好世界</span>
+              </p>
+              <p begin="00:04.000" end="00:06.000">
+                <span begin="00:04.000" end="00:05.000">永远</span><span begin="00:05.000" end="00:06.000">闪耀</span>
+              </p>
+            </div>
+          </body>
+        </tt>
+        """
+        let lines = LyricParser.parseTTML(xml)
+        XCTAssertEqual(lines.count, 2)
+
+        XCTAssertEqual(lines[0].text, "Hello world")
+        XCTAssertEqual(lines[0].translation, "你好世界")
+        XCTAssertEqual(lines[0].words.count, 2)
+        XCTAssertEqual(lines[0].words[0].text, "Hello ")
+        XCTAssertEqual(lines[0].words[0].startTime, 1.0, accuracy: 0.001)
+        XCTAssertEqual(lines[0].words[1].text, "world")
+        XCTAssertEqual(lines[0].words[1].duration, 1.4, accuracy: 0.001)
+
+        XCTAssertEqual(lines[1].text, "永远闪耀")
+        XCTAssertEqual(lines[1].words.count, 2)
+        XCTAssertEqual(lines[1].words[0].text, "永远")
+        XCTAssertEqual(lines[1].words[1].text, "闪耀")
+    }
+
+    func testAMLLCandidateExtractionMapsNetEaseQQAndSpotifyIDs() {
+        let ncmTrack = Track(id: "netease-186016", title: "晴天", artist: "周杰伦")
+        let ncmCands = LyricsService.amllCandidates(for: ncmTrack)
+        XCTAssertEqual(ncmCands.first?.folder, "ncm-lyrics")
+        XCTAssertEqual(ncmCands.first?.id, "186016")
+
+        let qqTrack = Track(id: "qq-0039MnYb0qxYhV", title: "晴天", artist: "周杰伦")
+        let qqCands = LyricsService.amllCandidates(for: qqTrack)
+        XCTAssertEqual(qqCands.first?.folder, "qq-lyrics")
+        XCTAssertEqual(qqCands.first?.id, "0039MnYb0qxYhV")
+
+        let spTrack = Track(id: "sp-local", title: "Blinding Lights", artist: "The Weeknd", spotifyID: "0VjIjW4GlUZAMYd2vXMi3b")
+        let spCands = LyricsService.amllCandidates(for: spTrack)
+        XCTAssertEqual(spCands.first?.folder, "spotify-lyrics")
+        XCTAssertEqual(spCands.first?.id, "0VjIjW4GlUZAMYd2vXMi3b")
+    }
 }

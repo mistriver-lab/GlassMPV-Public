@@ -120,6 +120,7 @@ enum LyricsService {
 
     static func fetch(for track: Track) async -> Result {
         // 0. Coda-style plugin lyrics@1 priority: query enabled catalog extensions first.
+        var fallbackPluginResult: Result?
         if let extLyric = await GlassExtensionCatalogRegistry.shared.fetchLyrics(track: track) {
             var lines = LyricParser.parse(extLyric.lrc)
             var isSynced = !lines.isEmpty && LyricSyncDetector.isValidSyncedLines(lines, expectedDuration: track.duration)
@@ -137,14 +138,30 @@ enum LyricsService {
                     }
                 }
                 let srcLabel = "插件 · \(extLyric.sourceID)"
-                await AppLogger.shared.log(.lyrics, "Extension lyric hit [\(srcLabel)] for '\(track.title)' (synced=\(isSynced), trans=\(hasTranslation))")
-                return convertForDisplay(Result(
+                let result = convertForDisplay(Result(
                     lines: lines,
                     isSynced: isSynced,
                     sourceName: srcLabel,
                     hasTranslation: hasTranslation
                 ))
+                let hasWordTiming = lines.contains { !$0.words.isEmpty }
+                if hasWordTiming {
+                    await AppLogger.shared.log(.lyrics, "Extension word-timed lyric hit [\(srcLabel)] for '\(track.title)' (trans=\(hasTranslation))")
+                    return result
+                }
+                fallbackPluginResult = result
             }
+        }
+
+        // 0.5. AMLL-TTML-DB (CC0 curated word-by-word TTML lyrics by platform track ID).
+        if let amll = await fetchFromAMLL(track: track) {
+            await AppLogger.shared.log(.lyrics, "AMLL-TTML hit for '\(track.title)' (\(amll.lines.count) lines, trans=\(amll.hasTranslation))")
+            return convertForDisplay(amll)
+        }
+
+        if let pluginHit = fallbackPluginResult {
+            await AppLogger.shared.log(.lyrics, "Extension lyric hit [\(pluginHit.sourceName)] for '\(track.title)' (synced=\(pluginHit.isSynced), trans=\(pluginHit.hasTranslation))")
+            return pluginHit
         }
 
         let cleanTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(track.title))
@@ -749,6 +766,98 @@ enum LyricsService {
         } catch {
             return nil
         }
+    }
+
+    // MARK: - AMLL-TTML-DB (Curated Word-Timed TTML Lyrics)
+
+    private static let amllMirrors = [
+        "https://amlldb.bikonoo.com/",
+        "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/"
+    ]
+
+    /// Extracts `(folder, platformID)` lookup candidates for AMLL-TTML-DB from a `Track`.
+    static func amllCandidates(for track: Track) -> [(folder: String, id: String)] {
+        var candidates: [(String, String)] = []
+        let rawID = track.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = rawID.lowercased()
+
+        // 1. NetEase Cloud Music ID (`netease-12345`, `ncm-12345`, `netease:12345`)
+        for prefix in ["netease-", "netease:", "ncm-", "ncm:"] where lower.hasPrefix(prefix) {
+            let id = String(rawID.dropFirst(prefix.count))
+            if !id.isEmpty, id.allSatisfy(\.isNumber) {
+                candidates.append(("ncm-lyrics", id))
+            }
+        }
+
+        // 2. QQ Music ID (`qq-12345`, `qqmusic-12345`, `qq:12345`)
+        for prefix in ["qq-", "qq:", "qqmusic-", "qqmusic:"] where lower.hasPrefix(prefix) {
+            let id = String(rawID.dropFirst(prefix.count))
+            if !id.isEmpty {
+                candidates.append(("qq-lyrics", id))
+            }
+        }
+
+        // 3. Spotify ID (`track.spotifyID` or `spotify-<id>` / `spotify:track:<id>`)
+        if let sid = track.spotifyID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            candidates.append(("spotify-lyrics", sid))
+        } else {
+            for prefix in ["spotify:track:", "spotify-", "spotify:"] where lower.hasPrefix(prefix) {
+                let id = String(rawID.dropFirst(prefix.count))
+                if !id.isEmpty {
+                    candidates.append(("spotify-lyrics", id))
+                }
+            }
+        }
+
+        // Deduplicate while preserving priority order.
+        var seen: Set<String> = []
+        return candidates.filter { seen.insert("\($0.0)/\($0.1)").inserted }
+    }
+
+    private static func fetchFromAMLL(track: Track) async -> Result? {
+        let candidates = amllCandidates(for: track)
+        guard !candidates.isEmpty else { return nil }
+
+        for candidate in candidates {
+            guard let safeID = candidate.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+                continue
+            }
+            for base in amllMirrors {
+                guard let url = URL(string: "\(base)\(candidate.folder)/\(safeID).ttml") else { continue }
+                var req = URLRequest(url: url, timeoutInterval: 3.0)
+                req.setValue("GlassMusic/0.5 (iOS)", forHTTPHeaderField: "User-Agent")
+                do {
+                    let (data, resp) = try await URLSession.shared.data(for: req)
+                    guard let http = resp as? HTTPURLResponse else { continue }
+                    if http.statusCode == 404 {
+                        // File does not exist in DB; skip remaining mirrors for this ID immediately.
+                        break
+                    }
+                    guard (200...299).contains(http.statusCode),
+                          let xml = String(data: data, encoding: .utf8),
+                          !xml.isEmpty else { continue }
+
+                    let lines = LyricParser.parseTTML(xml)
+                    guard !lines.isEmpty,
+                          LyricSyncDetector.isValidSyncedLines(lines, expectedDuration: track.duration),
+                          !LyricSyncDetector.isMismatchedHeader(lines, expectedTitle: track.title, expectedArtist: track.artist)
+                    else { break }
+
+                    let hasTrans = lines.contains { !($0.translation ?? "").isEmpty }
+                    let hasWordTiming = lines.contains { !$0.words.isEmpty }
+                    return Result(
+                        lines: lines,
+                        isSynced: true,
+                        sourceName: hasWordTiming ? "AMLL 逐字" : "AMLL",
+                        hasTranslation: hasTrans
+                    )
+                } catch {
+                    // Network error on this mirror -> try next mirror.
+                    continue
+                }
+            }
+        }
+        return nil
     }
 
     private static func mergeTranslations(into original: [LyricLine], from translations: [LyricLine]) -> [LyricLine] {
