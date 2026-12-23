@@ -1519,7 +1519,7 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
         if allowAutoFallback && source == .audioExtension {
-            let detailLower = resolvedProviderDetail.lowercased()
+            let detailLower = (resolvedProviderDetail ?? "").lowercased()
             let failedChannel: String? = {
                 if detailLower.contains("bilibili") { return "bilibili" }
                 if detailLower.contains("youtube") { return "youtube" }
