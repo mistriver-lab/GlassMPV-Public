@@ -65,7 +65,8 @@ enum AudioService {
     /// Every remote stream passes HTTP Range validation & strict anti-instrumental filtering.
     static func resolve(
         _ track: Track,
-        excludingSources: Set<ResolvedSource> = []
+        excludingSources: Set<ResolvedSource> = [],
+        excludingExtensionChannels: Set<String> = []
     ) async -> ResolvedAudio? {
         if let direct = track.directAudioURL, !excludingSources.contains(.custom) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: "direct")
@@ -169,7 +170,8 @@ enum AudioService {
                         source,
                         track: track,
                         query: query,
-                        resolvedVideoID: resolvedVideoID
+                        resolvedVideoID: resolvedVideoID,
+                        excludingExtensionChannels: excludingExtensionChannels
                     )
                 }
             }
@@ -190,12 +192,16 @@ enum AudioService {
         _ source: ResolvedSource,
         track: Track,
         query: String,
-        resolvedVideoID: String?
+        resolvedVideoID: String?,
+        excludingExtensionChannels: Set<String> = []
     ) async -> ResolvedAudio? {
         switch source {
         case .audioExtension:
             return await withTimeout(seconds: 18.0, operation: {
-                await GlassExtensionAudioRegistry.shared.resolveAudio(track: track)
+                await GlassExtensionAudioRegistry.shared.resolveAudio(
+                    track: track,
+                    excludedChannels: excludingExtensionChannels
+                )
             }) ?? nil
 
         case .custom:

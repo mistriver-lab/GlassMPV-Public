@@ -118,18 +118,6 @@ struct AppleMusicLyricsContent: View {
                         }
                     }
                     .contentShape(Rectangle())
-                    .highPriorityGesture(
-                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                            .onChanged { value in
-                                let dy = value.translation.height
-                                let dx = abs(value.translation.width)
-                                guard dy > 4, dy > dx else { return }
-                                onHeaderDragChanged?(dy)
-                            }
-                            .onEnded { value in
-                                onHeaderDragEnded?(value.translation.height, value.predictedEndTranslation.height)
-                            }
-                    )
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 if player.lyricLines.isEmpty {

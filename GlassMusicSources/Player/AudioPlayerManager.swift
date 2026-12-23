@@ -174,6 +174,7 @@ final class AudioPlayerManager: ObservableObject {
     private var rollbackSnapshot: SourceSnapshot?
     private static let lyricsOffsetStoreKey = "GlassMusic.lyricsOffsetByTrack"
     private var failedSourcesForTrack: Set<AudioService.ResolvedSource> = []
+    private var failedExtensionChannelsForTrack: Set<String> = []
     private var consecutiveFailedTracks: Int = 0
     private var currentItemTransientRetryCount: Int = 0
     private var nowPlayingArtwork: MPMediaItemArtwork?
@@ -713,7 +714,9 @@ final class AudioPlayerManager: ObservableObject {
         detachCurrentPlayerItem()
         AudioSpectrumEngine.shared.reset()
         let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
+            || resolved.providerDetail.contains("bilibili-dash")
             || resolved.url.pathExtension.lowercased() == "m4s"
+            || resolved.url.absoluteString.lowercased().contains(".m4s")
         let item: AVPlayerItem
         if let readyItem = prewarmedItem {
             activeAssetLoader = prewarmedLoader
@@ -905,11 +908,18 @@ final class AudioPlayerManager: ObservableObject {
         await startLoadCurrent(excludingSources: [], resumeAt: resume)
     }
 
-    private func startLoadCurrent(excludingSources: Set<AudioService.ResolvedSource> = [], resumeAt: TimeInterval? = nil) async {
+    private func startLoadCurrent(
+        excludingSources: Set<AudioService.ResolvedSource> = [],
+        resumeAt: TimeInterval? = nil,
+        preserveExcludedExtensionChannels: Bool = false
+    ) async {
         loadGeneration += 1
         let generation = loadGeneration
         if excludingSources.isEmpty {
             failedSourcesForTrack = []
+            if !preserveExcludedExtensionChannels {
+                failedExtensionChannelsForTrack = []
+            }
         }
         loadTask?.cancel()
         let task = Task<Void, Never> { [weak self] in
@@ -1358,7 +1368,11 @@ final class AudioPlayerManager: ObservableObject {
         if excludingSources.isEmpty, let local = DownloadManager.localFileURL(for: track) {
             resolved = ResolvedAudio(url: local, source: .local, format: .aacMP4, providerDetail: "local-cache", headers: [:])
         } else {
-            resolved = await AudioService.resolve(track, excludingSources: excludingSources)
+            resolved = await AudioService.resolve(
+                track,
+                excludingSources: excludingSources,
+                excludingExtensionChannels: failedExtensionChannelsForTrack
+            )
         }
         guard generation == loadGeneration, !Task.isCancelled else { return }
 
@@ -1503,6 +1517,23 @@ final class AudioPlayerManager: ObservableObject {
             failedSourcesForTrack.insert(.local)
             await startLoadCurrent(excludingSources: failedSourcesForTrack)
             return
+        }
+        if allowAutoFallback && source == .audioExtension {
+            let detailLower = resolvedProviderDetail.lowercased()
+            let failedChannel: String? = {
+                if detailLower.contains("bilibili") { return "bilibili" }
+                if detailLower.contains("youtube") { return "youtube" }
+                return nil
+            }()
+            if let ch = failedChannel, !failedExtensionChannelsForTrack.contains(ch) {
+                failedExtensionChannelsForTrack.insert(ch)
+                await AppLogger.shared.log(.audio, "聚合音源内部通道 \(ch) 播放失败，自动切换下一个内部通道")
+                await startLoadCurrent(
+                    excludingSources: failedSourcesForTrack,
+                    preserveExcludedExtensionChannels: true
+                )
+                return
+            }
         }
         if allowAutoFallback && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)

@@ -215,111 +215,37 @@ struct FullPlayerView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     @State private var showLyrics = false
-    @State private var dismissDragOffset: CGFloat = 0
-    @State private var isVerticalDismissActive = false
     @State private var isDismissing = false
 
-    private var dismissProgress: CGFloat {
-        min(max(dismissDragOffset / 340, 0), 1)
-    }
-
     var body: some View {
+        // Coda-aligned iOS 18+/26 native zoom presentation:
+        // The system `.navigationTransition(.zoom(...))` owns interactive drag-to-dismiss,
+        // corner radius morphing, and velocity-matched spring return to the mini player.
+        // Do NOT overlay custom vertical DragGesture / .offset(y:) / opaque material backdrops.
         GeometryReader { geo in
-            ZStack {
-                if dismissDragOffset > 1 {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(max(0.08, 1.0 - dismissProgress * 0.78))
-                        .ignoresSafeArea()
+            FullPlayerContentView(
+                namespace: namespace,
+                screenSize: geo.size,
+                safeAreaInsets: geo.safeAreaInsets,
+                showLyrics: $showLyrics,
+                onCollapseSmoothly: {
+                    guard !isDismissing else { return }
+                    isDismissing = true
+                    onCollapse()
+                },
+                onCollapseAndNavigate: { navigate in
+                    collapseAndNavigate(navigate)
                 }
-
-                FullPlayerContentView(
-                    namespace: namespace,
-                    screenSize: geo.size,
-                    safeAreaInsets: geo.safeAreaInsets,
-                    showLyrics: $showLyrics,
-                    isDismissDragging: dismissDragOffset > 1,
-                    onCollapseSmoothly: {
-                        guard !isDismissing else { return }
-                        isDismissing = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onCollapse()
-                    },
-                    onHeaderDragChanged: { dy in
-                        guard !isDismissing else { return }
-                        dismissDragOffset = max(0, dy)
-                    },
-                    onHeaderDragEnded: { dy, predicted in
-                        guard !isDismissing else { return }
-                        if dy > 90 || predicted > 200 {
-                            isDismissing = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onCollapse()
-                        } else {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                dismissDragOffset = 0
-                            }
-                        }
-                    },
-                    onCollapseAndNavigate: { navigate in
-                        collapseAndNavigate(navigate)
-                    }
-                )
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 1 ? 36 * dismissProgress : 0, style: .continuous))
-                .overlay {
-                    if dismissDragOffset > 1 {
-                        RoundedRectangle(cornerRadius: 36 * dismissProgress, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.18 * dismissProgress), lineWidth: 0.8)
-                    }
-                }
-                .scaleEffect(1.0 - 0.04 * dismissProgress)
-                .offset(y: dismissDragOffset)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                        .onChanged { value in
-                            // 歌词页保留给内部 ScrollView 与顶部拖拽区，避免和滚动歌词冲突
-                            guard !showLyrics, !isDismissing else { return }
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            if !isVerticalDismissActive {
-                                // 仅在明确向下滑动时接管（不抢封面左右滑切歌）
-                                guard dy > 14, dy > abs(dx) * 1.25 else { return }
-                                isVerticalDismissActive = true
-                            }
-                            dismissDragOffset = max(0, dy)
-                        }
-                        .onEnded { value in
-                            guard isVerticalDismissActive, !isDismissing else {
-                                isVerticalDismissActive = false
-                                return
-                            }
-                            isVerticalDismissActive = false
-                            let dy = value.translation.height
-                            let predicted = value.predictedEndTranslation.height
-                            if dy > 90 || predicted > 200 {
-                                isDismissing = true
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onCollapse()
-                            } else {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    dismissDragOffset = 0
-                                }
-                            }
-                        }
-                )
-            }
+            )
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .persistentSystemOverlays(.hidden)
         .onAppear {
-            dismissDragOffset = 0
-            isVerticalDismissActive = false
             isDismissing = false
         }
         .onDisappear {
-            dismissDragOffset = 0
-            isVerticalDismissActive = false
             isDismissing = false
         }
     }
@@ -343,10 +269,7 @@ private struct FullPlayerContentView: View {
     let screenSize: CGSize
     let safeAreaInsets: EdgeInsets
     @Binding var showLyrics: Bool
-    let isDismissDragging: Bool
     let onCollapseSmoothly: () -> Void
-    let onHeaderDragChanged: (CGFloat) -> Void
-    let onHeaderDragEnded: (CGFloat, CGFloat) -> Void
     let onCollapseAndNavigate: (@escaping () -> Void) -> Void
 
     @EnvironmentObject private var player: AudioPlayerManager
@@ -371,7 +294,7 @@ private struct FullPlayerContentView: View {
             AmbientArtworkBackground(
                 url: player.currentTrack?.artworkURL,
                 isPlaying: player.isPlaying,
-                isPausedForGesture: isDismissDragging
+                isPausedForGesture: false
             )
             .ignoresSafeArea()
 
@@ -389,8 +312,6 @@ private struct FullPlayerContentView: View {
                     onCollapsePlayer: {
                         onCollapseSmoothly()
                     },
-                    onHeaderDragChanged: onHeaderDragChanged,
-                    onHeaderDragEnded: onHeaderDragEnded,
                     onTapArtist: { artistName in
                         onCollapseAndNavigate {
                             router.openArtist(artistName, returnToPlayer: true)
@@ -517,15 +438,11 @@ private struct FullPlayerContentView: View {
 
     private var dragHandle: some View {
         Capsule()
-            .fill(Color.white.opacity(isDismissDragging ? 0.58 : 0.36))
-            .frame(width: isDismissDragging ? 44 : 38, height: 5)
-            .padding(.top, 6)
+            .fill(Color.white.opacity(0.48))
+            .frame(width: 56, height: 5)
+            .padding(.top, 8)
             .padding(.bottom, 4)
-            .contentShape(Rectangle().inset(by: -16))
-            .onTapGesture {
-                onCollapseSmoothly()
-            }
-            .animation(.easeOut(duration: 0.15), value: isDismissDragging)
+            .accessibilityLabel("下拉关闭播放页")
     }
 
     // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 16，独立手势卡片隔离避免 120Hz 滑动触发整页重绘掉帧
@@ -536,7 +453,7 @@ private struct FullPlayerContentView: View {
             artworkURL: player.currentTrack?.artworkURL,
             width: width,
             isPlaying: player.isPlaying,
-            isDismissDragging: isDismissDragging,
+            isDismissDragging: false,
             onNext: { player.next() },
             onPrevious: { player.previous() }
         )

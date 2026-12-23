@@ -216,7 +216,7 @@ struct ContentView: View {
             FullPlayerView(namespace: playerNamespace) {
                 showFullPlayer = false
             }
-            .presentationBackground(.ultraThinMaterial)
+            .presentationBackground(.clear)
             .navigationTransition(.zoom(sourceID: "miniPlayerZoom", in: playerNamespace))
         }
         .overlay(alignment: .top) {
@@ -232,6 +232,8 @@ struct SettingsView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var homeLayout: HomeLayoutStore
+    @ObservedObject private var accounts = AccountSyncManager.shared
+    @ObservedObject private var extensions = GlassExtensionManager.shared
     @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
@@ -243,190 +245,255 @@ struct SettingsView: View {
     @State private var showLogSheet = false
     @State private var copiedLogs = false
     @State private var showHomeCustomize = false
-    @State private var isSyncingLikes = false
-    @State private var likeSyncNotice: String?
+
+    private var connectedPlatformNames: [String] {
+        var names: [String] = []
+        if accounts.isSpotifySignedIn || spotify.isLoggedIn { names.append("Spotify") }
+        if accounts.isNetEaseSignedIn { names.append("网易云") }
+        if accounts.isQQMusicSignedIn { names.append("QQ音乐") }
+        if accounts.isQishuiSignedIn { names.append("汽水") }
+        if accounts.isYouTubeSignedIn { names.append("YouTube") }
+        if accounts.isBilibiliSignedIn { names.append("B站") }
+        return names
+    }
+
+    private var activeAudioSummary: String {
+        let active = extensions.audioSourceExtensions.filter(\.isAudioEnabled)
+        if active.isEmpty {
+            return "未启用音源扩展（点击安装）"
+        }
+        if active.count == 1, active[0].id == GlassExtensionManager.officialAggregatorExtensionID {
+            let channels = extensions.aggregatorChannels
+                .filter(\.isEnabled)
+                .map { $0.channel == .bilibili ? "B站" : "YouTube" }
+            if !channels.isEmpty {
+                return "\(active[0].manifest.displayName) · \(channels.joined(separator: " → "))"
+            }
+        }
+        return active.map(\.manifest.displayName).joined(separator: " → ")
+    }
 
     var body: some View {
         List {
-            // 1. 账号与音源管理
-                Section("账号与音源") {
-                    NavigationLink {
-                        PluginsCenterView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "person.crop.circle.badge.checkmark")
-                                .font(.title3)
-                                .foregroundStyle(Color.black)
-                                .frame(width: 34, height: 34)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("账号登录与音源管理")
-                                    .font(.headline)
-                                Text("Spotify / 汽水 / B站 / 网易云 / QQ 登录、音源排序与云同步")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+            // 1. 顶部个人账号概览卡片（统一入口，直达账号登录与红心同步）
+            Section {
+                NavigationLink {
+                    PluginsCenterView(initialTab: .accounts)
+                } label: {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.appleMusicPink, Color.purple.opacity(0.85)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 48, height: 48)
+                            let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
+                            if let initial, !initial.isEmpty {
+                                Text(initial)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white)
+                            } else {
+                                Image(systemName: "person.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.white)
                             }
                         }
-                    }
 
-                    Button {
-                        guard !isSyncingLikes else { return }
-                        isSyncingLikes = true
-                        Task {
-                            likeSyncNotice = await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
-                            isSyncingLikes = false
-                        }
-                    } label: {
-                        HStack {
-                            Label("聚合同步各平台已喜欢歌曲", systemImage: "heart.circle.fill")
-                            Spacer()
-                            if isSyncingLikes { ProgressView() }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(spotify.userProfile?.displayName ?? (connectedPlatformNames.isEmpty ? "登录与账号管理" : "已连接 \(connectedPlatformNames.count) 个平台"))
+                                .font(.headline)
+                            Text(connectedPlatformNames.isEmpty
+                                 ? "管理 Spotify / 网易云 / QQ / 汽水 / YouTube 登录与红心同步"
+                                 : "\(connectedPlatformNames.joined(separator: " · ")) · \(library.likedTracks.count) 首喜欢")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
                     }
-                    if let notice = likeSyncNotice {
-                        Text(notice)
+                    .padding(.vertical, 4)
+                }
+            }
+
+            // 2. 音源、扩展与云同步（清晰直达各子模块）
+            Section("音源与扩展") {
+                NavigationLink {
+                    PluginsCenterView(initialTab: .extensions)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform.badge.magnifyingglass")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放音源与扩展中心")
+                                .font(.subheadline.weight(.medium))
+                            Text(activeAudioSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                NavigationLink {
+                    PluginsCenterView(initialTab: .cloud)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "icloud.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("云同步与缓存维护")
+                                .font(.subheadline.weight(.medium))
+                            Text(accounts.isWebDAVConfigured ? "WebDAV 已配置 · 支持跨设备备份与换源记忆清理" : "配置 WebDAV 云同步与清理单曲换源记忆")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            // 3. 播放与外观（日常高频设置）
+            Section("播放与外观") {
+                Button {
+                    showHomeCustomize = true
+                } label: {
+                    HStack {
+                        Label("自定义首页模块与排序", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(homeLayout.recommendationSource.shortLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Toggle(isOn: $convertTraditionalToSimplified) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("繁体转简体显示")
+                        Text("仅优化界面与歌词显示，不影响曲库搜索")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                // 2. 外观与显示（含原首页自定义入口 + 繁体转简体）
-                Section("外观与显示") {
-                    Toggle(isOn: $convertTraditionalToSimplified) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("繁体转简体显示")
-                            Text("优化 Spotify、歌词与专辑页面的显示文字，不影响搜索匹配")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Button {
-                        showHomeCustomize = true
-                    } label: {
-                        HStack {
-                            Label("自定义首页模块与排序", systemImage: "slider.horizontal.3")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(homeLayout.recommendationSource.shortLabel)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.tertiary)
-                        }
+                Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
+                    ForEach(ShuffleAlgorithm.allCases) { algo in
+                        Text(algo.title).tag(algo)
                     }
                 }
 
-                // 2.5 网络地区与代理适配（国内直连自动隐藏海外源，代理/港澳/海外自动开启）
-                RegionSettingsSection()
+                Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
 
-                // 3. 播放与歌词
-                Section("播放与歌词") {
-                    Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
-                        ForEach(ShuffleAlgorithm.allCases) { algo in
-                            Text(algo.title).tag(algo)
-                        }
-                    }
-                    Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
+                HStack {
+                    Text("当前曲目歌词偏移")
+                    Spacer()
+                    Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Text(String(format: "%+.1fs", player.lyricsOffset))
+                        .monospacedDigit()
+                        .frame(minWidth: 50)
+                    Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
 
+                let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
+                if blacklistTotal == 0 {
                     HStack {
-                        Text("当前曲目歌词偏移")
+                        Label("歌曲与艺人黑名单", systemImage: "hand.raised")
                         Spacer()
-                        Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        Text(String(format: "%+.1fs", player.lyricsOffset))
-                            .monospacedDigit()
-                            .frame(minWidth: 50)
-                        Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                }
-
-                // 4. 内容与屏蔽
-                Section("内容过滤") {
-                    if library.blacklistedTrackIDs.isEmpty && library.blacklistedArtists.isEmpty {
-                        Text("黑名单为空。长按任意歌曲选「加入黑名单」即可跳过。")
-                            .font(.footnote)
+                        Text("0 项")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                    } else {
-                        DisclosureGroup("黑名单（\(library.blacklistedTrackIDs.count + library.blacklistedArtists.count) 项）") {
-                            ForEach(library.blacklistedTrackIDs, id: \.self) { id in
-                                HStack {
-                                    Text(id).lineLimit(1)
-                                    Spacer()
-                                    Button("移出") { library.removeBlacklistedTrack(id: id) }
-                                        .foregroundStyle(Color.nowPlayingAccent)
-                                }
+                    }
+                } else {
+                    DisclosureGroup("歌曲与艺人黑名单（\(blacklistTotal) 项）") {
+                        ForEach(library.blacklistedTrackIDs, id: \.self) { id in
+                            HStack {
+                                Text(id).lineLimit(1)
+                                Spacer()
+                                Button("移出") { library.removeBlacklistedTrack(id: id) }
+                                    .foregroundStyle(Color.nowPlayingAccent)
                             }
-                            ForEach(library.blacklistedArtists, id: \.self) { artist in
-                                HStack {
-                                    Text("艺人：\(artist)").lineLimit(1)
-                                    Spacer()
-                                    Button("移出") { library.removeBlacklistedArtist(artist) }
-                                        .foregroundStyle(Color.nowPlayingAccent)
-                                }
+                        }
+                        ForEach(library.blacklistedArtists, id: \.self) { artist in
+                            HStack {
+                                Text("艺人：\(artist)").lineLimit(1)
+                                Spacer()
+                                Button("移出") { library.removeBlacklistedArtist(artist) }
+                                    .foregroundStyle(Color.nowPlayingAccent)
                             }
                         }
                     }
                 }
 
-                // 3. iOS 原生音乐触感反馈（仅使用 Apple 系统 Music Haptics）
-                Section("音乐触感反馈") {
-                    HStack {
-                        Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
-                        Spacer()
-                        Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
-                    }
-                    Text("已向 iOS 系统注册「设置 → 辅助功能 → 音乐触感反馈」并自动上报曲目 ISRC，完全由苹果原生触感引擎驱动。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                // 5. 高级与诊断（折叠收纳，保持主设置页清爽）
-                advancedDiagnosticsSection
-
-                Section("关于") {
-                    HStack {
-                        Text("GlassMusic")
-                        Spacer()
-                        Text("v0.5.0 · 侧载原生版")
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("苹果音乐风格多平台聚合播放器：支持 Spotify / 网易云 / QQ / 汽水 / YouTube 发现、双层音源解耦与故障自动回退、逐字流光歌词。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                HStack {
+                    Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                    Spacer()
+                    Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("设置")
-            .appGlobalNavigationDestinations(tabIndex: 3)
-            .task {
+
+            // 4. 网络地区与代理适配
+            RegionSettingsSection()
+
+            // 5. 高级与诊断（折叠收纳，保持主页面清爽）
+            advancedDiagnosticsSection
+
+            // 6. 关于
+            Section("关于") {
+                HStack {
+                    Text("GlassMusic")
+                    Spacer()
+                    Text("v0.5.0 · 侧载原生版")
+                        .foregroundStyle(.secondary)
+                }
+                Text("原生 Liquid Glass 多平台聚合播放器：双层音源解耦、B 站 / YouTube 聚合源自由排序与逐字流光歌词。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("个人中心")
+        .appGlobalNavigationDestinations(tabIndex: 3)
+        .task {
+            accounts.refreshAuthStates()
+            diagnostics = await AudioDiagnosticsStore.shared.snapshot()
+            await refreshLogs()
+        }
+        .onChange(of: player.resolvedProviderDetail) { _, _ in
+            Task {
                 diagnostics = await AudioDiagnosticsStore.shared.snapshot()
                 await refreshLogs()
             }
-            .onChange(of: player.resolvedProviderDetail) { _, _ in
-                Task {
-                    diagnostics = await AudioDiagnosticsStore.shared.snapshot()
-                    await refreshLogs()
-                }
+        }
+        .onChange(of: player.resolveError) { _, _ in
+            Task {
+                diagnostics = await AudioDiagnosticsStore.shared.snapshot()
+                await refreshLogs()
             }
-            .onChange(of: player.resolveError) { _, _ in
-                Task {
-                    diagnostics = await AudioDiagnosticsStore.shared.snapshot()
-                    await refreshLogs()
-                }
-            }
-            .sheet(isPresented: $showLogSheet) {
-                LogViewerSheet()
-            }
-            .sheet(isPresented: $showHomeCustomize) {
-                HomeCustomizationSheet()
-            }
+        }
+        .sheet(isPresented: $showLogSheet) {
+            LogViewerSheet()
+        }
+        .sheet(isPresented: $showHomeCustomize) {
+            HomeCustomizationSheet()
+        }
     }
 
     @ViewBuilder

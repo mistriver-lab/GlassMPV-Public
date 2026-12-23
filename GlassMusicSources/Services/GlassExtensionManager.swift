@@ -68,6 +68,35 @@ enum GlassExtensionManagerError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Built-in internal channels inside `glassmusic-aggregator` that users can reorder or toggle.
+enum AggregatorChannel: String, Codable, CaseIterable, Identifiable, Sendable {
+    case bilibili
+    case youtube
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bilibili: return "Bilibili（B 站）"
+        case .youtube: return "YouTube（油管）"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .bilibili: return "优先直连 MP4 / 标准 AAC，适合国内网络与华语曲库"
+        case .youtube: return "InnerTube 纯音频 AAC / HLS，适合海外网络与欧美日韩曲库"
+        }
+    }
+}
+
+struct AggregatorChannelItem: Codable, Hashable, Identifiable, Sendable {
+    let channel: AggregatorChannel
+    var isEnabled: Bool
+
+    var id: String { channel.rawValue }
+}
+
 /// Non-MainActor actor that holds active JS extension instances for zero-hop audio resolution.
 actor GlassExtensionAudioRegistry {
     static let shared = GlassExtensionAudioRegistry()
@@ -79,11 +108,16 @@ actor GlassExtensionAudioRegistry {
     }
 
     private var activeAudioEntries: [OrderedEntry] = []
+    private var aggregatorChannelOrder: [String] = AggregatorChannel.allCases.map(\.rawValue)
 
     func updateAudioInstances(_ items: [(id: String, priority: Int, instance: GlassExtensionInstance)]) {
         activeAudioEntries = items
             .map { OrderedEntry(id: $0.id, priority: $0.priority, instance: $0.instance) }
             .sorted { $0.priority < $1.priority }
+    }
+
+    func updateAggregatorChannelOrder(_ channels: [String]) {
+        aggregatorChannelOrder = channels
     }
 
     func hasActiveAudioExtensions() -> Bool {
@@ -92,13 +126,23 @@ actor GlassExtensionAudioRegistry {
 
     /// Resolves playable audio sequentially across enabled audio extensions in priority order,
     /// validating each returned stream through GlassMusic's 4-layer `probePlayable` verifier.
-    func resolveAudio(track: Track, quality: String = "lossless") async -> ResolvedAudio? {
+    func resolveAudio(
+        track: Track,
+        quality: String = "lossless",
+        excludedChannels: Set<String> = []
+    ) async -> ResolvedAudio? {
         let snapshot = activeAudioEntries
+        let orderedChannels = aggregatorChannelOrder
         guard !snapshot.isEmpty else { return nil }
 
         for entry in snapshot {
             do {
-                let result = try await entry.instance.resolveAudio(track: track, quality: quality)
+                let result = try await entry.instance.resolveAudio(
+                    track: track,
+                    quality: quality,
+                    aggregatorChannels: orderedChannels,
+                    excludedChannels: Array(excludedChannels)
+                )
                 let detail = result.channelLabel.map { "扩展:\(entry.id)/\($0)" } ?? "扩展:\(entry.id)"
                 let candidate = ResolvedAudio(
                     url: result.url,
@@ -195,11 +239,15 @@ final class GlassExtensionManager: ObservableObject {
 
     @Published private(set) var repositories: [GlassExtensionRepo] = []
     @Published private(set) var installed: [GlassInstalledExtension] = []
+    @Published private(set) var aggregatorChannels: [AggregatorChannelItem] = AggregatorChannel.allCases.map {
+        AggregatorChannelItem(channel: $0, isEnabled: true)
+    }
     @Published var isWorking: Bool = false
     @Published var statusMessage: String?
 
     private let reposKey = "GlassMusic.extensions.repos.v1"
     private let installedKey = "GlassMusic.extensions.installed.v1"
+    private let aggregatorChannelsKey = "GlassMusic.extensions.aggregatorChannels.v1"
     private var loadedInstances: [String: GlassExtensionInstance] = [:]
 
     private init() {
@@ -505,6 +553,49 @@ final class GlassExtensionManager: ObservableObject {
            let decoded = try? JSONDecoder().decode([GlassInstalledExtension].self, from: rawInstalled) {
             installed = decoded
         }
+        if let rawChannels = UserDefaults.standard.data(forKey: aggregatorChannelsKey),
+           let decoded = try? JSONDecoder().decode([AggregatorChannelItem].self, from: rawChannels),
+           !decoded.isEmpty {
+            var merged = decoded
+            for ch in AggregatorChannel.allCases where !merged.contains(where: { $0.channel == ch }) {
+                merged.append(AggregatorChannelItem(channel: ch, isEnabled: true))
+            }
+            aggregatorChannels = merged
+        }
+    }
+
+    func moveAggregatorChannel(id: String, offset: Int) {
+        guard let idx = aggregatorChannels.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + offset
+        guard target >= 0 && target < aggregatorChannels.count else { return }
+        let item = aggregatorChannels.remove(at: idx)
+        aggregatorChannels.insert(item, at: target)
+        persistState()
+        syncAudioRegistry()
+    }
+
+    func moveAggregatorChannels(from source: IndexSet, to destination: Int) {
+        var list = aggregatorChannels
+        let moving = source.sorted().map { list[$0] }
+        for idx in source.sorted(by: >) {
+            list.remove(at: idx)
+        }
+        let adjustedDest = destination - source.filter { $0 < destination }.count
+        list.insert(contentsOf: moving, at: max(0, min(adjustedDest, list.count)))
+        aggregatorChannels = list
+        persistState()
+        syncAudioRegistry()
+    }
+
+    func setAggregatorChannelEnabled(_ enabled: Bool, for id: String) {
+        guard let idx = aggregatorChannels.firstIndex(where: { $0.id == id }) else { return }
+        // Keep at least one channel enabled so the aggregator never becomes an empty no-op.
+        if !enabled && aggregatorChannels.filter(\.isEnabled).count <= 1 {
+            return
+        }
+        aggregatorChannels[idx].isEnabled = enabled
+        persistState()
+        syncAudioRegistry()
     }
 
     private func persistState() {
@@ -513,6 +604,9 @@ final class GlassExtensionManager: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(installed) {
             UserDefaults.standard.set(data, forKey: installedKey)
+        }
+        if let data = try? JSONEncoder().encode(aggregatorChannels) {
+            UserDefaults.standard.set(data, forKey: aggregatorChannelsKey)
         }
     }
 
@@ -537,7 +631,9 @@ final class GlassExtensionManager: ObservableObject {
                 guard let instance = loadedInstances[ext.id] else { return nil }
                 return (id: ext.id, priority: ext.audioPriority, instance: instance)
             }
+        let activeChannels = aggregatorChannels.filter(\.isEnabled).map(\.id)
         Task {
+            await GlassExtensionAudioRegistry.shared.updateAggregatorChannelOrder(activeChannels)
             await GlassExtensionAudioRegistry.shared.updateAudioInstances(active)
         }
     }
@@ -550,12 +646,14 @@ final class GlassExtensionManager: ObservableObject {
                 guard let instance = loadedInstances[ext.id] else { return nil }
                 return (id: ext.id, priority: ext.audioPriority, instance: instance)
             }
+        let activeChannels = aggregatorChannels.filter(\.isEnabled).map(\.id)
         let activeCatalog: [(id: String, instance: GlassExtensionInstance)] = catalogExtensions
             .filter(\.isCatalogEnabled)
             .compactMap { ext in
                 guard let instance = loadedInstances[ext.id] else { return nil }
                 return (id: ext.id, instance: instance)
             }
+        await GlassExtensionAudioRegistry.shared.updateAggregatorChannelOrder(activeChannels)
         await GlassExtensionAudioRegistry.shared.updateAudioInstances(activeAudio)
         await GlassExtensionCatalogRegistry.shared.updateCatalogInstances(activeCatalog)
     }

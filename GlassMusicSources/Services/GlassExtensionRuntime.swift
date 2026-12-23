@@ -420,11 +420,13 @@ final class GlassExtensionInstance: @unchecked Sendable {
     func resolveAudio(
         track: Track,
         quality: String = "lossless",
+        aggregatorChannels: [String] = [],
+        excludedChannels: [String] = [],
         timeoutSeconds: Double = 18.0
     ) async throws -> GlassExtensionAudioResult {
         try await activateIfNeeded()
 
-        let itemPayload: [String: Any] = [
+        var itemPayload: [String: Any] = [
             "id": track.id,
             "title": track.title,
             "name": track.title,
@@ -439,6 +441,12 @@ final class GlassExtensionInstance: @unchecked Sendable {
             "platform": Self.inferredPlatform(for: track),
             "youtubeVideoID": track.youtubeVideoID ?? ""
         ]
+        if !aggregatorChannels.isEmpty {
+            itemPayload["aggregatorChannels"] = aggregatorChannels
+        }
+        if !excludedChannels.isEmpty {
+            itemPayload["excludedChannels"] = excludedChannels
+        }
         let itemJSONData = (try? JSONSerialization.data(withJSONObject: itemPayload)) ?? Data("{}".utf8)
         let itemJSONString = String(data: itemJSONData, encoding: .utf8) ?? "{}"
 

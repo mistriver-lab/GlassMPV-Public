@@ -211,22 +211,33 @@ struct HomeView: View {
                     .accessibilityLabel("自定义首页")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
-                    } label: {
-                        if isLoading {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(0.82)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
+                    HStack(spacing: 14) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
+                        } label: {
+                            if isLoading {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.82)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .disabled(isLoading)
+                        .accessibilityLabel("刷新首页")
+
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 20))
                                 .foregroundStyle(.white)
                         }
+                        .accessibilityLabel("个人中心与设置")
                     }
-                    .disabled(isLoading)
-                    .accessibilityLabel("刷新首页")
                 }
             }
             .task {
@@ -418,7 +429,7 @@ struct HomeView: View {
                 .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 NavigationLink {
-                    PluginsCenterView()
+                    PluginsCenterView(initialTab: .extensions)
                 } label: {
                     HStack {
                         Image(systemName: "arrow.down.circle.fill")
@@ -504,7 +515,7 @@ struct HomeView: View {
             // Spotify-style top filter bar: Avatar + 全部 / 音乐 / 播客
             HStack(spacing: 8) {
                 NavigationLink {
-                    PluginsCenterView()
+                    SettingsView()
                 } label: {
                     let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
                     Text(initial ?? "S")

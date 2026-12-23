@@ -5,11 +5,11 @@
     "zh-Hans": "GlassMusic 聚合音源",
     "en": "GlassMusic Aggregator"
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "GlassMusic",
   "description": {
-    "zh-Hans": "GlassMusic 自研免登录播放音源：独立于任何平台账号与登录态，自动解析 Bilibili 匿名高码率音频流，内置翻唱/伴奏/DJ 原创度过滤（已移除网易云盲搜通道以避免错歌）。",
-    "en": "Zero-login audio source extension by GlassMusic. Decoupled from catalog accounts, resolving Bilibili anonymous high-bitrate audio with non-original filtering."
+    "zh-Hans": "GlassMusic 自研免登录聚合音源：内置 Bilibili（优先直连 MP4 / 标准 AAC）与 YouTube InnerTube 双通道，支持在扩展中心自定义内部优先顺序与故障自动切换。",
+    "en": "Zero-login multi-channel audio source extension by GlassMusic supporting Bilibili (progressive MP4 / standard AAC) and YouTube InnerTube with customizable internal priority."
   },
   "main": "index.js",
   "host": ">=0.1.0",

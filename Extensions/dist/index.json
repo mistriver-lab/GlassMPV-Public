@@ -4,11 +4,11 @@
     {
       "id": "glassmusic-aggregator",
       "name": "GlassMusic 聚合音源",
-      "version": "1.1.0",
-      "description": "GlassMusic 自研免登录播放音源：独立于任何平台账号与登录态，自动解析 Bilibili 匿名高码率音频流，内置翻唱/伴奏/DJ 原创度过滤（已移除网易云盲搜通道以避免错歌）。",
+      "version": "1.2.0",
+      "description": "GlassMusic 自研免登录聚合音源：内置 Bilibili（优先直连 MP4 / 标准 AAC）与 YouTube InnerTube 双通道，支持在扩展中心自定义内部优先顺序与故障自动切换。",
       "author": "GlassMusic",
       "url": "./glassmusic-aggregator.glassplugin",
-      "sha256": "be4c9389a9c1a09131bf3e7a139ad556a2375d9d5a3c8fcd19051a14dd69f814",
+      "sha256": "040e2021e3d9f0834bc9dc7e746208b36e34c1f69b3a47b3f86cc533d7efbbcf",
       "channel": "stable",
       "tag": "自研免登录音源"
     },

@@ -35,7 +35,8 @@ struct LibraryView: View {
             .appGlobalNavigationDestinations(tabIndex: 1)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
+                    HStack(spacing: 14) {
+                        Menu {
                         Button {
                             showNewPlaylistAlert = true
                         } label: {
@@ -94,6 +95,16 @@ struct LibraryView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color.appleMusicPink)
                     }
+
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("个人中心与设置")
+                    }
                 }
             }
             .alert("新建歌单", isPresented: $showNewPlaylistAlert) {
@@ -144,7 +155,7 @@ struct LibraryView: View {
             .padding(.horizontal, 16)
         } else if !accounts.isSpotifySignedIn && !spotify.isLoggedIn && !accounts.isNetEaseSignedIn && !accounts.isBilibiliSignedIn && library.playlists.isEmpty {
             NavigationLink {
-                PluginsCenterView()
+                PluginsCenterView(initialTab: .accounts)
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill")

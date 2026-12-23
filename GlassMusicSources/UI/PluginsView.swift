@@ -3,11 +3,26 @@
 // MARK: - Plugin Center View (Spotube-style Modular Sync & Provider Hub)
 
 struct PluginsCenterView: View {
-    private enum CenterTab: String, CaseIterable, Identifiable {
+    enum CenterTab: String, CaseIterable, Identifiable {
         case accounts = "账号"
         case extensions = "扩展"
         case cloud = "云同步"
         var id: String { rawValue }
+
+        var navigationTitle: String {
+            switch self {
+            case .accounts: return "账号与喜欢同步"
+            case .extensions: return "音源与扩展中心"
+            case .cloud: return "云同步与缓存"
+            }
+        }
+    }
+
+    let initialTab: CenterTab?
+
+    init(initialTab: CenterTab? = nil) {
+        self.initialTab = initialTab
+        _selectedTab = State(initialValue: initialTab ?? .accounts)
     }
 
     @EnvironmentObject private var plugins: PluginManager
@@ -62,7 +77,7 @@ struct PluginsCenterView: View {
                 cloudTabSections
             }
         }
-        .navigationTitle("账号与扩展中心")
+        .navigationTitle(selectedTab.navigationTitle)
         .sheet(item: $loginPlatform) { platform in
             WebLoginSheet(
                 platform: platform,
@@ -123,10 +138,14 @@ struct PluginsCenterView: View {
             pinnedCount = PinnedSourceStore.allPinned().count
             if !didSelectInitialTab {
                 didSelectInitialTab = true
-                // 空壳首次进入若未装任何平台或音源扩展，直接落到「扩展」Tab 引导安装
-                selectedTab = (extensions.enabledLoginPlatforms.isEmpty || extensions.audioSourceExtensions.isEmpty)
-                    ? .extensions
-                    : .accounts
+                if let explicit = initialTab {
+                    selectedTab = explicit
+                } else {
+                    // 空壳首次进入若未装任何平台或音源扩展，直接落到「扩展」Tab 引导安装
+                    selectedTab = (extensions.enabledLoginPlatforms.isEmpty || extensions.audioSourceExtensions.isEmpty)
+                        ? .extensions
+                        : .accounts
+                }
             }
         }
     }
@@ -510,6 +529,70 @@ struct PluginsCenterView: View {
         } footer: {
             Text("排在最上方的已启用音源会优先解析播放；使用 ↑ / ↓ 或拖拽即可调整先后顺序，调整后立即对当前歌曲生效。")
                 .font(.caption)
+        }
+
+        // 2.1.5 聚合音源内部通道顺序（B 站 / YouTube）
+        if extensions.audioSourceExtensions.contains(where: { $0.id == GlassExtensionManager.officialAggregatorExtensionID }) {
+            Section {
+                ForEach(Array(extensions.aggregatorChannels.enumerated()), id: \.element.id) { idx, item in
+                    let total = extensions.aggregatorChannels.count
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(idx + 1). \(item.channel.displayName)")
+                                .font(.subheadline.weight(.semibold))
+                            Text(item.channel.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Button {
+                                extensions.moveAggregatorChannel(id: item.id, offset: -1)
+                                player.reloadCurrentTrackWithNewPriority()
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption.weight(.bold))
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(idx == 0)
+                            .accessibilityLabel("上移内部通道优先级")
+
+                            Button {
+                                extensions.moveAggregatorChannel(id: item.id, offset: 1)
+                                player.reloadCurrentTrackWithNewPriority()
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption.weight(.bold))
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(idx >= total - 1)
+                            .accessibilityLabel("下移内部通道优先级")
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { item.isEnabled },
+                            set: {
+                                extensions.setAggregatorChannelEnabled($0, for: item.id)
+                                player.reloadCurrentTrackWithNewPriority()
+                            }
+                        ))
+                        .labelsHidden()
+                        .tint(Color.appleMusicPink)
+                    }
+                }
+                .onMove { source, destination in
+                    extensions.moveAggregatorChannels(from: source, to: destination)
+                    player.reloadCurrentTrackWithNewPriority()
+                }
+            } header: {
+                Text("聚合音源内部通道顺序（B 站 / YouTube）")
+            } footer: {
+                Text("控制 GlassMusic 聚合音源内部 Bilibili 与 YouTube 的解析先后顺序；首个通道无流或超时将自动回退至下一通道。")
+                    .font(.caption)
+            }
         }
 
         // 2.2 平台与首页扩展
