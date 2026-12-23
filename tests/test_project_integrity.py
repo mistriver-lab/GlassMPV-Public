@@ -62,7 +62,7 @@ def test_project_yml_and_github_workflow_valid():
     assert "MPVUI" not in workflow_raw
     assert "Shaders" not in workflow_raw
     workflow = yaml.safe_load(workflow_raw)
-    assert "test-ios" in workflow["jobs"] and "build-unsigned-ipa" in workflow["jobs"]
+    assert list(workflow["jobs"].keys()) == ["build-and-test-ios"]
     assert "actions/checkout@v6" in workflow_raw
     assert "actions/cache@v5" in workflow_raw
     assert "actions/upload-artifact@v6" in workflow_raw
@@ -83,17 +83,31 @@ def test_project_yml_and_github_workflow_valid():
     paths_ignore = push_cfg.get("paths-ignore", [])
     assert "STATE.md" in paths_ignore
     assert "docs/**" in paths_ignore
+    assert "GlassMusicSources/**" in paths_ignore
     assert workflow.get("concurrency", {}).get("cancel-in-progress") is True
+
+    gm_workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "build-glassmusic.yml").read_text(encoding="utf-8"))
+    assert list(gm_workflow["jobs"].keys()) == ["build-and-test-glassmusic"]
 
 
 def test_version_changelog_and_app_icon():
     from PIL import Image
 
+    semver_pattern = r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.[1-9]\d*)?$"
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert version.startswith("0.1.0-beta."), f"Expected 0.1.0-beta.x in VERSION, got {version}"
+    assert re.match(semver_pattern, version), f"Expected valid SemVer in VERSION, got {version}"
     short_version = version.split("-", 1)[0]
     project_cfg = yaml.safe_load((ROOT / "project.yml").read_text(encoding="utf-8"))
     assert project_cfg["targets"]["GlassMPV"]["settings"]["base"]["MARKETING_VERSION"] == short_version
+
+    gm_version = (ROOT / "VERSION.glassmusic").read_text(encoding="utf-8").strip()
+    assert re.match(semver_pattern, gm_version), f"Expected valid SemVer in VERSION.glassmusic, got {gm_version}"
+    gm_short_version = gm_version.split("-", 1)[0]
+    assert project_cfg["targets"]["GlassMusic"]["settings"]["base"]["MARKETING_VERSION"] == gm_short_version
+
+    gm_workflow_raw = (ROOT / ".github" / "workflows" / "build-glassmusic.yml").read_text(encoding="utf-8")
+    assert "VERSION.glassmusic" in gm_workflow_raw
+    assert 'MARKETING_VERSION="0.5.0"' not in gm_workflow_raw
 
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert f"[v{version}]" in changelog

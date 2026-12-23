@@ -13,17 +13,22 @@ on:
       - '.githooks/**'
       - 'scripts/**'
       - 'pg_qos_boost/**'
+      - 'GlassMusicSources/**'
+      - 'GlassMusicResources/**'
+      - 'GlassMusicTests/**'
       - '.github/workflows/build-pg-qos-boost.yml'
+      - '.github/workflows/build-glassmusic.yml'
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: build-ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test-ios:
-    name: Run Simulator XCTest (iOS 26+)
-    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
+  build-and-test-ios:
+    name: Test & Build Unsigned IPA (iOS 26+)
+    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
     runs-on: macos-latest
 
     steps:
@@ -105,49 +110,6 @@ jobs:
             done
             exit "$TEST_EXIT"
           fi
-
-  build-unsigned-ipa:
-    name: Build Unsigned IPA (iOS 26+)
-    if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Show Xcode version and iOS SDKs
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
-
-      - name: Cache Homebrew packages
-        uses: actions/cache@v5
-        with:
-          path: ~/Library/Caches/Homebrew
-          key: ${{ runner.os }}-homebrew-xcodegen-${{ hashFiles('project.yml') }}
-          restore-keys: |
-            ${{ runner.os }}-homebrew-xcodegen-
-
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Cache Swift Package Manager dependencies
-        uses: actions/cache@v5
-        with:
-          path: .spm-cache
-          key: ${{ runner.os }}-spm-ffmpegkit-${{ hashFiles('project.yml') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-ffmpegkit-
-
-      - name: Resolve SPM dependencies
-        run: |
-          xcodebuild -resolvePackageDependencies \
-            -project GlassMPV.xcodeproj \
-            -scheme GlassMPV \
-            -clonedSourcePackagesDirPath "$PWD/.spm-cache"
 
       - name: Build unsigned Release app
         run: |
