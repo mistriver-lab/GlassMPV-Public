@@ -553,7 +553,7 @@ struct SearchView: View {
                     }
                     let mappedArtists: [AggregatedArtist] = sp.artists.compactMap { artist in
                         guard !artist.name.isEmpty else { return nil }
-                        let artURL = artist.images?.first.flatMap { URL(string: $0.url) }
+                        let artURL = artist.images?.first?.url.flatMap(URL.init(string:))
                         return AggregatedArtist(
                             id: "spotify:artist:\(artist.id)",
                             name: artist.name,
