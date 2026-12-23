@@ -440,7 +440,8 @@ struct PluginsCenterView: View {
                 .padding(.vertical, 2)
             } else {
                 ForEach(Array(extensions.audioSourceExtensions.enumerated()), id: \.element.id) { idx, ext in
-                    HStack(spacing: 10) {
+                    let total = extensions.audioSourceExtensions.count
+                    HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text("\(idx + 1). \(ext.manifest.displayName)")
@@ -457,13 +458,34 @@ struct PluginsCenterView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if idx > 0 {
-                            Button("置顶") {
-                                extensions.moveAudioExtensionToTop(id: ext.id)
-                                player.reloadCurrentTrackWithNewPriority()
+                        if total > 1 {
+                            HStack(spacing: 4) {
+                                Button {
+                                    extensions.moveAudioExtension(id: ext.id, offset: -1)
+                                    player.reloadCurrentTrackWithNewPriority()
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.caption.weight(.bold))
+                                        .frame(width: 24, height: 24)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(idx == 0)
+                                .accessibilityLabel("上移优先级")
+
+                                Button {
+                                    extensions.moveAudioExtension(id: ext.id, offset: 1)
+                                    player.reloadCurrentTrackWithNewPriority()
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                        .font(.caption.weight(.bold))
+                                        .frame(width: 24, height: 24)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(idx >= total - 1)
+                                .accessibilityLabel("下移优先级")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
                         }
                         Toggle("", isOn: Binding(
                             get: { ext.isAudioEnabled },
@@ -478,9 +500,16 @@ struct PluginsCenterView: View {
                         }
                     }
                 }
+                .onMove { source, destination in
+                    extensions.moveAudioExtensions(from: source, to: destination)
+                    player.reloadCurrentTrackWithNewPriority()
+                }
             }
         } header: {
-            Text("播放音源扩展（纯空壳核心 · 优先级从上到下）")
+            Text("播放音源优先级（从上到下依次解析）")
+        } footer: {
+            Text("排在最上方的已启用音源会优先解析播放；使用 ↑ / ↓ 或拖拽即可调整先后顺序，调整后立即对当前歌曲生效。")
+                .font(.caption)
         }
 
         // 2.2 平台与首页扩展

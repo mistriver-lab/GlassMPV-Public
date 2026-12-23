@@ -52,22 +52,14 @@ struct SearchView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        NavigationLink {
-                            PluginsCenterView()
-                        } label: {
-                            Label("账号与插件中心", systemImage: "puzzlepiece.extension.fill")
-                        }
-                        NavigationLink {
-                            SettingsView()
-                        } label: {
-                            Label("个人与偏好设置", systemImage: "gearshape.fill")
-                        }
+                    NavigationLink {
+                        SettingsView()
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.title2)
                             .foregroundStyle(Color.appleMusicPink)
                     }
+                    .accessibilityLabel("个人与设置")
                 }
             }
             .sheet(item: $addSheetTrack) { track in
@@ -533,46 +525,101 @@ struct SearchView: View {
         } else {
             guard !isLoadingMore else { return }
             isLoadingMore = true
-            currentOffset += 30
+            currentOffset += 25
         }
         defer {
             isSearching = false
             isLoadingMore = false
         }
 
-        async let aggregated = AggregatedSearchService.searchAll(query: trimmed, offset: currentOffset)
-        var spTracks: [Track] = []
-        var spPlaylists: [SpotifyPlaylist] = []
-        if reset && spotify.isLoggedIn && NetworkRegionDetector.canUseOverseas {
-            let sp = await spotify.searchAll(trimmed)
-            spTracks = sp.tracks
-            spPlaylists = sp.playlists
+        // 单一最全搜索源：优先纯 Spotify（歌曲 / 艺人 / 专辑 / 歌单全量返回，绝不与其他平台混排）；
+        // 仅在未登录 Spotify 或 Spotify 无结果时，单源降级为纯 Apple Music（同样不混排）。
+        if spotify.isLoggedIn && NetworkRegionDetector.canUseOverseas {
+            let sp = await spotify.searchAll(trimmed, offset: currentOffset, limit: 25)
+            let hasAnySpotifyResult = !sp.tracks.isEmpty || !sp.albums.isEmpty || !sp.artists.isEmpty || !sp.playlists.isEmpty
+            if hasAnySpotifyResult || !reset {
+                if reset {
+                    let mappedAlbums: [PublicAlbum] = sp.albums.compactMap { album in
+                        guard !album.name.isEmpty else { return nil }
+                        return PublicAlbum(
+                            id: abs(album.id.hashValue),
+                            title: TextDisplayConverter.display(album.name),
+                            artist: TextDisplayConverter.display(album.artistNames),
+                            artworkURL: album.artworkURL,
+                            trackCount: album.totalTracks ?? 0,
+                            releaseYear: album.releaseDate.map { String($0.prefix(4)) },
+                            spotifyAlbumID: album.id.isEmpty ? nil : album.id
+                        )
+                    }
+                    let mappedArtists: [AggregatedArtist] = sp.artists.compactMap { artist in
+                        guard !artist.name.isEmpty else { return nil }
+                        let artURL = artist.images?.first.flatMap { URL(string: $0.url) }
+                        return AggregatedArtist(
+                            id: "spotify:artist:\(artist.id)",
+                            name: artist.name,
+                            artworkURL: artURL,
+                            albumCount: nil,
+                            trackCount: nil,
+                            sourceLabel: "Spotify"
+                        )
+                    }
+                    result = AggregatedSearchResult(
+                        tracks: sp.tracks,
+                        albums: mappedAlbums,
+                        artists: mappedArtists,
+                        playlists: []
+                    )
+                    spotifyPlaylists = sp.playlists
+                } else {
+                    var seen = Set(result.tracks.map(\.id))
+                    for t in sp.tracks where seen.insert(t.id).inserted {
+                        result.tracks.append(t)
+                    }
+                }
+                searched = true
+                return
+            }
         }
 
-        let agg = await aggregated
-        if reset {
-            var seen = Set<String>()
-            var combinedTracks: [Track] = []
-            for t in spTracks + agg.tracks {
-                let k = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: t.artist).lowercased())"
-                if seen.insert(k).inserted { combinedTracks.append(t) }
-            }
-            result = AggregatedSearchResult(
-                tracks: combinedTracks,
-                albums: agg.albums,
-                artists: agg.artists,
-                playlists: agg.playlists
-            )
-            spotifyPlaylists = spPlaylists
-        } else {
-            var seen = Set(result.tracks.map {
-                "\(ArtistNormalizer.cleanTitleForSearch($0.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: $0.artist).lowercased())"
-            })
-            for t in agg.tracks {
-                let k = "\(ArtistNormalizer.cleanTitleForSearch(t.title).lowercased())||\(ArtistNormalizer.primaryArtist(from: t.artist).lowercased())"
-                if seen.insert(k).inserted { result.tracks.append(t) }
-            }
+        // 单源降级：纯 Apple Music（仅在未登录 Spotify 或 Spotify 限流无结果时触发，绝不混排）
+        guard reset else {
+            searched = true
+            return
         }
+        let preferredCountry = NetworkRegionDetector.canUseOverseas ? "us" : "cn"
+        async let itTracksTask = PublicMetadataService.searchTracks(query: trimmed, limit: 30, country: preferredCountry)
+        async let itAlbumsTask = PublicMetadataService.searchAlbums(query: trimmed, limit: 20, country: preferredCountry)
+        let (itTracks, itAlbums) = await (itTracksTask, itAlbumsTask)
+
+        var derivedArtists: [AggregatedArtist] = []
+        var seenArtists = Set<String>()
+        for track in itTracks {
+            for artistName in track.artistList {
+                let norm = ArtistNormalizer.normalizeSingle(artistName)
+                let key = norm.lowercased()
+                guard !key.isEmpty, seenArtists.insert(key).inserted else { continue }
+                derivedArtists.append(
+                    AggregatedArtist(
+                        id: "itunes:artist:\(key)",
+                        name: norm,
+                        artworkURL: track.artworkURL,
+                        albumCount: nil,
+                        trackCount: nil,
+                        sourceLabel: "Apple Music"
+                    )
+                )
+                if derivedArtists.count >= 12 { break }
+            }
+            if derivedArtists.count >= 12 { break }
+        }
+
+        result = AggregatedSearchResult(
+            tracks: itTracks,
+            albums: itAlbums,
+            artists: derivedArtists,
+            playlists: []
+        )
+        spotifyPlaylists = []
         searched = true
     }
 

@@ -4,11 +4,11 @@
     {
       "id": "glassmusic-aggregator",
       "name": "GlassMusic 聚合音源",
-      "version": "1.0.0",
-      "description": "GlassMusic 自研免登录多通道播放音源：独立于任何平台账号与登录态，自动聚合 Bilibili 匿名音频流、网易云完整公开曲目与 Meting 公共通道，内置翻唱/伴奏/DJ 原创度过滤，跨平台自动匹配同一条录音。",
+      "version": "1.1.0",
+      "description": "GlassMusic 自研免登录播放音源：独立于任何平台账号与登录态，自动解析 Bilibili 匿名高码率音频流，内置翻唱/伴奏/DJ 原创度过滤（已移除网易云盲搜通道以避免错歌）。",
       "author": "GlassMusic",
       "url": "./glassmusic-aggregator.glassplugin",
-      "sha256": "90cb7033de1f459b707ffb3aa17e97d05298161f818d34d60bdd6e2a7612e372",
+      "sha256": "be4c9389a9c1a09131bf3e7a139ad556a2375d9d5a3c8fcd19051a14dd69f814",
       "channel": "stable",
       "tag": "自研免登录音源"
     },
@@ -30,7 +30,7 @@
       "description": "启用网易云音乐首页频道、账号扫码/网页登录与个人歌单同步（仅提供平台目录与登录，播放由独立音源扩展承接）。",
       "author": "GlassMusic",
       "url": "./glassmusic-platform-netease.glassplugin",
-      "sha256": "b915b4229068c9f7122c0ea322967fbdda406ba1e4f50837c6bc2ddfcbedd5cd",
+      "sha256": "12a0e2436b831e3f3d24d431c9bc728c6b4db2a1fbbf311a72097b66ca5c4dfd",
       "channel": "stable",
       "tag": "平台登录与首页"
     },

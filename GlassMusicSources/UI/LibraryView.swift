@@ -34,7 +34,7 @@ struct LibraryView: View {
             .navigationTitle("资料库")
             .appGlobalNavigationDestinations(tabIndex: 1)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
                             showNewPlaylistAlert = true
@@ -94,15 +94,6 @@ struct LibraryView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color.appleMusicPink)
                     }
-
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.appleMusicPink)
-                    }
-                    .accessibilityLabel("个人与设置")
                 }
             }
             .alert("新建歌单", isPresented: $showNewPlaylistAlert) {

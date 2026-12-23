@@ -47,7 +47,6 @@ struct AppleMusicLyricsContent: View {
     @AppStorage("GlassMusic.showLyricsTranslation") private var showTranslation = true
     @AppStorage("GlassMusic.lyricsWordGlow") private var enableWordGlow = true
     @AppStorage("GlassMusic.lyricsLargeFont") private var useLargeFont = false
-    @AppStorage("GlassMusic.lyricsHaptics") private var enableLyricsHaptics = true
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -66,9 +65,6 @@ struct AppleMusicLyricsContent: View {
     @State private var scrollVisibilityAccumulated: CGFloat = 0
     @State private var lastScrollOffsetY: CGFloat = 0
     @State private var transportAutoHideTask: Task<Void, Never>?
-    @State private var lastHapticAt: Date = .distantPast
-    @State private var softHaptic = UIImpactFeedbackGenerator(style: .soft)
-    @State private var lightHaptic = UIImpactFeedbackGenerator(style: .light)
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -197,8 +193,6 @@ struct AppleMusicLyricsContent: View {
             }
         }
         .onAppear {
-            softHaptic.prepare()
-            lightHaptic.prepare()
             scheduleTransportAutoHide()
         }
         .onDisappear {
@@ -380,14 +374,6 @@ struct AppleMusicLyricsContent: View {
                     enableWordGlow.toggle()
                 } label: {
                     Label(enableWordGlow ? "关闭逐字流光" : "开启逐字流光", systemImage: "sparkles")
-                }
-                Button {
-                    enableLyricsHaptics.toggle()
-                    if enableLyricsHaptics {
-                        softHaptic.impactOccurred(intensity: 0.7)
-                    }
-                } label: {
-                    Label(enableLyricsHaptics ? "关闭唱歌震动" : "开启唱歌震动", systemImage: "iphone.radiowaves.left.and.right")
                 }
                 Button {
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
@@ -591,20 +577,7 @@ struct AppleMusicLyricsContent: View {
                     endPoint: .bottom
                 )
             )
-            .onChange(of: activeLineIndex) { oldValue, newValue in
-                if let newValue, newValue != oldValue, enableLyricsHaptics, player.isPlaying, player.lyricsSynced {
-                    let now = Date()
-                    if now.timeIntervalSince(lastHapticAt) >= 0.45 {
-                        lastHapticAt = now
-                        let text = lines.first(where: { $0.index == newValue })?.text ?? ""
-                        let isEmphatic = text.contains("!") || text.contains("！") || text.contains("?") || text.contains("？") || text.count >= 16
-                        if isEmphatic {
-                            lightHaptic.impactOccurred(intensity: 0.65)
-                        } else {
-                            softHaptic.impactOccurred(intensity: 0.50)
-                        }
-                    }
-                }
+            .onChange(of: activeLineIndex) { _, newValue in
                 guard !isUserScrolling, let newValue else { return }
                 withAnimation(.smooth(duration: 0.48)) {
                     proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: isImmersiveFullscreen ? 0.36 : 0.30))

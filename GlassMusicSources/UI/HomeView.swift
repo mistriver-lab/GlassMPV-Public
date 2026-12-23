@@ -210,7 +210,7 @@ struct HomeView: View {
                     }
                     .accessibilityLabel("自定义首页")
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
@@ -227,23 +227,6 @@ struct HomeView: View {
                     }
                     .disabled(isLoading)
                     .accessibilityLabel("刷新首页")
-
-                    Menu {
-                        NavigationLink {
-                            PluginsCenterView()
-                        } label: {
-                            Label("账号与插件中心", systemImage: "puzzlepiece.extension.fill")
-                        }
-                        NavigationLink {
-                            SettingsView()
-                        } label: {
-                            Label("个人与偏好设置", systemImage: "gearshape.fill")
-                        }
-                    } label: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                    }
                 }
             }
             .task {

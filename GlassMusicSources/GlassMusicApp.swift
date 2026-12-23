@@ -373,7 +373,7 @@ struct SettingsView: View {
                     }
                 }
 
-                // 3. 音频与音乐触感反馈
+                // 3. iOS 原生音乐触感反馈（仅使用 Apple 系统 Music Haptics）
                 Section("音乐触感反馈") {
                     HStack {
                         Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
@@ -382,15 +382,7 @@ struct SettingsView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
                     }
-                    Picker("兜底实时节拍触感", selection: $musicHaptics.intensity) {
-                        ForEach(MusicHapticsIntensity.allCases) { level in
-                            Text(level.title).tag(level)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(musicHaptics.supportsHaptics
-                         ? "已向 iOS 系统注册「设置 → 辅助功能 → 音乐触感反馈」并上报曲目 ISRC；系统未命中官方触感轨时自动由实时频谱引擎补足。"
-                         : "当前设备不支持 CoreHaptics 触感引擎。")
+                    Text("已向 iOS 系统注册「设置 → 辅助功能 → 音乐触感反馈」并自动上报曲目 ISRC，完全由苹果原生触感引擎驱动。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

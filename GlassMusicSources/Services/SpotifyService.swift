@@ -1700,11 +1700,22 @@ final class SpotifyService: ObservableObject {
         }
     }
 
-    /// 一次搜全四类（搜索页的 歌曲 / 专辑 / 艺人 / 歌单 四个筛选项）。
-    func searchAll(_ query: String) async -> (tracks: [Track], albums: [SpotifyAlbum], artists: [SpotifyArtist], playlists: [SpotifyPlaylist]) {
+    /// 一次搜全四类（搜索页的 歌曲 / 专辑 / 艺人 / 歌单 四个筛选项），支持分页。
+    func searchAll(_ query: String, offset: Int = 0, limit: Int = 25) async -> (tracks: [Track], albums: [SpotifyAlbum], artists: [SpotifyArtist], playlists: [SpotifyPlaylist]) {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return ([], [], [], []) }
+        let clampedLimit = max(1, min(limit, 50))
+        let clampedOffset = max(0, offset)
         do {
-            let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track,album,artist,playlist&limit=10")
+            if clampedOffset > 0 {
+                let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track&limit=\(clampedLimit)&offset=\(clampedOffset)")
+                return (
+                    (result.tracks?.items ?? []).map { $0.asTrack() },
+                    [],
+                    [],
+                    []
+                )
+            }
+            let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track,album,artist,playlist&limit=\(clampedLimit)")
             return (
                 (result.tracks?.items ?? []).map { $0.asTrack() },
                 result.albums?.items ?? [],

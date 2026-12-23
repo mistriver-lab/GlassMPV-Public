@@ -1,11 +1,12 @@
 'use strict';
 
-// GlassMusic 聚合音源 v1.0.0 (Zero-Login Standalone Audio Source Extension)
+// GlassMusic 聚合音源 v1.1.0 (Zero-Login Standalone Audio Source Extension)
 // Completely decoupled from any catalog account or login session.
+// Note: NetEase public blind-search audio resolver has been removed to prevent
+// VIP-skip mismatches (covers / remixes / unrelated tracks). NetEase remains
+// catalog/playlist/lyrics-only.
 // Channels:
-//   1. NetEase public full-track resolver (filters 30s/45s VIP trials)
-//   2. Bilibili anonymous buvid audio resolver (filters covers / karaoke / DJ)
-//   3. Meting public fallback
+//   1. Bilibili anonymous buvid audio resolver (filters covers / karaoke / DJ)
 
 const NOISE_KEYWORDS = [
   '翻唱', 'cover', '伴奏', '纯音乐', 'instrumental', 'karaoke',
@@ -41,48 +42,6 @@ function buildQuery(item) {
     artist = String(item.artist).trim();
   }
   return artist ? (title + ' ' + artist) : title;
-}
-
-async function resolveNetEasePublic(host, query, expectedTitle, expectedDurationMs) {
-  const searchURL = 'https://music.163.com/api/cloudsearch/pc?s=' + encodeURIComponent(query) + '&type=1&limit=8';
-  const resp = await host.net.fetch(searchURL, {
-    method: 'GET',
-    headers: { 'Referer': 'https://music.163.com/' },
-    timeout: 8000
-  });
-  if (!resp || !resp.ok) return null;
-  const data = await resp.json();
-  const songs = (data && data.result && data.result.songs) || [];
-  for (let i = 0; i < songs.length; i++) {
-    const song = songs[i];
-    if (!song || !song.id) continue;
-    if (isLikelyNonOriginal(song.name, expectedTitle)) continue;
-
-    const urlApi = 'https://music.163.com/api/song/enhance/player/url?ids=[' + song.id + ']&br=320000';
-    const uResp = await host.net.fetch(urlApi, {
-      method: 'GET',
-      headers: {
-        'Referer': 'https://music.163.com/',
-        'Cookie': 'os=pc; appver=2.9.7'
-      },
-      timeout: 8000
-    });
-    if (!uResp || !uResp.ok) continue;
-    const uJson = await uResp.json();
-    const item = uJson && uJson.data && uJson.data[0];
-    if (!item || !item.url) continue;
-    if (item.freeTrialInfo) continue;
-    if (expectedDurationMs > 60000 && item.time && item.time < 50000) continue;
-
-    return {
-      url: String(item.url).replace(/^http:\/\//i, 'https://'),
-      format: item.type || 'mp3',
-      quality: (item.br && item.br >= 320000) ? 'exhigh' : 'standard',
-      channel: 'netease-public',
-      headers: { 'Referer': 'https://music.163.com/' }
-    };
-  }
-  return null;
 }
 
 async function fetchBilibiliAnonCookie(host) {
@@ -172,10 +131,6 @@ module.exports.activate = function(host) {
             throw host.sources.error('invalid-item', '缺少曲目标题');
           }
           const expectedTitle = String((item && (item.title || item.name)) || '');
-          const expectedDurationMs = Number((item && (item.durationMs || item.duration)) || 0);
-
-          const ne = await resolveNetEasePublic(host, query, expectedTitle, expectedDurationMs);
-          if (ne) return ne;
 
           const bili = await resolveBilibiliPublic(host, query, expectedTitle);
           if (bili) return bili;

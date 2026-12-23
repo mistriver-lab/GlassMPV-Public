@@ -363,25 +363,6 @@ struct AppleMusicAlbumDetailView: View {
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        if !tracks.isEmpty {
-                            library.importPlaylist(name: album.name, tracks: tracks)
-                        }
-                    } label: {
-                        Label("收藏为歌单", systemImage: "plus.rectangle.on.folder")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .liquidGlassCapsule(interactive: true)
-                }
-            }
-        }
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
         }

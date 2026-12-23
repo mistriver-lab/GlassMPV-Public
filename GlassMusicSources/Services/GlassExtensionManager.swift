@@ -451,6 +451,26 @@ final class GlassExtensionManager: ObservableObject {
         guard let idx = ordered.firstIndex(where: { $0.id == id }), idx > 0 else { return }
         let moved = ordered.remove(at: idx)
         ordered.insert(moved, at: 0)
+        applyAudioExtensionOrder(ordered)
+    }
+
+    func moveAudioExtension(id: String, offset: Int) {
+        var ordered = audioSourceExtensions
+        guard let idx = ordered.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + offset
+        guard target >= 0, target < ordered.count, target != idx else { return }
+        let moved = ordered.remove(at: idx)
+        ordered.insert(moved, at: target)
+        applyAudioExtensionOrder(ordered)
+    }
+
+    func moveAudioExtensions(from source: IndexSet, to destination: Int) {
+        var ordered = audioSourceExtensions
+        ordered.move(fromOffsets: source, toOffset: destination)
+        applyAudioExtensionOrder(ordered)
+    }
+
+    private func applyAudioExtensionOrder(_ ordered: [GlassInstalledExtension]) {
         for (rank, item) in ordered.enumerated() {
             if let i = installed.firstIndex(where: { $0.id == item.id }) {
                 installed[i].audioPriority = rank

@@ -586,21 +586,6 @@ private struct FullPlayerContentView: View {
                     } label: {
                         Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    Menu {
-                        ForEach(MusicHapticsIntensity.allCases) { level in
-                            Button {
-                                MusicHapticsEngine.shared.intensity = level
-                            } label: {
-                                if MusicHapticsEngine.shared.intensity == level {
-                                    Label(level.title, systemImage: "checkmark")
-                                } else {
-                                    Text(level.title)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("音乐触感：\(MusicHapticsEngine.shared.intensity.title)", systemImage: "iphone.radiowaves.left.and.right")
-                    }
                     TrackMenuButtons(track: track) {
                         showAddSheet = true
                     }

@@ -620,11 +620,6 @@ enum AudioService {
                             await BilibiliAudioResolver.searchCandidates(track: track, query: query)
                         } ?? []
                     }
-                    group.addTask {
-                        await withTimeout(seconds: 6.5) {
-                            await searchNetEaseCandidates(track: track, query: query)
-                        } ?? []
-                    }
                     if NetworkRegionDetector.canUseOverseas {
                         group.addTask {
                             await withTimeout(seconds: 7.5) {
