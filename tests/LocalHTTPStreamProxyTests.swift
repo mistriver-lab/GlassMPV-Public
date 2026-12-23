@@ -980,6 +980,7 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
         XCTAssertEqual(out2, secondChunk)
         XCTAssertTrue(patcher.flush().isEmpty)
         XCTAssertEqual(ProxyRouteChunkCache.chunkSize, 2 * 1024 * 1024)
-        XCTAssertEqual(ProxyRouteChunkCache.maxConcurrentPrefetchTasks, 6)
+        XCTAssertEqual(ProxyRouteChunkCache.maxConcurrentPrefetchTasks, 8)
+        XCTAssertEqual(ProxyRouteChunkCache.realtimeMaxConcurrentPrefetchTasks, 6)
     }
 }
