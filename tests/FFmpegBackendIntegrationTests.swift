@@ -462,8 +462,8 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         )
         XCTAssertTrue(
             FFmpegRebufferGate.shouldResumeFromStarvation(
-                queuedAudioSamples: 48_000,
-                queuedVideoPackets: 30,
+                queuedAudioSamples: 38_400,
+                queuedVideoPackets: 24,
                 hasActiveAudio: true,
                 isVideoEOF: false,
                 isAudioEOF: false,
@@ -472,8 +472,8 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
         )
         XCTAssertFalse(
             FFmpegRebufferGate.shouldResumeFromStarvation(
-                queuedAudioSamples: 48_000,
-                queuedVideoPackets: 30,
+                queuedAudioSamples: 38_400,
+                queuedVideoPackets: 24,
                 hasActiveAudio: true,
                 isVideoEOF: false,
                 isAudioEOF: false,
@@ -481,11 +481,15 @@ final class FFmpegBackendIntegrationTests: XCTestCase {
             )
         )
         XCTAssertTrue(FFmpegRebufferGate.shouldResumeFromStarvation(
-            queuedAudioSamples: 120_000, queuedVideoPackets: 60, hasActiveAudio: true,
+            queuedAudioSamples: 57_600, queuedVideoPackets: 36, hasActiveAudio: true,
             isVideoEOF: false, isAudioEOF: false, stallCount: 3
         ))
+        XCTAssertFalse(FFmpegRebufferGate.shouldResumeFromStarvation(
+            queuedAudioSamples: 57_600, queuedVideoPackets: 36, hasActiveAudio: true,
+            isVideoEOF: false, isAudioEOF: false, stallCount: 5
+        ))
         XCTAssertTrue(FFmpegRebufferGate.shouldResumeFromStarvation(
-            queuedAudioSamples: 144_000, queuedVideoPackets: 72, hasActiveAudio: true,
+            queuedAudioSamples: 72_000, queuedVideoPackets: 45, hasActiveAudio: true,
             isVideoEOF: false, isAudioEOF: false, stallCount: 5
         ))
         XCTAssertFalse(FFmpegBackpressurePolicy.shouldThrottleAudioDecode(

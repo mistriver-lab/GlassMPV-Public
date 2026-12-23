@@ -912,9 +912,23 @@ final class UpstreamChunkFetchTask: ProxySessionTaskHandler, @unchecked Sendable
 
 final class ProxyRouteChunkCache: @unchecked Sendable {
     static let chunkSize: Int = 2 * 1024 * 1024
-    static let maxCachedChunks: Int = 24
-    static let prefetchAheadCount: Int = 14
-    static let maxConcurrentPrefetchTasks: Int = 6
+
+    static func recommendedBufferPolicy(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> (maxCachedChunks: Int, prefetchAheadCount: Int) {
+        let gib = Double(physicalMemoryBytes) / (1024.0 * 1024.0 * 1024.0)
+        if gib >= 5.5 {
+            // 6GB/8GB+ 设备（iPad 7.4GB+ / iPhone Pro）：160MB 缓存池 / 120MB 前瞻（4K 原盘暂停蓄水约 16~24s）
+            return (maxCachedChunks: 80, prefetchAheadCount: 60)
+        }
+        // 4GB 及以下设备保守水位：72MB 缓存池 / 48MB 前瞻
+        return (maxCachedChunks: 36, prefetchAheadCount: 24)
+    }
+
+    static let maxCachedChunks: Int = recommendedBufferPolicy().maxCachedChunks
+    static let prefetchAheadCount: Int = recommendedBufferPolicy().prefetchAheadCount
+    static let maxConcurrentPrefetchTasks: Int = 8
+    static let realtimeMaxConcurrentPrefetchTasks: Int = 6
 
     private let upstreamURL: URL
     private let onCookieResponse: @Sendable (HTTPURLResponse) -> Void
@@ -938,10 +952,10 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
         maxCachedChunks: Int = ProxyRouteChunkCache.maxCachedChunks
     ) -> Int {
         if activeRelayCount <= 1 {
-            return min(12, prefetchAheadCount)
+            return min(prefetchAheadCount, max(12, maxCachedChunks - 8))
         }
         if activeRelayCount == 2 {
-            return 6
+            return min(max(6, prefetchAheadCount / 2), max(6, (maxCachedChunks / 2) - 4))
         }
         return max(2, (maxCachedChunks / max(activeRelayCount, 1)) - 2)
     }
@@ -1128,7 +1142,12 @@ final class ProxyRouteChunkCache: @unchecked Sendable {
             }
         }
         let hasRealtimeDemand = !inFlightSubscribers.isEmpty || !inFlightWaiters.isEmpty
-        let maxSlots = hasRealtimeDemand ? min(2, Self.maxConcurrentPrefetchTasks) : Self.maxConcurrentPrefetchTasks
+        let realtimeTaskCount = max(0, activeTasks.count - activePrefetchCount)
+        let realtimeCap = min(
+            Self.realtimeMaxConcurrentPrefetchTasks,
+            max(4, Self.maxConcurrentPrefetchTasks - realtimeTaskCount)
+        )
+        let maxSlots = hasRealtimeDemand ? realtimeCap : Self.maxConcurrentPrefetchTasks
         let availableSlots = max(0, maxSlots - activePrefetchCount)
         guard availableSlots > 0 else {
             lock.unlock()

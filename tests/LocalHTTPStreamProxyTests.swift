@@ -632,9 +632,15 @@ final class LocalHTTPStreamProxyTests: XCTestCase {
             2560.0
         )
 
-        // 2. 分块 LRU 内存窗口扩容至 24..32 chunks（适配 AVPlayer 多路并发 Range 预取）
-        XCTAssertGreaterThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 24)
-        XCTAssertLessThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 32)
+        // 2. 分块 LRU 内存窗口按设备物理内存分级扩容（36..80 chunks，适配 4K 原盘暂停蓄水与多路并发）
+        XCTAssertGreaterThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 36)
+        XCTAssertLessThanOrEqual(LocalHTTPStreamProxy.maxCachedChunksPolicy, 80)
+        let lowMemPolicy = ProxyRouteChunkCache.recommendedBufferPolicy(physicalMemoryBytes: 4 * 1024 * 1024 * 1024)
+        XCTAssertEqual(lowMemPolicy.maxCachedChunks, 36)
+        XCTAssertEqual(lowMemPolicy.prefetchAheadCount, 24)
+        let highMemPolicy = ProxyRouteChunkCache.recommendedBufferPolicy(physicalMemoryBytes: 8 * 1024 * 1024 * 1024)
+        XCTAssertEqual(highMemPolicy.maxCachedChunks, 80)
+        XCTAssertEqual(highMemPolicy.prefetchAheadCount, 60)
 
         // 3. HLS .ts 分片 HTTP 400 重试 URL 补全父清单鉴权参数
         let tsNoQuery = URL(string: "https://video-play-h-zb.drive.quark.cn/abc/media-0.ts")!

@@ -91,11 +91,14 @@ final class QuarkCacheAndSpeedGateTests: XCTestCase {
     }
 
     func testMultiRelayAnchorProtectionAndStallGapBudgetReset() throws {
-        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 1), 12)
-        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 2), 6)
-        XCTAssertEqual(ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 3), 6)
+        let ahead1 = ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 1)
+        let ahead2 = ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 2)
+        let ahead3 = ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 3)
+        XCTAssertGreaterThanOrEqual(ahead1, 12)
+        XCTAssertGreaterThan(ahead1, ahead2)
+        XCTAssertGreaterThanOrEqual(ahead2, ahead3)
         XCTAssertLessThanOrEqual(
-            3 * (ProxyRouteChunkCache.effectivePrefetchAhead(activeRelayCount: 3) + 2),
+            3 * (ahead3 + 2),
             ProxyRouteChunkCache.maxCachedChunks
         )
 

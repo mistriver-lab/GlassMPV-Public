@@ -211,17 +211,17 @@ enum FFmpegRebufferGate {
     static let resumeVideoPacketsThreshold: Int = 18
 
     static func resumeAudioThreshold(forStallCount stallCount: Int) -> Int {
-        if stallCount >= 5 { return 144_000 }  // 3.0s @ 48kHz
-        if stallCount >= 3 { return 120_000 }  // 2.5s @ 48kHz
-        if stallCount == 2 { return 48_000 }   // 1.0s @ 48kHz
+        if stallCount >= 5 { return 72_000 }   // 1.5s @ 48kHz（封顶，抑制 4K 恢复长冻结）
+        if stallCount >= 3 { return 57_600 }   // 1.2s @ 48kHz（对齐 audioHighWaterSamples）
+        if stallCount == 2 { return 38_400 }   // 0.8s @ 48kHz
         return resumeAudioSamplesThreshold     // 0.5s @ 48kHz
     }
 
     static func resumeVideoThreshold(forStallCount stallCount: Int) -> Int {
-        if stallCount >= 5 { return 72 }
-        if stallCount >= 3 { return 60 }
-        if stallCount == 2 { return 30 }
-        return resumeVideoPacketsThreshold
+        if stallCount >= 5 { return 45 }       // ~1.88s @ 24fps
+        if stallCount >= 3 { return 36 }       // ~1.5s @ 24fps
+        if stallCount == 2 { return 24 }       // ~1.0s @ 24fps
+        return resumeVideoPacketsThreshold     // ~0.75s @ 24fps
     }
 
     static func shouldResumeFromStarvation(
