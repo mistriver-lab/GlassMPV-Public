@@ -73,11 +73,14 @@ enum AudioService {
             return ResolvedAudio(url: direct, source: .custom, format: .mp3, providerDetail: "direct", headers: [:])
         }
 
-        // Step 1: Try user-pinned source first (pure-shell: only honor user-configured custom resolver)
+        let installedAudioSources = await GlassExtensionAudioRegistry.shared.orderedAudioSources()
+        let installedAudioSet = Set(installedAudioSources)
+
+        // Step 1: Try user-pinned source first (pure-shell: only honor installed audio extensions or custom resolver)
         if let pinned = PinnedSourceStore.pinned(for: track),
            let pinnedSource = ResolvedSource(rawValue: pinned.sourceRaw),
            !excludingSources.contains(pinnedSource),
-           pinnedSource == .custom && CustomResolverConfig.isConfigured {
+           (pinnedSource == .custom && CustomResolverConfig.isConfigured) || installedAudioSet.contains(pinnedSource) {
             let pinnedID: String = {
                 if let vid = pinned.videoID, !vid.isEmpty { return "yt:\(vid)" }
                 if let bvid = pinned.bvid, !bvid.isEmpty { return "bili:\(bvid)" }
@@ -113,18 +116,26 @@ enum AudioService {
             resolvedVideoID = nil
         }
 
-        // Pure-shell playback gate: NO built-in audio sources (.youtube/.bilibili/.netease/.meting/.piped).
-        // Only user-installed audio extensions (or an explicitly configured custom resolver) may play audio.
-        let hasAudioExtensions = await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions()
-        var eligibleSources: [ResolvedSource] = []
-        if hasAudioExtensions, !excludingSources.contains(.audioExtension) {
-            eligibleSources.append(.audioExtension)
+        // Pure-shell playback gate: ZERO built-in audio sources run unless the user explicitly installs
+        // and enables the corresponding standalone audio extension (native-backed or JS/Coda) or custom resolver.
+        let allowOverseas = NetworkRegionDetector.canUseOverseas
+        let effectiveExtensionOrder = YouTubeStreamCircuitBreaker.effectiveSourceOrder(
+            installedAudioSources,
+            isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
+        )
+        var eligibleSources = effectiveExtensionOrder.filter { source in
+            if excludingSources.contains(source) { return false }
+            if !allowOverseas && (source == .youtube || source == .piped) { return false }
+            if source == .demo || source == .local { return false }
+            return true
         }
-        if CustomResolverConfig.isConfigured, !excludingSources.contains(.custom) {
+        if CustomResolverConfig.isConfigured,
+           !excludingSources.contains(.custom),
+           !eligibleSources.contains(.custom) {
             eligibleSources.append(.custom)
         }
         guard !eligibleSources.isEmpty else {
-            if !hasAudioExtensions && !CustomResolverConfig.isConfigured {
+            if installedAudioSources.isEmpty && !CustomResolverConfig.isConfigured {
                 await AudioDiagnosticsStore.shared.recordFailure(
                     provider: "纯空壳模式",
                     reason: "尚未安装播放音源扩展，请前往「扩展中心」安装后再播放"
@@ -589,21 +600,24 @@ enum AudioService {
                 return
             }
             let producer = Task {
+                let enabledNativeSources = Set(await GlassExtensionAudioRegistry.shared.enabledNativeAudioSources())
+                let hasJSAudio = await GlassExtensionAudioRegistry.shared.hasActiveJSAudioExtensions()
                 await withTaskGroup(of: [AudioCandidate].self) { group in
-                    group.addTask {
-                        guard await GlassExtensionAudioRegistry.shared.hasActiveAudioExtensions() else { return [] }
-                        return [AudioCandidate(
-                            id: "ext:\(track.id)",
-                            title: track.displayTitle,
-                            artist: track.displayArtist,
-                            duration: track.duration,
-                            source: .audioExtension,
-                            confidence: 0.99,
-                            videoID: track.youtubeVideoID,
-                            neteaseSongID: nil,
-                            bvid: nil,
-                            isLikelyNonOriginal: false
-                        )]
+                    if hasJSAudio {
+                        group.addTask {
+                            [AudioCandidate(
+                                id: "ext:\(track.id)",
+                                title: track.displayTitle,
+                                artist: track.displayArtist,
+                                duration: track.duration,
+                                source: .audioExtension,
+                                confidence: 0.99,
+                                videoID: track.youtubeVideoID,
+                                neteaseSongID: nil,
+                                bvid: nil,
+                                isLikelyNonOriginal: false
+                            )]
+                        }
                     }
                     if CustomResolverConfig.isConfigured {
                         group.addTask {
@@ -621,12 +635,21 @@ enum AudioService {
                             )]
                         }
                     }
-                    group.addTask {
-                        await withTimeout(seconds: 9.0) {
-                            await BilibiliAudioResolver.searchCandidates(track: track, query: query)
-                        } ?? []
+                    if enabledNativeSources.contains(.bilibili) {
+                        group.addTask {
+                            await withTimeout(seconds: 9.0) {
+                                await BilibiliAudioResolver.searchCandidates(track: track, query: query)
+                            } ?? []
+                        }
                     }
-                    if NetworkRegionDetector.canUseOverseas {
+                    if enabledNativeSources.contains(.netease) {
+                        group.addTask {
+                            await withTimeout(seconds: 6.5) {
+                                await searchNetEaseCandidates(track: track, query: query)
+                            } ?? []
+                        }
+                    }
+                    if enabledNativeSources.contains(.youtube) && NetworkRegionDetector.canUseOverseas {
                         group.addTask {
                             await withTimeout(seconds: 7.5) {
                                 async let ytmTask = searchYouTubeMusicCandidates(track: track, query: query)

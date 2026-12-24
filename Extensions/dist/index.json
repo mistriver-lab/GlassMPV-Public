@@ -2,6 +2,61 @@
   "name": "GlassMusic 官方扩展源",
   "plugins": [
     {
+      "id": "glassmusic-audio-bilibili",
+      "name": "Bilibili 原生增强音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生 Swift Bilibili 音源引擎：支持原唱精准筛选评分、WBI 签名、登录态高码率解锁与标准 AAC DASH 代理无缝播，华语曲库首选。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-bilibili.glassplugin",
+      "sha256": "c3d294db7ca54ace12857881a431c696fbcfd937cf2e62b247d7825881a94ed6",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    },
+    {
+      "id": "glassmusic-audio-meting",
+      "name": "Meting 多平台聚合音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生 Meting 公共多平台聚合解析通道，适合华语流行曲库补充与故障兜底。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-meting.glassplugin",
+      "sha256": "84c61324d691513d2570771766b2dcbecc55a096972f2e61c732f85a5391421c",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    },
+    {
+      "id": "glassmusic-audio-netease",
+      "name": "网易云直出音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生网易云音乐曲目直出解析与多源候选匹配，自动配合 4 层探活过滤 30 秒试听片段。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-netease.glassplugin",
+      "sha256": "9a70498bf1de791d2fe63bf4462d1f95fe82f2a75ac5604fd6325f9101d61b6a",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    },
+    {
+      "id": "glassmusic-audio-piped",
+      "name": "Piped 海外镜像音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生 Piped 海外多实例音频镜像与 Spotube 置信度打分，作为 YouTube 直连受限时的海外曲库兜底。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-piped.glassplugin",
+      "sha256": "d2890f2c1c882ca8abe8a35e621b878d8a98ba7152471812275cb0ed71e8e8a7",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    },
+    {
+      "id": "glassmusic-audio-youtube",
+      "name": "YouTube 原生增强音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生 Swift YouTube 音源引擎：InnerTube 多客户端（ANDROID_VR / IOS / WEB）+ 登录态鉴权绕过 LOGIN_REQUIRED + WKWebView 实播流抓取 + 艺人/时长置信度评分 + 熔断保护。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-youtube.glassplugin",
+      "sha256": "5e1199d578d75a4e1d3d07a9725490567b7be2827a49effbe1b67d18abee45a7",
+      "channel": "stable",
+      "tag": "自研免登录音源"
+    },
+    {
       "id": "glassmusic-aggregator",
       "name": "GlassMusic 聚合音源",
       "version": "1.2.0",

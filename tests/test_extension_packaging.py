@@ -73,3 +73,28 @@ def test_build_extensions_packages_zero_login_aggregator():
             }
             assert "auth@1" in reqs
             assert "playback.audio@1" not in reqs
+
+    # Verify all 5 native-backed standalone audio extensions are packaged with valid SHA-256
+    expected_native_audio = [
+        "glassmusic-audio-youtube",
+        "glassmusic-audio-bilibili",
+        "glassmusic-audio-netease",
+        "glassmusic-audio-meting",
+        "glassmusic-audio-piped",
+    ]
+    for ext_id in expected_native_audio:
+        assert ext_id in entries, f"Missing native audio extension {ext_id}"
+        entry = entries[ext_id]
+        assert entry["tag"] == "自研免登录音源"
+        pkg_path = dist_dir / f"{ext_id}.glassplugin"
+        assert pkg_path.exists()
+        assert entry["sha256"] == hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+        with zipfile.ZipFile(pkg_path, "r") as zf:
+            manifest = json.loads(zf.read("plugin.json").decode("utf-8"))
+            reqs = {
+                req
+                for src in manifest.get("sources", [])
+                for req in src.get("requires", [])
+            }
+            assert "playback.audio@1" in reqs
+            assert "auth@1" not in reqs

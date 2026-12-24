@@ -427,6 +427,84 @@ final class GlassExtensionRuntimeTests: XCTestCase {
         XCTAssertFalse(manager.isHomePlatformEnabled(.netease))
         XCTAssertFalse(manager.isLoginPlatformEnabled(.netease))
     }
+
+    func testCodaSDKCryptoCodecAndCookieBridge() async throws {
+        let manifestJSON = """
+        {
+          "id": "test-coda-sdk-bridge",
+          "name": "Coda Bridge Test",
+          "version": "1.0.0",
+          "main": "index.js",
+          "sources": [{ "id": "coda-bridge", "requires": ["playback.audio@1"] }]
+        }
+        """
+        let scriptJS = """
+        module.exports.activate = function(coda) {
+          coda.sources.register({
+            id: 'coda-bridge',
+            capabilities: {
+              'playback.audio@1': {
+                foreignSongs: true,
+                async getAudioSource(song) {
+                  var key = '0123456789abcdef';
+                  var iv = 'abcdef0123456789';
+                  var enc = coda.crypto.aes.encrypt(song.title, key, { mode: 'cbc', iv: iv, output: 'hex' });
+                  var dec = coda.crypto.aes.decrypt({ hex: enc }, key, { mode: 'cbc', iv: iv, output: 'utf8' });
+                  var mac = coda.crypto.hmac('sha256', key, dec, 'hex');
+                  var gz = coda.codec.gzip.compress(dec);
+                  var ungz = coda.codec.utf8.decode(coda.codec.gzip.decompress(gz));
+                  coda.net.cookies.set({ name: 'sid', value: 'ok123', domain: 'music.example.com', path: '/' });
+                  var ck = coda.net.cookies.get('sid', 'music.example.com');
+                  if (dec !== song.title || ungz !== song.title || !mac || !ck || ck.value !== 'ok123') {
+                    throw new Error('bridge mismatch');
+                  }
+                  return {
+                    url: 'https://cdn.example.com/' + mac.slice(0, 8) + '.m4a',
+                    format: 'm4a',
+                    quality: 'exhigh',
+                    channel: 'coda-sdk-verified'
+                  };
+                }
+              }
+            }
+          });
+        };
+        """
+        let manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: Data(manifestJSON.utf8))
+        let instance = GlassExtensionInstance(
+            manifest: manifest,
+            entries: ["index.js": Data(scriptJS.utf8)]
+        )
+        let track = Track(id: "t-coda", title: "晴天", artist: "周杰伦", duration: 269)
+        let result = try await instance.resolveAudio(track: track, quality: "exhigh")
+        XCTAssertEqual(result.channelLabel, "coda-sdk-verified")
+        XCTAssertEqual(result.format, .aacMP4)
+        XCTAssertTrue(result.url.absoluteString.hasPrefix("https://cdn.example.com/"))
+    }
+
+    func testNativeBackedAudioExtensionRegistryMapping() async throws {
+        let manifestJSON = """
+        {
+          "id": "glassmusic-audio-youtube",
+          "name": "YouTube Native",
+          "version": "1.0.0",
+          "main": "index.js",
+          "sources": [{ "id": "glassmusic-audio-youtube", "requires": ["playback.audio@1"] }]
+        }
+        """
+        let manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: Data(manifestJSON.utf8))
+        let ytInstance = GlassExtensionInstance(manifest: manifest, entries: ["index.js": Data("module.exports.activate=function(){};".utf8)])
+
+        let registry = GlassExtensionAudioRegistry.shared
+        await registry.updateAudioInstances([
+            (id: "glassmusic-audio-youtube", priority: 0, instance: ytInstance)
+        ])
+        let ordered = await registry.orderedAudioSources()
+        let hasJS = await registry.hasActiveJSAudioExtensions()
+        XCTAssertEqual(ordered, [.youtube])
+        XCTAssertFalse(hasJS)
+        await registry.updateAudioInstances([])
+    }
 }
 
 private extension Data {

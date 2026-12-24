@@ -120,18 +120,58 @@ actor GlassExtensionAudioRegistry {
         aggregatorChannelOrder = channels
     }
 
+    /// Native Swift audio engines unlocked on demand when their corresponding
+    /// standalone audio extension is installed and enabled by the user.
+    static let nativeEngineMap: [String: AudioService.ResolvedSource] = [
+        "glassmusic-audio-bilibili": .bilibili,
+        "glassmusic-audio-youtube": .youtube,
+        "glassmusic-audio-netease": .netease,
+        "glassmusic-audio-meting": .meting,
+        "glassmusic-audio-piped": .piped
+    ]
+
     func hasActiveAudioExtensions() -> Bool {
         !activeAudioEntries.isEmpty
     }
 
-    /// Resolves playable audio sequentially across enabled audio extensions in priority order,
+    func hasActiveJSAudioExtensions() -> Bool {
+        activeAudioEntries.contains { Self.nativeEngineMap[$0.id] == nil }
+    }
+
+    func enabledNativeAudioSources() -> [AudioService.ResolvedSource] {
+        var seen: Set<AudioService.ResolvedSource> = []
+        var ordered: [AudioService.ResolvedSource] = []
+        for entry in activeAudioEntries {
+            if let native = Self.nativeEngineMap[entry.id], seen.insert(native).inserted {
+                ordered.append(native)
+            }
+        }
+        return ordered
+    }
+
+    /// Combined playback source order preserving the user's extension priority:
+    /// native-backed extensions map to their Swift engine, while JS/Coda extensions
+    /// map to `.audioExtension`.
+    func orderedAudioSources() -> [AudioService.ResolvedSource] {
+        var seen: Set<AudioService.ResolvedSource> = []
+        var ordered: [AudioService.ResolvedSource] = []
+        for entry in activeAudioEntries {
+            let mapped = Self.nativeEngineMap[entry.id] ?? .audioExtension
+            if seen.insert(mapped).inserted {
+                ordered.append(mapped)
+            }
+        }
+        return ordered
+    }
+
+    /// Resolves playable audio sequentially across enabled JS/Coda audio extensions in priority order,
     /// validating each returned stream through GlassMusic's 4-layer `probePlayable` verifier.
     func resolveAudio(
         track: Track,
         quality: String = "lossless",
         excludedChannels: Set<String> = []
     ) async -> ResolvedAudio? {
-        let snapshot = activeAudioEntries
+        let snapshot = activeAudioEntries.filter { Self.nativeEngineMap[$0.id] == nil }
         let orderedChannels = aggregatorChannelOrder
         guard !snapshot.isEmpty else { return nil }
 

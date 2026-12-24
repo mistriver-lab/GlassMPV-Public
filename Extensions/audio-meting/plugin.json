@@ -1,0 +1,29 @@
+{
+  "id": "glassmusic-audio-meting",
+  "name": {
+    "zh-Hans": "Meting 多平台聚合音源",
+    "en": "Meting Multi-Platform Audio"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 GlassMusic 原生 Meting 公共多平台聚合解析通道，适合华语流行曲库补充与故障兜底。",
+    "en": "Enables GlassMusic's native Meting public multi-platform audio resolver."
+  },
+  "main": "index.js",
+  "permissions": [
+    "net"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-audio-meting",
+      "name": {
+        "zh-Hans": "Meting 多平台聚合音源",
+        "en": "Meting Native Audio"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "glassmusic-audio-bilibili",
+  "name": {
+    "zh-Hans": "Bilibili 原生增强音源",
+    "en": "Bilibili Native Enhanced Audio"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 GlassMusic 原生 Swift Bilibili 音源引擎：支持原唱精准筛选评分、WBI 签名、登录态高码率解锁与标准 AAC DASH 代理无缝播，华语曲库首选。",
+    "en": "Enables GlassMusic's native Swift Bilibili audio engine with original-track scoring, WBI signing, progressive MP4, and standard AAC DASH proxy playback."
+  },
+  "main": "index.js",
+  "permissions": [
+    "net"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-audio-bilibili",
+      "name": {
+        "zh-Hans": "Bilibili 原生增强音源",
+        "en": "Bilibili Native Audio"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}

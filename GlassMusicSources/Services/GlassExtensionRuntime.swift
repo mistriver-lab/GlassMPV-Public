@@ -1,7 +1,9 @@
+import CommonCrypto
 import Compression
 import CryptoKit
 import Foundation
 @preconcurrency import JavaScriptCore
+import Security
 
 // MARK: - GlassMusic Native Extension Runtime (Zero External Dependencies)
 //
@@ -383,9 +385,18 @@ final class GlassExtensionInstance: @unchecked Sendable {
     let manifest: GlassExtensionManifest
     private let queue: DispatchQueue
     private let entries: [String: Data]
+    private struct StoredCookie {
+        var name: String
+        var value: String
+        var domain: String
+        var path: String
+        var expires: Double?
+    }
+
     private var context: JSContext?
     private var registeredSources: [String: JSValue] = [:]
     private var pendingFetchPromises: [UUID: (resolve: JSValue?, reject: JSValue?)] = [:]
+    private var extensionCookies: [StoredCookie] = []
     private var isActivated = false
 
     init(manifest: GlassExtensionManifest, entries: [String: Data]) {
@@ -969,6 +980,7 @@ final class GlassExtensionInstance: @unchecked Sendable {
             let timeoutMs = (opts["timeout"] as? Double) ?? 15000.0
             let rawHeaders = (opts["headers"] as? [String: Any]) ?? [:]
             let bodyStr = opts["body"] as? String
+            let useCookies = (opts["cookies"] as? Bool) ?? true
 
             return JSValue(newPromiseIn: currentCtx) { resolve, reject in
                 guard let url = URL(string: urlStr) else {
@@ -977,8 +989,13 @@ final class GlassExtensionInstance: @unchecked Sendable {
                 }
                 var req = URLRequest(url: url, timeoutInterval: max(3.0, timeoutMs / 1000.0))
                 req.httpMethod = method
+                var hasExplicitCookie = false
                 for (k, v) in rawHeaders {
+                    if k.lowercased() == "cookie" { hasExplicitCookie = true }
                     req.setValue(String(describing: v), forHTTPHeaderField: k)
+                }
+                if useCookies, !hasExplicitCookie, let cookieHeader = self.matchingCookieHeader(for: url) {
+                    req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
                 }
                 if let bodyStr {
                     req.httpBody = Data(bodyStr.utf8)
@@ -996,30 +1013,47 @@ final class GlassExtensionInstance: @unchecked Sendable {
                         let http = response as? HTTPURLResponse
                         let status = http?.statusCode ?? 200
                         var mutableHeaders: [String: String] = [:]
+                        var rawHeaderMap: [String: String] = [:]
                         if let all = http?.allHeaderFields {
                             for (k, v) in all {
-                                mutableHeaders[String(describing: k).lowercased()] = String(describing: v)
+                                let ks = String(describing: k)
+                                let vs = String(describing: v)
+                                mutableHeaders[ks.lowercased()] = vs
+                                rawHeaderMap[ks] = vs
                             }
                         }
                         let respHeaders = mutableHeaders
+                        let responseHeaderMap = rawHeaderMap
                         let textBody = String(data: data, encoding: .utf8)
                             ?? String(data: data, encoding: .isoLatin1)
                             ?? ""
+                        let bodyBase64 = data.base64EncodedString()
                         let finalURL = http?.url?.absoluteString ?? originalURLStr
+                        let responseURL = http?.url ?? url
                         self.queue.async { [weak self] in
                             guard let self,
                                   let callbacks = self.pendingFetchPromises.removeValue(forKey: promiseID),
                                   let liveCtx = self.context else { return }
+                            if useCookies {
+                                self.storeResponseCookies(from: responseHeaderMap, url: responseURL)
+                            }
                             let payload: [String: Any] = [
                                 "ok": (200...299).contains(status),
                                 "status": status,
                                 "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
                                 "url": finalURL,
                                 "headers": respHeaders,
-                                "bodyText": textBody
+                                "bodyText": textBody,
+                                "bodyBase64": bodyBase64
                             ]
                             if let wrapper = liveCtx.evaluateScript("""
                             (function(p) {
+                              function decodeB64Bytes(b64) {
+                                var bin = atob(b64 || '');
+                                var arr = new Uint8Array(bin.length);
+                                for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                                return arr;
+                              }
                               return {
                                 ok: p.ok,
                                 status: p.status,
@@ -1028,7 +1062,8 @@ final class GlassExtensionInstance: @unchecked Sendable {
                                 headers: p.headers,
                                 text: function() { return Promise.resolve(p.bodyText); },
                                 json: function() { return Promise.resolve(JSON.parse(p.bodyText)); },
-                                arrayBuffer: function() { return Promise.resolve(p.bodyText); }
+                                bytes: function() { return Promise.resolve(decodeB64Bytes(p.bodyBase64)); },
+                                arrayBuffer: function() { return Promise.resolve(decodeB64Bytes(p.bodyBase64).buffer); }
                               };
                             })
                             """),
@@ -1050,6 +1085,54 @@ final class GlassExtensionInstance: @unchecked Sendable {
             }
         }
         ctx.setObject(fetchBlock, forKeyedSubscript: "__glassNetFetch" as NSString)
+
+        // 2b. net.cookies (per-extension isolated cookie jar on serial queue)
+        let cookieGetBlock: @convention(block) (String, String) -> Any = { [weak self] name, domain in
+            guard let self else { return NSNull() }
+            let normDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let now = Date().timeIntervalSince1970
+            if let hit = self.extensionCookies.first(where: { c in
+                c.name == name
+                    && (normDomain.isEmpty || Self.cookieDomainMatches(cookieDomain: c.domain, host: normDomain))
+                    && (c.expires == nil || (c.expires ?? 0) > now)
+            }) {
+                var dict: [String: Any] = [
+                    "name": hit.name,
+                    "value": hit.value,
+                    "domain": hit.domain,
+                    "path": hit.path
+                ]
+                if let exp = hit.expires { dict["expires"] = exp }
+                return dict
+            }
+            return NSNull()
+        }
+        let cookieSetBlock: @convention(block) (JSValue) -> Void = { [weak self] val in
+            guard let self, let dict = val.toDictionary(),
+                  let name = dict["name"] as? String, !name.isEmpty,
+                  let value = dict["value"] as? String,
+                  let domain = dict["domain"] as? String, !domain.isEmpty else { return }
+            let path = (dict["path"] as? String) ?? "/"
+            let expires = dict["expires"] as? Double
+            self.upsertCookie(StoredCookie(name: name, value: value, domain: domain.lowercased(), path: path, expires: expires))
+        }
+        let cookieRemoveBlock: @convention(block) (String, String) -> Void = { [weak self] name, domain in
+            guard let self else { return }
+            let normName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            self.extensionCookies.removeAll { c in
+                let nameMatch = normName.isEmpty || c.name == normName
+                let domainMatch = normDomain.isEmpty || Self.cookieDomainMatches(cookieDomain: c.domain, host: normDomain)
+                return nameMatch && domainMatch
+            }
+        }
+        let cookieClearBlock: @convention(block) () -> Void = { [weak self] in
+            self?.extensionCookies.removeAll()
+        }
+        ctx.setObject(cookieGetBlock, forKeyedSubscript: "__glassCookieGet" as NSString)
+        ctx.setObject(cookieSetBlock, forKeyedSubscript: "__glassCookieSet" as NSString)
+        ctx.setObject(cookieRemoveBlock, forKeyedSubscript: "__glassCookieRemove" as NSString)
+        ctx.setObject(cookieClearBlock, forKeyedSubscript: "__glassCookieClear" as NSString)
 
         // 3. storage (scoped UserDefaults) & secrets (scoped KeychainStore)
         let storagePrefix = "GlassMusic.ext.storage.\(extID)."
@@ -1082,41 +1165,133 @@ final class GlassExtensionInstance: @unchecked Sendable {
         ctx.setObject(secretsGet, forKeyedSubscript: "__glassSecretsGet" as NSString)
         ctx.setObject(secretsSet, forKeyedSubscript: "__glassSecretsSet" as NSString)
 
-        // 4. crypto helpers (md5, sha256, uuid, randomHex)
-        let md5Block: @convention(block) (String) -> String = { text in
-            Self.md5Hex(Data(text.utf8))
+        // 4. crypto & codec native helpers (Coda PluginSDK compatible: hash, hmac, aes/des/3des, rsa, zlib/gzip)
+        let hashBlock: @convention(block) (String, String) -> String = { alg, dataB64 in
+            Self.nativeHash(algorithm: alg, dataB64: dataB64)
         }
-        let sha256Block: @convention(block) (String) -> String = { text in
-            GlassZipArchive.sha256Hex(of: Data(text.utf8))
+        let hmacBlock: @convention(block) (String, String, String) -> String = { alg, keyB64, dataB64 in
+            Self.nativeHmac(algorithm: alg, keyB64: keyB64, dataB64: dataB64)
+        }
+        let symCryptBlock: @convention(block) (String, Bool, String, String, String, String, String) -> String = {
+            alg, encrypt, dataB64, keyB64, ivB64, mode, padding in
+            Self.nativeSymmetricCrypt(
+                algorithm: alg,
+                encrypt: encrypt,
+                dataB64: dataB64,
+                keyB64: keyB64,
+                ivB64: ivB64,
+                mode: mode,
+                padding: padding
+            )
+        }
+        let rsaEncryptBlock: @convention(block) (String, String, String) -> String = { dataB64, pubKeyPem, padding in
+            Self.nativeRsaEncrypt(dataB64: dataB64, publicKeyPem: pubKeyPem, padding: padding)
+        }
+        let zlibBlock: @convention(block) (String, Bool, String) -> String = { dataB64, compress, format in
+            Self.nativeZlib(dataB64: dataB64, compress: compress, format: format)
         }
         let uuidBlock: @convention(block) () -> String = {
             UUID().uuidString.lowercased()
         }
-        let randomHexBlock: @convention(block) (Int) -> String = { count in
-            let safeCount = max(1, min(count, 256))
+        let randomB64Block: @convention(block) (Int) -> String = { count in
+            let safeCount = max(1, min(count, 1024))
             var bytes = [UInt8](repeating: 0, count: safeCount)
             _ = SecRandomCopyBytes(kSecRandomDefault, safeCount, &bytes)
-            return bytes.map { String(format: "%02x", $0) }.joined()
+            return Data(bytes).base64EncodedString()
         }
-        ctx.setObject(md5Block, forKeyedSubscript: "__glassMd5" as NSString)
-        ctx.setObject(sha256Block, forKeyedSubscript: "__glassSha256" as NSString)
+        ctx.setObject(hashBlock, forKeyedSubscript: "__glassHashB64" as NSString)
+        ctx.setObject(hmacBlock, forKeyedSubscript: "__glassHmacB64" as NSString)
+        ctx.setObject(symCryptBlock, forKeyedSubscript: "__glassSymCryptB64" as NSString)
+        ctx.setObject(rsaEncryptBlock, forKeyedSubscript: "__glassRsaEncryptB64" as NSString)
+        ctx.setObject(zlibBlock, forKeyedSubscript: "__glassZlibB64" as NSString)
         ctx.setObject(uuidBlock, forKeyedSubscript: "__glassUuid" as NSString)
-        ctx.setObject(randomHexBlock, forKeyedSubscript: "__glassRandomHex" as NSString)
+        ctx.setObject(randomB64Block, forKeyedSubscript: "__glassRandomB64" as NSString)
 
         let bridgeScript = """
         (function() {
+          function bytesToB64(u8) {
+            var bin = '';
+            for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i] & 0xff);
+            return btoa(bin);
+          }
+          function b64ToBytes(b64) {
+            var bin = atob(String(b64 || ''));
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+          }
+          function utf8ToBytes(str) {
+            var s = unescape(encodeURIComponent(String(str || '')));
+            var out = new Uint8Array(s.length);
+            for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+            return out;
+          }
+          function bytesToUtf8(u8) {
+            var s = '';
+            for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i] & 0xff);
+            try { return decodeURIComponent(escape(s)); } catch (_) { return s; }
+          }
+          function hexToBytes(hex) {
+            var clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
+            var out = new Uint8Array(Math.floor(clean.length / 2));
+            for (var i = 0; i < out.length; i++) out[i] = parseInt(clean.substr(i * 2, 2), 16);
+            return out;
+          }
+          function bytesToHex(u8) {
+            var out = '';
+            for (var i = 0; i < u8.length; i++) out += ('0' + (u8[i] & 0xff).toString(16)).slice(-2);
+            return out;
+          }
+          function toBytes(input) {
+            if (input == null) return new Uint8Array(0);
+            if (input instanceof Uint8Array) return input;
+            if (input instanceof ArrayBuffer) return new Uint8Array(input);
+            if (Array.isArray(input)) return new Uint8Array(input);
+            if (typeof input === 'object') {
+              if (typeof input.base64 === 'string') return b64ToBytes(input.base64);
+              if (typeof input.hex === 'string') return hexToBytes(input.hex);
+              if (input.buffer instanceof ArrayBuffer) return new Uint8Array(input.buffer, input.byteOffset || 0, input.byteLength || input.buffer.byteLength);
+            }
+            return utf8ToBytes(String(input));
+          }
+          function toB64(input) {
+            if (input && typeof input === 'object' && typeof input.base64 === 'string') return input.base64;
+            return bytesToB64(toBytes(input));
+          }
+          function formatOut(b64, encoding, defaultEnc) {
+            var enc = encoding || defaultEnc || 'hex';
+            if (enc === 'base64') return b64;
+            var u8 = b64ToBytes(b64);
+            if (enc === 'bytes') return u8;
+            if (enc === 'utf8') return bytesToUtf8(u8);
+            return bytesToHex(u8);
+          }
+          function runSym(alg, isEncrypt, data, key, options) {
+            var opts = options || {};
+            var mode = String(opts.mode || 'cbc').toLowerCase();
+            var padding = String(opts.padding || 'pkcs7').toLowerCase();
+            var ivB64 = opts.iv != null ? toB64(opts.iv) : '';
+            var outB64 = __glassSymCryptB64(alg, Boolean(isEncrypt), toB64(data), toB64(key), ivB64, mode, padding);
+            return formatOut(outB64, opts.output, isEncrypt ? 'base64' : 'bytes');
+          }
           return {
             plugin: { id: \(Self.jsStringLiteral(extID)), version: \(Self.jsStringLiteral(extVersion)) },
-            i18n: { language: function() { return 'zh-Hans'; } },
+            i18n: {
+              language: function() { return 'zh-Hans'; },
+              text: function(key) { return String(key || ''); }
+            },
             device: {
               language: function() { return 'zh-Hans'; },
               platform: function() { return 'ios'; },
+              osVersion: '26.0',
+              appVersion: '1.0.0',
               deviceId: function() { return 'glassmusic-ios'; }
             },
             log: {
-              info: function(m) { __glassNativeLog('[INFO] ' + String(m)); },
-              warn: function(m) { __glassNativeLog('[WARN] ' + String(m)); },
-              error: function(m) { __glassNativeLog('[ERR] ' + String(m)); }
+              debug: function() { __glassNativeLog('[DBG] ' + Array.prototype.slice.call(arguments).join(' ')); },
+              info: function() { __glassNativeLog('[INFO] ' + Array.prototype.slice.call(arguments).join(' ')); },
+              warn: function() { __glassNativeLog('[WARN] ' + Array.prototype.slice.call(arguments).join(' ')); },
+              error: function() { __glassNativeLog('[ERR] ' + Array.prototype.slice.call(arguments).join(' ')); }
             },
             sources: {
               register: function(spec) { __glassRegisterSource(spec); },
@@ -1127,46 +1302,109 @@ final class GlassExtensionInstance: @unchecked Sendable {
               }
             },
             net: {
-              fetch: function(url, init) { return __glassNetFetch(String(url), init || {}); }
+              fetch: function(url, init) { return __glassNetFetch(String(url), init || {}); },
+              cookies: {
+                get: function(name, domain) { return __glassCookieGet(String(name || ''), String(domain || '')); },
+                set: function(cookie) { __glassCookieSet(cookie || {}); },
+                remove: function(name, domain) { __glassCookieRemove(String(name || ''), String(domain || '')); },
+                clear: function() { __glassCookieClear(); }
+              }
             },
             storage: {
               get: function(key, fallback) { return __glassStorageGet(String(key), fallback); },
-              set: function(key, val) { __glassStorageSet(String(key), val); }
+              set: function(key, val) { __glassStorageSet(String(key), val); },
+              remove: function(key) { __glassStorageSet(String(key), null); },
+              keys: function() { return []; }
             },
             secrets: {
               get: function(key) { return __glassSecretsGet(String(key)); },
-              set: function(key, val) { __glassSecretsSet(String(key), String(val || '')); }
+              set: function(key, val) { __glassSecretsSet(String(key), String(val || '')); },
+              remove: function(key) { __glassSecretsSet(String(key), ''); },
+              legacy: function(key) { return __glassSecretsGet(String(key)); }
             },
             crypto: {
-              md5: function(s) { return __glassMd5(String(s || '')); },
-              sha256: function(s) { return __glassSha256(String(s || '')); },
+              md5: function(s, enc) { return formatOut(__glassHashB64('md5', toB64(s)), enc, 'hex'); },
+              sha1: function(s, enc) { return formatOut(__glassHashB64('sha1', toB64(s)), enc, 'hex'); },
+              sha256: function(s, enc) { return formatOut(__glassHashB64('sha256', toB64(s)), enc, 'hex'); },
+              sha512: function(s, enc) { return formatOut(__glassHashB64('sha512', toB64(s)), enc, 'hex'); },
+              hash: function(alg, s, enc) { return formatOut(__glassHashB64(String(alg || 'sha256').toLowerCase(), toB64(s)), enc, 'hex'); },
+              hmac: function(alg, key, data, enc) { return formatOut(__glassHmacB64(String(alg || 'sha256').toLowerCase(), toB64(key), toB64(data)), enc, 'hex'); },
+              aes: {
+                encrypt: function(data, key, opts) { return runSym('aes', true, data, key, opts); },
+                decrypt: function(data, key, opts) { return runSym('aes', false, data, key, opts); }
+              },
+              des: {
+                encrypt: function(data, key, opts) { return runSym('des', true, data, key, opts); },
+                decrypt: function(data, key, opts) { return runSym('des', false, data, key, opts); }
+              },
+              tripleDes: {
+                encrypt: function(data, key, opts) { return runSym('3des', true, data, key, opts); },
+                decrypt: function(data, key, opts) { return runSym('3des', false, data, key, opts); }
+              },
+              rsa: {
+                encrypt: function(data, publicKey, opts) {
+                  var o = opts || {};
+                  var outB64 = __glassRsaEncryptB64(toB64(data), String(publicKey || ''), String(o.padding || 'pkcs1').toLowerCase());
+                  return formatOut(outB64, o.output, 'bytes');
+                }
+              },
               uuid: function() { return __glassUuid(); },
-              randomBytes: function(n) { return __glassRandomHex(Number(n || 16)); }
+              randomBytes: function(n) { return b64ToBytes(__glassRandomB64(Number(n || 16))); }
             },
             codec: {
               utf8: {
-                encode: function(s) { return String(s || ''); },
-                decode: function(s) { return String(s || ''); }
+                encode: function(s) { return utf8ToBytes(s); },
+                decode: function(b) { return bytesToUtf8(toBytes(b)); }
               },
               base64: {
-                encode: function(s) { return btoa(String(s || '')); },
-                decode: function(s) { return atob(String(s || '')); }
-              },
-              hex: {
-                encode: function(s) {
-                  var str = String(s || ''), out = '';
-                  for (var i = 0; i < str.length; i++) {
-                    out += ('0' + str.charCodeAt(i).toString(16)).slice(-2);
-                  }
+                encode: function(b, opts) {
+                  var out = bytesToB64(toBytes(b));
+                  if (opts && opts.url) out = out.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
                   return out;
                 },
-                decode: function(h) {
-                  var hex = String(h || ''), out = '';
-                  for (var i = 0; i + 1 < hex.length; i += 2) {
-                    out += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
-                  }
+                decode: function(s) {
+                  var str = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+                  while (str.length % 4 !== 0) str += '=';
+                  return b64ToBytes(str);
+                }
+              },
+              hex: {
+                encode: function(b) { return bytesToHex(toBytes(b)); },
+                decode: function(h) { return hexToBytes(h); }
+              },
+              latin1: {
+                encode: function(s) {
+                  var str = String(s || ''), out = new Uint8Array(str.length);
+                  for (var i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+                  return out;
+                },
+                decode: function(b) {
+                  var u8 = toBytes(b), out = '';
+                  for (var i = 0; i < u8.length; i++) out += String.fromCharCode(u8[i]);
                   return out;
                 }
+              },
+              zlib: {
+                inflate: function(b, format) { return b64ToBytes(__glassZlibB64(toB64(b), false, String(format || 'auto'))); },
+                deflate: function(b, format) { return b64ToBytes(__glassZlibB64(toB64(b), true, String(format || 'zlib'))); }
+              },
+              gzip: {
+                decompress: function(b) { return b64ToBytes(__glassZlibB64(toB64(b), false, 'gzip')); },
+                compress: function(b) { return b64ToBytes(__glassZlibB64(toB64(b), true, 'gzip')); }
+              },
+              concat: function() {
+                var arrays = [], total = 0;
+                for (var i = 0; i < arguments.length; i++) {
+                  var u = toBytes(arguments[i]);
+                  arrays.push(u);
+                  total += u.length;
+                }
+                var merged = new Uint8Array(total), offset = 0;
+                for (var j = 0; j < arrays.length; j++) {
+                  merged.set(arrays[j], offset);
+                  offset += arrays[j].length;
+                }
+                return merged;
               }
             }
           };
@@ -1182,6 +1420,311 @@ final class GlassExtensionInstance: @unchecked Sendable {
             return String(arr.dropFirst().dropLast())
         }
         return "\"\""
+    }
+
+    // MARK: - Cookie Jar & Native Crypto/Codec Helpers (Coda PluginSDK Compatible)
+
+    private static func cookieDomainMatches(cookieDomain: String, host: String) -> Bool {
+        let cd = cookieDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let h = host.lowercased()
+        return h == cd || h.hasSuffix("." + cd)
+    }
+
+    private func upsertCookie(_ cookie: StoredCookie) {
+        if let idx = extensionCookies.firstIndex(where: { $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path }) {
+            extensionCookies[idx] = cookie
+        } else {
+            extensionCookies.append(cookie)
+        }
+    }
+
+    private func matchingCookieHeader(for url: URL) -> String? {
+        guard let host = url.host?.lowercased() else { return nil }
+        let path = url.path.isEmpty ? "/" : url.path
+        let now = Date().timeIntervalSince1970
+        let pairs = extensionCookies.compactMap { c -> String? in
+            if let exp = c.expires, exp <= now { return nil }
+            guard Self.cookieDomainMatches(cookieDomain: c.domain, host: host) else { return nil }
+            guard path.hasPrefix(c.path) else { return nil }
+            return "\(c.name)=\(c.value)"
+        }
+        return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
+    }
+
+    private func storeResponseCookies(from headers: [String: String], url: URL) {
+        let parsed = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+        for cookie in parsed {
+            upsertCookie(StoredCookie(
+                name: cookie.name,
+                value: cookie.value,
+                domain: cookie.domain.lowercased(),
+                path: cookie.path,
+                expires: cookie.expiresDate?.timeIntervalSince1970
+            ))
+        }
+    }
+
+    private static func nativeHash(algorithm: String, dataB64: String) -> String {
+        guard let data = Data(base64Encoded: dataB64) else { return "" }
+        let out: Data
+        switch algorithm.lowercased() {
+        case "md5": out = Data(Insecure.MD5.hash(data: data))
+        case "sha1": out = Data(Insecure.SHA1.hash(data: data))
+        case "sha384": out = Data(SHA384.hash(data: data))
+        case "sha512": out = Data(SHA512.hash(data: data))
+        default: out = Data(SHA256.hash(data: data))
+        }
+        return out.base64EncodedString()
+    }
+
+    private static func nativeHmac(algorithm: String, keyB64: String, dataB64: String) -> String {
+        guard let keyData = Data(base64Encoded: keyB64),
+              let data = Data(base64Encoded: dataB64) else { return "" }
+        let key = SymmetricKey(data: keyData)
+        let out: Data
+        switch algorithm.lowercased() {
+        case "md5": out = Data(HMAC<Insecure.MD5>.authenticationCode(for: data, using: key))
+        case "sha1": out = Data(HMAC<Insecure.SHA1>.authenticationCode(for: data, using: key))
+        case "sha384": out = Data(HMAC<SHA384>.authenticationCode(for: data, using: key))
+        case "sha512": out = Data(HMAC<SHA512>.authenticationCode(for: data, using: key))
+        default: out = Data(HMAC<SHA256>.authenticationCode(for: data, using: key))
+        }
+        return out.base64EncodedString()
+    }
+
+    private static func nativeSymmetricCrypt(
+        algorithm: String,
+        encrypt: Bool,
+        dataB64: String,
+        keyB64: String,
+        ivB64: String,
+        mode: String,
+        padding: String
+    ) -> String {
+        guard let input = Data(base64Encoded: dataB64),
+              let key = Data(base64Encoded: keyB64) else { return "" }
+        let iv = Data(base64Encoded: ivB64) ?? Data()
+
+        if algorithm == "aes" && mode == "gcm" {
+            let symKey = SymmetricKey(data: key)
+            if encrypt {
+                let nonce = iv.isEmpty ? AES.GCM.Nonce() : (try? AES.GCM.Nonce(data: iv))
+                if let nonce, let sealed = try? AES.GCM.seal(input, using: symKey, nonce: nonce) {
+                    return (sealed.ciphertext + sealed.tag).base64EncodedString()
+                }
+            } else if input.count >= 16, let nonce = try? AES.GCM.Nonce(data: iv) {
+                let ct = input.prefix(input.count - 16)
+                let tag = input.suffix(16)
+                if let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag),
+                   let plain = try? AES.GCM.open(box, using: symKey) {
+                    return plain.base64EncodedString()
+                }
+            }
+            return ""
+        }
+
+        let ccAlg: CCAlgorithm
+        let blockSize: Int
+        switch algorithm {
+        case "des":
+            ccAlg = CCAlgorithm(kCCAlgorithmDES)
+            blockSize = kCCBlockSizeDES
+        case "3des":
+            ccAlg = CCAlgorithm(kCCAlgorithm3DES)
+            blockSize = kCCBlockSize3DES
+        default:
+            ccAlg = CCAlgorithm(kCCAlgorithmAES)
+            blockSize = kCCBlockSizeAES128
+        }
+        let op = CCOperation(encrypt ? kCCEncrypt : kCCDecrypt)
+
+        if mode == "ctr" {
+            var cryptor: CCCryptorRef?
+            let status = key.withUnsafeBytes { keyPtr in
+                iv.withUnsafeBytes { ivPtr in
+                    CCCryptorCreateWithMode(
+                        op,
+                        CCMode(kCCModeCTR),
+                        ccAlg,
+                        CCPadding(ccNoPadding),
+                        iv.isEmpty ? nil : ivPtr.baseAddress,
+                        keyPtr.baseAddress,
+                        key.count,
+                        nil,
+                        0,
+                        0,
+                        CCModeOptions(kCCModeOptionCTR_BE),
+                        &cryptor
+                    )
+                }
+            }
+            guard status == kCCSuccess, let cryptor else { return "" }
+            defer { CCCryptorRelease(cryptor) }
+            var out = [UInt8](repeating: 0, count: input.count + blockSize)
+            var outLen: Int = 0
+            let upd = input.withUnsafeBytes { inPtr in
+                CCCryptorUpdate(cryptor, inPtr.baseAddress, input.count, &out, out.count, &outLen)
+            }
+            guard upd == kCCSuccess else { return "" }
+            return Data(out.prefix(outLen)).base64EncodedString()
+        }
+
+        var options: CCOptions = 0
+        if padding != "none" { options |= CCOptions(kCCOptionPKCS7Padding) }
+        if mode == "ecb" { options |= CCOptions(kCCOptionECBMode) }
+
+        var out = [UInt8](repeating: 0, count: input.count + blockSize)
+        var outLen: Int = 0
+        let status = key.withUnsafeBytes { keyPtr in
+            iv.withUnsafeBytes { ivPtr in
+                input.withUnsafeBytes { inPtr in
+                    CCCrypt(
+                        op,
+                        ccAlg,
+                        options,
+                        keyPtr.baseAddress,
+                        key.count,
+                        (mode == "ecb" || iv.isEmpty) ? nil : ivPtr.baseAddress,
+                        inPtr.baseAddress,
+                        input.count,
+                        &out,
+                        out.count,
+                        &outLen
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess else { return "" }
+        return Data(out.prefix(outLen)).base64EncodedString()
+    }
+
+    private static func nativeRsaEncrypt(dataB64: String, publicKeyPem: String, padding: String) -> String {
+        guard let input = Data(base64Encoded: dataB64) else { return "" }
+        let cleaned = publicKeyPem
+            .components(separatedBy: .newlines)
+            .filter { !$0.hasPrefix("-----") }
+            .joined()
+            .replacingOccurrences(of: " ", with: "")
+        guard let der = Data(base64Encoded: cleaned) else { return "" }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic
+        ]
+        var cfErr: Unmanaged<CFError>?
+        guard let secKey = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &cfErr) else {
+            return ""
+        }
+        let secAlg: SecKeyAlgorithm
+        switch padding {
+        case "oaep": secAlg = .rsaEncryptionOAEPSHA1
+        case "oaep-sha256": secAlg = .rsaEncryptionOAEPSHA256
+        case "none": secAlg = .rsaEncryptionRaw
+        default: secAlg = .rsaEncryptionPKCS1
+        }
+        guard SecKeyIsAlgorithmSupported(secKey, .encrypt, secAlg),
+              let encrypted = SecKeyCreateEncryptedData(secKey, secAlg, input as CFData, &cfErr) as Data? else {
+            return ""
+        }
+        return encrypted.base64EncodedString()
+    }
+
+    private static func nativeZlib(dataB64: String, compress: Bool, format: String) -> String {
+        guard let input = Data(base64Encoded: dataB64), !input.isEmpty else { return "" }
+        let fmt = format.lowercased()
+        if compress {
+            let cap = max(64, input.count + 64)
+            var dst = [UInt8](repeating: 0, count: cap)
+            let written = input.withUnsafeBytes { rawBuf -> Int in
+                guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_encode_buffer(&dst, cap, base, input.count, nil, COMPRESSION_ZLIB)
+            }
+            guard written > 0 else { return "" }
+            let rawDeflate = Data(dst.prefix(written))
+            if fmt == "raw" {
+                return rawDeflate.base64EncodedString()
+            } else if fmt == "gzip" {
+                var out = Data([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
+                out.append(rawDeflate)
+                var crc = crc32(input).littleEndian
+                var isize = UInt32(truncatingIfNeeded: input.count).littleEndian
+                out.append(Data(bytes: &crc, count: 4))
+                out.append(Data(bytes: &isize, count: 4))
+                return out.base64EncodedString()
+            } else {
+                var out = Data([0x78, 0x9c])
+                out.append(rawDeflate)
+                var adler = adler32(input).bigEndian
+                out.append(Data(bytes: &adler, count: 4))
+                return out.base64EncodedString()
+            }
+        } else {
+            var payload = input
+            let bytes = [UInt8](input)
+            if fmt == "gzip" || (fmt == "auto" && bytes.count >= 18 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+                if let stripped = stripGzipHeaderAndTrailer(bytes) {
+                    payload = stripped
+                }
+            } else if fmt == "zlib" || (fmt == "auto" && bytes.count >= 6 && bytes[0] == 0x78) {
+                payload = Data(bytes[2..<(bytes.count - 4)])
+            }
+            var dstSize = max(payload.count * 4, 4096)
+            for _ in 0..<6 {
+                var dst = [UInt8](repeating: 0, count: dstSize)
+                let decoded = payload.withUnsafeBytes { rawBuf -> Int in
+                    guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                    return compression_decode_buffer(&dst, dstSize, base, payload.count, nil, COMPRESSION_ZLIB)
+                }
+                if decoded > 0 && decoded < dstSize {
+                    return Data(dst.prefix(decoded)).base64EncodedString()
+                }
+                dstSize *= 4
+                if dstSize > 16 * 1024 * 1024 { break }
+            }
+            return ""
+        }
+    }
+
+    private static func stripGzipHeaderAndTrailer(_ bytes: [UInt8]) -> Data? {
+        guard bytes.count > 18, bytes[0] == 0x1f, bytes[1] == 0x8b else { return nil }
+        let flags = bytes[3]
+        var idx = 10
+        if (flags & 0x04) != 0 {
+            guard idx + 2 <= bytes.count else { return nil }
+            let xlen = Int(bytes[idx]) | (Int(bytes[idx + 1]) << 8)
+            idx += 2 + xlen
+        }
+        if (flags & 0x08) != 0 {
+            while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+            idx += 1
+        }
+        if (flags & 0x10) != 0 {
+            while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+            idx += 1
+        }
+        if (flags & 0x02) != 0 { idx += 2 }
+        guard idx < bytes.count - 8 else { return nil }
+        return Data(bytes[idx..<(bytes.count - 8)])
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffffffff
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320 : (crc >> 1)
+            }
+        }
+        return ~crc
+    }
+
+    private static func adler32(_ data: Data) -> UInt32 {
+        var a: UInt32 = 1
+        var b: UInt32 = 0
+        for byte in data {
+            a = (a + UInt32(byte)) % 65521
+            b = (b + a) % 65521
+        }
+        return (b << 16) | a
     }
 
     private static func md5Hex(_ data: Data) -> String {

@@ -1,0 +1,29 @@
+{
+  "id": "glassmusic-audio-piped",
+  "name": {
+    "zh-Hans": "Piped 海外镜像音源",
+    "en": "Piped Overseas Mirror Audio"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 GlassMusic 原生 Piped 海外多实例音频镜像与 Spotube 置信度打分，作为 YouTube 直连受限时的海外曲库兜底。",
+    "en": "Enables GlassMusic's native Piped overseas audio mirror resolver with Spotube confidence scoring."
+  },
+  "main": "index.js",
+  "permissions": [
+    "net"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-audio-piped",
+      "name": {
+        "zh-Hans": "Piped 海外镜像音源",
+        "en": "Piped Native Audio"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "glassmusic-audio-youtube",
+  "name": {
+    "zh-Hans": "YouTube 原生增强音源",
+    "en": "YouTube Native Enhanced Audio"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 GlassMusic 原生 Swift YouTube 音源引擎：InnerTube 多客户端（ANDROID_VR / IOS / WEB）+ 登录态鉴权绕过 LOGIN_REQUIRED + WKWebView 实播流抓取 + 艺人/时长置信度评分 + 熔断保护。",
+    "en": "Enables GlassMusic's native Swift YouTube audio engine with multi-client InnerTube, authenticated session headers, WebKit stream extraction, confidence scoring, and circuit breaker."
+  },
+  "main": "index.js",
+  "permissions": [
+    "net"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-audio-youtube",
+      "name": {
+        "zh-Hans": "YouTube 原生增强音源",
+        "en": "YouTube Native Audio"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}
