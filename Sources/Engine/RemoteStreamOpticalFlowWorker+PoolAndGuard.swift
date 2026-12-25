@@ -171,6 +171,7 @@ extension RemoteStreamOpticalFlowWorker {
             letterboxCropPool,
             letterboxOrigPool,
             vtsrDestPool,
+            vtsrLetterboxCropPool,
             orig1080Pool,
             flowDestPool
         ]

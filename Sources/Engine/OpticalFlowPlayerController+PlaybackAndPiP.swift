@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import QuartzCore
 import UIKit
+import VideoToolbox
 
 struct OpticalFlowPiPRuntimeState: @unchecked Sendable {
     var isAppInBackground: Bool = false
@@ -336,6 +337,25 @@ extension OpticalFlowPlayerController {
     }
 
     @MainActor
+    func updateBufferedDurationFromAVPlayerItem(_ item: AVPlayerItem?, currentSeconds: Double) {
+        let ranges = item?.loadedTimeRanges.map(\.timeRangeValue) ?? []
+        var maxBufferedEnd = 0.0
+        for range in ranges {
+            let start = range.start.seconds
+            let end = start + range.duration.seconds
+            guard start.isFinite, end.isFinite else { continue }
+            if currentSeconds >= start - 0.5 && currentSeconds <= end + 0.5 {
+                maxBufferedEnd = max(maxBufferedEnd, end)
+            } else if end > maxBufferedEnd && maxBufferedEnd == 0 {
+                maxBufferedEnd = end
+            }
+        }
+        let itemDur = item?.duration.seconds ?? 0
+        let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : self.duration
+        self.bufferedDurationSeconds = validDur > 0 ? min(validDur, max(0, maxBufferedEnd)) : max(0, maxBufferedEnd)
+    }
+
+    @MainActor
     func syncDisplayTimebaseRateForPiPIfNeeded() {
         guard let tb = displayTimebase else { return }
         if isPictureInPictureActive || pipState.isTransitioningToPiP {
@@ -391,4 +411,60 @@ extension OpticalFlowPlayerController {
             pipState.pipSubtitleSnapshotProvider = nil
         }
     }
+
+#if !targetEnvironment(simulator)
+    func normalizeSourceBufferIfNeeded(
+        _ buffer: CVPixelBuffer,
+        targetWidth: Int,
+        targetHeight: Int,
+        targetPixelFormat: OSType,
+        forceNormalize: Bool,
+        transferSession: VTPixelTransferSession?,
+        pool: CVPixelBufferPool?
+    ) -> CVPixelBuffer {
+        let currentW = CVPixelBufferGetWidth(buffer)
+        let currentH = CVPixelBufferGetHeight(buffer)
+        let currentFmt = CVPixelBufferGetPixelFormatType(buffer)
+        let hasIOSurface = CVPixelBufferGetIOSurface(buffer) != nil
+        if !forceNormalize
+            && currentW == targetWidth
+            && currentH == targetHeight
+            && currentFmt == targetPixelFormat
+            && hasIOSurface {
+            return buffer
+        }
+        guard let transferSession, let pool else { return buffer }
+        var normalizedOpt: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &normalizedOpt) == kCVReturnSuccess,
+              let normalized = normalizedOpt else {
+            return buffer
+        }
+        CVBufferPropagateAttachments(buffer, normalized)
+        if VTPixelTransferSessionTransferImage(transferSession, from: buffer, to: normalized) == noErr {
+            CVBufferPropagateAttachments(buffer, normalized)
+            return normalized
+        }
+        return buffer
+    }
+
+    func scaleIfNeeded(
+        _ sourceBuffer: CVPixelBuffer,
+        spatial2x: Bool,
+        transferSession: VTPixelTransferSession?,
+        pool: CVPixelBufferPool
+    ) -> CVPixelBuffer {
+        guard spatial2x, let transferSession else { return sourceBuffer }
+        var scaledBuffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &scaledBuffer) == kCVReturnSuccess,
+              let destBuffer = scaledBuffer else {
+            return sourceBuffer
+        }
+        CVBufferPropagateAttachments(sourceBuffer, destBuffer)
+        if VTPixelTransferSessionTransferImage(transferSession, from: sourceBuffer, to: destBuffer) == noErr {
+            CVBufferPropagateAttachments(sourceBuffer, destBuffer)
+            return destBuffer
+        }
+        return sourceBuffer
+    }
+#endif
 }

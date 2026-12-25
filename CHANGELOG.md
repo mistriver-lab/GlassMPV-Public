@@ -2,6 +2,19 @@
 
 本工程采用初始 Beta 语义版本规范（`v0.1.0-beta.x`，Bundle 内部短版本号 `0.1.0` + 递增 Build 号）。
 
+## [v0.1.0-beta.80] - 2026-12-25
+
+### iPad Pro 11 寸满血补帧输出分辨率解耦与 ANE 冷编译防误杀
+- **剔除非标 `-19730` 假档与解锁 iPad 全档位高清标准 16:9 阶梯 (`RemoteStreamOpticalFlowWorker` + `RemoteStreamOpticalFlowWorker+Planning` + `OpticalFlowPlanningAndBudget`)**：
+  - 针对 iPad 大屏（`shortSide >= 1480 && longSide >= 2200`，含 M1~M5 iPad Pro 11 寸 `2388×1668` / `2420×1668`）与 iPhone 低清表彻底解耦：剔除必触发 Apple ANE 固件 `-19730` 拒收的 `2304×1296` / `1536×864` / `1440×810` 非标档位，在远程与本地 `2×`、`60fps`、`120fps` 全档位统一解锁 `1920×1080` 起跑并彻底淘汰 480p 糊档；
+  - 宽银幕片源在 iPad 的 `1080p` 与 `720p` 档自动封装为标准 16:9 `[LB1080]` / `[LB720]` Letterbox 送入 ANE（出口硬件无损裁回原画幅），命中 Apple 预编译 16:9 极速神经通道。
+- **解锁 iPad VTSR 2.0× 真 2K (`2560×1440`) 硬件超分与 ANE 冷编译防误杀护栏 (`RemoteStreamOpticalFlowWorker+Sessions` + `RemoteStreamOpticalFlowWorker+HybridAndUpgrade`)**：
+  - iPad 处于 `720p` 光流档时，优先启用 Apple 原生 VTSR `2.0×` 硬件超分直出 `2560×1440`（超预算先平滑退 `1.5× 1920×1080`，而非一刀切关停），并为 iPad `120fps` 同步解锁 VTSR `1080p`；
+  - 为每次切档、升档及 VTSR 首次建连赋予冷编译预热豁免窗并清空过载均值，同时记录真实超预算档位防乒乓，根治实机开播 0.5 秒内因 ANE JIT 编译尖峰将 `1080p` 与 `VTSR` 连续误杀跌至 `720p/540p` 的缺陷。
+- **高刷原生 Retina 画布 (`2388/2420px`) 与 `~10:7` 有效视频视口点对点超分 (`SampleBufferDisplayContainerView` + `VideoEnhancementOptions` + `MetalVideoEnhancer`)**：
+  - 解除 iPad 在 `>65fps` 高刷直绘下的 `1920px` 手机封顶，对齐物理屏原生像素（`2420px+`）；
+  - 新增 `activeVideoViewportPixels` 按真实有效视频画面像素区（如 `2388×1292` / `2420×1362`）约束 MetalFX 目标尺寸，消除 `~10:7` 屏黑边导致的过超分与二次缩放柔化。
+
 ## [v0.1.0-beta.79] - 2026-12-23
 
 ### 夸克 4K 直链抗限速并发预取与暂停大缓存优化

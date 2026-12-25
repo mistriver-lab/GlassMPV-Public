@@ -310,13 +310,28 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         preferQualityEnhancementCoop: Bool = false,
         useArchivedLowResHighFPS: Bool = true
     ) -> [(Int, Int)] {
+        let isLargeTabletScreen = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+            screenMaxLongSide: screenMaxLongSide,
+            screenMaxShortSide: screenMaxShortSide
+        )
+        if isLargeTabletScreen {
+            // iPad Pro 11 寸 / 大屏 M 系专属标准 16:9 硬件阶梯：剔除必报 -19730 的 2304/1536/1440 非标档，全档位解锁 1080p 与 720p+VTSR(2K/1080p) 高分通道并消灭 480p 糊档
+            switch targetFPS {
+            case .x2, .fps60:
+                return [(1920, 1080), (1280, 720), (960, 540)]
+            case .fps120:
+                if preferQualityEnhancementCoop {
+                    return [(1280, 720), (960, 540)]
+                }
+                return [(1920, 1080), (1280, 720), (960, 540)]
+            }
+        }
+
         switch targetFPS {
         case .x2:
-            let isLargeTabletScreen = (screenMaxLongSide >= 2200 && screenMaxShortSide >= 1480)
             let topLong = min(1920, max(1536, screenMaxLongSide))
             let topShort = min(1080, max(864, screenMaxShortSide))
             var caps: [(Int, Int)] = []
-            if isLargeTabletScreen { caps.append((2304, 1296)) }
             if topLong > 1536 && topShort > 864 { caps.append((topLong, topShort)) }
             caps.append(contentsOf: [(1536, 864), (1280, 720), (960, 540)])
             return caps
@@ -511,15 +526,28 @@ enum RemoteOpticalFlowBudgetPlanner: Sendable {
         candidateWidth: Int,
         candidateHeight: Int,
         vtsrDisabledForSession: Bool,
-        thermalState: ProcessInfo.ThermalState = .nominal
+        thermalState: ProcessInfo.ThermalState = .nominal,
+        isLargeTabletScreen: Bool = false
     ) -> Bool {
         _ = thermalState
+        let allowsTier = (targetFPS == .x2 || targetFPS == .fps60 || (isLargeTabletScreen && targetFPS == .fps120))
         return !vtsrDisabledForSession
-            && (targetFPS == .x2 || targetFPS == .fps60)
+            && allowsTier
             && max(sourceWidth, sourceHeight) >= 1920
             && candidateWidth <= 1280
             && candidateHeight <= 1280
             && candidateWidth >= 960
+    }
+
+    static func vtsrTargetOutputBounds(
+        isLargeTabletScreen: Bool,
+        capTo1080p: Bool,
+        targetFPS: OpticalFlowTargetFPS
+    ) -> (maxWidth: Int, maxHeight: Int, preferredScale: Float) {
+        if isLargeTabletScreen && !capTo1080p && (targetFPS == .x2 || targetFPS == .fps60) {
+            return (maxWidth: 2560, maxHeight: 1440, preferredScale: 2.0)
+        }
+        return (maxWidth: 1920, maxHeight: 1080, preferredScale: 1.5)
     }
 
     static func isCatchUpOverload(
@@ -663,16 +691,16 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var configuration: VTLowLatencyFrameInterpolationConfiguration?
     var isHybridFlowWarpActive: Bool = false
     var flowConfiguration: VTOpticalFlowConfiguration?
-    private var flowCandidates: [(width: Int, height: Int)] = []
-    private var flowCandidateIndex: Int = 0
-    private var flowPlanSignature: String = ""
+    var flowCandidates: [(width: Int, height: Int)] = []
+    var flowCandidateIndex: Int = 0
+    var flowPlanSignature: String = ""
     var activeFlowWidth: Int = 0
     var activeFlowHeight: Int = 0
-    private var activeFlowPixelFormat: OSType = kCVPixelFormatType_TwoComponent16Half
+    var activeFlowPixelFormat: OSType = kCVPixelFormatType_TwoComponent16Half
     var flowDestPool: CVPixelBufferPool?
     var flowWarpNeedsRandomSubmission: Bool = true
-    private var flowCalibration = FlowVectorCalibration()
-    private var hybridFlowWarpFailedForSession: Bool = false
+    var flowCalibration = FlowVectorCalibration()
+    var hybridFlowWarpFailedForSession: Bool = false
     var activeCandidate: OpticalFlowCandidate?
     var candidates: [OpticalFlowCandidate] = []
     var candidateIndex: Int = 0
@@ -696,8 +724,16 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
     var letterboxCropTransferSession: VTPixelTransferSession?
     var letterboxOrigPool: CVPixelBufferPool?
     var letterboxOrigTransferSession: VTPixelTransferSession?
+    var vtsrLetterboxCropPool: CVPixelBufferPool?
+    var vtsrLetterboxCropTransferSession: VTPixelTransferSession?
+    var vtsrLetterboxActiveWidth: Int = 0
+    var vtsrLetterboxActiveHeight: Int = 0
+    var vtsrActiveScale: Float = 1.0
+    var vtsrCapTo1080p: Bool = false
+    var vtsrWarmupPairsRemaining: Int = 0
     var vtsrDisabledForSession: Bool = false
     var vtsrOverloadStreak: Int = 0
+    var overBudgetCandidateIndices: Set<Int> = []
 #endif
 
     init(
@@ -1038,8 +1074,11 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
             candidates.removeAll(keepingCapacity: true)
             candidatePlanSignature = ""
             vtsrOverloadStreak = 0
+            vtsrWarmupPairsRemaining = 0
+            overBudgetCandidateIndices.removeAll()
             if consumeVTSRRetryRequest() {
                 vtsrDisabledForSession = false
+                vtsrCapTo1080p = false
             }
             flowCandidateIndex = 0
             flowCandidates.removeAll(keepingCapacity: true)
@@ -1406,6 +1445,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                     sessionMonotonicPTS = monoCurrPTS
                     let tAfterPrep = CACurrentMediaTime()
                         let thermalNow = ProcessInfo.processInfo.thermalState
+                        let isLargeTabletScreen = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+                            screenMaxLongSide: screenMaxLongSide,
+                            screenMaxShortSide: screenMaxShortSide
+                        )
                         let shouldRunVTSR = !activeCandidate.spatial2x
                             && playbackSpeed <= 1.05
                             && RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
@@ -1415,14 +1458,25 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 candidateWidth: activeCandidate.width,
                                 candidateHeight: activeCandidate.height,
                                 vtsrDisabledForSession: vtsrDisabledForSession,
-                                thermalState: thermalNow
+                                thermalState: thermalNow,
+                                isLargeTabletScreen: isLargeTabletScreen
                             )
                         if !shouldRunVTSR && vtsrProcessor != nil {
                             teardownVTSRSession()
                         }
+                        let vtsrBounds = RemoteOpticalFlowBudgetPlanner.vtsrTargetOutputBounds(
+                            isLargeTabletScreen: isLargeTabletScreen,
+                            capTo1080p: vtsrCapTo1080p,
+                            targetFPS: targetFPS
+                        )
                         let wantsVTSR = shouldRunVTSR && ensureVTSRSession(
                             inWidth: activeCandidate.width,
                             inHeight: activeCandidate.height,
+                            activeWidth: activeCandidate.letterboxActiveWidth,
+                            activeHeight: activeCandidate.letterboxActiveHeight,
+                            maxOutWidth: vtsrBounds.maxWidth,
+                            maxOutHeight: vtsrBounds.maxHeight,
+                            preferredScale: vtsrBounds.preferredScale,
                             sourcePixelFormat: activePixelFormat
                         )
                         do {
@@ -1454,28 +1508,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
                             var usedVTSR = false
                             var srFailedThisBatch = false
-                            var resolvedOutBuffers: [CVPixelBuffer]
-                            if activeCandidate.isLetterboxPadded,
-                               let activeW = activeCandidate.letterboxActiveWidth,
-                               let activeH = activeCandidate.letterboxActiveHeight {
-                                var cropped: [CVPixelBuffer] = []
-                                cropped.reserveCapacity(destBuffers.count)
-                                for destBuf in destBuffers {
-                                    if let croppedBuf = cropLetterboxBuffer(
-                                        destBuf,
-                                        referenceColorSource: currBuffer,
-                                        activeWidth: activeW,
-                                        activeHeight: activeH
-                                    ) {
-                                        cropped.append(croppedBuf)
-                                    } else {
-                                        cropped.append(destBuf)
-                                    }
-                                }
-                                resolvedOutBuffers = cropped
-                            } else {
-                                resolvedOutBuffers = destBuffers
-                            }
+                            var resolvedOutBuffers: [CVPixelBuffer] = destBuffers
                             var orig1080Buffer: CVPixelBuffer?
 
                             if wantsVTSR,
@@ -1502,7 +1535,12 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     do {
                                         _ = try await srProc.process(parameters: srParams)
                                         CVBufferPropagateAttachments(currBuffer, srBuf)
-                                        upgraded.append(srBuf)
+                                        if activeCandidate.isLetterboxPadded,
+                                           let croppedSR = cropVTSRLetterboxBuffer(srBuf, referenceColorSource: currBuffer) {
+                                            upgraded.append(croppedSR)
+                                        } else {
+                                            upgraded.append(srBuf)
+                                        }
                                     } catch {
                                         srFailedThisBatch = true
                                         onLog?("[remote][perf] Apple VTSR AI 超分执行异常，已平滑退回 720p + MetalFX HDR: \(error.localizedDescription)")
@@ -1520,9 +1558,34 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                         )
                                     }
                                 } else {
-                                    vtsrDisabledForSession = true
+                                    if !vtsrCapTo1080p && vtsrActiveScale > 1.6 {
+                                        vtsrCapTo1080p = true
+                                    } else {
+                                        vtsrDisabledForSession = true
+                                    }
                                     teardownVTSRSession()
                                 }
+                            }
+
+                            if !usedVTSR,
+                               activeCandidate.isLetterboxPadded,
+                               let activeW = activeCandidate.letterboxActiveWidth,
+                               let activeH = activeCandidate.letterboxActiveHeight {
+                                var cropped: [CVPixelBuffer] = []
+                                cropped.reserveCapacity(destBuffers.count)
+                                for destBuf in destBuffers {
+                                    if let croppedBuf = cropLetterboxBuffer(
+                                        destBuf,
+                                        referenceColorSource: currBuffer,
+                                        activeWidth: activeW,
+                                        activeHeight: activeH
+                                    ) {
+                                        cropped.append(croppedBuf)
+                                    } else {
+                                        cropped.append(destBuf)
+                                    }
+                                }
+                                resolvedOutBuffers = cropped
                             }
                             let tAfterSR = CACurrentMediaTime()
 
@@ -1556,15 +1619,17 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                             }
 
                             autoreleasepool {
-                                let effCandW = activeCandidate.letterboxActiveWidth ?? activeCandidate.width
-                                let effCandH = activeCandidate.letterboxActiveHeight ?? activeCandidate.height
-                                let attachRawDetail = (targetFPS == .x2)
+                                let effCandW = usedVTSR ? vtsrOutWidth : (activeCandidate.letterboxActiveWidth ?? activeCandidate.width)
+                                let effCandH = usedVTSR ? vtsrOutHeight : (activeCandidate.letterboxActiveHeight ?? activeCandidate.height)
+                                let allowsRawDetailTier = (targetFPS == .x2) || (isLargeTabletScreen && targetFPS == .fps60)
+                                let attachRawDetail = allowsRawDetailTier
                                     && (ProcessInfo.processInfo.physicalMemory >= 6_000_000_000)
                                     && RemoteOpticalFlowBudgetPlanner.shouldAttachRawDetailReference(
                                         sourceWidth: srcW,
                                         sourceHeight: srcH,
                                         candidateWidth: effCandW,
-                                        candidateHeight: effCandH
+                                        candidateHeight: effCandH,
+                                        isLargeTabletScreen: isLargeTabletScreen
                                     )
                                 var outFrames: [RemoteOpticalFlowOutputFrame] = []
                                 outFrames.reserveCapacity(step.interpolatedSlots.count + 1)
@@ -1643,22 +1708,37 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
 
                             if warmupPairsRemaining > 0 {
                                 clearPendingRenderBusyDrops()
-                                if elapsedMs <= max(4.0, sourceIntervalMs) * 2.2 {
+                                if warmupPairsRemaining > 6 || elapsedMs <= max(4.0, sourceIntervalMs) * 2.2 {
                                     warmupPairsRemaining -= 1
+                                    budgetGuard.reset()
+                                    totalInterpolationMs = 0
+                                    batchCount = 0
                                     return nil
                                 }
                                 warmupPairsRemaining = 0
                             }
 
                             if usedVTSR {
-                                if RemoteOpticalFlowBudgetPlanner.isVTSRPairOverBudget(
+                                if vtsrWarmupPairsRemaining > 0 {
+                                    vtsrWarmupPairsRemaining -= 1
+                                } else if RemoteOpticalFlowBudgetPlanner.isVTSRPairOverBudget(
                                     elapsedMs: elapsedMs,
                                     sourceIntervalMs: sourceIntervalMs
                                 ) {
                                     vtsrOverloadStreak += 1
                                     if vtsrOverloadStreak >= RemoteOpticalFlowBudgetPlanner.vtsrOverloadStreakLimit {
-                                        vtsrDisabledForSession = true
                                         vtsrOverloadStreak = 0
+                                        if !vtsrCapTo1080p && vtsrActiveScale > 1.6 {
+                                            vtsrCapTo1080p = true
+                                            teardownVTSRSession()
+                                            warmupPairsRemaining = 6
+                                            budgetGuard.reset()
+                                            totalInterpolationMs = 0
+                                            batchCount = 0
+                                            onLog?("[remote][perf] VTSR 2K AI 超分联合耗时超预算 (单对=\(String(format: "%.1f", elapsedMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，自动平滑降级至 VTSR 1080p (1.5x)")
+                                            return nil
+                                        }
+                                        vtsrDisabledForSession = true
                                         teardownVTSRSession()
                                         clearPendingInputsForTransition()
                                         warmupPairsRemaining = 6
@@ -1710,8 +1790,18 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                 return nil
                             case .downgradeResolution:
                                 if usedVTSR {
-                                    vtsrDisabledForSession = true
                                     vtsrOverloadStreak = 0
+                                    if !renderBusyOverload && !vtsrCapTo1080p && vtsrActiveScale > 1.6 {
+                                        vtsrCapTo1080p = true
+                                        teardownVTSRSession()
+                                        warmupPairsRemaining = 6
+                                        budgetGuard.reset()
+                                        totalInterpolationMs = 0
+                                        batchCount = 0
+                                        onLog?("[remote][perf] VTSR 2K AI 超分均值超预算 (均值=\(String(format: "%.1f", avgMs))ms, 预算=\(String(format: "%.1f", sourceIntervalMs))ms)，自动平滑降级至 VTSR 1080p (1.5x)")
+                                        return nil
+                                    }
+                                    vtsrDisabledForSession = true
                                     teardownVTSRSession()
                                     clearPendingInputsForTransition()
                                     warmupPairsRemaining = 6
@@ -1727,6 +1817,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                     return nil
                                 } else if candidateIndex + 1 < candidates.count {
                                     let prevLabel = activeCandidate.displayLabel
+                                    if !renderBusyOverload && avgMs > sourceIntervalMs * 1.35 {
+                                        overBudgetCandidateIndices.insert(candidateIndex)
+                                    }
                                     candidateIndex += 1
                                     abundantUpgradeStreak = 0
                                     let nextLabel = candidates[candidateIndex].displayLabel
@@ -1736,6 +1829,9 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                         teardownVTSRSession()
                                     }
                                     teardownSession()
+                                    clearPendingInputsForTransition()
+                                    warmupPairsRemaining = 8
+                                    budgetGuard.reset()
                                     totalInterpolationMs = 0
                                     batchCount = 0
                                     let overloadReason = renderBusyOverload ? "GPU渲染拥堵丢帧" : "远程光流超预算"
@@ -1807,6 +1903,10 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
                                         candidateIndex += 1
                                         let nextLabel = candidates[candidateIndex].displayLabel
                                         consecutiveLowLatencyErrors = 0
+                                        warmupPairsRemaining = 8
+                                        budgetGuard.reset()
+                                        totalInterpolationMs = 0
+                                        batchCount = 0
                                         let nsErr = error as NSError
                                         onLog?("[remote][warn] 远程光流推理异常 (\(prevLabel), fmt=\(HEVCFormatNormalizer.fourCCString(activePixelFormat)), code=\(nsErr.domain):\(nsErr.code))，自动降档切换 -> \(nextLabel): \(error.localizedDescription)")
                                     } else {
@@ -1839,156 +1939,4 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         return nil
 #endif
     }
-
-#if !targetEnvironment(simulator)
-    private func ensureHybridFlowWarpSession(
-        srcWidth: Int,
-        srcHeight: Int,
-        targetFPS: OpticalFlowTargetFPS,
-        sourceFPS: Double,
-        srcPixelFormat: OSType,
-        enginePreference: InterpolationEnginePreference = .gpu4KNative
-    ) -> Bool {
-        guard !hybridFlowWarpFailedForSession,
-              VTOpticalFlowConfiguration.isSupported,
-              RemoteOpticalFlowBudgetPlanner.shouldUseHybridFlowWarp(
-                  sourceWidth: srcWidth,
-                  sourceHeight: srcHeight,
-                  targetFPS: targetFPS,
-                  isHDR: false,
-                  isDolbyVision: false,
-                  is8BitSDRPixelFormat: RemoteOpticalFlowBudgetPlanner.is8BitSDRBiPlanarFormat(srcPixelFormat),
-                  enginePreference: enginePreference
-              ) else {
-            return false
-        }
-
-        let maxInterp = max(1, targetFPS.maxInterpolatedFramesPerPair(sourceFPS: sourceFPS))
-        let planSig = "flow:\(srcWidth)x\(srcHeight):\(maxInterp)"
-        if planSig != flowPlanSignature {
-            flowCandidates = RemoteOpticalFlowBudgetPlanner.buildHybridFlowCandidates(
-                sourceWidth: srcWidth,
-                sourceHeight: srcHeight,
-                maxInterpolatedFrames: maxInterp
-            )
-            flowPlanSignature = planSig
-            flowCandidateIndex = 0
-        }
-        guard flowCandidateIndex < flowCandidates.count else {
-            return false
-        }
-
-        let sig = "\(planSig):idx\(flowCandidateIndex)"
-        if sig == activeSignature, isHybridFlowWarpActive, processor != nil, flowDestPool != nil {
-            return true
-        }
-        teardownSession()
-
-        for index in flowCandidateIndex..<flowCandidates.count {
-            let flowDims = flowCandidates[index]
-            guard let config = VTOpticalFlowConfiguration(
-                frameWidth: flowDims.width,
-                frameHeight: flowDims.height,
-                qualityPrioritization: .normal,
-                revision: VTOpticalFlowConfiguration.defaultRevision
-            ) else {
-                continue
-            }
-
-            let proc = VTFrameProcessor()
-            do {
-                try proc.startSession(configuration: config)
-            } catch {
-                proc.endSession()
-                continue
-            }
-
-            let supportedSourceFormats = Self.extractPixelFormatTypes(from: config.sourcePixelBufferAttributes)
-            let chosenSourceFormat: OSType = FlowVectorCalibrator.selectOptimalFlowSourceFormat(from: supportedSourceFormats)
-            let supportedSrcDesc = supportedSourceFormats.map { HEVCFormatNormalizer.fourCCString($0) }.joined(separator: ",")
-
-            let supportedFlowFormats = Self.extractPixelFormatTypes(from: config.destinationPixelBufferAttributes)
-            let chosenFlowFormat: OSType
-            if supportedFlowFormats.contains(kCVPixelFormatType_TwoComponent16Half) {
-                chosenFlowFormat = kCVPixelFormatType_TwoComponent16Half
-            } else if supportedFlowFormats.contains(kCVPixelFormatType_TwoComponent32Float) {
-                chosenFlowFormat = kCVPixelFormatType_TwoComponent32Float
-            } else if let first = supportedFlowFormats.first {
-                chosenFlowFormat = first
-            } else {
-                chosenFlowFormat = kCVPixelFormatType_TwoComponent16Half
-            }
-
-            let srcPoolAttrs: [String: Any] = [
-                kCVPixelBufferPoolMinimumBufferCountKey as String: 6,
-                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
-            ]
-            var srcNormAttrs: [String: Any] = [:]
-            for (k, v) in config.sourcePixelBufferAttributes {
-                srcNormAttrs[k] = v
-            }
-            srcNormAttrs[kCVPixelBufferWidthKey as String] = flowDims.width
-            srcNormAttrs[kCVPixelBufferHeightKey as String] = flowDims.height
-            srcNormAttrs[kCVPixelBufferPixelFormatTypeKey as String] = NSNumber(value: chosenSourceFormat)
-            if srcNormAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
-                srcNormAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
-            }
-            if srcNormAttrs[kCVPixelBufferMetalCompatibilityKey as String] == nil {
-                srcNormAttrs[kCVPixelBufferMetalCompatibilityKey as String] = true
-            }
-            var normPool: CVPixelBufferPool?
-            let srcStatus = CVPixelBufferPoolCreate(kCFAllocatorDefault, srcPoolAttrs as CFDictionary, srcNormAttrs as CFDictionary, &normPool)
-            guard srcStatus == kCVReturnSuccess, let normPool else {
-                proc.endSession()
-                continue
-            }
-
-            let flowPoolAttrs: [String: Any] = [
-                kCVPixelBufferPoolMinimumBufferCountKey as String: 16,
-                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
-            ]
-            var flowDstAttrs: [String: Any] = [:]
-            for (k, v) in config.destinationPixelBufferAttributes {
-                flowDstAttrs[k] = v
-            }
-            flowDstAttrs[kCVPixelBufferWidthKey as String] = flowDims.width
-            flowDstAttrs[kCVPixelBufferHeightKey as String] = flowDims.height
-            flowDstAttrs[kCVPixelBufferPixelFormatTypeKey as String] = NSNumber(value: chosenFlowFormat)
-            if flowDstAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
-                flowDstAttrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [:]
-            }
-            if flowDstAttrs[kCVPixelBufferMetalCompatibilityKey as String] == nil {
-                flowDstAttrs[kCVPixelBufferMetalCompatibilityKey as String] = true
-            }
-            var flowPool: CVPixelBufferPool?
-            let dstStatus = CVPixelBufferPoolCreate(kCFAllocatorDefault, flowPoolAttrs as CFDictionary, flowDstAttrs as CFDictionary, &flowPool)
-            guard dstStatus == kCVReturnSuccess, let flowPool else {
-                proc.endSession()
-                continue
-            }
-
-            var xfer: VTPixelTransferSession?
-            VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &xfer)
-
-            self.processor = proc
-            self.flowConfiguration = config
-            self.isHybridFlowWarpActive = true
-            self.flowCandidateIndex = index
-            self.activeFlowWidth = flowDims.width
-            self.activeFlowHeight = flowDims.height
-            self.activePixelFormat = chosenSourceFormat
-            self.activeFlowPixelFormat = chosenFlowFormat
-            self.sourceNormPool = normPool
-            self.sourceTransferSession = xfer
-            self.flowDestPool = flowPool
-            self.flowWarpNeedsRandomSubmission = true
-            self.flowCalibration = FlowVectorCalibration()
-            self.activeSignature = "\(planSig):idx\(index)"
-            self.warmupPairsRemaining = 8
-            onLog?("[remote][ane] 已激活4K原生光流变形会话 v2: FlowWarp \(flowDims.width)×\(flowDims.height) -> \(srcWidth)×\(srcHeight) (flowFmt=\(HEVCFormatNormalizer.fourCCString(chosenFlowFormat)), srcFmt=\(HEVCFormatNormalizer.fourCCString(chosenSourceFormat)), supportedSrc=[\(supportedSrcDesc)])")
-            return true
-        }
-        return false
-    }
-#endif
 }

@@ -258,20 +258,35 @@ enum OpticalFlowResolutionPlanner: Sendable {
         return (60, 60, 60)
     }
 
+    static func isLargeTabletDisplay(
+        screenMaxLongSide: Int,
+        screenMaxShortSide: Int
+    ) -> Bool {
+        screenMaxLongSide >= 2200 && screenMaxShortSide >= 1480
+    }
+
     static func recommendedDecodeDimensions(
         sourceWidth: Int,
         sourceHeight: Int,
-        forOpticalFlow: Bool
+        forOpticalFlow: Bool,
+        screenMaxLongSide: Int = 1920,
+        screenMaxShortSide: Int = 1080
     ) -> (width: Int, height: Int)? {
         guard forOpticalFlow, sourceWidth >= 2, sourceHeight >= 2 else { return nil }
-        if max(sourceWidth, sourceHeight) <= 1920 && min(sourceWidth, sourceHeight) <= 1080 {
+        let isLargeTablet = isLargeTabletDisplay(
+            screenMaxLongSide: screenMaxLongSide,
+            screenMaxShortSide: screenMaxShortSide
+        )
+        let capLong = isLargeTablet ? min(2560, max(1920, alignEven(screenMaxLongSide))) : 1920
+        let capShort = isLargeTablet ? min(1668, max(1080, alignEven(screenMaxShortSide))) : 1080
+        if max(sourceWidth, sourceHeight) <= capLong && min(sourceWidth, sourceHeight) <= capShort {
             return nil
         }
         return fitProportionally(
             width: sourceWidth,
             height: sourceHeight,
-            maxLongSide: 1920,
-            maxShortSide: 1080
+            maxLongSide: capLong,
+            maxShortSide: capShort
         )
     }
 
@@ -324,16 +339,29 @@ enum OpticalFlowResolutionPlanner: Sendable {
         lowLatencyBounds: DimensionBounds? = nil,
         frcBounds: DimensionBounds? = nil,
         preferFRC: Bool = false,
-        maxInterpolatedFrames: Int = 1
+        maxInterpolatedFrames: Int = 1,
+        screenMaxLongSide: Int = 1920,
+        screenMaxShortSide: Int = 1080
     ) -> [OpticalFlowCandidate] {
         guard lowLatencySupported || frcSupported else { return [] }
         let safeW = max(2, sourceWidth)
         let safeH = max(2, sourceHeight)
         let safeMaxInterp = max(1, maxInterpolatedFrames)
+        let isLargeTablet = isLargeTabletDisplay(
+            screenMaxLongSide: screenMaxLongSide,
+            screenMaxShortSide: screenMaxShortSide
+        )
 
         let caps: [(Int, Int)]
-        if safeMaxInterp >= 2 {
-            // 2 相及以上（60/72/96/120fps）：统一从 720p 起跑并支持降至 540p/480p，避免 1080p 超预算
+        if isLargeTablet {
+            // iPad 大屏 / M 系算力分级：60/120fps 与 2× 均解锁 1080p 起跑并彻底剔除 480p 糊档
+            caps = [
+                (1920, 1080),
+                (1280, 720),
+                (960, 540)
+            ]
+        } else if safeMaxInterp >= 2 {
+            // iPhone 2 相及以上（60/72/96/120fps）：从 720p 起跑并支持降至 540p/480p，避免 1080p 超预算
             caps = [
                 (1280, 720),
                 (960, 540),
@@ -370,10 +398,17 @@ enum OpticalFlowResolutionPlanner: Sendable {
             && !preferFRC
             && safeMaxInterp == 1
             && lowLatencySupported
-            && !SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH)
+            && (!SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH) || isLargeTablet)
+
+        let spatialSeedTier: (width: Int, height: Int)? = {
+            if isLargeTablet && SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH) {
+                return fitProportionally(width: safeW, height: safeH, maxLongSide: 1280, maxShortSide: 720)
+            }
+            return tiers.first
+        }()
 
         if allowSpatial2x,
-           let topTier = tiers.first,
+           let topTier = spatialSeedTier,
            let bounded = clampToBounds(width: topTier.width, height: topTier.height, bounds: lowLatencyBounds) {
             appendCandidate(
                 OpticalFlowCandidate(
@@ -564,114 +599,3 @@ struct OpticalFlowPhaseScheduler: Sendable {
     }
 }
 
-/// 跨平台光流算力预算守卫：持续超预算或追帧跳过时执行「先降分辨率，再降目标帧率档位」
-struct OpticalFlowBudgetGuard: Sendable {
-    enum Action: Equatable, Sendable {
-        case keep
-        case downgradeResolution
-        case downgradeTargetFPS
-    }
-
-    let windowSize: Int
-    let overloadRatioThreshold: Double
-    let consecutiveOverloadWindowsRequired: Int
-    let maxConsecutiveCatchUpSkips: Int; let cooldownPairs: Int
-    let severeOverloadRatioThreshold: Double; let consecutiveSevereOverloadPairsRequired: Int
-    private var windowRatios: [Double] = []
-    private var consecutiveOverloadWindows: Int = 0; private var consecutiveSkips: Int = 0
-    private var consecutiveSevereOverloadPairs: Int = 0; private var cooldownRemaining: Int = 0
-
-    init(
-        windowSize: Int = 12, overloadRatioThreshold: Double = 0.88,
-        consecutiveOverloadWindowsRequired: Int = 2, maxConsecutiveCatchUpSkips: Int = 4,
-        cooldownPairs: Int = 24, severeOverloadRatioThreshold: Double = 2.2,
-        consecutiveSevereOverloadPairsRequired: Int = 3
-    ) {
-        self.windowSize = max(1, windowSize); self.overloadRatioThreshold = overloadRatioThreshold
-        self.consecutiveOverloadWindowsRequired = max(1, consecutiveOverloadWindowsRequired)
-        self.maxConsecutiveCatchUpSkips = max(1, maxConsecutiveCatchUpSkips)
-        self.cooldownPairs = max(0, cooldownPairs)
-        self.severeOverloadRatioThreshold = max(1.5, severeOverloadRatioThreshold)
-        self.consecutiveSevereOverloadPairsRequired = max(1, consecutiveSevereOverloadPairsRequired)
-    }
-
-    mutating func reset() {
-        windowRatios.removeAll(keepingCapacity: true)
-        consecutiveOverloadWindows = 0; consecutiveSkips = 0
-        consecutiveSevereOverloadPairs = 0; cooldownRemaining = 0
-    }
-
-    mutating func recordPair(
-        processMs: Double,
-        sourceIntervalMs: Double,
-        skippedForCatchUp: Bool,
-        canDowngradeResolution: Bool,
-        canDowngradeTargetFPS: Bool
-    ) -> Action {
-        if cooldownRemaining > 0 {
-            cooldownRemaining -= 1
-            return .keep
-        }
-
-        if skippedForCatchUp {
-            consecutiveSkips += 1
-            if consecutiveSkips >= maxConsecutiveCatchUpSkips {
-                return triggerDowngrade(
-                    canDowngradeResolution: canDowngradeResolution,
-                    canDowngradeTargetFPS: canDowngradeTargetFPS
-                )
-            }
-            return .keep
-        }
-
-        consecutiveSkips = 0
-        let safeInterval = max(sourceIntervalMs, 4.0)
-        let ratio = max(0, processMs) / safeInterval
-        if ratio >= severeOverloadRatioThreshold {
-            consecutiveSevereOverloadPairs += 1
-            if consecutiveSevereOverloadPairs >= consecutiveSevereOverloadPairsRequired {
-                return triggerDowngrade(
-                    canDowngradeResolution: canDowngradeResolution,
-                    canDowngradeTargetFPS: canDowngradeTargetFPS
-                )
-            }
-        } else {
-            consecutiveSevereOverloadPairs = 0
-        }
-        windowRatios.append(ratio)
-
-        if windowRatios.count >= windowSize {
-            let avgRatio = windowRatios.reduce(0, +) / Double(windowRatios.count)
-            windowRatios.removeAll(keepingCapacity: true)
-            if avgRatio > overloadRatioThreshold {
-                consecutiveOverloadWindows += 1
-                if consecutiveOverloadWindows >= consecutiveOverloadWindowsRequired {
-                    return triggerDowngrade(
-                        canDowngradeResolution: canDowngradeResolution,
-                        canDowngradeTargetFPS: canDowngradeTargetFPS
-                    )
-                }
-            } else {
-                consecutiveOverloadWindows = 0
-            }
-        }
-
-        return .keep
-    }
-
-    private mutating func triggerDowngrade(canDowngradeResolution: Bool, canDowngradeTargetFPS: Bool) -> Action {
-        windowRatios.removeAll(keepingCapacity: true)
-        consecutiveOverloadWindows = 0
-        consecutiveSkips = 0
-        consecutiveSevereOverloadPairs = 0
-        cooldownRemaining = cooldownPairs
-
-        if canDowngradeResolution {
-            return .downgradeResolution
-        }
-        if canDowngradeTargetFPS {
-            return .downgradeTargetFPS
-        }
-        return .keep
-    }
-}

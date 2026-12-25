@@ -40,10 +40,17 @@ struct RemoteOpticalFlowOutputFrame: @unchecked Sendable {
 }
 
 extension RemoteOpticalFlowBudgetPlanner {
-    static func shouldAttachRawDetailReference(sourceWidth: Int, sourceHeight: Int, candidateWidth: Int, candidateHeight: Int) -> Bool {
+    static func shouldAttachRawDetailReference(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        candidateWidth: Int,
+        candidateHeight: Int,
+        isLargeTabletScreen: Bool = false
+    ) -> Bool {
         let srcLong = max(sourceWidth, sourceHeight)
         let candLong = max(candidateWidth, candidateHeight)
-        return srcLong >= 3000 && candLong > 0 && candLong <= 1920
+        let maxCandLong = isLargeTabletScreen ? 2560 : 1920
+        return srcLong >= 3000 && candLong > 0 && candLong <= maxCandLong && candLong < srcLong
     }
 
     static func buildRemoteCandidatePlan(
@@ -57,6 +64,10 @@ extension RemoteOpticalFlowBudgetPlanner {
         preferQualityEnhancementCoop: Bool = false,
         useArchivedLowResHighFPS: Bool = true
     ) -> [OpticalFlowCandidate] {
+        let isLargeTablet = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+            screenMaxLongSide: screenMaxLongSide,
+            screenMaxShortSide: screenMaxShortSide
+        )
         let caps = resolutionCaps(
             forTargetFPS: targetFPS,
             maxInterpolatedFrames: max(1, maxInterpolatedFrames),
@@ -70,7 +81,8 @@ extension RemoteOpticalFlowBudgetPlanner {
             sourceHeight: sourceHeight,
             maxInterpolatedFrames: maxInterpolatedFrames,
             customCaps: caps,
-            requestedSpatial2x: requestedSpatial2x && targetFPS.allowsSpatial2x
+            requestedSpatial2x: requestedSpatial2x && targetFPS.allowsSpatial2x,
+            isLargeTabletScreen: isLargeTablet
         )
     }
 
@@ -79,7 +91,8 @@ extension RemoteOpticalFlowBudgetPlanner {
         sourceHeight: Int,
         maxInterpolatedFrames: Int,
         customCaps: [(Int, Int)]? = nil,
-        requestedSpatial2x: Bool = false
+        requestedSpatial2x: Bool = false,
+        isLargeTabletScreen: Bool = false
     ) -> [OpticalFlowCandidate] {
         let safeW = max(2, sourceWidth)
         let safeH = max(2, sourceHeight)
@@ -89,9 +102,9 @@ extension RemoteOpticalFlowBudgetPlanner {
         var plan: [OpticalFlowCandidate] = []
         let allowSpatial2x = requestedSpatial2x
             && safeMaxInterp == 1
-            && !SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH)
+            && (!SuperResolutionPolicy.isAlready4K(width: safeW, height: safeH) || isLargeTabletScreen)
         if allowSpatial2x {
-            let spatialCaps: [(Int, Int)] = [(1440, 810), (1280, 720)]
+            let spatialCaps: [(Int, Int)] = isLargeTabletScreen ? [(1280, 720)] : [(1440, 810), (1280, 720)]
             for (longCap, shortCap) in spatialCaps {
                 let fitted = OpticalFlowResolutionPlanner.fitProportionally(
                     width: safeW,
@@ -118,19 +131,25 @@ extension RemoteOpticalFlowBudgetPlanner {
                 maxLongSide: longCap,
                 maxShortSide: shortCap
             )
-            // 宽银幕 2× 1920 档位自动封装为标准 1920×1080 Letterbox 送 ANE（规避 M1 对非 16:9 >720p 报 Processor is not initialized），出口硬件裁回 fitted 尺寸
-            let useLetterbox1080 = (safeMaxInterp == 1)
+            // 宽银幕自动封装为标准 16:9 (1920×1080 / iPad 1280×720) Letterbox 送 ANE：既规避 M 系对 >720p 非 16:9 报 -19730，也确保 720p+VTSR 命中 Apple 预编译 16:9 极速神经通道
+            let useLetterbox1080 = (safeMaxInterp == 1 || isLargeTabletScreen)
                 && (safeW >= safeH)
                 && (longCap == 1920 && shortCap == 1080)
                 && (fitted.width == 1920 && fitted.height < 1080)
+            let useLetterbox720 = isLargeTabletScreen
+                && (safeW >= safeH)
+                && (longCap == 1280 && shortCap == 720)
+                && (fitted.width == 1280 && fitted.height < 720)
+            let lbWidth: Int? = useLetterbox1080 ? 1920 : (useLetterbox720 ? 1280 : nil)
+            let lbHeight: Int? = useLetterbox1080 ? 1080 : (useLetterbox720 ? 720 : nil)
             let candidate = OpticalFlowCandidate(
                 backend: .lowLatency,
-                width: useLetterbox1080 ? 1920 : fitted.width,
-                height: useLetterbox1080 ? 1080 : fitted.height,
+                width: lbWidth ?? fitted.width,
+                height: lbHeight ?? fitted.height,
                 spatial2x: false,
                 maxInterpolatedFrames: safeMaxInterp,
-                letterboxActiveWidth: useLetterbox1080 ? fitted.width : nil,
-                letterboxActiveHeight: useLetterbox1080 ? fitted.height : nil
+                letterboxActiveWidth: lbWidth != nil ? fitted.width : nil,
+                letterboxActiveHeight: lbHeight != nil ? fitted.height : nil
             )
             if !plan.contains(candidate) {
                 plan.append(candidate)
@@ -155,5 +174,48 @@ extension RemoteOpticalFlowBudgetPlanner {
             }
         }
         return plan
+    }
+
+    static func buildHybridFlowCandidates(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxInterpolatedFrames: Int
+    ) -> [(width: Int, height: Int)] {
+        let safeW = max(2, sourceWidth)
+        let safeH = max(2, sourceHeight)
+        let caps = flowResolutionCaps(forMaxInterpolatedFrames: max(1, maxInterpolatedFrames))
+        var result: [(width: Int, height: Int)] = []
+        for (longCap, shortCap) in caps {
+            let fitted = OpticalFlowResolutionPlanner.fitProportionally(
+                width: safeW,
+                height: safeH,
+                maxLongSide: longCap,
+                maxShortSide: shortCap
+            )
+            if !result.contains(where: { $0.width == fitted.width && $0.height == fitted.height }) {
+                result.append((width: fitted.width, height: fitted.height))
+            }
+        }
+        return result
+    }
+
+    static func shouldAttemptResolutionUpgrade(
+        candidateIndex: Int,
+        processMs: Double,
+        sourceIntervalMs: Double,
+        thermalState: ProcessInfo.ThermalState,
+        abundantStreak: Int,
+        upgradesPerformed: Int,
+        maxUpgradesPerSession: Int = 2
+    ) -> Bool {
+        _ = thermalState
+        guard candidateIndex > 0,
+              upgradesPerformed < maxUpgradesPerSession,
+              processMs.isFinite,
+              sourceIntervalMs > 1.0,
+              processMs < sourceIntervalMs * 0.52 else {
+            return false
+        }
+        return abundantStreak >= 60
     }
 }

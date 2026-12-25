@@ -9,7 +9,7 @@ struct ReleaseNoteEntry: Identifiable, Sendable {
 }
 
 enum AppReleaseInfo {
-    static let releaseTag = "0.1.0-beta.79"
+    static let releaseTag = "0.1.0-beta.80"
 
     static var shortVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +24,7 @@ enum AppReleaseInfo {
     }
 
     static let changelog: [ReleaseNoteEntry] = [
+        ReleaseNoteEntry(version: "v0.1.0-beta.80", date: "2026-12-25", highlights: ["iPad Pro 11 寸满血补帧输出分辨率解耦与 ANE 冷编译防误杀 (`RemoteStreamOpticalFlowWorker` + `OpticalFlowPlanningAndBudget` + `SampleBufferDisplayContainerView` + `VideoEnhancementOptions`)：剔除必触发 -19730 拒收的 2304/1536/1440 非标假档，iPad 本地与远程 2×/60fps/120fps 全档解锁标准 16:9 1080p/[LB1080]/[LB720] 与 VTSR 2.0× 真 2K (2560×1440 -> 1080p 双级回退)；新增切档/升档/VTSR 冷编译预热豁免窗防止 0.5s 尖峰误杀；高刷画布解锁 2388/2420px 原生 Retina 并按 ~10:7 屏真实有效视频视口点对点约束 MetalFX"]),
         ReleaseNoteEntry(version: "v0.1.0-beta.79", date: "2026-12-23", highlights: ["优化夸克 4K 直链抗限速并发预取与暂停大缓存 (`ProxyUpstreamRelays` + `FFmpegPacketQueues`)：按设备物理内存分级扩容代理缓存池（≥5.5GB 设备扩至 160MB 缓存池 / 120MB 前瞻），实时播放预取并发槽位由 2 路提升至 4~6 路；收敛 FFmpegRebufferGate 阶梯恢复阈值（stall>=5 从 3.0s/72 包封顶降至 1.5s/45 包）缩短卡顿恢复等待"]),
         ReleaseNoteEntry(version: "v0.1.0-beta.78", date: "2026-12-18", highlights: ["修复谷歌云盘假活登录按钮并新增多方式登录与账号切换 (`GoogleDriveSourceFormSection` + `GoogleDriveClient+OAuth` + `CloudMediaLibraryView`)：新增免建项目的 Google 官方授权页「快捷登录」（一键打开选号 + 剪贴板一键粘贴登录）、自动记住 Client ID 的「OAuth 一键登录」（启用 `select_account` 强制切号）及 `rclone`/JSON 令牌导入；云盘浏览页顶部新增「切换账号」菜单并支持同邮箱重新授权自动去重更新"]),
         ReleaseNoteEntry(version: "v0.1.0-beta.77", date: "2026-12-18", highlights: ["新增原生谷歌云盘 (Google Drive API v3) 片源入口与完整播放闭环 (`GoogleDriveClient` + `CloudMediaLibraryView` + `SubtitleManager` + `PlayerCoordinator`)：与夸克网盘同级展示于首页片源直达与添加片源面板，支持 iOS 原生 `ASWebAuthenticationSession` OAuth 2.0 + PKCE 一键登录、Refresh Token 自动续期、手动令牌导入、我的云端硬盘/与我共享/共享云端硬盘浏览、原画直链流式播放、外挂字幕自动匹配、观看历史续播与离线缓存"]),

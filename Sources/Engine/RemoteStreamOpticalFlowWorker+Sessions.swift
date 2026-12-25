@@ -272,6 +272,9 @@ extension RemoteStreamOpticalFlowWorker {
                 : ""
             self.activeSignature = "\(candidate.width)x\(candidate.height)\(activeLBTag):exp\(exponent):\(candidate.spatial2x ? "s2x" : "s1x"):\(prefer10Bit ? "10b" : "8b")"
             self.warmupPairsRemaining = 8
+            self.budgetGuard.reset()
+            self.totalInterpolationMs = 0
+            self.batchCount = 0
             onSpatial2xChange?(candidate.spatial2x)
             onLog?("[remote][ane] 已激活苹果 ANE 神经光流会话: \(candidate.displayLabel) (exp=\(exponent), fmt=\(HEVCFormatNormalizer.fourCCString(chosenFormat)))")
             return true
@@ -376,16 +379,55 @@ extension RemoteStreamOpticalFlowWorker {
         }
     }
 
+    func cropVTSRLetterboxBuffer(
+        _ vtsrBuffer: CVPixelBuffer,
+        referenceColorSource: CVPixelBuffer
+    ) -> CVPixelBuffer? {
+        guard vtsrLetterboxActiveWidth > 0,
+              vtsrLetterboxActiveHeight > 0,
+              let pool = vtsrLetterboxCropPool,
+              let xfer = vtsrLetterboxCropTransferSession else {
+            return nil
+        }
+        return autoreleasepool {
+            var outOpt: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outOpt)
+            guard status == kCVReturnSuccess, let outBuf = outOpt else { return nil }
+            CVBufferPropagateAttachments(referenceColorSource, vtsrBuffer)
+            let cleanAperture: [String: Any] = [
+                kCVImageBufferCleanApertureWidthKey as String: vtsrLetterboxActiveWidth,
+                kCVImageBufferCleanApertureHeightKey as String: vtsrLetterboxActiveHeight,
+                kCVImageBufferCleanApertureHorizontalOffsetKey as String: 0,
+                kCVImageBufferCleanApertureVerticalOffsetKey as String: 0
+            ]
+            CVBufferSetAttachment(vtsrBuffer, kCVImageBufferCleanApertureKey, cleanAperture as CFDictionary, .shouldPropagate)
+            defer { CVBufferRemoveAttachment(vtsrBuffer, kCVImageBufferCleanApertureKey) }
+            CVBufferPropagateAttachments(referenceColorSource, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
+            let xferStatus = VTPixelTransferSessionTransferImage(xfer, from: vtsrBuffer, to: outBuf)
+            guard xferStatus == noErr else { return nil }
+            CVBufferPropagateAttachments(referenceColorSource, outBuf)
+            CVBufferRemoveAttachment(outBuf, kCVImageBufferCleanApertureKey)
+            return outBuf
+        }
+    }
+
     func ensureVTSRSession(
         inWidth: Int,
         inHeight: Int,
+        activeWidth: Int? = nil,
+        activeHeight: Int? = nil,
+        maxOutWidth: Int = 1920,
+        maxOutHeight: Int = 1080,
+        preferredScale: Float = 1.5,
         sourcePixelFormat: OSType
     ) -> Bool {
         guard !vtsrDisabledForSession,
               VTLowLatencySuperResolutionScalerConfiguration.isSupported else {
             return false
         }
-        let sig = "\(inWidth)x\(inHeight):\(sourcePixelFormat)"
+        let lbKey = (activeWidth != nil && activeHeight != nil) ? ":lb\(activeWidth!)x\(activeHeight!)" : ""
+        let sig = "\(inWidth)x\(inHeight)\(lbKey):max\(maxOutWidth)x\(maxOutHeight):\(sourcePixelFormat)"
         if sig == vtsrSignature, vtsrProcessor != nil, vtsrDestPool != nil {
             return true
         }
@@ -398,9 +440,11 @@ extension RemoteStreamOpticalFlowWorker {
         let validScales = scales.filter {
             let ow = Int((Double(inWidth) * Double($0)).rounded())
             let oh = Int((Double(inHeight) * Double($0)).rounded())
-            return $0 > 1.05 && ow <= 1920 && oh <= 1080
+            return $0 > 1.05 && ow <= maxOutWidth && oh <= maxOutHeight
         }
-        guard let chosenScale = validScales.first(where: { abs($0 - 1.5) < 0.05 }) ?? validScales.max() else {
+        let chosenScaleOpt = validScales.first(where: { abs($0 - preferredScale) < 0.05 })
+            ?? validScales.max()
+        guard let chosenScale = chosenScaleOpt else {
             vtsrDisabledForSession = true
             return false
         }
@@ -441,6 +485,21 @@ extension RemoteStreamOpticalFlowWorker {
         let outW = max(64, rawOutW - (rawOutW % 2))
         let outH = max(64, rawOutH - (rawOutH % 2))
 
+        let hasLetterboxCrop: Bool
+        let finalOutW: Int
+        let finalOutH: Int
+        if let aw = activeWidth, let ah = activeHeight, aw > 0, ah > 0, (aw < inWidth || ah < inHeight) {
+            let rawAW = Int((Double(aw) * Double(chosenScale)).rounded())
+            let rawAH = Int((Double(ah) * Double(chosenScale)).rounded())
+            finalOutW = min(outW, max(64, rawAW - (rawAW % 2)))
+            finalOutH = min(outH, max(64, rawAH - (rawAH % 2)))
+            hasLetterboxCrop = (finalOutW < outW || finalOutH < outH)
+        } else {
+            finalOutW = outW
+            finalOutH = outH
+            hasLetterboxCrop = false
+        }
+
         var dstAttrs: [String: Any] = [:]
         for (k, v) in cfg.destinationPixelBufferAttributes {
             dstAttrs[k] = v
@@ -466,14 +525,33 @@ extension RemoteStreamOpticalFlowWorker {
             return false
         }
 
+        var srLbCropPool: CVPixelBufferPool?
+        var srLbCropXfer: VTPixelTransferSession?
+        if hasLetterboxCrop {
+            let cropAttrs: [String: Any] = [
+                kCVPixelBufferWidthKey as String: finalOutW,
+                kCVPixelBufferHeightKey as String: finalOutH,
+                kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: chosenDstFormat),
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            let cropPoolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 6,
+                kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
+            ]
+            _ = CVPixelBufferPoolCreate(kCFAllocatorDefault, cropPoolAttrs as CFDictionary, cropAttrs as CFDictionary, &srLbCropPool)
+            VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &srLbCropXfer)
+            Self.configureTransferSession(srLbCropXfer, scalingMode: kVTScalingMode_CropSourceToCleanAperture)
+        }
+
         var origPool: CVPixelBufferPool?
         let origPoolAttrs: [String: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
             kCVPixelBufferPoolMaximumBufferAgeKey as String: 3.0
         ]
         let origBufAttrs: [String: Any] = [
-            kCVPixelBufferWidthKey as String: outW,
-            kCVPixelBufferHeightKey as String: outH,
+            kCVPixelBufferWidthKey as String: finalOutW,
+            kCVPixelBufferHeightKey as String: finalOutH,
             kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: chosenDstFormat),
             kCVPixelBufferIOSurfacePropertiesKey as String: [:],
             kCVPixelBufferMetalCompatibilityKey as String: true
@@ -485,13 +563,20 @@ extension RemoteStreamOpticalFlowWorker {
 
         self.vtsrProcessor = proc
         self.vtsrDestPool = srPool
-        self.vtsrOutWidth = outW
-        self.vtsrOutHeight = outH
+        self.vtsrOutWidth = finalOutW
+        self.vtsrOutHeight = finalOutH
+        self.vtsrLetterboxCropPool = srLbCropPool
+        self.vtsrLetterboxCropTransferSession = srLbCropXfer
+        self.vtsrLetterboxActiveWidth = hasLetterboxCrop ? finalOutW : 0
+        self.vtsrLetterboxActiveHeight = hasLetterboxCrop ? finalOutH : 0
+        self.vtsrActiveScale = chosenScale
+        self.vtsrWarmupPairsRemaining = 6
         self.vtsrSignature = sig
         self.orig1080Pool = origPool
         self.orig1080TransferSession = origXfer
         self.vtsrOverloadStreak = 0
-        onLog?("[remote][ane] 已激活苹果原生 AI 超分 VTSR: \(inWidth)×\(inHeight) -> \(outW)×\(outH) (\(String(format: "%.2g", Double(chosenScale)))x)")
+        let lbLog = hasLetterboxCrop ? " [LB裁切 \(outW)×\(outH)->\(finalOutW)×\(finalOutH)]" : ""
+        onLog?("[remote][ane] 已激活苹果原生 AI 超分 VTSR: \(inWidth)×\(inHeight) -> \(finalOutW)×\(finalOutH) (\(String(format: "%.2g", Double(chosenScale)))x)\(lbLog)")
         return true
     }
 
@@ -502,6 +587,15 @@ extension RemoteStreamOpticalFlowWorker {
         vtsrSignature = ""
         vtsrOutWidth = 0
         vtsrOutHeight = 0
+        vtsrActiveScale = 1.0
+        vtsrWarmupPairsRemaining = 0
+        vtsrLetterboxActiveWidth = 0
+        vtsrLetterboxActiveHeight = 0
+        Self.flushAndClearPool(&vtsrLetterboxCropPool)
+        if let xfer = vtsrLetterboxCropTransferSession {
+            VTPixelTransferSessionInvalidate(xfer)
+            vtsrLetterboxCropTransferSession = nil
+        }
         Self.flushAndClearPool(&orig1080Pool)
         if let xfer = orig1080TransferSession {
             VTPixelTransferSessionInvalidate(xfer)
@@ -546,89 +640,3 @@ extension RemoteStreamOpticalFlowWorker {
     }
 }
 #endif
-
-extension RemoteStreamOpticalFlowWorker {
-    func handleKeepAndMaybeUpgradeResolution(
-        elapsedMs: Double,
-        sourceIntervalMs: Double,
-        thermalNow: ProcessInfo.ThermalState
-    ) {
-#if !targetEnvironment(simulator)
-        if candidateIndex > 0 && elapsedMs < sourceIntervalMs * 0.52 {
-            abundantUpgradeStreak += 1
-        } else {
-            abundantUpgradeStreak = 0
-        }
-        if RemoteOpticalFlowBudgetPlanner.shouldAttemptResolutionUpgrade(
-            candidateIndex: candidateIndex,
-            processMs: elapsedMs,
-            sourceIntervalMs: sourceIntervalMs,
-            thermalState: thermalNow,
-            abundantStreak: abundantUpgradeStreak,
-            upgradesPerformed: resolutionUpgradesPerformed
-        ) {
-            var targetIdx = candidateIndex - 1
-            while targetIdx >= 0 && Self.isInitFailedCandidateSize("\(candidates[targetIdx].width)x\(candidates[targetIdx].height)") {
-                targetIdx -= 1
-            }
-            if targetIdx >= 0 {
-                let prevLabel = activeCandidate?.displayLabel ?? "\(candidateIndex)"
-                candidateIndex = targetIdx
-                resolutionUpgradesPerformed += 1
-                abundantUpgradeStreak = 0
-                teardownSession()
-                totalInterpolationMs = 0
-                batchCount = 0
-                onLog?("[remote][perf] 算力长期富余 (单对=\(String(format: "%.1f", elapsedMs))ms < 52%预算)，\(prevLabel) 自动升档恢复 -> \(candidates[candidateIndex].displayLabel)")
-            } else {
-                abundantUpgradeStreak = 0
-            }
-        }
-#endif
-    }
-}
-
-extension RemoteOpticalFlowBudgetPlanner {
-    static func buildHybridFlowCandidates(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        maxInterpolatedFrames: Int
-    ) -> [(width: Int, height: Int)] {
-        let safeW = max(2, sourceWidth)
-        let safeH = max(2, sourceHeight)
-        let caps = flowResolutionCaps(forMaxInterpolatedFrames: max(1, maxInterpolatedFrames))
-        var result: [(width: Int, height: Int)] = []
-        for (longCap, shortCap) in caps {
-            let fitted = OpticalFlowResolutionPlanner.fitProportionally(
-                width: safeW,
-                height: safeH,
-                maxLongSide: longCap,
-                maxShortSide: shortCap
-            )
-            if !result.contains(where: { $0.width == fitted.width && $0.height == fitted.height }) {
-                result.append((width: fitted.width, height: fitted.height))
-            }
-        }
-        return result
-    }
-
-    static func shouldAttemptResolutionUpgrade(
-        candidateIndex: Int,
-        processMs: Double,
-        sourceIntervalMs: Double,
-        thermalState: ProcessInfo.ThermalState,
-        abundantStreak: Int,
-        upgradesPerformed: Int,
-        maxUpgradesPerSession: Int = 2
-    ) -> Bool {
-        _ = thermalState
-        guard candidateIndex > 0,
-              upgradesPerformed < maxUpgradesPerSession,
-              processMs.isFinite,
-              sourceIntervalMs > 1.0,
-              processMs < sourceIntervalMs * 0.52 else {
-            return false
-        }
-        return abundantStreak >= 60
-    }
-}

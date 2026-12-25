@@ -262,9 +262,21 @@ final class SampleBufferDisplayContainerView: UIView {
         )
     }
 
-    nonisolated static func recommendedMetalMaxLongSide(outputFPS: Double, allowSpatialUpscale: Bool) -> CGFloat {
+    nonisolated static func recommendedMetalMaxLongSide(
+        outputFPS: Double,
+        allowSpatialUpscale: Bool,
+        isLargeTabletScreen: Bool = false,
+        nativeScreenLongSide: CGFloat = 0
+    ) -> CGFloat {
         if allowSpatialUpscale {
+            if isLargeTabletScreen, outputFPS > 65.0 {
+                return max(2560.0, min(3840.0, nativeScreenLongSide))
+            }
             return outputFPS > 65.0 ? 2560.0 : 3840.0
+        }
+        if isLargeTabletScreen {
+            let nativeCap = max(2420.0, min(2880.0, nativeScreenLongSide > 0 ? nativeScreenLongSide : 2560.0))
+            return outputFPS > 65.0 ? nativeCap : max(2560.0, nativeCap)
         }
         return outputFPS > 65.0 ? 1920.0 : 2560.0
     }

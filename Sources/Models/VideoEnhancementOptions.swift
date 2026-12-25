@@ -265,17 +265,55 @@ enum VideoEnhancementPlanner: Sendable {
         return (upscaleBudget.allowSpatialUpscale, cappedLong, cappedShort)
     }
 
-    /// 贴合屏幕实际物理视口像素封顶：例如 15/16 Pro Max (2796×1290) 将 1080p 精准超分至 2292×1290，消灭 1440p 超屏幕渲染浪费（肉眼零画质损失）
+    /// 贴合有效视频显示视口像素封顶：对 iPad Pro 11 寸 (~10:7, 2388×1668 / 2420×1668) 播放 16:9 / 21:9 影片时按真实画面区封顶，消除黑边区过超分至 2560×1440 后二次缩小的画质柔化与带宽浪费
+    static func activeVideoViewportPixels(
+        videoWidth: Int,
+        videoHeight: Int,
+        drawableWidth: Int,
+        drawableHeight: Int,
+        aspectFill: Bool = false
+    ) -> (width: Int, height: Int) {
+        guard videoWidth >= 64, videoHeight >= 64, drawableWidth >= 64, drawableHeight >= 64 else {
+            return (drawableWidth, drawableHeight)
+        }
+        if aspectFill {
+            return (drawableWidth, drawableHeight)
+        }
+        let scale = min(Double(drawableWidth) / Double(videoWidth), Double(drawableHeight) / Double(videoHeight))
+        guard scale.isFinite, scale > 0 else {
+            return (drawableWidth, drawableHeight)
+        }
+        let rawW = Int(round(Double(videoWidth) * scale))
+        let rawH = Int(round(Double(videoHeight) * scale))
+        let evenW = min(drawableWidth, max(64, rawW + (rawW % 2)))
+        let evenH = min(drawableHeight, max(64, rawH + (rawH % 2)))
+        return (evenW, evenH)
+    }
+
     static func viewportMatchedUpscaleBudget(
         upscaleBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int),
         drawableWidth: Int,
-        drawableHeight: Int
+        drawableHeight: Int,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        aspectFill: Bool = false
     ) -> (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int) {
-        let drawLong = max(drawableWidth, drawableHeight)
-        let drawShort = min(drawableWidth, drawableHeight)
-        guard drawLong >= 1280 && drawShort >= 720 else { return upscaleBudget }
+        let effectiveViewport = (videoWidth >= 64 && videoHeight >= 64)
+            ? activeVideoViewportPixels(
+                videoWidth: videoWidth,
+                videoHeight: videoHeight,
+                drawableWidth: drawableWidth,
+                drawableHeight: drawableHeight,
+                aspectFill: aspectFill
+            )
+            : (width: drawableWidth, height: drawableHeight)
+        let drawLong = max(effectiveViewport.width, effectiveViewport.height)
+        let drawShort = min(effectiveViewport.width, effectiveViewport.height)
+        guard max(drawableWidth, drawableHeight) >= 1280 && min(drawableWidth, drawableHeight) >= 720 else {
+            return upscaleBudget
+        }
         let cappedLong = min(upscaleBudget.maxLongSide, max(1920, drawLong))
-        let cappedShort = min(upscaleBudget.maxShortSide, max(1080, drawShort))
+        let cappedShort = min(upscaleBudget.maxShortSide, max(800, drawShort))
         return (upscaleBudget.allowSpatialUpscale, cappedLong, cappedShort)
     }
 
@@ -335,8 +373,14 @@ enum VideoEnhancementPlanner: Sendable {
         outputFPS: Double,
         cappedBudget: (allowSpatialUpscale: Bool, maxLongSide: Int, maxShortSide: Int)
     ) -> (width: Int, height: Int)? {
-        let effectiveMaxLong = outputFPS > 95.0 ? min(cappedBudget.maxLongSide, 1920) : cappedBudget.maxLongSide
-        let effectiveMaxShort = outputFPS > 95.0 ? min(cappedBudget.maxShortSide, 1080) : cappedBudget.maxShortSide
+        let isLargeTablet = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+            screenMaxLongSide: max(drawableWidth, drawableHeight),
+            screenMaxShortSide: min(drawableWidth, drawableHeight)
+        )
+        let highFPSLongCap = isLargeTablet ? max(1920, cappedBudget.maxLongSide) : 1920
+        let highFPSShortCap = isLargeTablet ? max(1080, cappedBudget.maxShortSide) : 1080
+        let effectiveMaxLong = outputFPS > 95.0 ? min(cappedBudget.maxLongSide, highFPSLongCap) : cappedBudget.maxLongSide
+        let effectiveMaxShort = outputFPS > 95.0 ? min(cappedBudget.maxShortSide, highFPSShortCap) : cappedBudget.maxShortSide
         guard let outDims = recommendedUpscaleDimensions(
             inputWidth: inputWidth,
             inputHeight: inputHeight,

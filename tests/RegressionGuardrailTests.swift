@@ -411,8 +411,8 @@ final class RegressionGuardrailTests: XCTestCase {
     }
 
     func testStage4IPadLargeScreen2KPlanAndAbundantUpgrade() {
-        // 11 寸 iPad Pro (2388x1668) 解锁 2304x1296 2K 首档
-        let ipadPlan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+        // 11 寸 iPad Pro (2388x1668 / 2420x1668)：剔除必报 -19730 的 2304/1536 假档，全档解锁标准 16:9 [LB1080]/[LB720] 与 VTSR 2.0x 2K 输出
+        let ipadPlan2x = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
             sourceHeight: 1632,
             targetFPS: .x2,
@@ -420,8 +420,82 @@ final class RegressionGuardrailTests: XCTestCase {
             screenMaxLongSide: 2388,
             screenMaxShortSide: 1668
         )
-        XCTAssertEqual(ipadPlan.first?.width, 2304)
-        XCTAssertEqual(ipadPlan.map(\.width), [2304, 1920, 1536, 1280, 960])
+        XCTAssertEqual(ipadPlan2x.map(\.width), [1920, 1280, 960])
+        XCTAssertEqual(ipadPlan2x.map(\.height), [1080, 720, 408])
+        XCTAssertTrue(ipadPlan2x[0].isLetterboxPadded)
+        XCTAssertEqual(ipadPlan2x[0].letterboxActiveHeight, 816)
+        XCTAssertTrue(ipadPlan2x[1].isLetterboxPadded)
+        XCTAssertEqual(ipadPlan2x[1].letterboxActiveHeight, 544)
+
+        // iPad 60fps 与 120fps 不再复用 iPhone 720p/480p 低清表，解锁 1080p 与 120fps VTSR
+        let ipadPlan60 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            targetFPS: .fps60,
+            maxInterpolatedFrames: 3,
+            screenMaxLongSide: 2420,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertEqual(ipadPlan60.map(\.height), [1080, 720, 540])
+
+        let ipadPlan120 = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            targetFPS: .fps120,
+            maxInterpolatedFrames: 4,
+            screenMaxLongSide: 2420,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertEqual(ipadPlan120.map(\.height), [1080, 720, 540])
+        XCTAssertTrue(RemoteOpticalFlowBudgetPlanner.shouldEnableANEVTSuperResolution(
+            targetFPS: .fps120,
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            candidateWidth: 1280,
+            candidateHeight: 720,
+            vtsrDisabledForSession: false,
+            isLargeTabletScreen: true
+        ))
+        let ipadVTSRBounds = RemoteOpticalFlowBudgetPlanner.vtsrTargetOutputBounds(
+            isLargeTabletScreen: true,
+            capTo1080p: false,
+            targetFPS: .x2
+        )
+        XCTAssertEqual(ipadVTSRBounds.maxWidth, 2560)
+        XCTAssertEqual(ipadVTSRBounds.maxHeight, 1440)
+        XCTAssertEqual(ipadVTSRBounds.preferredScale, 2.0, accuracy: 0.01)
+
+        // 本地解码与画布上限在 iPad 11 寸同步解锁
+        let localIPadPlan120 = OpticalFlowResolutionPlanner.buildCandidatePlan(
+            sourceWidth: 3840,
+            sourceHeight: 2160,
+            requestedSpatial2x: false,
+            lowLatencySupported: true,
+            frcSupported: false,
+            maxInterpolatedFrames: 4,
+            screenMaxLongSide: 2388,
+            screenMaxShortSide: 1668
+        )
+        XCTAssertEqual(localIPadPlan120.map(\.height), [1080, 720, 540])
+        XCTAssertEqual(
+            SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(
+                outputFPS: 120.0,
+                allowSpatialUpscale: false,
+                isLargeTabletScreen: true,
+                nativeScreenLongSide: 2420.0
+            ),
+            2420.0
+        )
+
+        // iPad ~10:7 屏 (2388x1668) 播放 16:9 / 宽银幕影片按真实有效视频区封顶，消除黑边区过超分至 2560x1440
+        let ipadActiveVP = VideoEnhancementPlanner.activeVideoViewportPixels(
+            videoWidth: 1280,
+            videoHeight: 692,
+            drawableWidth: 2388,
+            drawableHeight: 1668
+        )
+        XCTAssertEqual(ipadActiveVP.width, 2388)
+        XCTAssertEqual(ipadActiveVP.height, 1292)
 
         // iPhone (2556x1179) 保持 1920x1080 上限不变
         let iphonePlan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
@@ -459,11 +533,16 @@ final class RegressionGuardrailTests: XCTestCase {
             screenMaxShortSide: 1668
         )
         XCTAssertGreaterThanOrEqual(widescreenPlan.count, 2)
-        XCTAssertEqual(widescreenPlan[1].width, 1920)
-        XCTAssertEqual(widescreenPlan[1].height, 1080)
+        XCTAssertEqual(widescreenPlan[0].width, 1920)
+        XCTAssertEqual(widescreenPlan[0].height, 1080)
+        XCTAssertTrue(widescreenPlan[0].isLetterboxPadded)
+        XCTAssertEqual(widescreenPlan[0].letterboxActiveWidth, 1920)
+        XCTAssertEqual(widescreenPlan[0].letterboxActiveHeight, 804)
+        XCTAssertEqual(widescreenPlan[1].width, 1280)
+        XCTAssertEqual(widescreenPlan[1].height, 720)
         XCTAssertTrue(widescreenPlan[1].isLetterboxPadded)
-        XCTAssertEqual(widescreenPlan[1].letterboxActiveWidth, 1920)
-        XCTAssertEqual(widescreenPlan[1].letterboxActiveHeight, 804)
+        XCTAssertEqual(widescreenPlan[1].letterboxActiveWidth, 1280)
+        XCTAssertEqual(widescreenPlan[1].letterboxActiveHeight, 536)
 
         let uhd16by9Plan = RemoteOpticalFlowBudgetPlanner.buildRemoteCandidatePlan(
             sourceWidth: 3840,
@@ -474,9 +553,9 @@ final class RegressionGuardrailTests: XCTestCase {
             screenMaxShortSide: 1668
         )
         XCTAssertGreaterThanOrEqual(uhd16by9Plan.count, 2)
-        XCTAssertEqual(uhd16by9Plan[1].width, 1920)
-        XCTAssertEqual(uhd16by9Plan[1].height, 1080)
-        XCTAssertFalse(uhd16by9Plan[1].isLetterboxPadded)
+        XCTAssertEqual(uhd16by9Plan[0].width, 1920)
+        XCTAssertEqual(uhd16by9Plan[0].height, 1080)
+        XCTAssertFalse(uhd16by9Plan[0].isLetterboxPadded)
 
         let baseParams = VideoEnhancementPlanner.parameters(for: .animation3D, strength: .strong)
         let downsampledBal = VideoEnhancementPlanner.postMetalFXBalancedParameters(

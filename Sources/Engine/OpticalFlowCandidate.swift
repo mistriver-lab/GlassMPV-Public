@@ -41,7 +41,7 @@ struct OpticalFlowCandidate: Hashable, Sendable {
     var displayLabel: String {
         let base: String
         if isLetterboxPadded, let aw = letterboxActiveWidth, let ah = letterboxActiveHeight {
-            base = "\(backend.rawValue) \(aw)×\(ah)[LB1080]"
+            base = "\(backend.rawValue) \(aw)×\(ah)[LB\(height)]"
         } else {
             base = spatial2x
                 ? "\(backend.rawValue) \(width)×\(height)+2×"

@@ -406,13 +406,20 @@ final class MetalVideoEnhancer {
         let fpsCapLong: Int = outputFPS <= 65.0 ? 3840 : 2560
         let fpsCapShort: Int = outputFPS <= 65.0 ? 2160 : 1440
 
-        let drawLong = max(drawableWidth, drawableHeight)
-        let drawShort = min(drawableWidth, drawableHeight)
+        let activeViewport = VideoEnhancementPlanner.activeVideoViewportPixels(
+            videoWidth: inputWidth,
+            videoHeight: inputHeight,
+            drawableWidth: drawableWidth,
+            drawableHeight: drawableHeight,
+            aspectFill: false
+        )
+        let drawLong = max(activeViewport.width, activeViewport.height)
+        let drawShort = min(activeViewport.width, activeViewport.height)
         let maxLongSide: Int
         let maxShortSide: Int
-        if drawLong >= 1280 && drawShort >= 720 {
+        if max(drawableWidth, drawableHeight) >= 1280 && min(drawableWidth, drawableHeight) >= 720 {
             maxLongSide = min(fpsCapLong, max(1920, drawLong))
-            maxShortSide = min(fpsCapShort, max(1080, drawShort))
+            maxShortSide = min(fpsCapShort, max(800, drawShort))
         } else {
             maxLongSide = fpsCapLong
             maxShortSide = fpsCapShort
@@ -694,7 +701,14 @@ final class MetalVideoEnhancer {
             ? "原画高刷直绘"
             : (isPassthroughDraw ? (preset == .off ? "原画直绘" : "原画对比直绘") : "\(preset.rawValue) 直绘")
 
-        let cappedBudget = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(upscaleBudget: upscaleBudget, drawableWidth: drawable.texture.width, drawableHeight: drawable.texture.height)
+        let cappedBudget = VideoEnhancementPlanner.viewportMatchedUpscaleBudget(
+            upscaleBudget: upscaleBudget,
+            drawableWidth: drawable.texture.width,
+            drawableHeight: drawable.texture.height,
+            videoWidth: srcW,
+            videoHeight: srcH,
+            aspectFill: aspectFill
+        )
         if !isPassthroughDraw,
            (isDrawableEDR ? (yuvFormats != nil) : (is8BitBiPlanar || isBGRA)),
            (params.wantsSpatialUpscale || autoOpticalFlowUpscale || (preset == .animeLineArt && animeTier != .lite)),
@@ -925,34 +939,13 @@ final class MetalVideoEnhancer {
 
         var usedDirectDrawPath = false
         if let bgraTex = renderedBGRAInput {
-            let detailPipeline = isDrawableEDR ? displayBGRADetailRenderPipelineEDR : displayBGRADetailRenderPipeline
-            if compareMode != .original,
-               (preset != .off || wantsAutoMetalFX),
-               let detailPipeline,
-               let prevRaw = detailPrevRawBuffer,
-               let currRaw = detailCurrRawBuffer,
-               let prevRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
-               let currRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
-               let prevRawY = makeTexture(from: prevRaw, pixelFormat: prevRawFmts.y, plane: 0, cache: textureCache),
-               let currRawY = makeTexture(from: currRaw, pixelFormat: currRawFmts.y, plane: 0, cache: textureCache) {
-                uniforms.detailInjectStrength = 0.55
-                uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
-                uniforms.rawIsVideoRange = currRawFmts.isVideoRange
-                uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
-                renderEncoder.setRenderPipelineState(detailPipeline)
-                renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
-                renderEncoder.setFragmentTexture(bgraTex, index: 0)
-                renderEncoder.setFragmentTexture(prevRawY, index: 1)
-                renderEncoder.setFragmentTexture(currRawY, index: 2)
-                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-                renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            } else {
-                renderEncoder.setRenderPipelineState(bgraPipeline)
-                renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
-                renderEncoder.setFragmentTexture(bgraTex, index: 0)
-                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
-                renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
+            encodeBGRAOutputDraw(
+                renderEncoder: renderEncoder, bgraPipeline: bgraPipeline, isDrawableEDR: isDrawableEDR,
+                compareMode: compareMode, preset: preset, wantsAutoMetalFX: wantsAutoMetalFX,
+                bgraTex: bgraTex, detailPrevRawBuffer: detailPrevRawBuffer, detailCurrRawBuffer: detailCurrRawBuffer,
+                detailPhase: detailPhase, textureCache: textureCache,
+                vertexUniforms: &vertexUniforms, uniforms: &uniforms
+            )
         } else if let yuvFormats,
                   let yTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.y, plane: 0, cache: textureCache),
                   let uvTex = makeTexture(from: sourceBuffer, pixelFormat: yuvFormats.uv, plane: 1, cache: textureCache) {

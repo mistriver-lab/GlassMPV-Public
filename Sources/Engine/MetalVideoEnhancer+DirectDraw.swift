@@ -76,6 +76,51 @@ extension MetalVideoEnhancer {
         }
     }
 
+    func encodeBGRAOutputDraw(
+        renderEncoder: MTLRenderCommandEncoder,
+        bgraPipeline: MTLRenderPipelineState,
+        isDrawableEDR: Bool,
+        compareMode: VideoEnhancementCompareMode,
+        preset: VideoEnhancementPreset,
+        wantsAutoMetalFX: Bool,
+        bgraTex: MTLTexture,
+        detailPrevRawBuffer: CVPixelBuffer?,
+        detailCurrRawBuffer: CVPixelBuffer?,
+        detailPhase: Float,
+        textureCache: CVMetalTextureCache,
+        vertexUniforms: inout MetalDisplayVertexUniforms,
+        uniforms: inout MetalEnhanceUniforms
+    ) {
+        let detailPipeline = isDrawableEDR ? displayBGRADetailRenderPipelineEDR : displayBGRADetailRenderPipeline
+        if compareMode != .original,
+           (preset != .off || wantsAutoMetalFX),
+           let detailPipeline,
+           let prevRaw = detailPrevRawBuffer,
+           let currRaw = detailCurrRawBuffer,
+           let prevRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(prevRaw)),
+           let currRawFmts = Self.biPlanarMetalFormats(for: CVPixelBufferGetPixelFormatType(currRaw)),
+           let prevRawY = makeTexture(from: prevRaw, pixelFormat: prevRawFmts.y, plane: 0, cache: textureCache),
+           let currRawY = makeTexture(from: currRaw, pixelFormat: currRawFmts.y, plane: 0, cache: textureCache) {
+            uniforms.detailInjectStrength = 0.55
+            uniforms.detailPhase = max(0.0, min(1.0, detailPhase))
+            uniforms.rawIsVideoRange = currRawFmts.isVideoRange
+            uniforms.rawTransferMode = Self.transferModeCode(on: currRaw)
+            renderEncoder.setRenderPipelineState(detailPipeline)
+            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+            renderEncoder.setFragmentTexture(bgraTex, index: 0)
+            renderEncoder.setFragmentTexture(prevRawY, index: 1)
+            renderEncoder.setFragmentTexture(currRawY, index: 2)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        } else {
+            renderEncoder.setRenderPipelineState(bgraPipeline)
+            renderEncoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<MetalDisplayVertexUniforms>.size, index: 0)
+            renderEncoder.setFragmentTexture(bgraTex, index: 0)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalEnhanceUniforms>.size, index: 0)
+            renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+    }
+
     func encodeYUVDirectDraw(
         renderEncoder: MTLRenderCommandEncoder,
         yuvPipeline: MTLRenderPipelineState,

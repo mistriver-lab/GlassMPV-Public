@@ -283,6 +283,31 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     var prebufferFrameTarget = 6
     var remoteInterpolationActiveFlag: Bool = false
     var ffmpegVideoWidthSnapshot: Int = 0
+    var cachedScreenLongSidePx: Int = 2304
+    var cachedScreenShortSidePx: Int = 1296
+
+    func refreshCachedScreenNativeBounds(from container: SampleBufferDisplayContainerView? = nil) {
+        let nativeSize = (container ?? displayContainer)?.window?.windowScene?.screen.nativeBounds.size
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.screen.nativeBounds.size
+        guard let nativeSize else { return }
+        let longPx = max(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
+        let shortPx = min(Int(nativeSize.width.rounded()), Int(nativeSize.height.rounded()))
+        if longPx >= 640 && shortPx >= 480 {
+            bufferLock.lock()
+            cachedScreenLongSidePx = longPx
+            cachedScreenShortSidePx = shortPx
+            bufferLock.unlock()
+        }
+    }
+
+    func snapshotCachedScreenBounds() -> (longSide: Int, shortSide: Int) {
+        bufferLock.lock()
+        let pair = (cachedScreenLongSidePx, cachedScreenShortSidePx)
+        bufferLock.unlock()
+        return pair
+    }
 
     weak var displayContainer: SampleBufferDisplayContainerView?
     weak var displayLayer: AVSampleBufferDisplayLayer?
@@ -310,9 +335,16 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
     @MainActor
     func attach(to container: SampleBufferDisplayContainerView) {
         self.displayContainer = container
+        refreshCachedScreenNativeBounds(from: container)
         container.onProMotionTick = { [weak self] in self?.onDisplayTick() }
-        container.onProMotionLinkStateChanged = { [weak self] in self?.syncDisplayLinkState() }
-        container.onLayoutBoundsChanged = { [weak self] in self?.refreshDisplayedFrameForQualityChange() }
+        container.onProMotionLinkStateChanged = { [weak self] in
+            self?.refreshCachedScreenNativeBounds()
+            self?.syncDisplayLinkState()
+        }
+        container.onLayoutBoundsChanged = { [weak self] in
+            self?.refreshCachedScreenNativeBounds()
+            self?.refreshDisplayedFrameForQualityChange()
+        }
         container.applyVideoTransform(videoTransform)
         container.setAspectFill(isAspectFill)
         container.setEDREnabled(isEDREnabled)
@@ -1409,6 +1441,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         token: UUID
     ) {
 #if !targetEnvironment(simulator)
+        refreshCachedScreenNativeBounds()
         let safeW = max(width, 2)
         let safeH = max(height, 2)
         Task.detached(priority: .high) { [weak self] in
@@ -1598,7 +1631,14 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             var currentTier: OpticalFlowTargetFPS? = startingTier
 
             while let tier = currentTier {
-                let tierSpatial2x = spatial2x && tier.allowsSpatial2x && !SuperResolutionPolicy.isAlready4K(width: width, height: height)
+                let screenBounds = snapshotCachedScreenBounds()
+                let isLargeTablet = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+                    screenMaxLongSide: screenBounds.longSide,
+                    screenMaxShortSide: screenBounds.shortSide
+                )
+                let tierSpatial2x = spatial2x
+                    && tier.allowsSpatial2x
+                    && (!SuperResolutionPolicy.isAlready4K(width: width, height: height) || isLargeTablet)
                 let tierCandidates = buildCandidatePlanForDevice(
                     sourceWidth: width,
                     sourceHeight: height,
@@ -1648,10 +1688,13 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 }
             }
 
+            let screenBoundsForDecode = snapshotCachedScreenBounds()
             let targetDecodeDims = OpticalFlowResolutionPlanner.recommendedDecodeDimensions(
                 sourceWidth: width,
                 sourceHeight: height,
-                forOpticalFlow: true
+                forOpticalFlow: true,
+                screenMaxLongSide: screenBoundsForDecode.longSide,
+                screenMaxShortSide: screenBoundsForDecode.shortSide
             )
             let resolvedPixFmtString = Self.fourCCString(activated.pixelFormat)
             let initialForceNorm = (width != activated.candidate.width || height != activated.candidate.height)
@@ -1670,7 +1713,13 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
                 }
             }
 
-            let initialSpatial2x = spatial2x && resolvedTier.allowsSpatial2x && !SuperResolutionPolicy.isAlready4K(width: width, height: height)
+            let isLargeTabletInit = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+                screenMaxLongSide: screenBoundsForDecode.longSide,
+                screenMaxShortSide: screenBoundsForDecode.shortSide
+            )
+            let initialSpatial2x = spatial2x
+                && resolvedTier.allowsSpatial2x
+                && (!SuperResolutionPolicy.isAlready4K(width: width, height: height) || isLargeTabletInit)
             let state = OpticalFlowPipelineState(
                 configuration: activated.configuration,
                 processor: activated.processor,
@@ -2434,12 +2483,20 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             if allowMetalBuffer,
                (activeCompareMode != .original || wantsHighFPSMetalPassthrough),
                let container = displayContainer {
+                refreshCachedScreenNativeBounds(from: container)
+                let screenBounds = snapshotCachedScreenBounds()
+                let isLargeTablet = OpticalFlowResolutionPlanner.isLargeTabletDisplay(
+                    screenMaxLongSide: screenBounds.longSide,
+                    screenMaxShortSide: screenBounds.shortSide
+                )
                 let allowMetalCapRaise = isDownsampledOpticalFlow
                     || (isInterpolationEnabled && origLong > 1920)
                     || ((videoEnhancementPreset == .lowResSuperRes || videoEnhancementPreset == .animeLineArt) && upscaleBudget.allowSpatialUpscale)
                 let metalCap = SampleBufferDisplayContainerView.recommendedMetalMaxLongSide(
                     outputFPS: liveOutputFPS,
-                    allowSpatialUpscale: allowMetalCapRaise
+                    allowSpatialUpscale: allowMetalCapRaise,
+                    isLargeTabletScreen: isLargeTablet,
+                    nativeScreenLongSide: CGFloat(screenBounds.longSide)
                 )
                 container.updateMetalMaxLongSide(metalCap)
                 let edrConfig = resolveMetalEDRConfig(for: buffer)
@@ -2852,6 +2909,7 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         let preferFRC = false
         let maxInterp = max(1, targetFPS.maxInterpolatedFramesPerPair(sourceFPS: sourceFPS))
         let allowSpatial = requestedSpatial2x && targetFPS.allowsSpatial2x
+        let screenBounds = snapshotCachedScreenBounds()
         let plan = OpticalFlowResolutionPlanner.buildCandidatePlan(
             sourceWidth: sourceWidth,
             sourceHeight: sourceHeight,
@@ -2861,7 +2919,9 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
             lowLatencyBounds: llBounds,
             frcBounds: frcBounds,
             preferFRC: preferFRC,
-            maxInterpolatedFrames: maxInterp
+            maxInterpolatedFrames: maxInterp,
+            screenMaxLongSide: screenBounds.longSide,
+            screenMaxShortSide: screenBounds.shortSide
         )
         let labels = plan.map(\.displayLabel).joined(separator: ", ")
         logAsync("[ane] 双后端探测: target=\(targetFPS.shortBadge)(preferFRC=\(preferFRC), maxInterp=\(maxInterp)), LowLatency=\(lowLatencySupported)(bounds=\(Self.formatDimensionBounds(llBounds))), FRC=\(frcSupported)(bounds=\(Self.formatDimensionBounds(frcBounds))), 候选=[\(labels)]")
@@ -3655,43 +3715,6 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         return pool
     }
 
-    func normalizeSourceBufferIfNeeded(
-        _ buffer: CVPixelBuffer,
-        targetWidth: Int,
-        targetHeight: Int,
-        targetPixelFormat: OSType,
-        forceNormalize: Bool,
-        transferSession: VTPixelTransferSession?,
-        pool: CVPixelBufferPool?
-    ) -> CVPixelBuffer {
-        let currentW = CVPixelBufferGetWidth(buffer)
-        let currentH = CVPixelBufferGetHeight(buffer)
-        let currentFmt = CVPixelBufferGetPixelFormatType(buffer)
-        let hasIOSurface = CVPixelBufferGetIOSurface(buffer) != nil
-        if !forceNormalize
-            && currentW == targetWidth
-            && currentH == targetHeight
-            && currentFmt == targetPixelFormat
-            && hasIOSurface {
-            return buffer
-        }
-        guard let transferSession, let pool else {
-            return buffer
-        }
-        var normalizedOpt: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &normalizedOpt) == kCVReturnSuccess,
-              let normalized = normalizedOpt else {
-            return buffer
-        }
-        CVBufferPropagateAttachments(buffer, normalized)
-        let status = VTPixelTransferSessionTransferImage(transferSession, from: buffer, to: normalized)
-        if status == noErr {
-            CVBufferPropagateAttachments(buffer, normalized)
-            return normalized
-        }
-        return buffer
-    }
-
     func makeDestinationPool(
         configuration: ActiveOpticalFlowConfiguration,
         fallbackWidth: Int,
@@ -3741,47 +3764,5 @@ final class OpticalFlowPlayerController: ObservableObject, PlaybackBackendContro
         }
         return pool
     }
-
-    func scaleIfNeeded(
-        _ sourceBuffer: CVPixelBuffer,
-        spatial2x: Bool,
-        transferSession: VTPixelTransferSession?,
-        pool: CVPixelBufferPool
-    ) -> CVPixelBuffer {
-        guard spatial2x, let transferSession else {
-            return sourceBuffer
-        }
-        var scaledBuffer: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &scaledBuffer) == kCVReturnSuccess,
-              let destBuffer = scaledBuffer else {
-            return sourceBuffer
-        }
-        CVBufferPropagateAttachments(sourceBuffer, destBuffer)
-        let status = VTPixelTransferSessionTransferImage(transferSession, from: sourceBuffer, to: destBuffer)
-        if status == noErr {
-            CVBufferPropagateAttachments(sourceBuffer, destBuffer)
-            return destBuffer
-        }
-        return sourceBuffer
-    }
 #endif
-
-    @MainActor
-    func updateBufferedDurationFromAVPlayerItem(_ item: AVPlayerItem?, currentSeconds: Double) {
-        let ranges = item?.loadedTimeRanges.map(\.timeRangeValue) ?? []
-        var maxBufferedEnd = 0.0
-        for range in ranges {
-            let start = range.start.seconds
-            let end = start + range.duration.seconds
-            guard start.isFinite, end.isFinite else { continue }
-            if currentSeconds >= start - 0.5 && currentSeconds <= end + 0.5 {
-                maxBufferedEnd = max(maxBufferedEnd, end)
-            } else if end > maxBufferedEnd && maxBufferedEnd == 0 {
-                maxBufferedEnd = end
-            }
-        }
-        let itemDur = item?.duration.seconds ?? 0
-        let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : self.duration
-        self.bufferedDurationSeconds = validDur > 0 ? min(validDur, max(0, maxBufferedEnd)) : max(0, maxBufferedEnd)
-    }
 }
