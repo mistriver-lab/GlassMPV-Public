@@ -939,11 +939,12 @@ final class GlassExtensionInstance: @unchecked Sendable {
         ctx.setObject(clearTimeoutBlock, forKeyedSubscript: "clearTimeout" as NSString)
 
         let btoaBlock: @convention(block) (String) -> String = { raw in
-            Data(raw.utf8).base64EncodedString()
+            let data = raw.data(using: .isoLatin1) ?? Data(raw.utf8)
+            return data.base64EncodedString()
         }
         let atobBlock: @convention(block) (String) -> String = { b64 in
             guard let d = Data(base64Encoded: b64) else { return "" }
-            return String(data: d, encoding: .utf8) ?? ""
+            return String(data: d, encoding: .isoLatin1) ?? ""
         }
         ctx.setObject(btoaBlock, forKeyedSubscript: "btoa" as NSString)
         ctx.setObject(atobBlock, forKeyedSubscript: "atob" as NSString)
