@@ -658,7 +658,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         preparedFormat: OSType
     )?
     private var phaseScheduler: OpticalFlowPhaseScheduler
-    private var budgetGuard = OpticalFlowBudgetGuard(
+    var budgetGuard = OpticalFlowBudgetGuard(
         windowSize: 10,
         overloadRatioThreshold: 0.86,
         consecutiveOverloadWindowsRequired: 2,
@@ -1042,7 +1042,7 @@ final class RemoteStreamOpticalFlowWorker: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func clearPendingInputsForTransition() {
+    func clearPendingInputsForTransition() {
         lock.lock()
         pendingInputs.removeAll(keepingCapacity: true)
         droppedInputCounter = 0
