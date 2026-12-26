@@ -505,6 +505,44 @@ final class GlassExtensionRuntimeTests: XCTestCase {
         XCTAssertFalse(hasJS)
         await registry.updateAudioInstances([])
     }
+
+    func testOrderedExecutionSlotsPreserveInterleavedJSAndNativeOrder() async throws {
+        func makeInstance(id: String) throws -> GlassExtensionInstance {
+            let json = """
+            {
+              "id": "\(id)",
+              "name": "\(id)",
+              "version": "1.0.0",
+              "main": "index.js",
+              "sources": [{ "id": "\(id)", "requires": ["playback.audio@1"] }]
+            }
+            """
+            let manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: Data(json.utf8))
+            return GlassExtensionInstance(
+                manifest: manifest,
+                entries: ["index.js": Data("module.exports.activate=function(){};".utf8)]
+            )
+        }
+
+        let jsA = try makeInstance(id: "thirdparty-js-a")
+        let bili = try makeInstance(id: "glassmusic-audio-bilibili")
+        let jsB = try makeInstance(id: "thirdparty-js-b")
+
+        let registry = GlassExtensionAudioRegistry.shared
+        await registry.updateAudioInstances([
+            (id: "thirdparty-js-b", priority: 2, instance: jsB),
+            (id: "thirdparty-js-a", priority: 0, instance: jsA),
+            (id: "glassmusic-audio-bilibili", priority: 1, instance: bili),
+        ])
+
+        let slots = await registry.orderedExecutionSlots()
+        XCTAssertEqual(slots, [
+            .jsExtension(id: "thirdparty-js-a"),
+            .native(.bilibili),
+            .jsExtension(id: "thirdparty-js-b"),
+        ])
+        await registry.updateAudioInstances([])
+    }
 }
 
 private extension Data {

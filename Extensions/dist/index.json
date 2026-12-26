@@ -10,40 +10,10 @@
       "url": "./glassmusic-audio-bilibili.glassplugin",
       "sha256": "c3d294db7ca54ace12857881a431c696fbcfd937cf2e62b247d7825881a94ed6",
       "channel": "stable",
-      "tag": "自研免登录音源"
-    },
-    {
-      "id": "glassmusic-audio-meting",
-      "name": "Meting 多平台聚合音源",
-      "version": "1.0.0",
-      "description": "启用 GlassMusic 原生 Meting 公共多平台聚合解析通道，适合华语流行曲库补充与故障兜底。",
-      "author": "GlassMusic",
-      "url": "./glassmusic-audio-meting.glassplugin",
-      "sha256": "84c61324d691513d2570771766b2dcbecc55a096972f2e61c732f85a5391421c",
-      "channel": "stable",
-      "tag": "自研免登录音源"
-    },
-    {
-      "id": "glassmusic-audio-netease",
-      "name": "网易云直出音源",
-      "version": "1.0.0",
-      "description": "启用 GlassMusic 原生网易云音乐曲目直出解析与多源候选匹配，自动配合 4 层探活过滤 30 秒试听片段。",
-      "author": "GlassMusic",
-      "url": "./glassmusic-audio-netease.glassplugin",
-      "sha256": "9a70498bf1de791d2fe63bf4462d1f95fe82f2a75ac5604fd6325f9101d61b6a",
-      "channel": "stable",
-      "tag": "自研免登录音源"
-    },
-    {
-      "id": "glassmusic-audio-piped",
-      "name": "Piped 海外镜像音源",
-      "version": "1.0.0",
-      "description": "启用 GlassMusic 原生 Piped 海外多实例音频镜像与 Spotube 置信度打分，作为 YouTube 直连受限时的海外曲库兜底。",
-      "author": "GlassMusic",
-      "url": "./glassmusic-audio-piped.glassplugin",
-      "sha256": "d2890f2c1c882ca8abe8a35e621b878d8a98ba7152471812275cb0ed71e8e8a7",
-      "channel": "stable",
-      "tag": "自研免登录音源"
+      "category": "audio",
+      "tag": "主力推荐音源",
+      "recommended": true,
+      "deprecated": false
     },
     {
       "id": "glassmusic-audio-youtube",
@@ -54,29 +24,66 @@
       "url": "./glassmusic-audio-youtube.glassplugin",
       "sha256": "5e1199d578d75a4e1d3d07a9725490567b7be2827a49effbe1b67d18abee45a7",
       "channel": "stable",
-      "tag": "自研免登录音源"
+      "category": "audio",
+      "tag": "主力推荐音源",
+      "recommended": true,
+      "deprecated": false
+    },
+    {
+      "id": "glassmusic-audio-netease",
+      "name": "网易云直出音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生网易云音乐曲目直出解析与多源候选匹配，自动配合 4 层探活过滤 30 秒试听片段。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-netease.glassplugin",
+      "sha256": "9a70498bf1de791d2fe63bf4462d1f95fe82f2a75ac5604fd6325f9101d61b6a",
+      "channel": "stable",
+      "category": "audio",
+      "tag": "原生增强音源",
+      "recommended": false,
+      "deprecated": false
+    },
+    {
+      "id": "glassmusic-audio-meting",
+      "name": "Meting 多平台聚合音源",
+      "version": "1.0.0",
+      "description": "启用 GlassMusic 原生 Meting 公共多平台聚合解析通道，适合华语流行曲库补充与故障兜底。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-audio-meting.glassplugin",
+      "sha256": "84c61324d691513d2570771766b2dcbecc55a096972f2e61c732f85a5391421c",
+      "channel": "stable",
+      "category": "audio",
+      "tag": "原生增强音源",
+      "recommended": false,
+      "deprecated": false
     },
     {
       "id": "glassmusic-aggregator",
       "name": "GlassMusic 聚合音源",
       "version": "1.2.0",
-      "description": "GlassMusic 自研免登录聚合音源：内置 Bilibili（优先直连 MP4 / 标准 AAC）与 YouTube InnerTube 双通道，支持在扩展中心自定义内部优先顺序与故障自动切换。",
+      "description": "轻量 JS 双通道聚合音源（内置 Bilibili + YouTube），与 B站/YouTube 原生增强音源功能重叠，建议二选一（优先推荐安装原生增强音源）。",
       "author": "GlassMusic",
       "url": "./glassmusic-aggregator.glassplugin",
-      "sha256": "040e2021e3d9f0834bc9dc7e746208b36e34c1f69b3a47b3f86cc533d7efbbcf",
+      "sha256": "28d7aac2f17292f944e3d33392be210ba66430bff82043b9485e8f2a38d7df50",
       "channel": "stable",
-      "tag": "自研免登录音源"
+      "category": "audio",
+      "tag": "轻量聚合兜底",
+      "recommended": false,
+      "deprecated": false
     },
     {
-      "id": "glassmusic-platform-bilibili",
-      "name": "Bilibili 平台扩展",
+      "id": "glassmusic-audio-piped",
+      "name": "Piped 海外镜像音源",
       "version": "1.0.0",
-      "description": "启用 Bilibili 账号登录与个人收藏夹歌单同步（仅提供账号与歌单目录，播放由独立音源扩展承接）。",
+      "description": "启用 GlassMusic 原生 Piped 海外多实例音频镜像与 Spotube 置信度打分，作为 YouTube 直连受限时的海外曲库兜底。",
       "author": "GlassMusic",
-      "url": "./glassmusic-platform-bilibili.glassplugin",
-      "sha256": "83539a7d5df3e113baceb26618a3af233ebee1f017e283db007abf8024af8762",
-      "channel": "stable",
-      "tag": "平台登录与首页"
+      "url": "./glassmusic-audio-piped.glassplugin",
+      "sha256": "d2890f2c1c882ca8abe8a35e621b878d8a98ba7152471812275cb0ed71e8e8a7",
+      "channel": "experimental",
+      "category": "audio",
+      "tag": "备用镜像（不稳定）",
+      "recommended": false,
+      "deprecated": true
     },
     {
       "id": "glassmusic-platform-netease",
@@ -87,18 +94,10 @@
       "url": "./glassmusic-platform-netease.glassplugin",
       "sha256": "12a0e2436b831e3f3d24d431c9bc728c6b4db2a1fbbf311a72097b66ca5c4dfd",
       "channel": "stable",
-      "tag": "平台登录与首页"
-    },
-    {
-      "id": "glassmusic-platform-qishui",
-      "name": "汽水音乐平台扩展",
-      "version": "1.0.0",
-      "description": "启用汽水音乐首页频道、抖音统一账号登录与收藏歌单同步（仅提供平台目录与登录，播放由独立音源扩展承接）。",
-      "author": "GlassMusic",
-      "url": "./glassmusic-platform-qishui.glassplugin",
-      "sha256": "f6d79e97466893aa03e2cfb0dc69f90563707b34b6df960b2f203da56841cbd9",
-      "channel": "stable",
-      "tag": "平台登录与首页"
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
     },
     {
       "id": "glassmusic-platform-qqmusic",
@@ -109,7 +108,24 @@
       "url": "./glassmusic-platform-qqmusic.glassplugin",
       "sha256": "0a24185a37a56649e3a8d0ec89547cb16691c79e32d2c502bd65e955bcc90719",
       "channel": "stable",
-      "tag": "平台登录与首页"
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
+    },
+    {
+      "id": "glassmusic-platform-qishui",
+      "name": "汽水音乐平台扩展",
+      "version": "1.0.0",
+      "description": "启用汽水音乐首页频道、抖音统一账号登录与收藏歌单同步（仅提供平台目录与登录，播放由独立音源扩展承接）。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-platform-qishui.glassplugin",
+      "sha256": "f6d79e97466893aa03e2cfb0dc69f90563707b34b6df960b2f203da56841cbd9",
+      "channel": "stable",
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
     },
     {
       "id": "glassmusic-platform-spotify",
@@ -120,7 +136,10 @@
       "url": "./glassmusic-platform-spotify.glassplugin",
       "sha256": "251b140ac583ae69683d40356e93a96be36811b72b7bfba5f82133908838f3f1",
       "channel": "stable",
-      "tag": "平台登录与首页"
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
     },
     {
       "id": "glassmusic-platform-youtube",
@@ -131,7 +150,24 @@
       "url": "./glassmusic-platform-youtube.glassplugin",
       "sha256": "572af143b5c0cca970878c920e42dc57c17c3d977c8fc008a2ca4f0b8107d4d8",
       "channel": "stable",
-      "tag": "平台登录与首页"
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
+    },
+    {
+      "id": "glassmusic-platform-bilibili",
+      "name": "Bilibili 平台扩展",
+      "version": "1.0.0",
+      "description": "启用 Bilibili 账号登录与个人收藏夹歌单同步（仅提供账号与歌单目录，播放由独立音源扩展承接）。",
+      "author": "GlassMusic",
+      "url": "./glassmusic-platform-bilibili.glassplugin",
+      "sha256": "83539a7d5df3e113baceb26618a3af233ebee1f017e283db007abf8024af8762",
+      "channel": "stable",
+      "category": "platform",
+      "tag": "平台登录与首页",
+      "recommended": false,
+      "deprecated": false
     }
   ]
 }

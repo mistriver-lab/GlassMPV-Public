@@ -61,7 +61,7 @@ enum AudioService {
 
     /// Resolves playable audio via:
     /// 1) User-pinned source (Spotube-style remembered alternative source)
-    /// 2) Configurable priority order from `AudioSourcePriorityStore` (default: YouTube Music -> Bilibili DASH -> NetEase)
+    /// 2) User-ordered extension execution slots from `GlassExtensionAudioRegistry` (pure-shell gate)
     /// Every remote stream passes HTTP Range validation & strict anti-instrumental filtering.
     static func resolve(
         _ track: Track,
@@ -73,8 +73,8 @@ enum AudioService {
             return ResolvedAudio(url: direct, source: .custom, format: .mp3, providerDetail: "direct", headers: [:])
         }
 
-        let installedAudioSources = await GlassExtensionAudioRegistry.shared.orderedAudioSources()
-        let installedAudioSet = Set(installedAudioSources)
+        let installedSlots = await GlassExtensionAudioRegistry.shared.orderedExecutionSlots()
+        let installedAudioSet = Set(installedSlots.map(\.resolvedSource))
 
         // Step 1: Try user-pinned source first (pure-shell: only honor installed audio extensions or custom resolver)
         if let pinned = PinnedSourceStore.pinned(for: track),
@@ -119,11 +119,15 @@ enum AudioService {
         // Pure-shell playback gate: ZERO built-in audio sources run unless the user explicitly installs
         // and enables the corresponding standalone audio extension (native-backed or JS/Coda) or custom resolver.
         let allowOverseas = NetworkRegionDetector.canUseOverseas
-        let effectiveExtensionOrder = YouTubeStreamCircuitBreaker.effectiveSourceOrder(
-            installedAudioSources,
-            isDemoted: YouTubeStreamCircuitBreaker.shared.isDemoted()
-        )
-        var eligibleSources = effectiveExtensionOrder.filter { source in
+        var effectiveSlots = installedSlots
+        if YouTubeStreamCircuitBreaker.shared.isDemoted(),
+           let ytIdx = effectiveSlots.firstIndex(of: .native(.youtube)),
+           effectiveSlots.count > 1 {
+            let ytSlot = effectiveSlots.remove(at: ytIdx)
+            effectiveSlots.append(ytSlot)
+        }
+        var eligibleSlots = effectiveSlots.filter { slot in
+            let source = slot.resolvedSource
             if excludingSources.contains(source) { return false }
             if !allowOverseas && (source == .youtube || source == .piped) { return false }
             if source == .demo || source == .local { return false }
@@ -131,11 +135,11 @@ enum AudioService {
         }
         if CustomResolverConfig.isConfigured,
            !excludingSources.contains(.custom),
-           !eligibleSources.contains(.custom) {
-            eligibleSources.append(.custom)
+           !eligibleSlots.contains(.native(.custom)) {
+            eligibleSlots.append(.native(.custom))
         }
-        guard !eligibleSources.isEmpty else {
-            if installedAudioSources.isEmpty && !CustomResolverConfig.isConfigured {
+        guard !eligibleSlots.isEmpty else {
+            if installedSlots.isEmpty && !CustomResolverConfig.isConfigured {
                 await AudioDiagnosticsStore.shared.recordFailure(
                     provider: "纯空壳模式",
                     reason: "尚未安装播放音源扩展，请前往「扩展中心」安装后再播放"
@@ -144,27 +148,27 @@ enum AudioService {
             return nil
         }
 
-        // BestOfferMemory fast-lane: if we already verified a winning source for this track,
-        // promote it to slot 0 (0s launch) while keeping staggered hedging intact so we never stall.
-        let orderedSources: [ResolvedSource]
+        // BestSourceMemory fast-lane: if we already verified a winning source for this track,
+        // promote its slot to slot 0 (0s launch) while keeping staggered hedging intact so we never stall.
+        let orderedSlots: [AudioExecutionSlot]
         if let remembered = await BestSourceMemory.shared.preferredSource(for: track),
-           let idx = eligibleSources.firstIndex(of: remembered),
+           let idx = eligibleSlots.firstIndex(where: { $0.resolvedSource == remembered }),
            idx > 0 {
-            var promoted = eligibleSources
+            var promoted = eligibleSlots
             promoted.remove(at: idx)
-            promoted.insert(remembered, at: 0)
-            orderedSources = promoted
+            promoted.insert(eligibleSlots[idx], at: 0)
+            orderedSlots = promoted
         } else {
-            orderedSources = eligibleSources
+            orderedSlots = eligibleSlots
         }
 
         let startClock = ContinuousClock.now
 
         // Staggered Hedged Parallel Racing:
-        // Launch highest-priority (or BestSourceMemory-promoted) source immediately (0s). If it hasn't resolved
-        // within 1.8s, concurrently hedge with the next source(s) so a slow fallback never blocks playback.
+        // Launch highest-priority (or BestSourceMemory-promoted) slot immediately (0s). If it hasn't resolved
+        // within 1.8s, concurrently hedge with the next slot(s) so a slow fallback never blocks playback.
         return await withTaskGroup(of: ResolvedAudio?.self) { group in
-            for (index, source) in orderedSources.enumerated() {
+            for (index, slot) in orderedSlots.enumerated() {
                 let delaySeconds: Double
                 switch index {
                 case 0: delaySeconds = 0.0
@@ -177,13 +181,24 @@ enum AudioService {
                         try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
                         if Task.isCancelled { return nil }
                     }
-                    return await resolveSingleSource(
-                        source,
-                        track: track,
-                        query: query,
-                        resolvedVideoID: resolvedVideoID,
-                        excludingExtensionChannels: excludingExtensionChannels
-                    )
+                    switch slot {
+                    case .native(let source):
+                        return await resolveSingleSource(
+                            source,
+                            track: track,
+                            query: query,
+                            resolvedVideoID: resolvedVideoID,
+                            excludingExtensionChannels: excludingExtensionChannels
+                        )
+                    case .jsExtension(let extID):
+                        return await withTimeout(seconds: 18.0, operation: {
+                            await GlassExtensionAudioRegistry.shared.resolveAudio(
+                                extensionID: extID,
+                                track: track,
+                                excludedChannels: excludingExtensionChannels
+                            )
+                        }) ?? nil
+                    }
                 }
             }
             for await candidate in group {

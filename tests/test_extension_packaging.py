@@ -85,7 +85,8 @@ def test_build_extensions_packages_zero_login_aggregator():
     for ext_id in expected_native_audio:
         assert ext_id in entries, f"Missing native audio extension {ext_id}"
         entry = entries[ext_id]
-        assert entry["tag"] == "自研免登录音源"
+        assert entry["category"] == "audio"
+        assert entry["tag"] in {"主力推荐音源", "原生增强音源", "备用镜像（不稳定）"}
         pkg_path = dist_dir / f"{ext_id}.glassplugin"
         assert pkg_path.exists()
         assert entry["sha256"] == hashlib.sha256(pkg_path.read_bytes()).hexdigest()
@@ -98,3 +99,13 @@ def test_build_extensions_packages_zero_login_aggregator():
             }
             assert "playback.audio@1" in reqs
             assert "auth@1" not in reqs
+
+    # Verify structured ordering: all audio extensions appear before platform extensions
+    categories = [item["category"] for item in index["plugins"]]
+    assert categories.index("platform") > max(
+        i for i, c in enumerate(categories) if c == "audio"
+    )
+    assert entries["glassmusic-audio-bilibili"]["recommended"] is True
+    assert entries["glassmusic-audio-youtube"]["recommended"] is True
+    assert entries["glassmusic-audio-piped"]["deprecated"] is True
+    assert entries["glassmusic-aggregator"]["tag"] == "轻量聚合兜底"

@@ -18,7 +18,40 @@ struct GlassExtensionRepoEntry: Codable, Hashable, Sendable, Identifiable {
     let url: String
     let sha256: String?
     let channel: String?
+    let category: String?
     let tag: String?
+    let recommended: Bool?
+    let deprecated: Bool?
+
+    var isAudioCategory: Bool {
+        if let category = category?.lowercased() {
+            return category == "audio"
+        }
+        let lowerID = id.lowercased()
+        if lowerID.contains("audio") || lowerID.contains("aggregator") {
+            return true
+        }
+        if let tag, tag.contains("音源") {
+            return true
+        }
+        return false
+    }
+
+    var isPlatformCategory: Bool {
+        if let category = category?.lowercased() {
+            return category == "platform"
+        }
+        if id.lowercased().contains("platform") {
+            return true
+        }
+        if let tag, tag.contains("平台") {
+            return true
+        }
+        return false
+    }
+
+    var isRecommended: Bool { recommended == true }
+    var isDeprecated: Bool { deprecated == true || channel?.lowercased() == "experimental" }
 }
 
 struct GlassExtensionRepoIndexPayload: Codable, Sendable {
@@ -97,6 +130,20 @@ struct AggregatorChannelItem: Codable, Hashable, Identifiable, Sendable {
     var id: String { channel.rawValue }
 }
 
+/// Granular audio execution slot preserving exact user ordering even when
+/// multiple third-party JS audio extensions are interleaved with native Swift engines.
+enum AudioExecutionSlot: Hashable, Sendable {
+    case native(AudioService.ResolvedSource)
+    case jsExtension(id: String)
+
+    var resolvedSource: AudioService.ResolvedSource {
+        switch self {
+        case .native(let source): return source
+        case .jsExtension: return .audioExtension
+        }
+    }
+}
+
 /// Non-MainActor actor that holds active JS extension instances for zero-hop audio resolution.
 actor GlassExtensionAudioRegistry {
     static let shared = GlassExtensionAudioRegistry()
@@ -164,6 +211,39 @@ actor GlassExtensionAudioRegistry {
         return ordered
     }
 
+    /// Exact per-extension execution slots preserving user ordering across both
+    /// native Swift engines and multiple third-party JS/Coda audio extensions.
+    func orderedExecutionSlots() -> [AudioExecutionSlot] {
+        var seen: Set<AudioExecutionSlot> = []
+        var ordered: [AudioExecutionSlot] = []
+        for entry in activeAudioEntries {
+            let slot: AudioExecutionSlot = Self.nativeEngineMap[entry.id].map { .native($0) } ?? .jsExtension(id: entry.id)
+            if seen.insert(slot).inserted {
+                ordered.append(slot)
+            }
+        }
+        return ordered
+    }
+
+    /// Resolves playable audio via a single specific JS/Coda audio extension ID.
+    func resolveAudio(
+        extensionID: String,
+        track: Track,
+        quality: String = "lossless",
+        excludedChannels: Set<String> = []
+    ) async -> ResolvedAudio? {
+        guard let entry = activeAudioEntries.first(where: { $0.id == extensionID && Self.nativeEngineMap[$0.id] == nil }) else {
+            return nil
+        }
+        return await resolveEntry(
+            entry,
+            track: track,
+            quality: quality,
+            orderedChannels: aggregatorChannelOrder,
+            excludedChannels: excludedChannels
+        )
+    }
+
     /// Resolves playable audio sequentially across enabled JS/Coda audio extensions in priority order,
     /// validating each returned stream through GlassMusic's 4-layer `probePlayable` verifier.
     func resolveAudio(
@@ -176,34 +256,53 @@ actor GlassExtensionAudioRegistry {
         guard !snapshot.isEmpty else { return nil }
 
         for entry in snapshot {
-            do {
-                let result = try await entry.instance.resolveAudio(
-                    track: track,
-                    quality: quality,
-                    aggregatorChannels: orderedChannels,
-                    excludedChannels: Array(excludedChannels)
-                )
-                let detail = result.channelLabel.map { "扩展:\(entry.id)/\($0)" } ?? "扩展:\(entry.id)"
-                let candidate = ResolvedAudio(
-                    url: result.url,
-                    source: .audioExtension,
-                    format: result.format,
-                    providerDetail: detail,
-                    headers: result.headers
-                )
-                let verdict = await AudioService.probePlayable(candidate, expectedDuration: track.duration)
-                if verdict.isValid {
-                    await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
-                    await AppLogger.shared.log(.audio, "扩展音源命中：\(detail) [\(result.qualityLabel)]")
-                    return candidate
-                }
-                await AudioDiagnosticsStore.shared.recordFailure(provider: detail, reason: "探活未通过：\(verdict.reason)")
-            } catch {
-                await AudioDiagnosticsStore.shared.recordFailure(
-                    provider: "扩展:\(entry.id)",
-                    reason: error.localizedDescription
-                )
+            if let resolved = await resolveEntry(
+                entry,
+                track: track,
+                quality: quality,
+                orderedChannels: orderedChannels,
+                excludedChannels: excludedChannels
+            ) {
+                return resolved
             }
+        }
+        return nil
+    }
+
+    private func resolveEntry(
+        _ entry: OrderedEntry,
+        track: Track,
+        quality: String,
+        orderedChannels: [String],
+        excludedChannels: Set<String>
+    ) async -> ResolvedAudio? {
+        do {
+            let result = try await entry.instance.resolveAudio(
+                track: track,
+                quality: quality,
+                aggregatorChannels: orderedChannels,
+                excludedChannels: Array(excludedChannels)
+            )
+            let detail = result.channelLabel.map { "扩展:\(entry.id)/\($0)" } ?? "扩展:\(entry.id)"
+            let candidate = ResolvedAudio(
+                url: result.url,
+                source: .audioExtension,
+                format: result.format,
+                providerDetail: detail,
+                headers: result.headers
+            )
+            let verdict = await AudioService.probePlayable(candidate, expectedDuration: track.duration)
+            if verdict.isValid {
+                await AudioDiagnosticsStore.shared.recordSuccess(provider: detail)
+                await AppLogger.shared.log(.audio, "扩展音源命中：\(detail) [\(result.qualityLabel)]")
+                return candidate
+            }
+            await AudioDiagnosticsStore.shared.recordFailure(provider: detail, reason: "探活未通过：\(verdict.reason)")
+        } catch {
+            await AudioDiagnosticsStore.shared.recordFailure(
+                provider: "扩展:\(entry.id)",
+                reason: error.localizedDescription
+            )
         }
         return nil
     }
@@ -276,6 +375,10 @@ final class GlassExtensionManager: ObservableObject {
     static let shared = GlassExtensionManager()
     nonisolated static let officialRepositoryURL = "https://raw.githubusercontent.com/mistriver-lab/GlassMPV-Public/main/Extensions/dist/index.json"
     nonisolated static let officialAggregatorExtensionID = "glassmusic-aggregator"
+    nonisolated static let recommendedAudioExtensionIDs = [
+        "glassmusic-audio-bilibili",
+        "glassmusic-audio-youtube"
+    ]
 
     @Published private(set) var repositories: [GlassExtensionRepo] = []
     @Published private(set) var installed: [GlassInstalledExtension] = []
@@ -348,6 +451,20 @@ final class GlassExtensionManager: ObservableObject {
         installed.contains { $0.id == Self.officialAggregatorExtensionID }
     }
 
+    var hasRecommendedAudioInstalled: Bool {
+        Self.recommendedAudioExtensionIDs.allSatisfy { recID in
+            installed.contains { $0.id == recID }
+        }
+    }
+
+    /// True when the legacy JS aggregator is enabled alongside native Bilibili or YouTube
+    /// audio engines, causing redundant dual-layer resolution for the same platforms.
+    var hasOverlappingAggregatorAndNativeAudio: Bool {
+        let enabledIDs = Set(audioSourceExtensions.filter(\.isAudioEnabled).map(\.id))
+        guard enabledIDs.contains(Self.officialAggregatorExtensionID) else { return false }
+        return enabledIDs.contains("glassmusic-audio-bilibili") || enabledIDs.contains("glassmusic-audio-youtube")
+    }
+
     /// Resolves relative package URLs (e.g. `./glassmusic-aggregator.glassplugin`) against the repository index URL.
     nonisolated static func resolvePackageURL(entryURL: String, relativeTo repoURL: String?) -> URL? {
         let trimmed = entryURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,6 +488,26 @@ final class GlassExtensionManager: ObservableObject {
     @discardableResult
     func syncOfficialRepository() async throws -> GlassExtensionRepo {
         try await addOrRefreshRepository(urlString: Self.officialRepositoryURL)
+    }
+
+    /// One-tap sync & install for recommended native audio engines (Bilibili + YouTube).
+    @discardableResult
+    func installRecommendedAudioSources() async throws -> [GlassInstalledExtension] {
+        let repo = try await syncOfficialRepository()
+        var results: [GlassInstalledExtension] = []
+        for targetID in Self.recommendedAudioExtensionIDs {
+            if let entry = repo.entries.first(where: { $0.id == targetID }) {
+                let record = try await install(entry: entry, from: repo.url)
+                results.append(record)
+            }
+        }
+        if results.isEmpty {
+            let fallback = try await installOfficialAggregator()
+            results.append(fallback)
+        } else {
+            statusMessage = "已安装推荐主力音源（\(results.map { $0.manifest.displayName }.joined(separator: " + "))）"
+        }
+        return results
     }
 
     /// One-tap sync & install/update for GlassMusic's built-in zero-login aggregator audio extension.

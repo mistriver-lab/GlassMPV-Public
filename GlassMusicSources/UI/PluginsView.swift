@@ -416,12 +416,12 @@ struct PluginsCenterView: View {
     private var extensionsTabSections: some View {
         // 2.1 播放音源扩展
         Section {
-            if !extensions.isOfficialAggregatorInstalled {
+            if !extensions.hasRecommendedAudioInstalled {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("快捷安装：官方免登录聚合音源")
+                        Text("快捷安装：推荐主力音源（B站 + YouTube）")
                             .font(.subheadline.weight(.semibold))
-                        Text("纯空壳模式无内置音源，安装后即可播放全平台曲目")
+                        Text("纯空壳模式无内置音源，一键安装原生增强引擎即可畅播全平台曲目")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -429,7 +429,7 @@ struct PluginsCenterView: View {
                     Button("一键安装") {
                         Task {
                             do {
-                                _ = try await extensions.installOfficialAggregator()
+                                _ = try await extensions.installRecommendedAudioSources()
                                 statusBanner = extensions.statusMessage
                             } catch {
                                 statusBanner = error.localizedDescription
@@ -440,6 +440,30 @@ struct PluginsCenterView: View {
                     .controlSize(.small)
                     .tint(Color.appleMusicPink)
                     .disabled(extensions.isWorking)
+                }
+                .padding(.vertical, 2)
+            }
+
+            if extensions.hasOverlappingAggregatorAndNativeAudio {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("检测到重叠音源（聚合音源与原生音源同时启用）")
+                            .font(.caption.weight(.semibold))
+                        Text("聚合音源与 B站/YouTube 原生增强音源功能重叠，建议停用聚合音源避免重复解析。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("停用聚合") {
+                        extensions.setAudioEnabled(false, for: GlassExtensionManager.officialAggregatorExtensionID)
+                        player.reloadCurrentTrackWithNewPriority()
+                        statusBanner = "已停用轻量聚合音源，优先使用原生增强引擎"
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(.orange)
                 }
                 .padding(.vertical, 2)
             }
@@ -531,8 +555,8 @@ struct PluginsCenterView: View {
                 .font(.caption)
         }
 
-        // 2.1.5 聚合音源内部通道顺序（B 站 / YouTube）
-        if extensions.audioSourceExtensions.contains(where: { $0.id == GlassExtensionManager.officialAggregatorExtensionID }) {
+        // 2.1.5 聚合音源内部通道顺序（仅在聚合音源启用时展示）
+        if extensions.audioSourceExtensions.contains(where: { $0.id == GlassExtensionManager.officialAggregatorExtensionID && $0.isAudioEnabled }) {
             Section {
                 ForEach(Array(extensions.aggregatorChannels.enumerated()), id: \.element.id) { idx, item in
                     let total = extensions.aggregatorChannels.count
@@ -706,45 +730,36 @@ struct PluginsCenterView: View {
             }
 
             ForEach(extensions.repositories) { repo in
-                DisclosureGroup("\(repo.name)（\(repo.entries.count) 个扩展）") {
-                    ForEach(repo.entries) { entry in
-                        let installedExt = extensions.installed.first { $0.id == entry.id }
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("\(entry.name) v\(entry.version)")
-                                        .font(.subheadline.weight(.medium))
-                                    if let tag = entry.tag, !tag.isEmpty {
-                                        Text(tag)
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.white.opacity(0.1), in: Capsule())
-                                    }
-                                }
-                                if let desc = entry.description, !desc.isEmpty {
-                                    Text(desc)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            Spacer()
-                            Button(installedExt == nil ? "安装" : (installedExt?.manifest.version == entry.version ? "重装" : "更新")) {
-                                Task {
-                                    do {
-                                        _ = try await extensions.install(entry: entry, from: repo.url)
-                                        statusBanner = extensions.statusMessage
-                                    } catch {
-                                        statusBanner = error.localizedDescription
-                                    }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(Color.appleMusicPink)
-                            .disabled(extensions.isWorking)
+                let audioEntries = repo.entries.filter { $0.isAudioCategory }
+                let platformEntries = repo.entries.filter { !$0.isAudioCategory && $0.isPlatformCategory }
+                let otherEntries = repo.entries.filter { !$0.isAudioCategory && !$0.isPlatformCategory }
+
+                DisclosureGroup("\(repo.name)（\(audioEntries.count) 音源 · \(platformEntries.count) 平台）") {
+                    if !audioEntries.isEmpty {
+                        Text("播放音源扩展")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.appleMusicPink)
+                            .padding(.top, 2)
+                        ForEach(audioEntries) { entry in
+                            repoEntryRow(entry: entry, repoURL: repo.url)
+                        }
+                    }
+                    if !platformEntries.isEmpty {
+                        Text("平台与首页扩展")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.indigo)
+                            .padding(.top, 6)
+                        ForEach(platformEntries) { entry in
+                            repoEntryRow(entry: entry, repoURL: repo.url)
+                        }
+                    }
+                    if !otherEntries.isEmpty {
+                        Text("其他扩展")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 6)
+                        ForEach(otherEntries) { entry in
+                            repoEntryRow(entry: entry, repoURL: repo.url)
                         }
                     }
                     HStack(spacing: 16) {
@@ -766,12 +781,61 @@ struct PluginsCenterView: View {
                         }
                         .font(.caption)
                     }
+                    .padding(.top, 4)
                 }
             }
         } header: {
             Text("扩展源与市场")
         } footer: {
             Text("音源与平台彻底解耦：安装音源扩展解锁全网播放，安装平台扩展解锁该平台首页频道与账号登录。")
+        }
+    }
+
+    @ViewBuilder
+    private func repoEntryRow(entry: GlassExtensionRepoEntry, repoURL: String) -> some View {
+        let installedExt = extensions.installed.first { $0.id == entry.id }
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("\(entry.name) v\(entry.version)")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(entry.isDeprecated ? .secondary : .primary)
+                    if let tag = entry.tag, !tag.isEmpty {
+                        Text(tag)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(entry.isRecommended ? .black : (entry.isDeprecated ? .orange : .secondary))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                entry.isRecommended
+                                    ? Color.appleMusicPink
+                                    : (entry.isDeprecated ? Color.orange.opacity(0.18) : Color.white.opacity(0.1)),
+                                in: Capsule()
+                            )
+                    }
+                }
+                if let desc = entry.description, !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer()
+            Button(installedExt == nil ? "安装" : (installedExt?.manifest.version == entry.version ? "已安装" : "更新")) {
+                Task {
+                    do {
+                        _ = try await extensions.install(entry: entry, from: repoURL)
+                        statusBanner = extensions.statusMessage
+                    } catch {
+                        statusBanner = error.localizedDescription
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(installedExt == nil ? Color.appleMusicPink : (installedExt?.manifest.version == entry.version ? .green : .orange))
+            .disabled(extensions.isWorking)
         }
     }
 

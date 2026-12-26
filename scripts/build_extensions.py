@@ -21,6 +21,79 @@ def resolve_zh(val: object) -> str:
     return ""
 
 
+AUDIO_SORT_ORDER = [
+    "glassmusic-audio-bilibili",
+    "glassmusic-audio-youtube",
+    "glassmusic-audio-netease",
+    "glassmusic-audio-meting",
+    "glassmusic-aggregator",
+    "glassmusic-audio-piped",
+]
+
+PLATFORM_SORT_ORDER = [
+    "glassmusic-platform-netease",
+    "glassmusic-platform-qqmusic",
+    "glassmusic-platform-qishui",
+    "glassmusic-platform-spotify",
+    "glassmusic-platform-youtube",
+    "glassmusic-platform-bilibili",
+]
+
+RECOMMENDED_AUDIO_IDS = {
+    "glassmusic-audio-bilibili",
+    "glassmusic-audio-youtube",
+}
+
+EXPERIMENTAL_IDS = {
+    "glassmusic-audio-piped",
+}
+
+
+def classify_extension(ext_id: str, manifest: dict) -> tuple[str, str, bool, bool]:
+    all_reqs = {
+        req
+        for src in manifest.get("sources", [])
+        for req in src.get("requires", [])
+    }
+    has_audio = "playback.audio@1" in all_reqs or "audio@1" in all_reqs
+    has_catalog = bool(manifest.get("platform")) or any(
+        cap in all_reqs
+        for cap in ("auth@1", "coda.home@1", "home@1", "library@1", "search@1", "catalog@1")
+    )
+    recommended = ext_id in RECOMMENDED_AUDIO_IDS
+    deprecated = ext_id in EXPERIMENTAL_IDS
+
+    if has_audio and not has_catalog:
+        category = "audio"
+        if ext_id == "glassmusic-aggregator":
+            tag = "轻量聚合兜底"
+        elif deprecated:
+            tag = "备用镜像（不稳定）"
+        elif recommended:
+            tag = "主力推荐音源"
+        else:
+            tag = "原生增强音源"
+    elif has_catalog and not has_audio:
+        category = "platform"
+        tag = "平台登录与首页"
+    else:
+        category = "bundle"
+        tag = "综合扩展"
+    return category, tag, recommended, deprecated
+
+
+def sort_key(entry: dict) -> tuple[int, int, str]:
+    ext_id = entry["id"]
+    category = entry.get("category", "bundle")
+    if category == "audio":
+        rank = AUDIO_SORT_ORDER.index(ext_id) if ext_id in AUDIO_SORT_ORDER else len(AUDIO_SORT_ORDER)
+        return (0, rank, ext_id)
+    if category == "platform":
+        rank = PLATFORM_SORT_ORDER.index(ext_id) if ext_id in PLATFORM_SORT_ORDER else len(PLATFORM_SORT_ORDER)
+        return (1, rank, ext_id)
+    return (2, 0, ext_id)
+
+
 def package_all() -> dict:
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     entries = []
@@ -42,22 +115,7 @@ def package_all() -> dict:
                     zf.write(file_path, arcname)
 
         sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-        all_reqs = {
-            req
-            for src in manifest.get("sources", [])
-            for req in src.get("requires", [])
-        }
-        has_audio = "playback.audio@1" in all_reqs or "audio@1" in all_reqs
-        has_catalog = bool(manifest.get("platform")) or any(
-            cap in all_reqs
-            for cap in ("auth@1", "coda.home@1", "home@1", "library@1", "search@1", "catalog@1")
-        )
-        if has_audio and not has_catalog:
-            tag = "自研免登录音源"
-        elif has_catalog and not has_audio:
-            tag = "平台登录与首页"
-        else:
-            tag = "综合扩展"
+        category, tag, recommended, deprecated = classify_extension(ext_id, manifest)
         entries.append(
             {
                 "id": ext_id,
@@ -67,10 +125,15 @@ def package_all() -> dict:
                 "author": manifest.get("author", "GlassMusic"),
                 "url": f"./{archive_path.name}",
                 "sha256": sha256,
-                "channel": "stable",
+                "channel": "experimental" if deprecated else "stable",
+                "category": category,
                 "tag": tag,
+                "recommended": recommended,
+                "deprecated": deprecated,
             }
         )
+
+    entries.sort(key=sort_key)
 
     index_payload = {
         "name": "GlassMusic 官方扩展源",

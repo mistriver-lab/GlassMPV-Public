@@ -8,8 +8,8 @@
   "version": "1.2.0",
   "author": "GlassMusic",
   "description": {
-    "zh-Hans": "GlassMusic 自研免登录聚合音源：内置 Bilibili（优先直连 MP4 / 标准 AAC）与 YouTube InnerTube 双通道，支持在扩展中心自定义内部优先顺序与故障自动切换。",
-    "en": "Zero-login multi-channel audio source extension by GlassMusic supporting Bilibili (progressive MP4 / standard AAC) and YouTube InnerTube with customizable internal priority."
+    "zh-Hans": "轻量 JS 双通道聚合音源（内置 Bilibili + YouTube），与 B站/YouTube 原生增强音源功能重叠，建议二选一（优先推荐安装原生增强音源）。",
+    "en": "Lightweight JS dual-channel fallback aggregator (Bilibili + YouTube). Overlaps with native Bilibili/YouTube audio extensions; prefer native engines when available."
   },
   "main": "index.js",
   "host": ">=0.1.0",
