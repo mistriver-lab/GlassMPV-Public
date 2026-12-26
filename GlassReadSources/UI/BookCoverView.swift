@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public struct BookCoverView: View {
     public let urlString: String
@@ -7,20 +8,36 @@ public struct BookCoverView: View {
     public var height: CGFloat = 106
     public var score: String = ""
 
+    @State private var loadedImage: UIImage?
+
+    public init(
+        urlString: String,
+        title: String,
+        width: CGFloat = 78,
+        height: CGFloat = 106,
+        score: String = ""
+    ) {
+        self.urlString = urlString
+        self.title = title
+        self.width = width
+        self.height = height
+        self.score = score
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let key = CoverImageCache.cacheKey(for: trimmed)
+            self._loadedImage = State(initialValue: CoverMemoryCache.shared.image(forKey: key))
+        } else {
+            self._loadedImage = State(initialValue: nil)
+        }
+    }
+
     public var body: some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if let url = URL(string: urlString), !urlString.isEmpty {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        default:
-                            placeholderView
-                        }
-                    }
+                if let loadedImage {
+                    Image(uiImage: loadedImage)
+                        .resizable()
+                        .scaledToFill()
                 } else {
                     placeholderView
                 }
@@ -42,6 +59,27 @@ public struct BookCoverView: View {
                     .background(Color(red: 0.96, green: 0.42, blue: 0.16), in: RoundedRectangle(cornerRadius: 5))
                     .padding(4)
             }
+        }
+        .task(id: urlString) {
+            await loadCoverImageIfNeeded()
+        }
+    }
+
+    private func loadCoverImageIfNeeded() async {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            loadedImage = nil
+            return
+        }
+        let key = CoverImageCache.cacheKey(for: trimmed)
+        if let memHit = CoverMemoryCache.shared.image(forKey: key) {
+            loadedImage = memHit
+            return
+        }
+        if let data = await CoverImageCache.shared.loadImageData(for: trimmed),
+           let decoded = UIImage(data: data) {
+            CoverMemoryCache.shared.store(decoded, forKey: key)
+            loadedImage = decoded
         }
     }
 

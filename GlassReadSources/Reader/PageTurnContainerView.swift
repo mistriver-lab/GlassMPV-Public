@@ -4,12 +4,41 @@ import UIKit
 public struct PageTurnContainerView: UIViewControllerRepresentable {
     public let pages: [ReaderPageSlice]
     public let currentPageIndex: Int
+    public let paginationRevision: UUID
+    public let prevChapterLastPage: ReaderPageSlice?
+    public let nextChapterFirstPage: ReaderPageSlice?
     public let settings: ReaderSettings
     public let onPageChanged: (Int) -> Void
     public let onRequestNextChapter: () -> Void
     public let onRequestPrevChapter: () -> Void
     public let onToggleHUD: () -> Void
     public let onOpenCommentURL: (URL) -> Void
+
+    public init(
+        pages: [ReaderPageSlice],
+        currentPageIndex: Int,
+        paginationRevision: UUID,
+        prevChapterLastPage: ReaderPageSlice? = nil,
+        nextChapterFirstPage: ReaderPageSlice? = nil,
+        settings: ReaderSettings,
+        onPageChanged: @escaping (Int) -> Void,
+        onRequestNextChapter: @escaping () -> Void,
+        onRequestPrevChapter: @escaping () -> Void,
+        onToggleHUD: @escaping () -> Void,
+        onOpenCommentURL: @escaping (URL) -> Void
+    ) {
+        self.pages = pages
+        self.currentPageIndex = currentPageIndex
+        self.paginationRevision = paginationRevision
+        self.prevChapterLastPage = prevChapterLastPage
+        self.nextChapterFirstPage = nextChapterFirstPage
+        self.settings = settings
+        self.onPageChanged = onPageChanged
+        self.onRequestNextChapter = onRequestNextChapter
+        self.onRequestPrevChapter = onRequestPrevChapter
+        self.onToggleHUD = onToggleHUD
+        self.onOpenCommentURL = onOpenCommentURL
+    }
 
     public func makeUIViewController(context: Context) -> ReaderHostViewController {
         let vc = ReaderHostViewController(settings: settings)
@@ -18,7 +47,14 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         vc.onRequestPrevChapter = onRequestPrevChapter
         vc.onToggleHUD = onToggleHUD
         vc.onOpenCommentURL = onOpenCommentURL
-        vc.update(pages: pages, currentIndex: currentPageIndex, settings: settings)
+        vc.update(
+            pages: pages,
+            currentIndex: currentPageIndex,
+            paginationRevision: paginationRevision,
+            prevChapterLastPage: prevChapterLastPage,
+            nextChapterFirstPage: nextChapterFirstPage,
+            settings: settings
+        )
         return vc
     }
 
@@ -28,7 +64,14 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         uiViewController.onRequestPrevChapter = onRequestPrevChapter
         uiViewController.onToggleHUD = onToggleHUD
         uiViewController.onOpenCommentURL = onOpenCommentURL
-        uiViewController.update(pages: pages, currentIndex: currentPageIndex, settings: settings)
+        uiViewController.update(
+            pages: pages,
+            currentIndex: currentPageIndex,
+            paginationRevision: paginationRevision,
+            prevChapterLastPage: prevChapterLastPage,
+            nextChapterFirstPage: nextChapterFirstPage,
+            settings: settings
+        )
     }
 }
 
@@ -41,7 +84,10 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     public var onOpenCommentURL: ((URL) -> Void)?
 
     private var pages: [ReaderPageSlice] = []
+    private var prevChapterLastPage: ReaderPageSlice?
+    private var nextChapterFirstPage: ReaderPageSlice?
     private var currentIndex: Int = 0
+    private var paginationRevision: UUID?
     private var settings: ReaderSettings
     private var activeMode: PageTurnMode?
 
@@ -49,6 +95,18 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     private var coverTopVC: ReaderPageViewController?
     private var coverUnderVC: ReaderPageViewController?
     private var coverPanDirection: Int = 0 // -1 prev, +1 next
+    private var coverPanCrossesChapter: Int = 0 // -1 prev chapter, 0 same, +1 next chapter
+
+    private var currentChapterIndex: Int? {
+        pages.first?.chapterIndex
+    }
+
+    var activePageViewControllerForTesting: ReaderPageViewController? {
+        if let pvc = pageViewController {
+            return pvc.viewControllers?.first as? ReaderPageViewController
+        }
+        return coverTopVC
+    }
 
     public init(settings: ReaderSettings) {
         self.settings = settings
@@ -74,25 +132,73 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         view.addGestureRecognizer(pan)
     }
 
-    public func update(pages: [ReaderPageSlice], currentIndex: Int, settings: ReaderSettings) {
+    public func update(
+        pages: [ReaderPageSlice],
+        currentIndex: Int,
+        paginationRevision: UUID = UUID(),
+        prevChapterLastPage: ReaderPageSlice? = nil,
+        nextChapterFirstPage: ReaderPageSlice? = nil,
+        settings: ReaderSettings
+    ) {
         let clampedIndex = pages.isEmpty ? 0 : min(max(0, currentIndex), pages.count - 1)
-        let needsRebuild = activeMode != settings.pageTurnMode
+        let incomingSliceRevision = pages.first?.paginationRevision ?? paginationRevision
+        let modeChanged = activeMode != settings.pageTurnMode
+        let contentChanged = self.paginationRevision != incomingSliceRevision
             || self.settings != settings
             || self.pages.count != pages.count
             || self.pages.first?.chapterIndex != pages.first?.chapterIndex
             || self.pages.first?.chapterTitle != pages.first?.chapterTitle
+        let prevEdgeUpdated = self.prevChapterLastPage?.chapterIndex != prevChapterLastPage?.chapterIndex
+            || self.prevChapterLastPage?.paginationRevision != prevChapterLastPage?.paginationRevision
+        let nextEdgeUpdated = self.nextChapterFirstPage?.chapterIndex != nextChapterFirstPage?.chapterIndex
+            || self.nextChapterFirstPage?.paginationRevision != nextChapterFirstPage?.paginationRevision
 
         self.pages = pages
+        self.prevChapterLastPage = prevChapterLastPage
+        self.nextChapterFirstPage = nextChapterFirstPage
         self.settings = settings
+        self.paginationRevision = incomingSliceRevision
         view.backgroundColor = settings.theme.uiBackgroundColor
 
-        if needsRebuild {
+        if modeChanged {
             self.currentIndex = clampedIndex
             rebuildPresentationMode()
+        } else if contentChanged {
+            self.currentIndex = clampedIndex
+            refreshActivePageInPlace()
         } else if self.currentIndex != clampedIndex {
             let forward = clampedIndex > self.currentIndex
             self.currentIndex = clampedIndex
             jumpToCurrentPage(animated: false, forward: forward)
+        } else if (prevEdgeUpdated || nextEdgeUpdated),
+                  coverPanDirection == 0,
+                  let pvc = pageViewController,
+                  (settings.pageTurnMode == .curl || settings.pageTurnMode == .slide) {
+            // Refresh dataSource so UIPageViewController immediately sees newly prefetched neighbor chapters.
+            pvc.dataSource = nil
+            pvc.dataSource = self
+        }
+    }
+
+    private func refreshActivePageInPlace() {
+        guard !pages.isEmpty else {
+            teardownChildren()
+            return
+        }
+        switch settings.pageTurnMode {
+        case .curl, .slide:
+            if let pvc = pageViewController {
+                pvc.view.backgroundColor = settings.theme.uiBackgroundColor
+                pvc.dataSource = nil
+                pvc.dataSource = self
+                if let fresh = makePageVC(at: currentIndex) {
+                    pvc.setViewControllers([fresh], direction: .forward, animated: false)
+                }
+            } else {
+                rebuildPresentationMode()
+            }
+        case .cover, .scroll:
+            mountCoverTopPage(at: currentIndex)
         }
     }
 
@@ -132,12 +238,18 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         pageViewController = nil
         coverTopVC = nil
         coverUnderVC = nil
+        coverPanDirection = 0
+        coverPanCrossesChapter = 0
     }
 
     private func makePageVC(at index: Int) -> ReaderPageViewController? {
         guard pages.indices.contains(index) else { return nil }
-        return ReaderPageViewController(
-            slice: pages[index],
+        return makePageVC(for: pages[index])
+    }
+
+    private func makePageVC(for slice: ReaderPageSlice) -> ReaderPageViewController {
+        ReaderPageViewController(
+            slice: slice,
             settings: settings,
             onOpenCommentURL: { [weak self] url in self?.onOpenCommentURL?(url) },
             onOpenChapterReview: { [weak self] url in self?.onOpenCommentURL?(url) }
@@ -172,17 +284,18 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         }
     }
 
-    // MARK: - Tap Zones (WeRead Style: Left 30% Prev / Center 40% HUD / Right 30% Next)
+    // MARK: - Configurable Tap Zones (Standard / Fanqie Single-Hand / Left-Hand)
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard coverPanDirection == 0 else { return }
         let loc = gesture.location(in: view)
-        let width = view.bounds.width
-        guard width > 0 else { return }
-        if loc.x < width * 0.30 {
+        let action = settings.tapZoneMode.resolveAction(at: loc, in: view.bounds.size)
+        switch action {
+        case .previousPage:
             turnPage(delta: -1)
-        } else if loc.x > width * 0.70 {
+        case .nextPage:
             turnPage(delta: 1)
-        } else {
+        case .toggleHUD:
             onToggleHUD?()
         }
     }
@@ -191,11 +304,23 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         guard !pages.isEmpty else { return }
         let target = currentIndex + delta
         if target < 0 {
-            onRequestPrevChapter?()
+            if let prevEdge = prevChapterLastPage {
+                animateTransitionIntoAdjacentSlice(prevEdge, forward: false) { [weak self] in
+                    self?.onRequestPrevChapter?()
+                }
+            } else {
+                onRequestPrevChapter?()
+            }
             return
         }
         if target >= pages.count {
-            onRequestNextChapter?()
+            if let nextEdge = nextChapterFirstPage {
+                animateTransitionIntoAdjacentSlice(nextEdge, forward: true) { [weak self] in
+                    self?.onRequestNextChapter?()
+                }
+            } else {
+                onRequestNextChapter?()
+            }
             return
         }
         currentIndex = target
@@ -210,16 +335,46 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         }
     }
 
-    // MARK: - Smooth Cover Page Turn (WeRead Default Feel)
+    private func animateTransitionIntoAdjacentSlice(
+        _ slice: ReaderPageSlice,
+        forward: Bool,
+        completion: @escaping () -> Void
+    ) {
+        let nextVC = makePageVC(for: slice)
+        if let pvc = pageViewController {
+            pvc.setViewControllers([nextVC], direction: forward ? .forward : .reverse, animated: true) { _ in
+                completion()
+            }
+        } else if settings.pageTurnMode == .cover {
+            animateCoverTransition(toViewController: nextVC, forward: forward, completion: completion)
+        } else {
+            completion()
+        }
+    }
+
+    // MARK: - Smooth Cover Page Turn (Seamless 3-Chapter Support)
 
     private func animateCoverTransition(to targetIndex: Int, forward: Bool) {
-        guard let nextVC = makePageVC(at: targetIndex), let oldTop = coverTopVC else {
+        guard let nextVC = makePageVC(at: targetIndex) else {
             mountCoverTopPage(at: targetIndex)
+            return
+        }
+        animateCoverTransition(toViewController: nextVC, forward: forward, completion: nil)
+    }
+
+    private func animateCoverTransition(
+        toViewController nextVC: ReaderPageViewController,
+        forward: Bool,
+        completion: (() -> Void)?
+    ) {
+        guard let oldTop = coverTopVC else {
+            completion?()
             return
         }
         let width = view.bounds.width
         addChild(nextVC)
         nextVC.view.frame = view.bounds
+        nextVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         applyCoverShadow(to: nextVC.view)
 
         if forward {
@@ -232,6 +387,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 oldTop.removeFromParent()
                 nextVC.didMove(toParent: self)
                 self?.coverTopVC = nextVC
+                completion?()
             }
         } else {
             nextVC.view.frame.origin.x = -width
@@ -244,6 +400,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 oldTop.removeFromParent()
                 nextVC.didMove(toParent: self)
                 self?.coverTopVC = nextVC
+                completion?()
             }
         }
     }
@@ -257,27 +414,26 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         switch gesture.state {
         case .began:
             coverPanDirection = 0
+            coverPanCrossesChapter = 0
         case .changed:
             if coverPanDirection == 0 {
                 if translation.x < -4 {
                     coverPanDirection = 1 // next
                     if currentIndex + 1 < pages.count, let under = makePageVC(at: currentIndex + 1) {
-                        addChild(under)
-                        under.view.frame = view.bounds
-                        view.insertSubview(under.view, belowSubview: topVC.view)
-                        under.didMove(toParent: self)
-                        coverUnderVC = under
+                        mountCoverUnder(under, below: topVC)
+                        coverPanCrossesChapter = 0
+                    } else if let nextEdge = nextChapterFirstPage {
+                        mountCoverUnder(makePageVC(for: nextEdge), below: topVC)
+                        coverPanCrossesChapter = 1
                     }
                 } else if translation.x > 4 {
                     coverPanDirection = -1 // prev
                     if currentIndex - 1 >= 0, let prev = makePageVC(at: currentIndex - 1) {
-                        addChild(prev)
-                        prev.view.frame = view.bounds
-                        prev.view.frame.origin.x = -width
-                        applyCoverShadow(to: prev.view)
-                        view.addSubview(prev.view)
-                        prev.didMove(toParent: self)
-                        coverUnderVC = prev
+                        mountCoverOverLeft(prev, width: width)
+                        coverPanCrossesChapter = 0
+                    } else if let prevEdge = prevChapterLastPage {
+                        mountCoverOverLeft(makePageVC(for: prevEdge), width: width)
+                        coverPanCrossesChapter = -1
                     }
                 }
             }
@@ -287,6 +443,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 prevVC.view.frame.origin.x = min(0, -width + max(0, translation.x))
             }
         case .ended, .cancelled:
+            let crossed = coverPanCrossesChapter
             if coverPanDirection == 1 {
                 if let under = coverUnderVC {
                     let shouldCommit = translation.x < -width * 0.25 || velocity.x < -400
@@ -300,8 +457,12 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             topVC.removeFromParent()
                             self.coverTopVC = under
                             self.coverUnderVC = nil
-                            self.currentIndex += 1
-                            self.onPageChanged?(self.currentIndex)
+                            if crossed == 1 {
+                                self.onRequestNextChapter?()
+                            } else {
+                                self.currentIndex += 1
+                                self.onPageChanged?(self.currentIndex)
+                            }
                         } else {
                             under.willMove(toParent: nil)
                             under.view.removeFromSuperview()
@@ -325,8 +486,12 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             topVC.removeFromParent()
                             self.coverTopVC = prev
                             self.coverUnderVC = nil
-                            self.currentIndex -= 1
-                            self.onPageChanged?(self.currentIndex)
+                            if crossed == -1 {
+                                self.onRequestPrevChapter?()
+                            } else {
+                                self.currentIndex -= 1
+                                self.onPageChanged?(self.currentIndex)
+                            }
                         } else {
                             prev.willMove(toParent: nil)
                             prev.view.removeFromSuperview()
@@ -339,37 +504,62 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 }
             }
             coverPanDirection = 0
+            coverPanCrossesChapter = 0
         default:
             break
         }
     }
 
-    // MARK: - UIPageViewControllerDataSource & Delegate
+    private func mountCoverUnder(_ under: ReaderPageViewController, below topVC: ReaderPageViewController) {
+        addChild(under)
+        under.view.frame = view.bounds
+        under.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(under.view, belowSubview: topVC.view)
+        under.didMove(toParent: self)
+        coverUnderVC = under
+    }
+
+    private func mountCoverOverLeft(_ prev: ReaderPageViewController, width: CGFloat) {
+        addChild(prev)
+        prev.view.frame = view.bounds
+        prev.view.frame.origin.x = -width
+        prev.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        applyCoverShadow(to: prev.view)
+        view.addSubview(prev.view)
+        prev.didMove(toParent: self)
+        coverUnderVC = prev
+    }
+
+    // MARK: - UIPageViewControllerDataSource & Delegate (Zero Speculative Chapter-Skip)
 
     public func pageViewController(
         _ pageViewController: UIPageViewController,
         viewControllerBefore viewController: UIViewController
     ) -> UIViewController? {
-        guard let vc = viewController as? ReaderPageViewController else { return nil }
-        let prevIdx = vc.slice.pageIndex - 1
-        if prevIdx < 0 {
-            DispatchQueue.main.async { [weak self] in self?.onRequestPrevChapter?() }
+        guard let vc = viewController as? ReaderPageViewController,
+              vc.slice.chapterIndex == currentChapterIndex else {
             return nil
         }
-        return makePageVC(at: prevIdx)
+        let prevIdx = vc.slice.pageIndex - 1
+        if prevIdx >= 0 {
+            return makePageVC(at: prevIdx)
+        }
+        return prevChapterLastPage.map { makePageVC(for: $0) }
     }
 
     public func pageViewController(
         _ pageViewController: UIPageViewController,
         viewControllerAfter viewController: UIViewController
     ) -> UIViewController? {
-        guard let vc = viewController as? ReaderPageViewController else { return nil }
-        let nextIdx = vc.slice.pageIndex + 1
-        if nextIdx >= pages.count {
-            DispatchQueue.main.async { [weak self] in self?.onRequestNextChapter?() }
+        guard let vc = viewController as? ReaderPageViewController,
+              vc.slice.chapterIndex == currentChapterIndex else {
             return nil
         }
-        return makePageVC(at: nextIdx)
+        let nextIdx = vc.slice.pageIndex + 1
+        if nextIdx < pages.count {
+            return makePageVC(at: nextIdx)
+        }
+        return nextChapterFirstPage.map { makePageVC(for: $0) }
     }
 
     public func pageViewController(
@@ -379,8 +569,14 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         transitionCompleted completed: Bool
     ) {
         guard completed, let vc = pageViewController.viewControllers?.first as? ReaderPageViewController else { return }
-        currentIndex = vc.slice.pageIndex
-        onPageChanged?(currentIndex)
+        if vc.slice.chapterIndex == currentChapterIndex {
+            currentIndex = vc.slice.pageIndex
+            onPageChanged?(currentIndex)
+        } else if vc.slice.chapterIndex == nextChapterFirstPage?.chapterIndex {
+            onRequestNextChapter?()
+        } else if vc.slice.chapterIndex == prevChapterLastPage?.chapterIndex {
+            onRequestPrevChapter?()
+        }
     }
 
     // MARK: - UIGestureRecognizerDelegate

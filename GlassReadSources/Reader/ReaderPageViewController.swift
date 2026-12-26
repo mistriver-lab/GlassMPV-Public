@@ -13,6 +13,15 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
     private let footerRightLabel = UILabel()
     private let reviewButton = UIButton(type: .system)
 
+    private var textViewBottomToFooterConstraint: NSLayoutConstraint?
+    private var textViewBottomToReviewConstraint: NSLayoutConstraint?
+
+    private static let timeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     public init(
         slice: ReaderPageSlice,
         settings: ReaderSettings,
@@ -38,18 +47,35 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
         applySliceContent()
     }
 
+    // MARK: - Internal Test Inspection Hooks
+
+    var headerLabelFrameForTesting: CGRect { headerLabel.frame }
+    var textViewFrameForTesting: CGRect { textView.frame }
+    var reviewButtonFrameForTesting: CGRect { reviewButton.frame }
+    var footerLeftFrameForTesting: CGRect { footerLeftLabel.frame }
+    var isReviewButtonHiddenForTesting: Bool { reviewButton.isHidden }
+    var renderedAttributedTextForTesting: NSAttributedString? { textView.attributedText }
+
+    // MARK: - Layout Setup
+
     private func setupSubviews() {
         headerLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
         headerLabel.textColor = settings.theme.uiSecondaryColor
         headerLabel.lineBreakMode = .byTruncatingTail
+        headerLabel.numberOfLines = 1
+        headerLabel.setContentHuggingPriority(.required, for: .vertical)
+        headerLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
 
         textView.backgroundColor = .clear
         textView.isEditable = false
         textView.isScrollEnabled = false
         textView.isSelectable = true
+        textView.clipsToBounds = true
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
+        textView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         textView.delegate = self
         textView.linkTextAttributes = [
             .foregroundColor: settings.theme.uiAccentColor,
@@ -59,11 +85,17 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
 
         footerLeftLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         footerLeftLabel.textColor = settings.theme.uiSecondaryColor
+        footerLeftLabel.numberOfLines = 1
+        footerLeftLabel.setContentHuggingPriority(.required, for: .vertical)
+        footerLeftLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         footerLeftLabel.translatesAutoresizingMaskIntoConstraints = false
 
         footerRightLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         footerRightLabel.textColor = settings.theme.uiSecondaryColor
         footerRightLabel.textAlignment = .right
+        footerRightLabel.numberOfLines = 1
+        footerRightLabel.setContentHuggingPriority(.required, for: .vertical)
+        footerRightLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         footerRightLabel.translatesAutoresizingMaskIntoConstraints = false
 
         var config = UIButton.Configuration.tinted()
@@ -71,9 +103,12 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
         config.image = UIImage(systemName: "bubble.left.and.bubble.right")
         config.imagePadding = 6
         config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
         config.baseForegroundColor = settings.theme.uiAccentColor
         config.baseBackgroundColor = settings.theme.uiAccentColor.withAlphaComponent(0.12)
         reviewButton.configuration = config
+        reviewButton.setContentHuggingPriority(.required, for: .vertical)
+        reviewButton.setContentCompressionResistancePriority(.required, for: .vertical)
         reviewButton.translatesAutoresizingMaskIntoConstraints = false
         reviewButton.addTarget(self, action: #selector(handleChapterReviewTap), for: .touchUpInside)
 
@@ -86,24 +121,40 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
         let margin = settings.horizontalMargin
         let safe = view.safeAreaLayoutGuide
 
+        let toFooter = textView.bottomAnchor.constraint(
+            equalTo: footerLeftLabel.topAnchor,
+            constant: -ReaderLayoutMetrics.textBottomSpacing
+        )
+        let toReview = textView.bottomAnchor.constraint(
+            equalTo: reviewButton.topAnchor,
+            constant: -ReaderLayoutMetrics.reviewTopSpacing
+        )
+        self.textViewBottomToFooterConstraint = toFooter
+        self.textViewBottomToReviewConstraint = toReview
+
         NSLayoutConstraint.activate([
-            headerLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
-            headerLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margin),
-            headerLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margin),
+            headerLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: ReaderLayoutMetrics.headerTopPadding),
+            headerLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
+            headerLabel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
+            headerLabel.heightAnchor.constraint(equalToConstant: ReaderLayoutMetrics.headerHeight),
 
-            textView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 12),
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margin),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margin),
-            textView.bottomAnchor.constraint(equalTo: footerLeftLabel.topAnchor, constant: -10),
+            textView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: ReaderLayoutMetrics.headerBottomSpacing),
+            textView.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
+            textView.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
 
-            reviewButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            reviewButton.bottomAnchor.constraint(equalTo: footerLeftLabel.topAnchor, constant: -14),
+            reviewButton.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            reviewButton.heightAnchor.constraint(equalToConstant: ReaderLayoutMetrics.reviewButtonHeight),
+            reviewButton.bottomAnchor.constraint(equalTo: footerLeftLabel.topAnchor, constant: -ReaderLayoutMetrics.reviewBottomSpacing),
+            reviewButton.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: margin),
+            reviewButton.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -margin),
 
-            footerLeftLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margin),
-            footerLeftLabel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
+            footerLeftLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: margin),
+            footerLeftLabel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -ReaderLayoutMetrics.footerBottomPadding),
+            footerLeftLabel.heightAnchor.constraint(equalToConstant: ReaderLayoutMetrics.footerHeight),
 
-            footerRightLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margin),
-            footerRightLabel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
+            footerRightLabel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin),
+            footerRightLabel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -ReaderLayoutMetrics.footerBottomPadding),
+            footerRightLabel.heightAnchor.constraint(equalToConstant: ReaderLayoutMetrics.footerHeight),
             footerRightLabel.leadingAnchor.constraint(greaterThanOrEqualTo: footerLeftLabel.trailingAnchor, constant: 12)
         ])
     }
@@ -115,15 +166,15 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
         let pct = slice.totalPages > 0 ? Int(round(Double(slice.pageIndex + 1) / Double(slice.totalPages) * 100)) : 100
         footerLeftLabel.text = "第 \(slice.pageIndex + 1)/\(max(1, slice.totalPages)) 页 · \(pct)%"
 
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
         UIDevice.current.isBatteryMonitoringEnabled = true
         let level = UIDevice.current.batteryLevel
         let batteryStr = level >= 0 ? " · \(Int(level * 100))%" : ""
-        footerRightLabel.text = "\(fmt.string(from: Date()))\(batteryStr)"
+        footerRightLabel.text = "\(Self.timeFormatter.string(from: Date()))\(batteryStr)"
 
-        let hasReview = slice.isLastPageOfChapter && slice.chapterReviewUrl != nil
+        let hasReview = slice.showsChapterReviewButton
         reviewButton.isHidden = !hasReview
+        textViewBottomToFooterConstraint?.isActive = !hasReview
+        textViewBottomToReviewConstraint?.isActive = hasReview
     }
 
     @objc private func handleChapterReviewTap() {

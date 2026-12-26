@@ -8,6 +8,7 @@ public struct BackupAndCacheView: View {
     @ObservedObject public var subscriptionStore: SubscriptionStore
     @ObservedObject public var backupManager: BackupManager
     @ObservedObject public var ttsService: TTSPlayerService
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
 
     @State private var cacheStats = OfflineCacheStats()
     @State private var statusBanner = ""
@@ -15,6 +16,7 @@ public struct BackupAndCacheView: View {
     @State private var showImportPicker = false
     @State private var showReplaceRestoreAlert = false
     @State private var showClearCacheAlert = false
+    @State private var showClearTempCacheAlert = false
     @State private var exportedFileURL: URL?
     @State private var pendingImportData: Data?
     @State private var showImportModeDialog = false
@@ -88,17 +90,29 @@ public struct BackupAndCacheView: View {
                 pendingImportData = nil
             }
         }
-        .alert("确认清空全部离线缓存？", isPresented: $showClearCacheAlert) {
-            Button("清空", role: .destructive) {
+        .alert("确认清理临时与封面缓存？", isPresented: $showClearTempCacheAlert) {
+            Button("仅清理临时缓存", role: .destructive) {
                 Task {
-                    await OfflineChapterCache.shared.clearAll()
+                    await OfflineChapterCache.shared.clearTemporaryCache()
                     await refreshCacheStats()
-                    statusBanner = "已清空所有离线章节缓存"
+                    statusBanner = "已清理临时浏览缓存与封面图，保留永久离线书库"
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("仅清理本地下载的章节正文与目录缓存，不影响书架和阅读进度。")
+            Text("仅删除临时浏览章节（L2）和封面图缓存，你主动下载的永久离线全本（L3）会完整保留。")
+        }
+        .alert("确认清空全部离线缓存？", isPresented: $showClearCacheAlert) {
+            Button("清空全部", role: .destructive) {
+                Task {
+                    await OfflineChapterCache.shared.clearAll()
+                    await refreshCacheStats()
+                    statusBanner = "已清空所有离线书库、临时缓存与封面图"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将同时删除永久离线全本、临时浏览章节与封面图缓存，不影响书架和阅读进度。")
         }
         .alert("云端覆盖恢复确认", isPresented: $showReplaceRestoreAlert) {
             Button("覆盖恢复", role: .destructive) {
@@ -114,22 +128,43 @@ public struct BackupAndCacheView: View {
 
     private var offlineCacheSection: some View {
         Section {
-            LabeledContent("已缓存书籍", value: "\(cacheStats.bookCount) 本")
-            LabeledContent("已缓存章节", value: "\(cacheStats.chapterCount) 章")
-            LabeledContent("占用磁盘空间", value: cacheStats.formattedSize)
+            LabeledContent("已缓存书籍 / 章节", value: "\(cacheStats.bookCount) 本 · \(cacheStats.chapterCount) 章")
+            LabeledContent("永久离线书库 (L3)", value: cacheStats.formattedPermanentSize)
+            LabeledContent("临时浏览缓存 (L2)", value: cacheStats.formattedTemporarySize)
+            LabeledContent("封面图片缓存", value: "\(cacheStats.coverImageCount) 张 · \(cacheStats.formattedCoverSize)")
+            LabeledContent("总占用磁盘空间", value: cacheStats.formattedSize)
+
+            Picker("阅读时静默预缓存", selection: $downloadManager.policy.autoPrefetchAheadCount) {
+                ForEach(CachePolicySettings.prefetchOptions, id: \.self) { count in
+                    Text(count == 0 ? "仅预载相邻 1 章" : "后续 \(count) 章").tag(count)
+                }
+            }
+
+            Picker("临时缓存上限 (LRU)", selection: $downloadManager.policy.temporaryCacheLimitMB) {
+                ForEach(CachePolicySettings.cacheLimitOptionsMB, id: \.self) { mb in
+                    Text(mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB").tag(mb)
+                }
+            }
+
+            Toggle("仅 Wi-Fi 批量离线下载", isOn: $downloadManager.policy.wifiOnlyBatchDownload)
 
             Button("刷新缓存统计") {
                 Task { await refreshCacheStats() }
             }
 
-            Button("清空全部离线缓存", role: .destructive) {
+            Button("清理临时与封面缓存（保留离线全本）") {
+                showClearTempCacheAlert = true
+            }
+            .disabled(cacheStats.temporaryBytes == 0 && cacheStats.coverBytes == 0)
+
+            Button("清空全部缓存（含永久离线书库）", role: .destructive) {
                 showClearCacheAlert = true
             }
             .disabled(cacheStats.totalBytes == 0)
         } header: {
-            Text("离线章节缓存")
+            Text("多级缓存与离线引擎（L1/L2/L3）")
         } footer: {
-            Text("阅读时自动落盘已读与相邻章节；在阅读器顶部点击「缓存」可一键批量下载后续 50 章或全本，断网也能继续读。")
+            Text("主动批量下载的书籍存放在 Application Support 永久离线区（防 iOS 自动清空）；自动预读与封面图存放在临时缓存区并按 LRU 上限自动淘汰。")
         }
     }
 

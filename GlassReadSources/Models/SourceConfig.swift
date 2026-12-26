@@ -99,11 +99,40 @@ public final class SourceConfigStore: ObservableObject {
     private let storageKey = "glassread.account.state.v1"
 
     public init() {
+        var loaded: AccountState
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode(AccountState.self, from: data) {
-            self.account = decoded
+            loaded = decoded
         } else {
-            self.account = AccountState()
+            loaded = AccountState()
+        }
+
+        // Hydrate sensitive credentials from Keychain (with one-way migration from legacy UserDefaults).
+        var migrated = false
+        if let kcToken = KeychainVault.load(forKey: KeychainVault.AccountKey.dahuilangToken), !kcToken.isEmpty {
+            loaded.qtToken = kcToken
+        } else if !loaded.qtToken.isEmpty {
+            KeychainVault.save(loaded.qtToken, forKey: KeychainVault.AccountKey.dahuilangToken)
+            migrated = true
+        }
+
+        if let kcSid = KeychainVault.load(forKey: KeychainVault.AccountKey.fanqieSessionId), !kcSid.isEmpty {
+            loaded.fanqieSessionId = kcSid
+        } else if !loaded.fanqieSessionId.isEmpty {
+            KeychainVault.save(loaded.fanqieSessionId, forKey: KeychainVault.AccountKey.fanqieSessionId)
+            migrated = true
+        }
+
+        if let kcCookie = KeychainVault.load(forKey: KeychainVault.AccountKey.fanqieFullCookie), !kcCookie.isEmpty {
+            loaded.fanqieFullCookie = kcCookie
+        } else if !loaded.fanqieFullCookie.isEmpty {
+            KeychainVault.save(loaded.fanqieFullCookie, forKey: KeychainVault.AccountKey.fanqieFullCookie)
+            migrated = true
+        }
+
+        self.account = loaded
+        if migrated {
+            persist()
         }
     }
 
@@ -115,16 +144,28 @@ public final class SourceConfigStore: ObservableObject {
         account.qtToken = ""
         account.qtNickname = ""
         account.qtVipSummary = ""
+        KeychainVault.delete(forKey: KeychainVault.AccountKey.dahuilangToken)
     }
 
     public func logoutFanqie() {
         account.fanqieSessionId = ""
         account.fanqieFullCookie = ""
         account.fanqieUserName = ""
+        KeychainVault.delete(forKey: KeychainVault.AccountKey.fanqieSessionId)
+        KeychainVault.delete(forKey: KeychainVault.AccountKey.fanqieFullCookie)
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(account) {
+        KeychainVault.save(account.qtToken, forKey: KeychainVault.AccountKey.dahuilangToken)
+        KeychainVault.save(account.fanqieSessionId, forKey: KeychainVault.AccountKey.fanqieSessionId)
+        KeychainVault.save(account.fanqieFullCookie, forKey: KeychainVault.AccountKey.fanqieFullCookie)
+
+        // Strip secrets before writing non-sensitive account metadata to UserDefaults.
+        var redacted = account
+        redacted.qtToken = ""
+        redacted.fanqieSessionId = ""
+        redacted.fanqieFullCookie = ""
+        if let data = try? JSONEncoder().encode(redacted) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
     }

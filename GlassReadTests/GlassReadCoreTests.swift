@@ -442,4 +442,477 @@ final class GlassReadCoreTests: XCTestCase {
         XCTAssertEqual(store.entry(for: book)?.chapterIndex, 42)
         store.removeBook(book)
     }
+
+    @MainActor
+    func testSparseLastPageHeaderStaysPinnedAndReviewButtonNeverOverlapsText() {
+        var settings = ReaderSettings()
+        settings.fontSize = 24
+        settings.showChapterReview = true
+
+        let payload = ChapterContentPayload(
+            bookId: "fq_layout_01",
+            itemId: "ch_350",
+            title: "第350章 偷偷把它们带走，玄微帝君不会追杀他吧",
+            paragraphs: [
+                ParagraphBlock(id: 0, text: "会来追杀他。", commentCount: 16, commentUrl: "https://v5.langge.uk/comment?p=1")
+            ],
+            chapterReviewUrl: "https://v5.langge.uk/fanqie_comment?mode=chapter"
+        )
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: settings.horizontalMargin
+        )
+        let pages = TextPaginationEngine.paginate(
+            payload: payload,
+            chapterIndex: 349,
+            metrics: metrics,
+            settings: settings
+        )
+        guard let lastSlice = pages.last else {
+            XCTFail("Expected at least one page slice")
+            return
+        }
+
+        let vc = ReaderPageViewController(
+            slice: lastSlice,
+            settings: settings,
+            onOpenCommentURL: { _ in },
+            onOpenChapterReview: { _ in }
+        )
+        vc.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        vc.loadViewIfNeeded()
+        vc.view.setNeedsLayout()
+        vc.view.layoutIfNeeded()
+
+        XCTAssertEqual(vc.headerLabelFrameForTesting.height, ReaderLayoutMetrics.headerHeight, accuracy: 0.5)
+        XCTAssertLessThan(vc.headerLabelFrameForTesting.minY, 40)
+        XCTAssertFalse(vc.isReviewButtonHiddenForTesting)
+        XCTAssertFalse(vc.textViewFrameForTesting.intersects(vc.reviewButtonFrameForTesting))
+        XCTAssertLessThanOrEqual(
+            vc.textViewFrameForTesting.maxY,
+            vc.reviewButtonFrameForTesting.minY - ReaderLayoutMetrics.reviewTopSpacing + 0.5
+        )
+        XCTAssertLessThanOrEqual(
+            vc.reviewButtonFrameForTesting.maxY,
+            vc.footerLeftFrameForTesting.minY - ReaderLayoutMetrics.reviewBottomSpacing + 0.5
+        )
+    }
+
+    @MainActor
+    func testPaginationReservesSpaceForChapterReviewOnLastPage() {
+        var settings = ReaderSettings()
+        settings.fontSize = 22
+        settings.showChapterReview = true
+
+        let paragraphs = (0..<28).map { idx in
+            ParagraphBlock(
+                id: idx,
+                text: "第\(idx + 1)段测试正文，用于验证章末存在本章说按钮时分页器会严格预留按钮高度，防止正文末行与胶囊按钮重叠。"
+            )
+        }
+        let payload = ChapterContentPayload(
+            bookId: "fq_layout_02",
+            itemId: "ch_351",
+            title: "第351章 既是求学，便该尊为师尊",
+            paragraphs: paragraphs,
+            chapterReviewUrl: "https://v5.langge.uk/fanqie_comment?mode=chapter"
+        )
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: settings.horizontalMargin
+        )
+        let pages = TextPaginationEngine.paginate(
+            payload: payload,
+            chapterIndex: 350,
+            metrics: metrics,
+            settings: settings
+        )
+        guard let lastPage = pages.last else {
+            XCTFail("Expected paginated slices")
+            return
+        }
+        let usedHeight = TextPaginationEngine.measureUsedHeight(
+            of: lastPage.attributedText,
+            width: metrics.textWidth
+        )
+        XCTAssertLessThanOrEqual(usedHeight, metrics.lastPageWithReviewTextHeight + 2.0)
+    }
+
+    @MainActor
+    func testFontSizeChangeWithIdenticalPageCountStillRefreshesHostPage() {
+        let payload = ChapterContentPayload(
+            bookId: "fq_font_01",
+            itemId: "ch_short",
+            title: "短章字号刷新测试",
+            paragraphs: [
+                ParagraphBlock(id: 0, text: "这是一段在 19pt 和 24pt 下都仅占一页的短正文，用于回归验证字号修改不会被旧状态吞掉。")
+            ],
+            chapterReviewUrl: nil
+        )
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+
+        var settings19 = ReaderSettings()
+        settings19.fontSize = 19
+        let rev1 = UUID()
+        let pages19 = TextPaginationEngine.paginate(
+            payload: payload,
+            chapterIndex: 0,
+            metrics: metrics,
+            settings: settings19,
+            revision: rev1
+        )
+        XCTAssertEqual(pages19.count, 1)
+
+        var settings24 = settings19
+        settings24.fontSize = 24
+        let rev2 = UUID()
+        let pages24 = TextPaginationEngine.paginate(
+            payload: payload,
+            chapterIndex: 0,
+            metrics: metrics,
+            settings: settings24,
+            revision: rev2
+        )
+        XCTAssertEqual(pages24.count, 1)
+
+        let host = ReaderHostViewController(settings: settings19)
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.loadViewIfNeeded()
+        host.update(pages: pages19, currentIndex: 0, paginationRevision: rev1, settings: settings19)
+
+        // Simulate SwiftUI two-pass update race:
+        // Pass 1 delivers new settings with stale pages; Pass 2 delivers repaginated pages with same page count.
+        host.update(pages: pages19, currentIndex: 0, paginationRevision: rev1, settings: settings24)
+        host.update(pages: pages24, currentIndex: 0, paginationRevision: rev2, settings: settings24)
+
+        guard let activeVC = host.activePageViewControllerForTesting,
+              let rendered = activeVC.renderedAttributedTextForTesting,
+              rendered.length > 0 else {
+            XCTFail("Expected active ReaderPageViewController with rendered text")
+            return
+        }
+        XCTAssertEqual(activeVC.slice.paginationRevision, rev2)
+        let bodyFont = rendered.attribute(.font, at: rendered.length - 1, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(bodyFont?.pointSize ?? 0, 24.0, accuracy: 0.1)
+    }
+
+    func testReaderSettingsFontSizeClampingAndPresets() {
+        var settings = ReaderSettings()
+        settings.fontSize = 12
+        settings.stepFontSize(by: -5)
+        XCTAssertEqual(settings.fontSize, ReaderSettings.minFontSize)
+
+        settings.fontSize = 36
+        settings.stepFontSize(by: 5)
+        XCTAssertEqual(settings.fontSize, ReaderSettings.maxFontSize)
+
+        settings.applyPreset(.large)
+        XCTAssertEqual(settings.matchedPreset, .large)
+        XCTAssertEqual(settings.fontSize, ReaderTypographyPreset.large.fontSize)
+    }
+
+    func testTapZoneModesResolveStandardFanqieAndLeftHandCorrectly() {
+        let size = CGSize(width: 400, height: 800)
+
+        XCTAssertEqual(ReaderTapZoneMode.standard.resolveAction(at: CGPoint(x: 40, y: 400), in: size), .previousPage)
+        XCTAssertEqual(ReaderTapZoneMode.standard.resolveAction(at: CGPoint(x: 200, y: 400), in: size), .toggleHUD)
+        XCTAssertEqual(ReaderTapZoneMode.standard.resolveAction(at: CGPoint(x: 360, y: 400), in: size), .nextPage)
+
+        // Fanqie single-hand: bottom-left & bottom-right advance forward, top-left goes back, center opens HUD.
+        XCTAssertEqual(ReaderTapZoneMode.fanqieSingleHand.resolveAction(at: CGPoint(x: 60, y: 650), in: size), .nextPage)
+        XCTAssertEqual(ReaderTapZoneMode.fanqieSingleHand.resolveAction(at: CGPoint(x: 340, y: 650), in: size), .nextPage)
+        XCTAssertEqual(ReaderTapZoneMode.fanqieSingleHand.resolveAction(at: CGPoint(x: 60, y: 120), in: size), .previousPage)
+        XCTAssertEqual(ReaderTapZoneMode.fanqieSingleHand.resolveAction(at: CGPoint(x: 200, y: 400), in: size), .toggleHUD)
+
+        // Left-hand mode: left side advances forward, right side goes back.
+        XCTAssertEqual(ReaderTapZoneMode.leftHand.resolveAction(at: CGPoint(x: 60, y: 400), in: size), .nextPage)
+        XCTAssertEqual(ReaderTapZoneMode.leftHand.resolveAction(at: CGPoint(x: 200, y: 400), in: size), .toggleHUD)
+        XCTAssertEqual(ReaderTapZoneMode.leftHand.resolveAction(at: CGPoint(x: 340, y: 400), in: size), .previousPage)
+    }
+
+    func testReaderSettingsBackwardCompatibleDecodingAndLowLightDimming() throws {
+        let legacyJSON = """
+        {
+            "fontSize": 21,
+            "lineSpacing": 12,
+            "paragraphSpacing": 16,
+            "horizontalMargin": 20,
+            "topMargin": 46,
+            "bottomMargin": 38,
+            "firstLineIndent": true,
+            "theme": "eyeGreen",
+            "pageTurnMode": "scroll",
+            "fontStyle": "songti",
+            "showParagraphComments": true,
+            "showChapterReview": true
+        }
+        """
+        var decoded = try JSONDecoder().decode(ReaderSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.fontSize, 21)
+        XCTAssertEqual(decoded.theme, .eyeGreen)
+        XCTAssertEqual(decoded.tapZoneMode, .standard)
+        XCTAssertTrue(decoded.followSystemBrightness)
+        XCTAssertTrue(decoded.keepScreenAwake)
+        XCTAssertEqual(decoded.extraLowLightDimOpacity, 0)
+
+        decoded.followSystemBrightness = false
+        decoded.customBrightness = 0.08
+        XCTAssertGreaterThan(decoded.extraLowLightDimOpacity, 0.2)
+    }
+
+    func testChapterWindowNavigatorSkipsVolumesAndFiltersCatalogQueries() {
+        let chapters = [
+            ChapterItem(index: 0, itemId: "v1", title: "第一卷 启程", source: "卷"),
+            ChapterItem(index: 1, itemId: "c1", title: "第1章 拜师", source: "番茄"),
+            ChapterItem(index: 2, itemId: "v2", title: "第二卷 历练", source: "卷"),
+            ChapterItem(index: 3, itemId: "c2", title: "第2章 丹道初成", source: "番茄"),
+            ChapterItem(index: 4, itemId: "c3", title: "第350章 玄微帝君", source: "番茄")
+        ]
+        XCTAssertEqual(ReaderChapterWindowNavigator.nextReadableIndex(after: 1, in: chapters), 3)
+        XCTAssertEqual(ReaderChapterWindowNavigator.previousReadableIndex(before: 3, in: chapters), 1)
+        XCTAssertNil(ReaderChapterWindowNavigator.previousReadableIndex(before: 1, in: chapters))
+        XCTAssertNil(ReaderChapterWindowNavigator.nextReadableIndex(after: 4, in: chapters))
+
+        let byKeyword = ReaderChapterWindowNavigator.filterChapters(chapters, query: "玄微")
+        XCTAssertEqual(byKeyword.map(\.itemId), ["c3"])
+        let byNumber = ReaderChapterWindowNavigator.filterChapters(chapters, query: "350")
+        XCTAssertEqual(byNumber.map(\.itemId), ["c3"])
+    }
+
+    @MainActor
+    func testPageTurnHostSeamlessAdjacentChapterDataSourceDoesNotSpeculativelyJump() {
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+        var settings = ReaderSettings()
+        settings.pageTurnMode = .slide
+
+        let curSlice = TextPaginationEngine.paginate(
+            payload: ChapterContentPayload(bookId: "b", itemId: "c2", title: "第2章", paragraphs: [ParagraphBlock(id: 0, text: "第二章短正文")]),
+            chapterIndex: 1,
+            metrics: metrics,
+            settings: settings
+        )
+        let prevSlice = TextPaginationEngine.paginate(
+            payload: ChapterContentPayload(bookId: "b", itemId: "c1", title: "第1章", paragraphs: [ParagraphBlock(id: 0, text: "第一章短正文")]),
+            chapterIndex: 0,
+            metrics: metrics,
+            settings: settings
+        ).last
+        let nextSlice = TextPaginationEngine.paginate(
+            payload: ChapterContentPayload(bookId: "b", itemId: "c3", title: "第3章", paragraphs: [ParagraphBlock(id: 0, text: "第三章短正文")]),
+            chapterIndex: 2,
+            metrics: metrics,
+            settings: settings
+        ).first
+
+        let host = ReaderHostViewController(settings: settings)
+        var speculativeNextCalls = 0
+        var speculativePrevCalls = 0
+        host.onRequestNextChapter = { speculativeNextCalls += 1 }
+        host.onRequestPrevChapter = { speculativePrevCalls += 1 }
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.loadViewIfNeeded()
+        host.update(
+            pages: curSlice,
+            currentIndex: 0,
+            paginationRevision: curSlice[0].paginationRevision,
+            prevChapterLastPage: prevSlice,
+            nextChapterFirstPage: nextSlice,
+            settings: settings
+        )
+
+        guard let activeVC = host.activePageViewControllerForTesting,
+              let pvc = host.children.first as? UIPageViewController else {
+            XCTFail("Expected active UIPageViewController")
+            return
+        }
+
+        let afterVC = host.pageViewController(pvc, viewControllerAfter: activeVC) as? ReaderPageViewController
+        let beforeVC = host.pageViewController(pvc, viewControllerBefore: activeVC) as? ReaderPageViewController
+        XCTAssertEqual(afterVC?.slice.chapterIndex, 2)
+        XCTAssertEqual(beforeVC?.slice.chapterIndex, 0)
+        XCTAssertEqual(speculativeNextCalls, 0)
+        XCTAssertEqual(speculativePrevCalls, 0)
+    }
+
+    func testDirtyChapterValidatorBlocksEmptyAndPlaceholderContent() {
+        let emptyPayload = ChapterContentPayload(bookId: "b", itemId: "1", title: "空章", paragraphs: [])
+        XCTAssertFalse(ChapterContentValidator.isCacheable(emptyPayload))
+
+        let dirtyPayload = ChapterContentPayload(
+            bookId: "b",
+            itemId: "2",
+            title: "防盗章",
+            paragraphs: [ParagraphBlock(id: 0, text: "章节内容获取失败，请先登录后阅读")]
+        )
+        XCTAssertFalse(ChapterContentValidator.isCacheable(dirtyPayload))
+
+        let validPayload = ChapterContentPayload(
+            bookId: "b",
+            itemId: "3",
+            title: "正文",
+            paragraphs: [ParagraphBlock(id: 0, text: "玄微帝君负手立于山巅，远眺合虚宗云海翻涌。")]
+        )
+        XCTAssertTrue(ChapterContentValidator.isCacheable(validPayload))
+    }
+
+    func testThreeTierCacheSeparatesTemporaryAndPermanentAndSupportsForceInvalidate() async {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassReadTierTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let cache = OfflineChapterCache(baseDirectory: tmpRoot)
+        let tempCh = ChapterContentPayload(
+            bookId: "bk_tier",
+            itemId: "ch_temp",
+            title: "临时章",
+            paragraphs: [ParagraphBlock(id: 0, text: "这是一段保存在 L2 临时缓存中的正文内容。")]
+        )
+        let permCh = ChapterContentPayload(
+            bookId: "bk_tier",
+            itemId: "ch_perm",
+            title: "永久章",
+            paragraphs: [ParagraphBlock(id: 0, text: "这是一段保存在 L3 永久离线书库中的正文内容。")]
+        )
+        let dirtyCh = ChapterContentPayload(
+            bookId: "bk_tier",
+            itemId: "ch_dirty",
+            title: "脏章",
+            paragraphs: [ParagraphBlock(id: 0, text: "正在手打中，请稍候")]
+        )
+
+        let savedTemp = await cache.saveChapter(tempCh, source: "番茄", bookId: "bk_tier", tier: .ephemeral)
+        let savedPerm = await cache.saveChapter(permCh, source: "番茄", bookId: "bk_tier", tier: .permanent)
+        let savedDirty = await cache.saveChapter(dirtyCh, source: "番茄", bookId: "bk_tier", tier: .ephemeral)
+
+        XCTAssertTrue(savedTemp)
+        XCTAssertTrue(savedPerm)
+        XCTAssertFalse(savedDirty)
+
+        let beforeStats = await cache.stats(includeCoverCache: false)
+        XCTAssertGreaterThan(beforeStats.temporaryBytes, 0)
+        XCTAssertGreaterThan(beforeStats.permanentBytes, 0)
+
+        await cache.clearTemporaryCache()
+        let tempStillThere = await cache.hasChapter(source: "番茄", bookId: "bk_tier", itemId: "ch_temp")
+        let permStillThere = await cache.hasChapter(source: "番茄", bookId: "bk_tier", itemId: "ch_perm", permanentOnly: true)
+        XCTAssertFalse(tempStillThere)
+        XCTAssertTrue(permStillThere)
+
+        await cache.invalidateChapter(source: "番茄", bookId: "bk_tier", itemId: "ch_perm")
+        let afterInvalidate = await cache.hasChapter(source: "番茄", bookId: "bk_tier", itemId: "ch_perm")
+        XCTAssertFalse(afterInvalidate)
+    }
+
+    func testChapterFetchCoordinatorSingleFlightDeduplicatesConcurrentRequests() async throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassReadSFTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let cache = OfflineChapterCache(baseDirectory: tmpRoot)
+        let coordinator = ChapterFetchCoordinator()
+        let chapter = ChapterItem(index: 0, itemId: "sf_01", title: "并发展示章", source: "番茄")
+        let account = AccountState()
+
+        actor FetchCounter {
+            var count = 0
+            func increment() { count += 1 }
+            func value() -> Int { count }
+        }
+        let counter = FetchCounter()
+
+        let fetchBlock: @Sendable () async throws -> (ChapterContentPayload, String?) = {
+            await counter.increment()
+            try await Task.sleep(for: .milliseconds(80))
+            return (
+                ChapterContentPayload(
+                    bookId: "sf_book",
+                    itemId: "sf_01",
+                    title: "并发展示章",
+                    paragraphs: [ParagraphBlock(id: 0, text: "Single-Flight 并发合并后的真实正文内容。")]
+                ),
+                nil
+            )
+        }
+
+        async let r1 = coordinator.fetchChapter(
+            bookSource: "番茄",
+            bookId: "sf_book",
+            chapter: chapter,
+            account: account,
+            enableReview: false,
+            includeChapterReview: false,
+            tier: .ephemeral,
+            cache: cache,
+            fetcher: fetchBlock
+        )
+        async let r2 = coordinator.fetchChapter(
+            bookSource: "番茄",
+            bookId: "sf_book",
+            chapter: chapter,
+            account: account,
+            enableReview: false,
+            includeChapterReview: false,
+            tier: .ephemeral,
+            cache: cache,
+            fetcher: fetchBlock
+        )
+
+        let (res1, res2) = try await (r1, r2)
+        XCTAssertEqual(res1.payload.paragraphs.first?.text, res2.payload.paragraphs.first?.text)
+        let callCount = await counter.value()
+        XCTAssertEqual(callCount, 1)
+
+        // Third call hits L1/L2 cache directly without hitting network.
+        let res3 = try await coordinator.fetchChapter(
+            bookSource: "番茄",
+            bookId: "sf_book",
+            chapter: chapter,
+            account: account,
+            enableReview: false,
+            includeChapterReview: false,
+            tier: .ephemeral,
+            cache: cache,
+            fetcher: fetchBlock
+        )
+        XCTAssertTrue(res3.fromCache)
+        let finalCount = await counter.value()
+        XCTAssertEqual(finalCount, 1)
+    }
+
+    func testCoverImageCacheStoresReadsAndClearsDiskEntries() async {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassReadCoverTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let coverCache = CoverImageCache(diskDirectory: tmpDir, maxDiskBytes: 20 * 1024 * 1024)
+        let urlStr = "https://example.com/cover_test_01.jpg"
+        let key = CoverImageCache.cacheKey(for: urlStr)
+        let sampleData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+
+        await coverCache.storeDiskData(sampleData, forKey: key)
+        let loaded = await coverCache.loadImageData(for: urlStr)
+        XCTAssertEqual(loaded, sampleData)
+
+        let stats = await coverCache.stats()
+        XCTAssertEqual(stats.imageCount, 1)
+        XCTAssertEqual(stats.totalBytes, Int64(sampleData.count))
+
+        await coverCache.clearAll()
+        let after = await coverCache.stats()
+        XCTAssertEqual(after.imageCount, 0)
+    }
 }

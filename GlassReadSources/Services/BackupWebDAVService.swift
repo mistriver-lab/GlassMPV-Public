@@ -227,11 +227,24 @@ public final class BackupManager: ObservableObject {
     private let configKey = "glassread.webdav.config.v1"
 
     public init() {
+        var loaded: WebDAVConfig
         if let data = UserDefaults.standard.data(forKey: "glassread.webdav.config.v1"),
            let decoded = try? JSONDecoder().decode(WebDAVConfig.self, from: data) {
-            self.config = decoded
+            loaded = decoded
         } else {
-            self.config = WebDAVConfig()
+            loaded = WebDAVConfig()
+        }
+
+        var migrated = false
+        if let kcPass = KeychainVault.load(forKey: KeychainVault.AccountKey.webdavPassword), !kcPass.isEmpty {
+            loaded.password = kcPass
+        } else if !loaded.password.isEmpty {
+            KeychainVault.save(loaded.password, forKey: KeychainVault.AccountKey.webdavPassword)
+            migrated = true
+        }
+        self.config = loaded
+        if migrated {
+            persistConfig()
         }
     }
 
@@ -305,7 +318,10 @@ public final class BackupManager: ObservableObject {
     }
 
     private func persistConfig() {
-        if let data = try? JSONEncoder().encode(config) {
+        KeychainVault.save(config.password, forKey: KeychainVault.AccountKey.webdavPassword)
+        var redacted = config
+        redacted.password = ""
+        if let data = try? JSONEncoder().encode(redacted) {
             UserDefaults.standard.set(data, forKey: configKey)
         }
     }
