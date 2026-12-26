@@ -228,7 +228,7 @@ public struct SubscriptionCenterView: View {
                     .pickerStyle(.segmented)
                 }
 
-                Section("订阅配置") {
+                Section {
                     TextField("订阅名称（可留空自动提取域名）", text: $newName)
                     TextField(
                         newKind == .bookSourceRepo ? "书源 JSON 订阅链接 (https://...)" : "RSS / Atom XML 地址 (https://...)",
@@ -245,6 +245,8 @@ public struct SubscriptionCenterView: View {
                     } label: {
                         Label("从剪贴板粘贴地址", systemImage: "doc.on.clipboard")
                     }
+                } header: {
+                    Text("订阅配置")
                 } footer: {
                     Text(newKind == .bookSourceRepo
                          ? "书源订阅支持 Legado 3.0 格式在线 JSON 合集链接，更新时自动按 bookSourceUrl 增量合并。"
