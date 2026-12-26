@@ -966,18 +966,19 @@ enum LyricsService {
         let candidates = await searchQQMusicSongs(query: query, limit: 6)
         guard !candidates.isEmpty else { return nil }
 
-        let scored: [(song: QQMusicLyricsSong, score: Int)] = candidates.map { song in
-            let score = candidateMatchScore(
+        let scored: [(song: QQMusicLyricsSong, score: Double)] = candidates.map { song in
+            let score = scoreCandidate(
+                candidateTitle: song.title,
+                candidateArtist: song.artist,
+                candidateDuration: song.duration,
                 expectedTitle: title,
                 expectedArtist: artist,
                 expectedDuration: expectedDuration,
-                candidateTitle: song.title,
-                candidateArtist: song.artist,
-                candidateDuration: song.duration
+                isSynced: true
             )
             return (song, score)
         }
-        .filter { $0.score >= 40 }
+        .filter { $0.score >= 55 }
         .sorted { $0.score > $1.score }
 
         for entry in scored.prefix(3) {
