@@ -1698,4 +1698,68 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(spCands.first?.folder, "spotify-lyrics")
         XCTAssertEqual(spCands.first?.id, "0VjIjW4GlUZAMYd2vXMi3b")
     }
+
+    func testArtistNormalizerStripsParentheticalKanaAndMatchesAliases() {
+        XCTAssertEqual(ArtistNormalizer.primaryArtist(from: "EGOIST (エゴイスト)"), "EGOIST")
+        XCTAssertEqual(ArtistNormalizer.primaryArtist(from: "YOASOBI（ヨアソビ）"), "YOASOBI")
+        XCTAssertEqual(ArtistNormalizer.primaryArtist(from: "周杰伦 (Jay Chou)"), "周杰伦")
+        XCTAssertEqual(ArtistNormalizer.primaryArtist(from: "Jay Chou (周杰伦)"), "周杰伦")
+        XCTAssertEqual(ArtistNormalizer.audioSearchQuery(title: "永远", artist: "EGOIST (エゴイスト)"), "永远 EGOIST")
+
+        let aliases = ArtistNormalizer.artistMatchAliases(for: "EGOIST (エゴイスト)")
+        XCTAssertTrue(aliases.contains("EGOIST"))
+        XCTAssertTrue(aliases.contains("エゴイスト"))
+
+        let score = RealAudioService.score(
+            candidateTitle: "永遠",
+            uploader: "EGOIST - Topic",
+            duration: 280,
+            expectedTitle: "永远",
+            expectedArtist: "EGOIST (エゴイスト)",
+            expectedAlbum: "",
+            expectedDuration: 280
+        )
+        XCTAssertGreaterThanOrEqual(score, 0.70, "Parenthetical Kana artist alias should match EGOIST - Topic on YouTube")
+    }
+
+    func testYouTubeWebExtractorCookieHeaderFiltering() {
+        let now = Date()
+        let ytCookie = HTTPCookie(properties: [
+            .domain: ".youtube.com",
+            .path: "/",
+            .name: "VISITOR_INFO1_LIVE",
+            .value: "abc123",
+            .expires: now.addingTimeInterval(3600),
+        ])!
+        let gvCookie = HTTPCookie(properties: [
+            .domain: ".googlevideo.com",
+            .path: "/",
+            .name: "YSC",
+            .value: "xyz789",
+        ])!
+        let expiredCookie = HTTPCookie(properties: [
+            .domain: ".youtube.com",
+            .path: "/",
+            .name: "EXPIRED",
+            .value: "old",
+            .expires: now.addingTimeInterval(-60),
+        ])!
+        let unrelatedCookie = HTTPCookie(properties: [
+            .domain: ".example.com",
+            .path: "/",
+            .name: "OTHER",
+            .value: "nope",
+        ])!
+
+        let header = YouTubeWebExtractor.buildCookieHeader(
+            from: [ytCookie, gvCookie, expiredCookie, unrelatedCookie],
+            for: "rr2---sn-oguelnle.googlevideo.com",
+            now: now
+        )
+        XCTAssertNotNil(header)
+        XCTAssertTrue(header!.contains("VISITOR_INFO1_LIVE=abc123"))
+        XCTAssertTrue(header!.contains("YSC=xyz789"))
+        XCTAssertFalse(header!.contains("EXPIRED="))
+        XCTAssertFalse(header!.contains("OTHER="))
+    }
 }

@@ -210,19 +210,26 @@ enum ArtistNormalizer {
         for piece in rawNormalized.split(separator: "|") {
             let rawPiece = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawPiece.isEmpty else { continue }
-            add(rawPiece)
-            if containsChinese(rawPiece) {
-                add(toSimplifiedChinese(rawPiece))
+            var candidatesToExpand = [rawPiece]
+            if let (before, inside) = splitParentheticalAlias(rawPiece) {
+                if !before.isEmpty { candidatesToExpand.append(before) }
+                if !inside.isEmpty { candidatesToExpand.append(inside) }
             }
-            if let mapped = aliasMap[rawPiece.lowercased()] {
-                add(mapped)
-                let simpMapped = toSimplifiedChinese(mapped)
-                add(simpMapped)
-                for rev in reverseAliasMap[simpMapped] ?? [] {
-                    add(rev)
+            for item in candidatesToExpand {
+                add(item)
+                if containsChinese(item) {
+                    add(toSimplifiedChinese(item))
                 }
-                for py in pinyinVariants(for: simpMapped) {
-                    add(py)
+                if let mapped = aliasMap[item.lowercased()] {
+                    add(mapped)
+                    let simpMapped = toSimplifiedChinese(mapped)
+                    add(simpMapped)
+                    for rev in reverseAliasMap[simpMapped] ?? [] {
+                        add(rev)
+                    }
+                    for py in pinyinVariants(for: simpMapped) {
+                        add(py)
+                    }
                 }
             }
         }
@@ -368,14 +375,14 @@ enum ArtistNormalizer {
             return mapped
         }
 
-        // Handle patterns like "周杰伦 (Jay Chou)" or "Jay Chou (周杰伦)"
-        if let openParen = s.firstIndex(of: "("), let closeParen = s.lastIndex(of: ")"), closeParen > openParen {
-            let before = String(s[..<openParen]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let inside = String(s[s.index(after: openParen)..<closeParen]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Handle patterns like "周杰伦 (Jay Chou)", "Jay Chou (周杰伦)", or "EGOIST (エゴイスト)"
+        if let (before, inside) = splitParentheticalAlias(s) {
             if containsChinese(before) && !containsChinese(inside) {
                 s = before
             } else if containsChinese(inside) && !containsChinese(before) {
                 s = inside
+            } else if !before.isEmpty {
+                s = before
             }
         }
 
@@ -422,5 +429,22 @@ enum ArtistNormalizer {
         text.unicodeScalars.contains { scalar in
             (0x4E00...0x9FFF).contains(scalar.value)
         }
+    }
+
+    /// Splits a trailing parenthetical alias such as "EGOIST (エゴイスト)" or "周杰伦（Jay Chou）".
+    private static func splitParentheticalAlias(_ raw: String) -> (before: String, inside: String)? {
+        let pairs: [(Character, Character)] = [("(", ")"), ("（", "）")]
+        for (openChar, closeChar) in pairs {
+            if let openIdx = raw.firstIndex(of: openChar),
+               let closeIdx = raw.lastIndex(of: closeChar),
+               closeIdx > openIdx {
+                let before = String(raw[..<openIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let inside = String(raw[raw.index(after: openIdx)..<closeIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !before.isEmpty || !inside.isEmpty {
+                    return (before, inside)
+                }
+            }
+        }
+        return nil
     }
 }

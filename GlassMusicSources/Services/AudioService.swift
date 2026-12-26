@@ -1752,7 +1752,7 @@ enum AudioService {
     }
 
     /// Scheme-1 Pure-Audio Fast Path: races non-SABR native InnerTube clients (`ANDROID_VR`, `IOS`, `IOS_MUSIC`)
-    /// with a tight 2.2s budget to grab `audio/mp4` (itag 140) or HLS before falling back to WKWebView.
+    /// with a tight 2.5s budget to grab `audio/mp4` (itag 140) or HLS before falling back to WKWebView.
     private static func directPureAudioFastPath(videoID: String) async -> ResolvedAudio? {
         if await pureAudioFastPathCooldown.isCoolingDown() { return nil }
         guard let wwwURL = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(innerTubeKey)&prettyPrint=false") else {
@@ -1762,13 +1762,13 @@ enum AudioService {
             $0.name == "ANDROID_VR" || $0.name == "IOS" || $0.name == "IOS_MUSIC"
         }
         let visitorData = await fetchYouTubeVisitorData()
-        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 1.6) {
+        let outcome: (audio: ResolvedAudio?, reason: String) = await withTimeout(seconds: 2.5) {
             await withTaskGroup(of: (ResolvedAudio?, String?).self) { group in
                 for profile in pureClients {
                     group.addTask {
                         var req = URLRequest(url: wwwURL)
                         req.httpMethod = "POST"
-                        req.timeoutInterval = 1.6
+                        req.timeoutInterval = 2.5
                         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
                         req.setValue(profile.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")

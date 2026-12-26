@@ -43,6 +43,7 @@ final class YouTubeWebExtractor: NSObject {
     private var lastNavError: String?
     private var lastLoadedURL: String?
     private var injectedCookieCount = 0
+    private var isFinalizingCapture = false
     private var cookiesInjectedAt: Date = .distantPast
     /// Cooldown when YouTube enforces SABR or rejects probed pure-audio URLs for the current session.
     private var pureAudioCooldownUntil: Date = .distantPast
@@ -172,6 +173,7 @@ final class YouTubeWebExtractor: NSObject {
     }
 
     private func startWebViewLoad(videoID: String, disableMSE: Bool, skipInitialFmt: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
+        isFinalizingCapture = false
         embedFallbackTask?.cancel()
         embedFallbackTask = nil
         pureAudioFallbackTask?.cancel()
@@ -340,9 +342,11 @@ final class YouTubeWebExtractor: NSObject {
             }
             return
         }
+        guard !isFinalizingCapture else { return }
         guard let urlStr = payload["url"] as? String,
               let streamURL = Self.sanitizeGoogleVideoURL(urlStr) else { return }
 
+        isFinalizingCapture = true
         let cleanedStr = streamURL.absoluteString.lowercased()
         let rawFmt = (payload["format"] as? String ?? "").lowercased()
         let format: AudioStreamFormat = (rawFmt == "hls" || cleanedStr.contains(".m3u8") || cleanedStr.contains("manifest.googlevideo.com"))
@@ -350,25 +354,55 @@ final class YouTubeWebExtractor: NSObject {
             : .aacMP4
         let kind = payload["kind"] as? String ?? "web"
         let vid = activeVideoID
-
-        let headers: [String: String] = [
-            "User-Agent": Self.mobileSafariUA,
-            "Referer": "https://m.youtube.com/",
-        ]
+        let cookieStore = activeWebView?.configuration.websiteDataStore.httpCookieStore
         let streamMeta = Self.summarizeStreamURL(streamURL)
         let sdTag = lastStreamingSummary.map { " sd=\($0)" } ?? ""
-        let resolved = ResolvedAudio(
-            url: streamURL,
-            source: .youtube,
-            format: format,
-            providerDetail: "yt-webkit:\(kind)(\(format.rawValue)):\(vid)",
-            headers: headers,
-            candidateID: "yt:\(vid)"
-        )
-        Task {
-            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta)\(sdTag)]")
+
+        Task { @MainActor [weak self] in
+            guard let self, self.activeContinuation != nil, self.activeVideoID == vid else { return }
+            let cookies = await cookieStore?.allCookies() ?? []
+            guard self.activeContinuation != nil, self.activeVideoID == vid else { return }
+            var headers: [String: String] = [
+                "User-Agent": Self.mobileSafariUA,
+                "Referer": "https://m.youtube.com/",
+                "Origin": "https://m.youtube.com",
+            ]
+            let cookieHeader = Self.buildCookieHeader(from: cookies, for: streamURL.host)
+            if let cookieHeader, !cookieHeader.isEmpty {
+                headers["Cookie"] = cookieHeader
+            }
+            let ckCount = cookieHeader?.split(separator: ";").count ?? 0
+            let resolved = ResolvedAudio(
+                url: streamURL,
+                source: .youtube,
+                format: format,
+                providerDetail: "yt-webkit:\(kind)(\(format.rawValue)):\(vid)",
+                headers: headers,
+                candidateID: "yt:\(vid)"
+            )
+            await AppLogger.shared.log(.audio, "YouTube WebKit extracted \(vid) via \(kind) (\(format.rawValue)) [\(streamMeta) ck=\(ckCount)\(sdTag)]")
+            self.finish(with: resolved)
         }
-        finish(with: resolved)
+    }
+
+    /// Builds a `Cookie` header from WKWebView cookies relevant to YouTube / GoogleVideo playback,
+    /// filtering out expired cookies and unrelated domains so AVPlayer inherits the WebKit session.
+    nonisolated static func buildCookieHeader(from cookies: [HTTPCookie], for host: String?, now: Date = Date()) -> String? {
+        let targetHost = (host ?? "").lowercased()
+        var pairs: [String] = []
+        var seenNames = Set<String>()
+        for cookie in cookies {
+            if let exp = cookie.expiresDate, exp <= now { continue }
+            let domain = cookie.domain.lowercased()
+            let cleanDomain = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+            let isYouTubeDomain = cleanDomain == "youtube.com" || cleanDomain.hasSuffix(".youtube.com")
+                || cleanDomain == "googlevideo.com" || cleanDomain.hasSuffix(".googlevideo.com")
+            let matchesTarget = !targetHost.isEmpty && (targetHost == cleanDomain || targetHost.hasSuffix(".\(cleanDomain)"))
+            guard isYouTubeDomain || matchesTarget else { continue }
+            guard !cookie.name.isEmpty, seenNames.insert(cookie.name).inserted else { continue }
+            pairs.append("\(cookie.name)=\(cookie.value)")
+        }
+        return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
     }
 
     private func parkWarmWebView() {
@@ -405,6 +439,7 @@ final class YouTubeWebExtractor: NSObject {
     }
 
     private func finish(with result: ResolvedAudio?) {
+        isFinalizingCapture = false
         timeoutTask?.cancel()
         timeoutTask = nil
         if result != nil {
