@@ -312,6 +312,38 @@ public final class BookshelfStore: ObservableObject {
         }
     }
 
+    /// 从 WebDAV / 本地 JSON 备份恢复书架与分组（支持覆盖或智能合并较新进度）
+    public func restoreFromBackup(
+        entries incoming: [BookshelfEntry],
+        groups incomingGroups: [BookshelfGroup],
+        replaceExisting: Bool
+    ) {
+        if replaceExisting {
+            self.entries = incoming
+            self.groups = incomingGroups
+            persist()
+            return
+        }
+        for group in incomingGroups {
+            if let idx = groups.firstIndex(where: { $0.name == group.name }) {
+                let merged = Array(Set(groups[idx].bookIds).union(group.bookIds))
+                groups[idx] = BookshelfGroup(name: group.name, bookIds: merged)
+            } else {
+                groups.append(group)
+            }
+        }
+        for item in incoming {
+            if let idx = entries.firstIndex(where: { $0.id == item.id }) {
+                if item.lastReadAt > entries[idx].lastReadAt || item.chapterIndex > entries[idx].chapterIndex {
+                    entries[idx] = item
+                }
+            } else {
+                entries.append(item)
+            }
+        }
+        persist()
+    }
+
     private func load() {
         if let data = UserDefaults.standard.data(forKey: entriesKey),
            let decoded = try? JSONDecoder().decode([BookshelfEntry].self, from: data) {

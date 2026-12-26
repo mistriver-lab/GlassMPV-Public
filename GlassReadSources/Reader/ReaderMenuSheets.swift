@@ -5,10 +5,25 @@ public struct ReaderCatalogSheet: View {
     public let bookTitle: String
     public let chapters: [ChapterItem]
     public let currentChapterIndex: Int
+    public let cachedItemIds: Set<String>
     public let onSelectChapter: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var reversed = false
+
+    public init(
+        bookTitle: String,
+        chapters: [ChapterItem],
+        currentChapterIndex: Int,
+        cachedItemIds: Set<String> = [],
+        onSelectChapter: @escaping (Int) -> Void
+    ) {
+        self.bookTitle = bookTitle
+        self.chapters = chapters
+        self.currentChapterIndex = currentChapterIndex
+        self.cachedItemIds = cachedItemIds
+        self.onSelectChapter = onSelectChapter
+    }
 
     public var body: some View {
         NavigationStack {
@@ -32,6 +47,14 @@ public struct ReaderCatalogSheet: View {
                                     )
                                     .lineLimit(1)
                                 Spacer()
+                                if cachedItemIds.contains(chapter.itemId) {
+                                    Text("已缓存")
+                                        .font(.caption2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.green)
+                                }
                                 if chapter.index == currentChapterIndex {
                                     Text("当前")
                                         .font(.caption2.weight(.semibold))
@@ -275,4 +298,86 @@ public struct SimpleWebView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+public struct ReaderTTSSettingsSheet: View {
+    @ObservedObject public var ttsService: TTSPlayerService
+    @Environment(\.dismiss) private var dismiss
+    private let chineseVoices = TTSPlayerService.availableChineseVoices()
+
+    public init(ttsService: TTSPlayerService = .shared) {
+        self.ttsService = ttsService
+    }
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                Section("语音引擎与语速") {
+                    Picker("引擎模式", selection: $ttsService.settings.mode) {
+                        ForEach(TTSEngineMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+
+                    HStack {
+                        Text("语速")
+                        Slider(value: $ttsService.settings.speechRate, in: 0.5...2.2, step: 0.1)
+                        Text(String(format: "%.1fx", ttsService.settings.speechRate))
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 38)
+                    }
+
+                    Toggle("朗读章节标题", isOn: $ttsService.settings.readChapterTitle)
+                }
+
+                Section("定时关闭") {
+                    HStack(spacing: 8) {
+                        ForEach([0, 15, 30, 45, 60], id: \.self) { mins in
+                            Button(mins == 0 ? "关闭" : "\(mins)分") {
+                                ttsService.setSleepTimer(minutes: mins)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    if ttsService.remainingTimerSeconds > 0 {
+                        LabeledContent("剩余定时", value: ttsService.formattedRemainingTimer)
+                    }
+                }
+
+                if ttsService.settings.mode == .system {
+                    Section("系统中文音色") {
+                        Picker("选择音色", selection: $ttsService.settings.systemVoiceIdentifier) {
+                            Text("自动选择中文").tag("")
+                            ForEach(chineseVoices) { voice in
+                                Text("\(voice.name)（\(voice.qualityLabel)）").tag(voice.id)
+                            }
+                        }
+                    }
+                } else {
+                    Section {
+                        TextField("URL 模板（支持 {{speakText}} / {{speakSpeed}}）", text: $ttsService.settings.httpTTSUrlTemplate, axis: .vertical)
+                            .lineLimit(2...4)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("可选 Headers JSON", text: $ttsService.settings.httpTTSHeadersJSON, axis: .vertical)
+                            .lineLimit(2...3)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } header: {
+                        Text("HttpTTS 配置")
+                    } footer: {
+                        Text("兼容轻阅读 / Legado HttpTTS 模板；如请求失败将自动回退系统语音。")
+                    }
+                }
+            }
+            .navigationTitle("听书设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
 }

@@ -283,6 +283,22 @@ public final class SubscriptionStore: ObservableObject {
         return "已完成 \(ok)/\(subscriptions.count) 个订阅更新"
     }
 
+    public func restoreFromBackup(_ incoming: [SourceSubscription], replaceExisting: Bool) {
+        if replaceExisting {
+            subscriptions = incoming
+            persist()
+            return
+        }
+        for item in incoming {
+            if let idx = subscriptions.firstIndex(where: { $0.url == item.url }) {
+                subscriptions[idx] = item
+            } else {
+                subscriptions.append(item)
+            }
+        }
+        persist()
+    }
+
     private func updateStatus(id: String, count: Int, message: String) {
         guard let idx = subscriptions.firstIndex(where: { $0.id == id }) else { return }
         subscriptions[idx].lastUpdatedAt = Date()

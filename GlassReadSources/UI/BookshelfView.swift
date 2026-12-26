@@ -314,6 +314,13 @@ public struct BookshelfView: View {
         } label: {
             Label("转回番茄打开", systemImage: "arrow.up.forward.app")
         }
+        Button {
+            Task {
+                await OfflineChapterCache.shared.clearBook(source: entry.book.source, bookId: entry.book.bookId)
+            }
+        } label: {
+            Label("清理本书离线缓存", systemImage: "internaldrive")
+        }
         Button(role: .destructive) {
             bookshelfStore.removeBook(entry.book)
         } label: {

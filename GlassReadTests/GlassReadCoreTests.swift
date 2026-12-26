@@ -289,4 +289,124 @@ final class GlassReadCoreTests: XCTestCase {
         let exported = await logger.exportText()
         XCTAssertTrue(exported.contains("线路超时"))
     }
+
+    func testOfflineChapterCachePersistsLoadsAndClears() async {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GlassReadCacheTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let cache = OfflineChapterCache(baseDirectory: tmpDir)
+        let chapters = [
+            ChapterItem(index: 0, itemId: "ch_001", title: "第一章 启程", source: "番茄"),
+            ChapterItem(index: 1, itemId: "ch_002", title: "第二章 归来", source: "番茄")
+        ]
+        await cache.saveCatalog(chapters, source: "番茄", bookId: "book_cache_01")
+        let loadedCatalog = await cache.loadCatalog(source: "番茄", bookId: "book_cache_01")
+        XCTAssertEqual(loadedCatalog?.count, 2)
+
+        let payload = ChapterContentPayload(
+            bookId: "book_cache_01",
+            itemId: "ch_001",
+            title: "第一章 启程",
+            paragraphs: [ParagraphBlock(id: 0, text: "磁盘持久化测试正文")]
+        )
+        await cache.saveChapter(payload, source: "番茄", bookId: "book_cache_01")
+
+        let hasCh1 = await cache.hasChapter(source: "番茄", bookId: "book_cache_01", itemId: "ch_001")
+        XCTAssertTrue(hasCh1)
+        let loaded = await cache.loadChapter(source: "番茄", bookId: "book_cache_01", itemId: "ch_001")
+        XCTAssertEqual(loaded?.paragraphs.first?.text, "磁盘持久化测试正文")
+
+        let cachedIds = await cache.cachedItemIds(source: "番茄", bookId: "book_cache_01", candidates: chapters)
+        XCTAssertEqual(cachedIds, Set(["ch_001"]))
+
+        let stats = await cache.stats()
+        XCTAssertEqual(stats.bookCount, 1)
+        XCTAssertEqual(stats.chapterCount, 1)
+        XCTAssertGreaterThan(stats.totalBytes, 0)
+
+        await cache.clearBook(source: "番茄", bookId: "book_cache_01")
+        let afterClear = await cache.stats()
+        XCTAssertEqual(afterClear.chapterCount, 0)
+    }
+
+    func testHttpTTSRequestBuilderAndSpeakableSegments() {
+        let getReq = HttpTTSRequestBuilder.buildRequest(
+            template: "http://127.0.0.1:8080/api/5/tts?text={{speakText}}&speakSpeed={{speakSpeed}}",
+            text: "你好世界",
+            speed: 1.5
+        )
+        XCTAssertEqual(getReq?.httpMethod, "GET")
+        XCTAssertTrue(getReq?.url?.absoluteString.contains("speakSpeed=15") == true)
+
+        let postReq = HttpTTSRequestBuilder.buildRequest(
+            template: "https://tts.example.com/speak,{\"method\":\"POST\",\"body\":\"{\\\"text\\\":\\\"{{speakText}}\\\",\\\"rate\\\":{{speakSpeed}}}\"}",
+            text: "测试正文",
+            speed: 1.2,
+            headersJSON: "{\"Authorization\":\"Bearer demo\"}"
+        )
+        XCTAssertEqual(postReq?.httpMethod, "POST")
+        XCTAssertEqual(postReq?.value(forHTTPHeaderField: "Authorization"), "Bearer demo")
+        let postBody = postReq?.httpBody.flatMap { String(data: $0, encoding: .utf8) }
+        XCTAssertTrue(postBody?.contains("测试正文") == true)
+        XCTAssertTrue(postBody?.contains("12") == true)
+
+        let segments = HttpTTSRequestBuilder.buildSpeakableSegments(
+            chapterTitle: "第1章 开篇",
+            paragraphs: [
+                ParagraphBlock(id: 0, text: "   "),
+                ParagraphBlock(id: 1, text: "……——"),
+                ParagraphBlock(id: 2, text: "真正需要朗读的正文。")
+            ],
+            includeTitle: true
+        )
+        XCTAssertEqual(segments, ["第1章 开篇", "真正需要朗读的正文。"])
+    }
+
+    @MainActor
+    func testWebDAVURLAuthAndBackupSnapshotRestore() throws {
+        XCTAssertEqual(
+            WebDAVClient.basicAuthHeader(username: "demo", password: "secret"),
+            "Basic ZGVtbzpzZWNyZXQ="
+        )
+        let fileURL = WebDAVClient.normalizeFileURL(
+            serverURL: "https://dav.jianguoyun.com/dav/",
+            folder: "/GlassReadBackup/",
+            fileName: "glassread_backup_latest.json"
+        )
+        XCTAssertEqual(
+            fileURL?.absoluteString,
+            "https://dav.jianguoyun.com/dav/GlassReadBackup/glassread_backup_latest.json"
+        )
+
+        let book = BookItem(bookId: "bk_webdav_01", name: "备份测试书", author: "作者", source: "番茄")
+        let entry = BookshelfEntry(
+            book: book,
+            groupName: "必看",
+            lastReadAt: Date().addingTimeInterval(120),
+            chapterIndex: 42,
+            chapterItemId: "item_42",
+            chapterTitle: "第43章",
+            totalChapters: 200
+        )
+        let snapshot = GlassReadBackupSnapshot(
+            bookshelfEntries: [entry],
+            bookshelfGroups: [BookshelfGroup(name: "必看", bookIds: ["bk_webdav_01"])],
+            readerSettings: ReaderSettings(),
+            ttsSettings: TTSSettings(),
+            bookSources: [],
+            subscriptions: []
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(snapshot)
+        let decoded = try BackupManager.decodeSnapshot(from: encoded)
+        XCTAssertEqual(decoded.bookshelfEntries.count, 1)
+        XCTAssertEqual(decoded.bookshelfEntries[0].chapterIndex, 42)
+
+        let store = BookshelfStore()
+        store.restoreFromBackup(entries: decoded.bookshelfEntries, groups: decoded.bookshelfGroups, replaceExisting: false)
+        XCTAssertEqual(store.entry(for: book)?.chapterIndex, 42)
+        store.removeBook(book)
+    }
 }

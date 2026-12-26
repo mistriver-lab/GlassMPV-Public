@@ -495,6 +495,22 @@ public final class BookSourceStore: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
+    public func restoreFromBackup(_ incoming: [LegadoBookSource], replaceExisting: Bool) {
+        if replaceExisting {
+            sources = incoming
+            persist()
+            return
+        }
+        for item in incoming {
+            if let idx = sources.firstIndex(where: { $0.bookSourceUrl == item.bookSourceUrl }) {
+                sources[idx] = item
+            } else {
+                sources.append(item)
+            }
+        }
+        persist()
+    }
+
     public func filteredSources(group: String, keyword: String) -> [LegadoBookSource] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return sources.filter { s in

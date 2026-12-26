@@ -6,6 +6,8 @@ public struct ReaderView: View {
     @ObservedObject public var bookshelfStore: BookshelfStore
     @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject public var configStore: SourceConfigStore
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
+    @ObservedObject private var ttsService = TTSPlayerService.shared
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -15,6 +17,7 @@ public struct ReaderView: View {
     @State private var currentChapterIndex: Int = 0
     @State private var currentPayload: ChapterContentPayload?
     @State private var chapterCache: [Int: ChapterContentPayload] = [:]
+    @State private var cachedItemIds: Set<String> = []
     @State private var pages: [ReaderPageSlice] = []
     @State private var currentPageIndex: Int = 0
     @State private var viewportSize: CGSize = UIScreen.main.bounds.size
@@ -25,6 +28,8 @@ public struct ReaderView: View {
     @State private var showCatalog = false
     @State private var showAppearance = false
     @State private var showSourceSwitch = false
+    @State private var showCacheMenu = false
+    @State private var showTTSSettings = false
     @State private var activeCommentURL: URL?
     @State private var syncToast: String?
     @State private var cloudSyncTask: Task<Void, Never>?
@@ -106,6 +111,35 @@ public struct ReaderView: View {
                         .transition(.opacity)
                 }
 
+                if ttsService.isActive && !showHUD {
+                    ttsFloatingBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if let prog = downloadManager.progress(for: activeBook), prog.isRunning {
+                    VStack {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                            Text(prog.statusText)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Button("取消") {
+                                downloadManager.cancelDownload(for: activeBook)
+                            }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.orange)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(.top, showHUD ? 76 : 12)
+                        Spacer()
+                    }
+                }
+
                 if let syncToast {
                     VStack {
                         Spacer()
@@ -137,6 +171,10 @@ public struct ReaderView: View {
         .onDisappear {
             cloudSyncTask?.cancel()
             flushCloudProgressSyncImmediately()
+            ttsService.onChapterFinished = nil
+            if ttsService.isActive {
+                ttsService.stop()
+            }
         }
         .onChange(of: settingsStore.settings) { _, _ in
             repaginatePreservingOffset()
@@ -145,11 +183,39 @@ public struct ReaderView: View {
             ReaderCatalogSheet(
                 bookTitle: activeBook.cleanDisplayName,
                 chapters: chapters,
-                currentChapterIndex: currentChapterIndex
+                currentChapterIndex: currentChapterIndex,
+                cachedItemIds: cachedItemIds
             ) { targetIdx in
                 Task { await switchChapter(to: targetIdx, startAtLastPage: false) }
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showTTSSettings) {
+            ReaderTTSSettingsSheet(ttsService: ttsService)
+                .presentationDetents([.medium, .large])
+        }
+        .confirmationDialog("离线缓存 · \(activeBook.cleanDisplayName)", isPresented: $showCacheMenu, titleVisibility: .visible) {
+            Button("缓存后续 50 章") {
+                startOfflineDownload(maxCount: 50)
+            }
+            Button("缓存剩余全部章节") {
+                startOfflineDownload(maxCount: nil)
+            }
+            if downloadManager.isDownloading(activeBook) {
+                Button("取消当前下载", role: .destructive) {
+                    downloadManager.cancelDownload(for: activeBook)
+                }
+            }
+            Button("清理本书离线缓存", role: .destructive) {
+                Task {
+                    await OfflineChapterCache.shared.clearBook(source: activeBook.source, bookId: activeBook.bookId)
+                    cachedItemIds = []
+                    showToast("已清理本书离线缓存")
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前已缓存 \(cachedItemIds.count) 章（共 \(chapters.count) 章），已缓存章节支持断网阅读。")
         }
         .sheet(isPresented: $showAppearance) {
             ReaderAppearanceSheet(settingsStore: settingsStore)
@@ -258,6 +324,16 @@ public struct ReaderView: View {
                 }
                 Spacer()
                 Button {
+                    showCacheMenu = true
+                } label: {
+                    Label(downloadManager.isDownloading(activeBook) ? "缓存中" : "缓存", systemImage: "arrow.down.circle")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.green)
+                }
+                Button {
                     showSourceSwitch = true
                 } label: {
                     Label("换源", systemImage: "arrow.left.arrow.right")
@@ -335,13 +411,20 @@ public struct ReaderView: View {
                     }
                     Spacer()
                     hudBottomButton(
+                        icon: ttsService.isActive ? "headphones.circle.fill" : "headphones",
+                        label: ttsService.isActive ? "听书中" : "听书"
+                    ) {
+                        toggleTTSReading()
+                    }
+                    Spacer()
+                    hudBottomButton(
                         icon: settingsStore.settings.theme.isDark ? "sun.max" : "moon",
                         label: settingsStore.settings.theme.isDark ? "日间" : "夜间"
                     ) {
                         settingsStore.toggleNightMode()
                     }
                     Spacer()
-                    hudBottomButton(icon: "textformat.size", label: "排版翻页") {
+                    hudBottomButton(icon: "textformat.size", label: "排版") {
                         showAppearance = true
                     }
                     Spacer()
@@ -353,13 +436,148 @@ public struct ReaderView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 8)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 18)
             .background(.ultraThinMaterial)
         }
+    }
+
+    private var ttsFloatingBar: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text(ttsService.currentSnippet.isEmpty ? "听书准备中..." : ttsService.currentSnippet)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(ttsService.currentSegmentIndex + 1)/\(max(1, ttsService.totalSegments))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if !ttsService.statusMessage.isEmpty {
+                    Text(ttsService.statusMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 16) {
+                    Button {
+                        ttsService.previousSegment()
+                    } label: {
+                        Image(systemName: "backward.fill")
+                    }
+
+                    Button {
+                        ttsService.togglePlayPause()
+                    } label: {
+                        Image(systemName: ttsService.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.title2)
+                    }
+
+                    Button {
+                        ttsService.nextSegment()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                    }
+
+                    Spacer()
+
+                    Button {
+                        showTTSSettings = true
+                    } label: {
+                        Label(ttsService.formattedRemainingTimer, systemImage: "timer")
+                            .font(.caption.weight(.medium))
+                    }
+
+                    Button {
+                        showTTSSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+
+                    Button {
+                        ttsService.stop()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func toggleTTSReading() {
+        if ttsService.isActive {
+            ttsService.stop()
+            showToast("已退出听书")
+            return
+        }
+        guard let payload = currentPayload else {
+            showToast("章节尚未加载完成")
+            return
+        }
+        ttsService.onChapterFinished = {
+            Task { @MainActor in
+                let nextIdx = currentChapterIndex + 1
+                if chapters.indices.contains(nextIdx) {
+                    await switchChapter(to: nextIdx, startAtLastPage: false)
+                    if let nextPayload = currentPayload, ttsService.isActive {
+                        ttsService.start(
+                            bookTitle: activeBook.cleanDisplayName,
+                            chapterTitle: nextPayload.title,
+                            paragraphs: nextPayload.paragraphs,
+                            startIndex: 0
+                        )
+                    }
+                } else {
+                    ttsService.stop()
+                    showToast("全书已朗读完毕")
+                }
+            }
+        }
+        showHUD = false
+        ttsService.start(
+            bookTitle: activeBook.cleanDisplayName,
+            chapterTitle: payload.title,
+            paragraphs: payload.paragraphs,
+            startIndex: 0
+        )
+    }
+
+    private func startOfflineDownload(maxCount: Int?) {
+        guard !chapters.isEmpty else {
+            showToast("请先等待目录加载完成")
+            return
+        }
+        downloadManager.startDownload(
+            book: activeBook,
+            chapters: chapters,
+            fromIndex: currentChapterIndex,
+            maxCount: maxCount,
+            account: configStore.account,
+            showParagraphComments: settingsStore.settings.showParagraphComments,
+            showChapterReview: settingsStore.settings.showChapterReview
+        ) { cachedId in
+            cachedItemIds.insert(cachedId)
+        }
+        showToast(maxCount == nil ? "已开始缓存剩余全本章节" : "已开始缓存后续 \(maxCount!) 章")
     }
 
     private func hudBottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -401,6 +619,12 @@ public struct ReaderView: View {
                 configStore.updateHost(usedHost)
             }
             chapters = list
+            await OfflineChapterCache.shared.saveCatalog(list, source: activeBook.source, bookId: activeBook.bookId)
+            cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
+                source: activeBook.source,
+                bookId: activeBook.bookId,
+                candidates: list
+            )
             guard !chapters.isEmpty else {
                 errorMessage = "未获取到章节目录，请检查网络或尝试点击右上角「换源」"
                 isLoading = false
@@ -414,8 +638,26 @@ public struct ReaderView: View {
             )
             await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
         } catch {
-            errorMessage = error.localizedDescription
-            isLoading = false
+            if let offlineCatalog = await OfflineChapterCache.shared.loadCatalog(source: activeBook.source, bookId: activeBook.bookId),
+               !offlineCatalog.isEmpty {
+                chapters = offlineCatalog
+                cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
+                    source: activeBook.source,
+                    bookId: activeBook.bookId,
+                    candidates: offlineCatalog
+                )
+                let targetIndex = ChapterLocator.resolveInitialChapterIndex(
+                    chapters: offlineCatalog,
+                    savedItemId: savedItemId,
+                    savedTitle: savedTitle,
+                    savedIndex: savedChapter
+                )
+                showToast("网络不可用，已切至本地离线目录")
+                await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
+            } else {
+                errorMessage = error.localizedDescription
+                isLoading = false
+            }
         }
     }
 
@@ -498,6 +740,14 @@ public struct ReaderView: View {
             let payload: ChapterContentPayload
             if let cached = chapterCache[index] {
                 payload = cached
+            } else if let diskCached = await OfflineChapterCache.shared.loadChapter(
+                source: activeBook.source,
+                bookId: activeBook.bookId,
+                itemId: chapter.itemId
+            ) {
+                chapterCache[index] = diskCached
+                cachedItemIds.insert(chapter.itemId)
+                payload = diskCached
             } else {
                 let acc = configStore.account
                 let (fetched, usedHost) = try await DahuilangClient.shared.fetchChapterContent(
@@ -517,6 +767,8 @@ public struct ReaderView: View {
                     configStore.updateHost(usedHost)
                 }
                 chapterCache[index] = fetched
+                cachedItemIds.insert(chapter.itemId)
+                await OfflineChapterCache.shared.saveChapter(fetched, source: activeBook.source, bookId: activeBook.bookId)
                 payload = fetched
             }
 
@@ -564,9 +816,20 @@ public struct ReaderView: View {
         let showRev = settingsStore.settings.showChapterReview
         for idx in targets {
             let chapter = chapters[idx]
+            let bookSource = activeBook.source
+            let bookId = activeBook.bookId
             Task {
+                if let diskCached = await OfflineChapterCache.shared.loadChapter(
+                    source: bookSource,
+                    bookId: bookId,
+                    itemId: chapter.itemId
+                ) {
+                    chapterCache[idx] = diskCached
+                    cachedItemIds.insert(chapter.itemId)
+                    return
+                }
                 if let (fetched, _) = try? await DahuilangClient.shared.fetchChapterContent(
-                    bookId: activeBook.bookId,
+                    bookId: bookId,
                     itemId: chapter.itemId,
                     title: chapter.title,
                     source: chapter.source,
@@ -579,6 +842,8 @@ public struct ReaderView: View {
                     deviceId: acc.deviceId
                 ) {
                     chapterCache[idx] = fetched
+                    cachedItemIds.insert(chapter.itemId)
+                    await OfflineChapterCache.shared.saveChapter(fetched, source: bookSource, bookId: bookId)
                 }
             }
         }

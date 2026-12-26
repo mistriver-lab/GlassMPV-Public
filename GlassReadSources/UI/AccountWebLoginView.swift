@@ -4,6 +4,7 @@ import WebKit
 public struct AccountSettingsView: View {
     @ObservedObject public var configStore: SourceConfigStore
     @ObservedObject public var bookshelfStore: BookshelfStore
+    @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject public var bookSourceStore: BookSourceStore
     @ObservedObject public var subscriptionStore: SubscriptionStore
 
@@ -28,11 +29,13 @@ public struct AccountSettingsView: View {
     public init(
         configStore: SourceConfigStore,
         bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore = ReaderSettingsStore(),
         bookSourceStore: BookSourceStore = BookSourceStore(),
         subscriptionStore: SubscriptionStore = SubscriptionStore()
     ) {
         self.configStore = configStore
         self.bookshelfStore = bookshelfStore
+        self.settingsStore = settingsStore
         self.bookSourceStore = bookSourceStore
         self.subscriptionStore = subscriptionStore
     }
@@ -84,6 +87,24 @@ public struct AccountSettingsView: View {
 
     private var sourceAndDiagnosticsSection: some View {
         Section {
+            NavigationLink {
+                BackupAndCacheView(
+                    bookshelfStore: bookshelfStore,
+                    settingsStore: settingsStore,
+                    bookSourceStore: bookSourceStore,
+                    subscriptionStore: subscriptionStore
+                )
+            } label: {
+                HStack {
+                    Label("备份、离线缓存与听书", systemImage: "externaldrive.badge.icloud")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("WebDAV · TTS")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             NavigationLink {
                 BookSourceManagerView(bookSourceStore: bookSourceStore)
             } label: {

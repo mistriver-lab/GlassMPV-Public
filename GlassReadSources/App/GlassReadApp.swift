@@ -51,6 +51,7 @@ public struct GlassReadApp: App {
                 AccountSettingsView(
                     configStore: configStore,
                     bookshelfStore: bookshelfStore,
+                    settingsStore: settingsStore,
                     bookSourceStore: bookSourceStore,
                     subscriptionStore: subscriptionStore
                 )
