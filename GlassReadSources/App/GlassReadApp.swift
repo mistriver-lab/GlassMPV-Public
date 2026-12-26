@@ -5,6 +5,8 @@ public struct GlassReadApp: App {
     @StateObject private var bookshelfStore = BookshelfStore()
     @StateObject private var settingsStore = ReaderSettingsStore()
     @StateObject private var configStore = SourceConfigStore()
+    @StateObject private var bookSourceStore = BookSourceStore()
+    @StateObject private var subscriptionStore = SubscriptionStore()
     @State private var selectedTab: Int = 0
 
     public init() {}
@@ -38,6 +40,7 @@ public struct GlassReadApp: App {
                     bookshelfStore: bookshelfStore,
                     settingsStore: settingsStore,
                     configStore: configStore,
+                    bookSourceStore: bookSourceStore,
                     onTapSourceSettings: { selectedTab = 3 }
                 )
                 .tabItem {
@@ -47,7 +50,9 @@ public struct GlassReadApp: App {
 
                 AccountSettingsView(
                     configStore: configStore,
-                    bookshelfStore: bookshelfStore
+                    bookshelfStore: bookshelfStore,
+                    bookSourceStore: bookSourceStore,
+                    subscriptionStore: subscriptionStore
                 )
                 .tabItem {
                     Label("我的", systemImage: "person.crop.circle")

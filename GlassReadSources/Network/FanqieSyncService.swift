@@ -61,11 +61,15 @@ public actor FanqieSyncService {
     public func fetchBookshelfWithProgress(sessionId: String, page: Int = 1, host: String) async throws -> [SyncedBookRecord] {
         let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
+        ReadLog.debug(.sync, "拉取番茄书架 page=\(page)", detail: normalized)
         let rawData = try await client.fetchRawData(urlString: "\(normalized)/bookshelf?page=\(page)&ssionid=\(cleaned)")
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            ReadLog.error(.sync, "番茄书架响应非有效 JSON", detail: "\(rawData.count) bytes")
             throw DahuilangError.invalidJSON
         }
-        return DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_shelf")
+        let records = DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_shelf")
+        ReadLog.info(.sync, "番茄书架拉取完成：\(records.count) 本")
+        return records
     }
 
     public func fetchGroups(sessionId: String, host: String) async throws -> [BookshelfGroup] {

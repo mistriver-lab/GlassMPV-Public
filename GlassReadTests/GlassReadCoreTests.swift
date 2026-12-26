@@ -205,4 +205,88 @@ final class GlassReadCoreTests: XCTestCase {
             1
         )
     }
+
+    func testLegadoBookSourceParserDeduplicatesAndToleratesInvalidEntries() throws {
+        let json = """
+        [
+            {
+                "bookSourceUrl": "https://demo1.example.com/",
+                "bookSourceName": "示例书源1",
+                "bookSourceGroup": "精选,玄幻",
+                "enabled": true,
+                "searchUrl": "/search?q={{key}}&p={{page}}",
+                "ruleSearch": {
+                    "bookList": "$.data.list",
+                    "name": "$.name",
+                    "author": "$.author"
+                }
+            },
+            {
+                "bookSourceUrl": "https://demo1.example.com",
+                "bookSourceName": "重复域名书源"
+            },
+            {
+                "bookSourceName": "缺URL的无效书源"
+            }
+        ]
+        """
+        let (sources, warnings) = try LegadoBookSourceParser.parse(text: json)
+        XCTAssertEqual(sources.count, 1)
+        XCTAssertEqual(sources[0].bookSourceUrl, "https://demo1.example.com")
+        XCTAssertEqual(sources[0].groupTags, ["精选", "玄幻"])
+        XCTAssertEqual(warnings.count, 1)
+    }
+
+    func testLegadoRuleEngineBuildsGetAndPostRequests() {
+        let src = LegadoBookSource(
+            bookSourceUrl: "https://api.example.com",
+            bookSourceName: "POST示例",
+            searchUrl: "/v1/search,{\"method\":\"POST\",\"body\":\"keyword={{key}}&page={{page}}\"}"
+        )
+        let req = LegadoRuleEngine.shared.buildSearchRequest(for: src, keyword: "遮天", page: 2)
+        XCTAssertEqual(req?.httpMethod, "POST")
+        XCTAssertEqual(req?.url?.absoluteString, "https://api.example.com/v1/search")
+        let bodyStr = req?.httpBody.flatMap { String(data: $0, encoding: .utf8) }
+        XCTAssertEqual(bodyStr, "keyword=遮天&page=2")
+    }
+
+    func testSimpleRssXMLParserExtractsRssItems() {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>测试资讯</title>
+        <item>
+            <title>开源阅读书源规范更新</title>
+            <link>https://example.com/post/1</link>
+            <description><![CDATA[<p>支持规则订阅与调试日志</p>]]></description>
+            <pubDate>Sat, 26 Dec 2026 10:00:00 +0800</pubDate>
+        </item>
+        </channel></rss>
+        """
+        let items = SimpleRssXMLParser.parse(
+            data: Data(xml.utf8),
+            subscriptionId: "sub_1",
+            subscriptionName: "测试源"
+        )
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].title, "开源阅读书源规范更新")
+        XCTAssertEqual(items[0].link, "https://example.com/post/1")
+        XCTAssertEqual(items[0].summary, "支持规则订阅与调试日志")
+    }
+
+    func testReadDiagnosticsLoggerFiltersAndExports() async {
+        let logger = ReadDiagnosticsLogger()
+        await logger.log(.info, category: .sync, "开始同步书架")
+        await logger.log(.error, category: .network, "线路超时", detail: "https://v5.langge.uk")
+
+        let errorsOnly = await logger.recentEntries(levelFilter: .error)
+        XCTAssertEqual(errorsOnly.count, 1)
+        XCTAssertEqual(errorsOnly[0].category, .network)
+
+        let counts = await logger.errorAndWarnCount()
+        XCTAssertEqual(counts.errors, 1)
+        XCTAssertEqual(counts.total, 2)
+
+        let exported = await logger.exportText()
+        XCTAssertTrue(exported.contains("线路超时"))
+    }
 }

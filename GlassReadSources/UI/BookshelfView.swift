@@ -11,6 +11,7 @@ public struct BookshelfView: View {
     @State private var isGridMode: Bool = true
     @State private var isSyncing: Bool = false
     @State private var readingBook: BookItem?
+    @State private var activeSyncTask: Task<Void, Never>?
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 14),
@@ -20,47 +21,110 @@ public struct BookshelfView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                fanqieSyncBanner
-                groupTabs
-                shelfContent
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("书架")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
-                        Button {
-                            Task { await syncFromFanqie() }
-                        } label: {
-                            if isSyncing {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
+            shelfScrollRoot
+                .background(Color(.systemGroupedBackground))
+                .navigationTitle("书架")
+                .navigationBarTitleDisplayMode(.large)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 14) {
+                            Button {
+                                Task { await triggerSyncDetached() }
+                            } label: {
+                                if isSyncing {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
                             }
-                        }
-                        .disabled(isSyncing)
+                            .disabled(isSyncing)
 
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isGridMode.toggle()
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isGridMode.toggle()
+                                }
+                            } label: {
+                                Image(systemName: isGridMode ? "list.bullet" : "square.grid.3x3")
                             }
-                        } label: {
-                            Image(systemName: isGridMode ? "list.bullet" : "square.grid.3x3")
                         }
                     }
                 }
+                .fullScreenCover(item: $readingBook) { book in
+                    ReaderView(
+                        book: book,
+                        bookshelfStore: bookshelfStore,
+                        settingsStore: settingsStore,
+                        configStore: configStore
+                    )
+                }
+        }
+    }
+
+    /// 让 ScrollView / List 成为 NavigationStack 的直接滚动容器，避免 UIRefreshControl 与 Large Title / 固定头冲突产生大块空白。
+    @ViewBuilder
+    private var shelfScrollRoot: some View {
+        let items = bookshelfStore.sortedEntries(for: selectedGroup)
+        if isGridMode || items.isEmpty {
+            ScrollView {
+                VStack(spacing: 0) {
+                    fanqieSyncBanner
+                    groupTabs
+
+                    if items.isEmpty {
+                        emptyShelfPlaceholder
+                            .padding(.top, 90)
+                    } else {
+                        LazyVGrid(columns: gridColumns, spacing: 18) {
+                            ForEach(items) { entry in
+                                gridCell(entry)
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
             }
-            .fullScreenCover(item: $readingBook) { book in
-                ReaderView(
-                    book: book,
-                    bookshelfStore: bookshelfStore,
-                    settingsStore: settingsStore,
-                    configStore: configStore
-                )
+            .refreshable {
+                await triggerSyncDetached()
+            }
+        } else {
+            List {
+                Section {
+                    EmptyView()
+                } header: {
+                    VStack(spacing: 0) {
+                        fanqieSyncBanner
+                        groupTabs
+                    }
+                    .textCase(nil)
+                    .listRowInsets(EdgeInsets())
+                }
+
+                Section {
+                    ForEach(items) { entry in
+                        listRow(entry)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .refreshable {
+                await triggerSyncDetached()
             }
         }
+    }
+
+    private var emptyShelfPlaceholder: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "books.vertical")
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+            Text("书架空空如也")
+                .font(.headline)
+            Text("去「书城」挑一本好书，或下拉刷新同步你的云端书架")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
     }
 
     private var fanqieSyncBanner: some View {
@@ -100,9 +164,9 @@ public struct BookshelfView: View {
                 }
             }
             Spacer()
-            Button(hasAnyCloud ? "立即同步" : "去绑定") {
+            Button(hasAnyCloud ? (isSyncing ? "同步中" : "立即同步") : "去绑定") {
                 if hasAnyCloud {
-                    Task { await syncFromFanqie() }
+                    Task { await triggerSyncDetached() }
                 } else {
                     onTapAccount()
                 }
@@ -140,48 +204,6 @@ public struct BookshelfView: View {
             .padding(.vertical, 8)
         }
         .background(Color(.systemBackground))
-    }
-
-    private var shelfContent: some View {
-        let items = bookshelfStore.sortedEntries(for: selectedGroup)
-        return Group {
-            if items.isEmpty {
-                VStack(spacing: 12) {
-                    Spacer()
-                    Image(systemName: "books.vertical")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.secondary)
-                    Text("书架空空如也")
-                        .font(.headline)
-                    Text("去「书城」挑一本好书，或点击上方同步你的番茄书架")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-            } else if isGridMode {
-                ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 18) {
-                        ForEach(items) { entry in
-                            gridCell(entry)
-                        }
-                    }
-                    .padding(16)
-                }
-                .refreshable {
-                    await syncFromFanqie()
-                }
-            } else {
-                List {
-                    ForEach(items) { entry in
-                        listRow(entry)
-                    }
-                }
-                .listStyle(.plain)
-                .refreshable {
-                    await syncFromFanqie()
-                }
-            }
-        }
     }
 
     private func gridCell(_ entry: BookshelfEntry) -> some View {
@@ -310,6 +332,28 @@ public struct BookshelfView: View {
         return entry.chapterIndex > 0 ? "第\(entry.chapterIndex + 1)章" : "未开始阅读"
     }
 
+    /// 独立于 SwiftUI .refreshable 生命周期的防取消同步调度器：
+    /// 下拉回弹或父视图更新时绝不会中断网络请求，也不会再误报「已取消」。
+    private func triggerSyncDetached() async {
+        if let existing = activeSyncTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor in
+            await syncFromFanqie()
+            activeSyncTask = nil
+        }
+        activeSyncTask = task
+        await task.value
+    }
+
+    private func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
+        let nsErr = error as NSError
+        return nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled
+    }
+
     private func syncFromFanqie() async {
         let acc = configStore.account
         guard acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn else {
@@ -317,12 +361,13 @@ public struct BookshelfView: View {
             if icloudUpdated > 0 {
                 bookshelfStore.lastSyncMessage = "已通过 iCloud 同步 \(icloudUpdated) 本阅读进度"
             } else {
-                onTapAccount()
+                bookshelfStore.lastSyncMessage = "未绑定云端账号，点击右侧去绑定"
             }
             return
         }
         isSyncing = true
         defer { isSyncing = false }
+        ReadLog.info(.sync, "开始书架下拉刷新/云端同步", detail: "host=\(acc.effectiveHost)")
 
         var summaryParts: [String] = []
         var totalProgressUpdated = 0
@@ -369,7 +414,12 @@ public struct BookshelfView: View {
                 totalProgressUpdated += updated
                 summaryParts.append("番茄 \(shelfRecords.count) 书架/\(historyRecords.count) 历史")
             } catch {
-                lastError = "番茄同步失败：\(error.localizedDescription)"
+                if isCancellationError(error) {
+                    ReadLog.debug(.sync, "番茄同步请求收到系统取消信号，已静默忽略")
+                } else {
+                    lastError = "番茄同步失败：\(error.localizedDescription)"
+                    ReadLog.error(.sync, "番茄书架同步失败", detail: error.localizedDescription)
+                }
             }
         }
 
@@ -384,8 +434,11 @@ public struct BookshelfView: View {
                 totalProgressUpdated += updated
                 summaryParts.append("大灰狼 \(dhlRecords.count) 本")
             } catch {
-                if lastError == nil {
-                    lastError = "大灰狼云端暂未返回书架"
+                if !isCancellationError(error) {
+                    ReadLog.warn(.sync, "大灰狼云端书架拉取未返回数据", detail: error.localizedDescription)
+                    if lastError == nil {
+                        lastError = "大灰狼云端暂未返回书架"
+                    }
                 }
             }
         }
@@ -395,7 +448,9 @@ public struct BookshelfView: View {
 
         if !summaryParts.isEmpty {
             let progressHint = totalProgressUpdated > 0 ? " · 已更新 \(totalProgressUpdated) 本进度" : " · 进度已是最新"
-            bookshelfStore.lastSyncMessage = "已同步 " + summaryParts.joined(separator: " + ") + progressHint
+            let msg = "已同步 " + summaryParts.joined(separator: " + ") + progressHint
+            bookshelfStore.lastSyncMessage = msg
+            ReadLog.info(.sync, "书架刷新完成", detail: msg)
         } else if let lastError {
             bookshelfStore.lastSyncMessage = lastError
         }

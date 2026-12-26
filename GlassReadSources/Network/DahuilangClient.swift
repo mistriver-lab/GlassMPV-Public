@@ -479,11 +479,19 @@ public actor DahuilangClient {
                     jsonBody: jsonBody,
                     cookie: cookie
                 )
+                if candidate != primary {
+                    ReadLog.info(.network, "线路自动故障转移成功 -> \(candidate)", detail: path)
+                }
                 return (dict, candidate)
             } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    throw error
+                }
+                ReadLog.warn(.network, "线路请求失败：\(candidate) (\(error.localizedDescription))", detail: path)
                 lastError = error
             }
         }
+        ReadLog.error(.network, "全部候选线路请求失败：\(lastError.localizedDescription)", detail: path)
         throw lastError
     }
 
@@ -506,7 +514,11 @@ public actor DahuilangClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = jsonBodyData
         }
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status >= 400 {
+            ReadLog.warn(.network, "HTTP \(status) \(method) \(url.path)", detail: urlString)
+        }
         return data
     }
 

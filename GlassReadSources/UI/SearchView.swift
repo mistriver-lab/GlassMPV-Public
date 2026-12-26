@@ -4,7 +4,22 @@ public struct SearchView: View {
     @ObservedObject public var bookshelfStore: BookshelfStore
     @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject public var configStore: SourceConfigStore
+    @ObservedObject public var bookSourceStore: BookSourceStore
     public var onTapSourceSettings: (() -> Void)? = nil
+
+    public init(
+        bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore,
+        configStore: SourceConfigStore,
+        bookSourceStore: BookSourceStore = BookSourceStore(),
+        onTapSourceSettings: (() -> Void)? = nil
+    ) {
+        self.bookshelfStore = bookshelfStore
+        self.settingsStore = settingsStore
+        self.configStore = configStore
+        self.bookSourceStore = bookSourceStore
+        self.onTapSourceSettings = onTapSourceSettings
+    }
 
     @State private var query = ""
     @State private var selectedSource = "番茄"
@@ -12,7 +27,13 @@ public struct SearchView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
 
-    private var sourceOptions: [String] { GlassReadSourceCatalog.searchSources }
+    private var sourceOptions: [String] {
+        var base = GlassReadSourceCatalog.searchSources
+        if !bookSourceStore.enabledSources.isEmpty {
+            base.append("导入书源")
+        }
+        return base
+    }
 
     public var body: some View {
         NavigationStack {
@@ -71,6 +92,7 @@ public struct SearchView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
             .navigationTitle("搜索")
@@ -155,25 +177,43 @@ public struct SearchView: View {
         isSearching = true
         errorMessage = nil
         do {
-            let acc = configStore.account
-            let (found, usedHost) = try await DahuilangClient.shared.search(
-                keyword: keyword,
-                source: targetSource,
-                tab: "小说",
-                page: 1,
-                host: acc.effectiveHost,
-                token: acc.qtToken,
-                deviceId: acc.deviceId
-            )
-            if usedHost != acc.currentHost {
-                configStore.updateHost(usedHost)
+            var aggregated: [BookItem] = []
+            if targetSource == "导入书源" {
+                let enabled = Array(bookSourceStore.enabledSources.prefix(8))
+                for src in enabled {
+                    let found = await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: 1)
+                    aggregated.append(contentsOf: found)
+                }
+                ReadLog.info(.source, "导入书源搜索「\(keyword)」命中 \(aggregated.count) 条")
+            } else {
+                let acc = configStore.account
+                let (found, usedHost) = try await DahuilangClient.shared.search(
+                    keyword: keyword,
+                    source: targetSource,
+                    tab: "小说",
+                    page: 1,
+                    host: acc.effectiveHost,
+                    token: acc.qtToken,
+                    deviceId: acc.deviceId
+                )
+                if usedHost != acc.currentHost {
+                    configStore.updateHost(usedHost)
+                }
+                aggregated.append(contentsOf: found)
+                if targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty {
+                    for src in bookSourceStore.enabledSources.prefix(4) {
+                        let extra = await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: 1)
+                        aggregated.append(contentsOf: extra)
+                    }
+                }
             }
-            results = found
-            if found.isEmpty {
-                errorMessage = "未找到相关书籍，可尝试切换来源为「全部」"
+            results = aggregated
+            if aggregated.isEmpty {
+                errorMessage = "未找到相关书籍，可尝试切换来源为「全部」或在「我的 → 书源管理」导入更多书源"
             }
         } catch {
             errorMessage = error.localizedDescription
+            ReadLog.error(.network, "搜索失败：\(keyword)", detail: error.localizedDescription)
         }
         isSearching = false
     }

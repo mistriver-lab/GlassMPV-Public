@@ -4,7 +4,17 @@ import WebKit
 public struct AccountSettingsView: View {
     @ObservedObject public var configStore: SourceConfigStore
     @ObservedObject public var bookshelfStore: BookshelfStore
+    @ObservedObject public var bookSourceStore: BookSourceStore
+    @ObservedObject public var subscriptionStore: SubscriptionStore
 
+    private enum AccountField: Hashable {
+        case fanqieToken
+        case dahuilangEmail
+        case dahuilangPassword
+        case customHost
+    }
+
+    @FocusState private var focusedField: AccountField?
     @State private var emailInput = ""
     @State private var passwordInput = ""
     @State private var manualFanqieToken = ""
@@ -13,18 +23,55 @@ public struct AccountSettingsView: View {
     @State private var isBenchmarking = false
     @State private var showFanqieWebLogin = false
     @State private var hostLatencies: [String: String] = [:]
+    @State private var errorLogCount: Int = 0
+
+    public init(
+        configStore: SourceConfigStore,
+        bookshelfStore: BookshelfStore,
+        bookSourceStore: BookSourceStore = BookSourceStore(),
+        subscriptionStore: SubscriptionStore = SubscriptionStore()
+    ) {
+        self.configStore = configStore
+        self.bookshelfStore = bookshelfStore
+        self.bookSourceStore = bookSourceStore
+        self.subscriptionStore = subscriptionStore
+    }
 
     public var body: some View {
         NavigationStack {
             Form {
+                sourceAndDiagnosticsSection
                 fanqieSection
                 dahuilangSection
                 serverSection
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("我的与同步")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    if focusedField == .dahuilangEmail {
+                        Button("下一项") {
+                            focusedField = .dahuilangPassword
+                        }
+                    } else if focusedField == .dahuilangPassword {
+                        Button("上一项") {
+                            focusedField = .dahuilangEmail
+                        }
+                    }
+                    Spacer()
+                    Button("完成") {
+                        dismissKeyboard()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
             .onAppear {
                 emailInput = configStore.account.qtEmail
                 manualFanqieToken = configStore.account.fanqieSessionId
+                Task {
+                    let counts = await ReadDiagnosticsLogger.shared.errorAndWarnCount()
+                    errorLogCount = counts.errors
+                }
             }
             .sheet(isPresented: $showFanqieWebLogin) {
                 FanqieWebLoginSheet { extractedSessionId in
@@ -32,6 +79,69 @@ public struct AccountSettingsView: View {
                     Task { await verifyAndSaveFanqieSession(extractedSessionId) }
                 }
             }
+        }
+    }
+
+    private var sourceAndDiagnosticsSection: some View {
+        Section {
+            NavigationLink {
+                BookSourceManagerView(bookSourceStore: bookSourceStore)
+            } label: {
+                HStack {
+                    Label("书源管理（Legado 兼容）", systemImage: "books.vertical.circle.fill")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(bookSourceStore.enabledSources.count)/\(bookSourceStore.sources.count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            NavigationLink {
+                SubscriptionCenterView(
+                    subscriptionStore: subscriptionStore,
+                    bookSourceStore: bookSourceStore
+                )
+            } label: {
+                HStack {
+                    Label("订阅中心（规则订阅 / RSS）", systemImage: "antenna.radiowaves.left.and.right.circle.fill")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(subscriptionStore.subscriptions.count) 项")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            NavigationLink {
+                DiagnosticsLogView(
+                    configStore: configStore,
+                    bookshelfStore: bookshelfStore,
+                    bookSourceStore: bookSourceStore
+                )
+            } label: {
+                HStack {
+                    Label("日志与 Bug 检测", systemImage: "ladybug.fill")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if errorLogCount > 0 {
+                        Text("\(errorLogCount) 异常")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                    } else {
+                        Text("正常")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        } header: {
+            Text("书源、订阅与诊断")
+        } footer: {
+            Text("参考开源阅读（Legado）与轻阅读架构：支持网络/文件/剪贴板导入书源、书源仓库与 RSS 订阅，以及内置实时日志与一键自检。")
         }
     }
 
@@ -47,6 +157,7 @@ public struct AccountSettingsView: View {
                 }
                 Spacer()
                 Button(configStore.account.isFanqieLoggedIn ? "重登" : "网页登录") {
+                    dismissKeyboard()
                     showFanqieWebLogin = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -58,7 +169,11 @@ public struct AccountSettingsView: View {
                 TextField("或手动粘贴番茄 sessionid", text: $manualFanqieToken)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .fanqieToken)
+                    .submitLabel(.done)
+                    .onSubmit { dismissKeyboard() }
                 Button("验证") {
+                    dismissKeyboard()
                     Task { await verifyAndSaveFanqieSession(manualFanqieToken) }
                 }
                 .disabled(manualFanqieToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
@@ -94,10 +209,28 @@ public struct AccountSettingsView: View {
             } else {
                 TextField("大灰狼书源邮箱", text: $emailInput)
                     .keyboardType(.emailAddress)
+                    .textContentType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .dahuilangEmail)
+                    .submitLabel(.next)
+                    .onSubmit {
+                        focusedField = .dahuilangPassword
+                    }
+
                 SecureField("密码", text: $passwordInput)
+                    .textContentType(.password)
+                    .focused($focusedField, equals: .dahuilangPassword)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        dismissKeyboard()
+                        if !emailInput.isEmpty && !passwordInput.isEmpty && !isBusy {
+                            Task { await loginDahuilang() }
+                        }
+                    }
+
                 Button("登录大灰狼书源") {
+                    dismissKeyboard()
                     Task { await loginDahuilang() }
                 }
                 .disabled(emailInput.isEmpty || passwordInput.isEmpty || isBusy)
@@ -110,6 +243,8 @@ public struct AccountSettingsView: View {
             }
         } header: {
             Text("大灰狼聚合书源账号")
+        } footer: {
+            Text("输入时可点击键盘上方「完成」按钮或向下轻滑页面收起输入法。")
         }
     }
 
@@ -128,10 +263,15 @@ public struct AccountSettingsView: View {
                 }
             }
             TextField("自定义服务器地址（可留空）", text: $configStore.account.customHost)
+                .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($focusedField, equals: .customHost)
+                .submitLabel(.done)
+                .onSubmit { dismissKeyboard() }
 
             Button {
+                dismissKeyboard()
                 Task { await benchmarkAndSelectFastestHost() }
             } label: {
                 HStack {
@@ -145,14 +285,20 @@ public struct AccountSettingsView: View {
             .disabled(isBenchmarking)
 
             Button("仅测速当前线路") {
+                dismissKeyboard()
                 Task { await pingCurrentHost() }
             }
             .disabled(isBenchmarking)
         } header: {
-            Text("书源与线路管理")
+            Text("聚合线路管理")
         } footer: {
             Text("切换默认书源后，书城与搜索页会自动同步生效；阅读界面内也可随时点击右上角「换源」无缝切换。")
         }
+    }
+
+    private func dismissKeyboard() {
+        focusedField = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func verifyAndSaveFanqieSession(_ raw: String) async {
@@ -167,10 +313,12 @@ public struct AccountSettingsView: View {
             configStore.account.fanqieSessionId = cleaned
             configStore.account.fanqieUserName = profile.name
             statusBanner = "番茄登录成功：欢迎 \(profile.name)"
+            ReadLog.info(.sync, "番茄账号验证成功：\(profile.name)")
         } else if !cleaned.isEmpty {
             configStore.account.fanqieSessionId = cleaned
             configStore.account.fanqieUserName = "已保存（待同步验证）"
             statusBanner = "已保存 sessionid，但官网校验暂未返回昵称，请尝试在书架同步"
+            ReadLog.warn(.sync, "番茄 sessionid 已保存，但官网校验未返回昵称")
         } else {
             statusBanner = "未获取到有效 sessionid"
         }
@@ -189,9 +337,11 @@ public struct AccountSettingsView: View {
             configStore.account.qtToken = token
             passwordInput = ""
             statusBanner = "大灰狼书源登录成功"
+            ReadLog.info(.sync, "大灰狼书源登录成功：\(configStore.account.qtEmail)")
             await refreshDahuilangProfile()
         } catch {
             statusBanner = error.localizedDescription
+            ReadLog.error(.sync, "大灰狼书源登录失败", detail: error.localizedDescription)
         }
     }
 
@@ -209,6 +359,7 @@ public struct AccountSettingsView: View {
             statusBanner = "账号正常 · 今日已读 \(info.dayReadCount) · 累计 \(info.allReadCount)"
         } catch {
             statusBanner = error.localizedDescription
+            ReadLog.warn(.sync, "刷新大灰狼用户信息失败", detail: error.localizedDescription)
         }
     }
 
@@ -217,6 +368,7 @@ public struct AccountSettingsView: View {
         let result = await DahuilangClient.shared.healthCheck(host: host)
         hostLatencies[host] = result.healthy ? "\(result.latencyMs)ms" : "超时"
         statusBanner = result.healthy ? "线路 \(host) 正常（\(result.latencyMs)ms）" : "线路 \(host) 异常，建议切换备用线路"
+        ReadLog.info(.network, "测速当前线路：\(statusBanner)")
     }
 
     private func benchmarkAndSelectFastestHost() async {
@@ -232,8 +384,10 @@ public struct AccountSettingsView: View {
             configStore.updateHost(best.host)
             let healthyCount = results.filter(\.healthy).count
             statusBanner = "测速完成（\(healthyCount)/\(results.count) 可用），已优选最快线路：\(best.host)（\(best.latencyMs)ms）"
+            ReadLog.info(.network, statusBanner)
         } else {
             statusBanner = "全部默认线路均超时，请检查网络或填写自定义地址"
+            ReadLog.error(.network, statusBanner)
         }
     }
 }
