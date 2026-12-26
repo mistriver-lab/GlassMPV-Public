@@ -15,82 +15,12 @@ import UIKit
 // 3. Caps surface resolution at 960px (640px in Low Power Mode) and throttles
 //    display link cadence to 30fps, saving >75% GPU bandwidth for 120Hz UI.
 
-private final class FluidBackdropPipeline: @unchecked Sendable {
-    private static let sharedTask = Task.detached(priority: .userInitiated) { FluidBackdropPipeline() }
-    static func ready() async -> FluidBackdropPipeline { await sharedTask.value }
-
-    struct Uniforms {
-        var viewport: SIMD2<Float>
-        var time: Float
-        var blend: Float
-        var bandsLow: SIMD4<Float>
-        var bandsHigh: SIMD2<Float>
-        var energy: Float
-        var pulse: Float
-        var melody: Float
-        var melodyPulse: Float
-        var dimFactor: Float
-        var padding: Float = 0
-    }
-
-    let device: MTLDevice?
-    let commandQueue: MTLCommandQueue?
-    private let renderPipeline: MTLRenderPipelineState?
-    private let inFlightSlots = DispatchSemaphore(value: 3)
-
-    private init() {
-        let device = MTLCreateSystemDefaultDevice()
-        self.device = device
-        self.commandQueue = device?.makeCommandQueue()
-        do {
-            let library = try device?.makeLibrary(source: Self.mslSource, options: nil)
-            let desc = MTLRenderPipelineDescriptor()
-            desc.vertexFunction = library?.makeFunction(name: "fluidBackdropVertex")
-            desc.fragmentFunction = library?.makeFunction(name: "fluidBackdropFragment")
-            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-            self.renderPipeline = try device?.makeRenderPipelineState(descriptor: desc)
-        } catch {
-            self.renderPipeline = nil
-        }
-    }
-
-    var isReady: Bool { renderPipeline != nil && commandQueue != nil && device != nil }
-
-    func encodeAndPresent(
-        drawable: CAMetalDrawable,
-        current: MTLTexture,
-        previous: MTLTexture?,
-        uniforms: Uniforms
-    ) {
-        guard let pipeline = renderPipeline,
-              let queue = commandQueue,
-              inFlightSlots.wait(timeout: .now()) == .success else { return }
-        guard let cmd = queue.makeCommandBuffer() else {
-            inFlightSlots.signal()
-            return
-        }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
-            inFlightSlots.signal()
-            return
-        }
-        var u = uniforms
-        enc.setRenderPipelineState(pipeline)
-        enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-        enc.setFragmentTexture(current, index: 0)
-        enc.setFragmentTexture(previous ?? current, index: 1)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        enc.endEncoding()
-        cmd.present(drawable)
-        let slots = inFlightSlots
-        cmd.addCompletedHandler { _ in slots.signal() }
-        cmd.commit()
-    }
-
-    private static let mslSource = """
+enum FluidBackdropShader {
+    /// Compiled at runtime by `MTLDevice.makeLibrary(source:options:)`.
+    /// NOTE: All `constant` address-space lookup tables MUST remain at program scope —
+    /// declaring non-static `constant` local arrays inside an MSL function causes a hard
+    /// Metal compile error (`automatic variable qualified with an address space`).
+    static let mslSource = """
     #include <metal_stdlib>
     using namespace metal;
 
@@ -113,9 +43,20 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
         float padding;
     };
 
+    constant float2 kLensAnchors[6] = {
+        float2(0.24, 0.80), float2(0.76, 0.74), float2(0.30, 0.48),
+        float2(0.72, 0.42), float2(0.45, 0.22), float2(0.80, 0.16)
+    };
+    constant float kLensRadii[6] = { 0.58, 0.52, 0.45, 0.41, 0.36, 0.31 };
+    constant float kLensStrength[6] = { 0.38, 0.36, 0.31, 0.30, 0.28, 0.28 };
+    constant float kLensTwistAngles[6] = { 0.32, -0.29, 0.27, -0.27, 0.29, -0.31 };
+
     vertex VertexOut fluidBackdropVertex(uint vid [[vertex_id]]) {
-        float2 p = float2((vid << 1) & 2, vid & 2);
-        return { float4(p * 2.0 - 1.0, 0.0, 1.0), float2(p.x, 1.0 - p.y) };
+        float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+        VertexOut out;
+        out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+        out.uv = float2(p.x, 1.0 - p.y);
+        return out;
     }
 
     float2 rot2d(float2 p, float a) {
@@ -126,14 +67,6 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
     // 6-band acoustic lens field: low bands anchor broad bottom swells, high bands drive crisp upper eddies.
     // Combined pull is capped at 0.44 so overlapping peaks magnify cleanly without ever folding the image.
     float2 acousticLensWarp(float2 uv, constant Uniforms &u) {
-        constant float2 anchors[6] = {
-            float2(0.24, 0.80), float2(0.76, 0.74), float2(0.30, 0.48),
-            float2(0.72, 0.42), float2(0.45, 0.22), float2(0.80, 0.16)
-        };
-        constant float radii[6] = { 0.58, 0.52, 0.45, 0.41, 0.36, 0.31 };
-        constant float lensStrength[6] = { 0.38, 0.36, 0.31, 0.30, 0.28, 0.28 };
-        constant float twistAngles[6] = { 0.32, -0.29, 0.27, -0.27, 0.29, -0.31 };
-
         float minSide = max(min(u.viewport.x, u.viewport.y), 1.0);
         float2 aspect = u.viewport / minSide;
         float2 totalShift = float2(0.0);
@@ -143,17 +76,17 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
             float lvl = (i < 4) ? u.bandsLow[i] : u.bandsHigh[i - 4];
             if (lvl < 0.002) continue;
             float phase = float(i) * 1.65;
-            float2 outward = normalize(anchors[i] - 0.5);
-            float2 center = anchors[i]
+            float2 outward = normalize(kLensAnchors[i] - 0.5);
+            float2 center = kLensAnchors[i]
                 + float2(sin(u.time * 0.075 + phase), cos(u.time * 0.062 + phase * 1.25)) * 0.065
                 + outward * lvl * 0.11;
             float2 delta = (uv - center) * aspect;
             float2 local = rot2d(delta, u.time * 0.055 + float(i) * 1.05);
             local *= float2(1.0 / (1.0 + lvl * 0.55), 1.0 + lvl * 0.18);
-            float r = radii[i] * (0.90 + lvl * 0.14);
+            float r = kLensRadii[i] * (0.90 + lvl * 0.14);
             float falloff = exp(-dot(local, local) / (r * r)) * lvl;
-            float2 twisted = rot2d(delta, twistAngles[i] * falloff);
-            float weight = falloff * lensStrength[i];
+            float2 twisted = rot2d(delta, kLensTwistAngles[i] * falloff);
+            float weight = falloff * kLensStrength[i];
             totalShift += (twisted * (1.0 - weight) - delta) / aspect;
             totalPull += weight;
         }
@@ -196,11 +129,21 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
         float2 feather = smoothstep(float2(0.0), float2(0.18), margin);
         col = mix(col, tex.sample(s, motifUV).rgb, 0.48 * feather.x * feather.y);
 
-        // Subtle saturation lift + unbent screen-space vignette so legibility never pumps with bass.
+        // Apple Music iOS 26 luminous translucent glass curve:
+        // 1. Highlight-safe vibrancy preserves glowing cover hues without clipping bright pinks/whites.
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        col = mix(float3(luma), col, 1.24);
-        float vignette = mix(0.86, 0.44, smoothstep(0.0, 1.0, rawUV.y));
-        return clamp(col * vignette * u.dimFactor, 0.0, 1.0);
+        float satBoost = mix(1.22, 1.05, smoothstep(0.55, 0.95, luma));
+        col = mix(float3(luma), col, satBoost);
+
+        // 2. Soft highlight shoulder keeps white lyrics & controls crisp without crushing midtones.
+        float compressedLuma = luma / (1.0 + max(luma - 0.52, 0.0) * 0.72);
+        col *= (luma > 0.001) ? (compressedLuma / luma) : 1.0;
+
+        // 3. Airy upper-center glass bloom + gentle bottom readability scrim (never muddy dark).
+        float2 glowPos = rawUV - float2(0.5, 0.36);
+        float ambientGlow = exp(-dot(glowPos, glowPos) * 2.2) * 0.055;
+        float scrim = mix(0.96, 0.68, smoothstep(0.0, 1.0, rawUV.y));
+        return clamp((col + float3(ambientGlow)) * scrim * u.dimFactor, 0.0, 1.0);
     }
 
     fragment float4 fluidBackdropFragment(
@@ -219,33 +162,134 @@ private final class FluidBackdropPipeline: @unchecked Sendable {
     """
 }
 
+private final class FluidBackdropPipeline: @unchecked Sendable {
+    private static let sharedTask = Task.detached(priority: .userInitiated) { FluidBackdropPipeline() }
+    static func ready() async -> FluidBackdropPipeline { await sharedTask.value }
+
+    struct Uniforms {
+        var viewport: SIMD2<Float>
+        var time: Float
+        var blend: Float
+        var bandsLow: SIMD4<Float>
+        var bandsHigh: SIMD2<Float>
+        var energy: Float
+        var pulse: Float
+        var melody: Float
+        var melodyPulse: Float
+        var dimFactor: Float
+        var padding: Float = 0
+    }
+
+    let device: MTLDevice?
+    let commandQueue: MTLCommandQueue?
+    private let renderPipeline: MTLRenderPipelineState?
+    private let inFlightSlots = DispatchSemaphore(value: 3)
+
+    private init() {
+        let device = MTLCreateSystemDefaultDevice()
+        self.device = device
+        self.commandQueue = device?.makeCommandQueue()
+        do {
+            let library = try device?.makeLibrary(source: FluidBackdropShader.mslSource, options: nil)
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = library?.makeFunction(name: "fluidBackdropVertex")
+            desc.fragmentFunction = library?.makeFunction(name: "fluidBackdropFragment")
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.renderPipeline = try device?.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            let message = "FluidMetalBackdrop shader/pipeline compile failed: \(error.localizedDescription)"
+            Task { await AppLogger.shared.log(.player, message) }
+            self.renderPipeline = nil
+        }
+    }
+
+    var isReady: Bool { renderPipeline != nil && commandQueue != nil && device != nil }
+
+    func encodeAndPresent(
+        drawable: CAMetalDrawable,
+        current: MTLTexture,
+        previous: MTLTexture?,
+        uniforms: Uniforms
+    ) {
+        guard let pipeline = renderPipeline,
+              let queue = commandQueue,
+              inFlightSlots.wait(timeout: .now()) == .success else { return }
+        guard let cmd = queue.makeCommandBuffer() else {
+            inFlightSlots.signal()
+            return
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+            inFlightSlots.signal()
+            return
+        }
+        var u = uniforms
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.setFragmentTexture(current, index: 0)
+        enc.setFragmentTexture(previous ?? current, index: 1)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        cmd.present(drawable)
+        let slots = inFlightSlots
+        cmd.addCompletedHandler { _ in slots.signal() }
+        cmd.commit()
+    }
+}
+
 private enum FluidTextureBuilder {
     private static let ciContext = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB) as Any,
         .useSoftwareRenderer: false
     ])
 
-    static func buildHalfFloatTexture(from uiImage: UIImage, device: MTLDevice) -> MTLTexture? {
-        guard let cg = uiImage.cgImage else { return nil }
-        let maxSide: CGFloat = 320
-        let scale = min(1, maxSide / CGFloat(max(cg.width, cg.height)))
-        let width = max(1, Int((CGFloat(cg.width) * scale).rounded()))
-        let height = max(1, Int((CGFloat(cg.height) * scale).rounded()))
+    private static func buildSoftenedCIImage(from uiImage: UIImage) -> (image: CIImage, width: Int, height: Int)? {
+        let maxSide: CGFloat = 256
+        let scaled: CIImage
+        let width: Int
+        let height: Int
 
-        let input = CIImage(cgImage: cg)
-            .transformed(by: CGAffineTransform(
+        if let cg = uiImage.cgImage {
+            let scale = min(1, maxSide / CGFloat(max(cg.width, cg.height)))
+            width = max(1, Int((CGFloat(cg.width) * scale).rounded()))
+            height = max(1, Int((CGFloat(cg.height) * scale).rounded()))
+            scaled = CIImage(cgImage: cg).transformed(by: CGAffineTransform(
                 scaleX: CGFloat(width) / CGFloat(cg.width),
                 y: CGFloat(height) / CGFloat(cg.height)
             ))
-        let boosted = input.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 1.45,
-            kCIInputBrightnessKey: -0.02,
-            kCIInputContrastKey: 1.06
+        } else if let ci = uiImage.ciImage, ci.extent.width > 0, ci.extent.height > 0 {
+            let scale = min(1, maxSide / max(ci.extent.width, ci.extent.height))
+            width = max(1, Int((ci.extent.width * scale).rounded()))
+            height = max(1, Int((ci.extent.height * scale).rounded()))
+            scaled = ci
+                .transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y))
+                .transformed(by: CGAffineTransform(
+                    scaleX: CGFloat(width) / ci.extent.width,
+                    y: CGFloat(height) / ci.extent.height
+                ))
+        } else {
+            return nil
+        }
+
+        let boosted = scaled.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 1.38,
+            kCIInputBrightnessKey: 0.02,
+            kCIInputContrastKey: 1.04
         ])
         let blurred = boosted
             .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 16.0])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 24.0])
             .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        return (blurred, width, height)
+    }
+
+    static func buildHalfFloatTexture(from uiImage: UIImage, device: MTLDevice) -> MTLTexture? {
+        guard let softened = buildSoftenedCIImage(from: uiImage) else { return nil }
+        let width = softened.width
+        let height = softened.height
 
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float,
@@ -262,7 +306,7 @@ private enum FluidTextureBuilder {
         buffer.withUnsafeMutableBytes { raw in
             guard let ptr = raw.baseAddress else { return }
             ciContext.render(
-                blurred,
+                softened.image,
                 toBitmap: ptr,
                 rowBytes: rowBytes,
                 bounds: CGRect(x: 0, y: 0, width: width, height: height),
@@ -278,10 +322,20 @@ private enum FluidTextureBuilder {
         }
         return texture
     }
+
+    static func buildFallbackCGImage(from uiImage: UIImage) -> CGImage? {
+        guard let softened = buildSoftenedCIImage(from: uiImage) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: softened.width, height: softened.height)
+        return ciContext.createCGImage(softened.image, from: rect)
+    }
 }
 
 private struct SendableTextureBox: @unchecked Sendable {
     let texture: MTLTexture
+}
+
+private struct SendableCGImageBox: @unchecked Sendable {
+    let image: CGImage
 }
 
 private struct SendableDeviceBox: @unchecked Sendable {
@@ -299,6 +353,25 @@ private actor FluidTextureLRU {
         if cache[url] == nil {
             order.append(url)
             while order.count > 6 {
+                let evicted = order.removeFirst()
+                cache.removeValue(forKey: evicted)
+            }
+        }
+        cache[url] = box
+    }
+}
+
+private actor FluidFallbackImageLRU {
+    static let shared = FluidFallbackImageLRU()
+    private var cache: [URL: SendableCGImageBox] = [:]
+    private var order: [URL] = []
+
+    func image(for url: URL) -> SendableCGImageBox? { cache[url] }
+
+    func store(_ box: SendableCGImageBox, for url: URL) {
+        if cache[url] == nil {
+            order.append(url)
+            while order.count > 12 {
                 let evicted = order.removeFirst()
                 cache.removeValue(forKey: evicted)
             }
@@ -353,8 +426,11 @@ private final class FluidDisplayLinkProxy: NSObject {
 @MainActor
 private final class FluidBackdropUIView: UIView {
     private var pipeline: FluidBackdropPipeline?
+    private var pipelineResolved = false
     private var metalLayer: CAMetalLayer?
     private let fallbackGradient = CAGradientLayer()
+    private let fallbackArtworkLayer = CALayer()
+    private let fallbackScrimLayer = CAGradientLayer()
     private let worker = FluidBackdropFrameWorker()
     private let proxy = FluidDisplayLinkProxy()
 
@@ -375,16 +451,33 @@ private final class FluidBackdropUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.05, green: 0.04, blue: 0.08, alpha: 1)
+        backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)
         isUserInteractionEnabled = false
 
+        // Neutral obsidian base (never hardcoded purple) while artwork loads.
         fallbackGradient.colors = [
-            UIColor(red: 0.14, green: 0.10, blue: 0.22, alpha: 1).cgColor,
-            UIColor(red: 0.04, green: 0.04, blue: 0.07, alpha: 1).cgColor
+            UIColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1).cgColor,
+            UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1).cgColor
         ]
         fallbackGradient.startPoint = CGPoint(x: 0, y: 0)
         fallbackGradient.endPoint = CGPoint(x: 1, y: 1)
         layer.addSublayer(fallbackGradient)
+
+        // CoreImage-softened artwork fallback guarantees Apple Music translucent color
+        // even during cold Metal init or if GPU pipeline creation ever fails.
+        fallbackArtworkLayer.contentsGravity = .resizeAspectFill
+        fallbackArtworkLayer.masksToBounds = true
+        fallbackArtworkLayer.opacity = 0
+        layer.addSublayer(fallbackArtworkLayer)
+
+        fallbackScrimLayer.colors = [
+            UIColor(white: 0, alpha: 0.10).cgColor,
+            UIColor(white: 0, alpha: 0.22).cgColor,
+            UIColor(white: 0, alpha: 0.40).cgColor
+        ]
+        fallbackScrimLayer.startPoint = CGPoint(x: 0.5, y: 0)
+        fallbackScrimLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.addSublayer(fallbackScrimLayer)
 
         proxy.owner = self
         NotificationCenter.default.addObserver(
@@ -398,18 +491,21 @@ private final class FluidBackdropUIView: UIView {
 
         initTask = Task { [weak self] in
             let ready = await FluidBackdropPipeline.ready()
-            guard !Task.isCancelled, let self, ready.isReady else { return }
-            self.pipeline = ready
-            let ml = CAMetalLayer()
-            ml.device = ready.device
-            ml.pixelFormat = .bgra8Unorm
-            ml.framebufferOnly = true
-            ml.isOpaque = true
-            ml.presentsWithTransaction = false
-            ml.isHidden = true
-            self.layer.addSublayer(ml)
-            self.metalLayer = ml
-            self.updateLayerGeometry()
+            guard !Task.isCancelled, let self else { return }
+            self.pipelineResolved = true
+            if ready.isReady {
+                self.pipeline = ready
+                let ml = CAMetalLayer()
+                ml.device = ready.device
+                ml.pixelFormat = .bgra8Unorm
+                ml.framebufferOnly = true
+                ml.isOpaque = true
+                ml.presentsWithTransaction = false
+                ml.isHidden = true
+                self.layer.addSublayer(ml)
+                self.metalLayer = ml
+                self.updateLayerGeometry()
+            }
             if let url = self.currentURL {
                 self.loadTexture(for: url)
             }
@@ -450,32 +546,61 @@ private final class FluidBackdropUIView: UIView {
                 previousTexture = nil
                 currentTexture = nil
                 metalLayer?.isHidden = true
+                applyFallbackArtwork(nil)
             }
         }
         updateDisplayLinkState()
         if stateChanged { renderOnce() }
     }
 
+    private func applyFallbackArtwork(_ cgImage: CGImage?) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.duration = 0.35
+        fallbackArtworkLayer.add(fade, forKey: "fallbackOpacity")
+        fallbackArtworkLayer.contents = cgImage
+        fallbackArtworkLayer.opacity = cgImage == nil ? 0 : 0.94
+    }
+
     private func loadTexture(for url: URL) {
         textureTask?.cancel()
-        guard let device = pipeline?.device else { return }
-        let deviceBox = SendableDeviceBox(device: device)
+        if let device = pipeline?.device {
+            let deviceBox = SendableDeviceBox(device: device)
+            textureTask = Task { [weak self] in
+                if let cached = await FluidTextureLRU.shared.texture(for: url) {
+                    guard !Task.isCancelled, let self, self.currentURL == url else { return }
+                    self.applyTexture(cached.texture)
+                    return
+                }
+                guard let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled else { return }
+                let built: SendableTextureBox? = await Task.detached(priority: .userInitiated) {
+                    guard let tex = FluidTextureBuilder.buildHalfFloatTexture(from: img, device: deviceBox.device) else {
+                        return nil
+                    }
+                    return SendableTextureBox(texture: tex)
+                }.value
+                guard !Task.isCancelled, let self, self.currentURL == url, let built else { return }
+                await FluidTextureLRU.shared.store(built, for: url)
+                self.applyTexture(built.texture)
+            }
+            return
+        }
+
+        // Metal still initializing or unavailable: load CoreImage-softened artwork fallback immediately.
+        guard pipelineResolved || fallbackArtworkLayer.contents == nil else { return }
         textureTask = Task { [weak self] in
-            if let cached = await FluidTextureLRU.shared.texture(for: url) {
+            if let cached = await FluidFallbackImageLRU.shared.image(for: url) {
                 guard !Task.isCancelled, let self, self.currentURL == url else { return }
-                self.applyTexture(cached.texture)
+                self.applyFallbackArtwork(cached.image)
                 return
             }
             guard let img = await ArtworkImageCache.shared.image(for: url), !Task.isCancelled else { return }
-            let built: SendableTextureBox? = await Task.detached(priority: .userInitiated) {
-                guard let tex = FluidTextureBuilder.buildHalfFloatTexture(from: img, device: deviceBox.device) else {
-                    return nil
-                }
-                return SendableTextureBox(texture: tex)
+            let built: SendableCGImageBox? = await Task.detached(priority: .userInitiated) {
+                guard let cg = FluidTextureBuilder.buildFallbackCGImage(from: img) else { return nil }
+                return SendableCGImageBox(image: cg)
             }.value
             guard !Task.isCancelled, let self, self.currentURL == url, let built else { return }
-            await FluidTextureLRU.shared.store(built, for: url)
-            self.applyTexture(built.texture)
+            await FluidFallbackImageLRU.shared.store(built, for: url)
+            self.applyFallbackArtwork(built.image)
         }
     }
 
@@ -491,6 +616,8 @@ private final class FluidBackdropUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if fallbackGradient.frame != bounds { fallbackGradient.frame = bounds }
+        if fallbackArtworkLayer.frame != bounds { fallbackArtworkLayer.frame = bounds }
+        if fallbackScrimLayer.frame != bounds { fallbackScrimLayer.frame = bounds }
         if metalLayer?.frame != bounds { metalLayer?.frame = bounds }
         CATransaction.commit()
 
@@ -586,7 +713,7 @@ private final class FluidBackdropUIView: UIView {
             pulse: reduceMotion ? 0 : spec.pulse,
             melody: reduceMotion ? 0 : spec.melody,
             melodyPulse: reduceMotion ? 0 : spec.melodyPulse,
-            dimFactor: 0.92
+            dimFactor: 0.96
         )
 
         let payload = FluidFramePayload(

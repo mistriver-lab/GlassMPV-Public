@@ -197,3 +197,40 @@ def test_stage3_coordinator_interaction_state_machine_and_modular_split():
     assert "func dispatchInteraction(" in coord_src
 
 
+def test_glassmusic_fluid_metal_backdrop_msl_and_fallback_contracts():
+    backdrop_path = ROOT / "GlassMusicSources" / "UI" / "FluidMetalBackdropView.swift"
+    assert backdrop_path.is_file()
+    src = backdrop_path.read_text(encoding="utf-8")
+
+    msl_match = re.search(r'static let mslSource = """(.*?)"""', src, re.S)
+    assert msl_match is not None, "FluidBackdropShader.mslSource not found"
+    msl = msl_match.group(1)
+
+    # MSL forbids non-static `constant` local arrays inside function bodies;
+    # such declarations fail at runtime inside MTLDevice.makeLibrary(source:).
+    func_match = re.search(r"float2 acousticLensWarp\([^\)]*\)\s*\{(.*?)\n    \}", msl, re.S)
+    assert func_match is not None, "acousticLensWarp missing from MSL source"
+    assert "constant float" not in func_match.group(1), (
+        "constant arrays must be at program scope, not inside acousticLensWarp()"
+    )
+    assert "constant float2 kLensAnchors[6]" in msl
+
+    # Never fall back to the old hardcoded dark purple gradient, and always log + keep blurred artwork fallback.
+    assert "UIColor(red: 0.14, green: 0.10, blue: 0.22" not in src
+    assert "AppLogger.shared.log(.player" in src
+    assert "fallbackArtworkLayer" in src
+
+
+def test_glassmusic_youtube_auto_match_original_artist_and_score_contracts():
+    audio_src = (ROOT / "GlassMusicSources" / "Services" / "AudioService.swift").read_text(encoding="utf-8")
+    # Never fabricate track.artist when YTM returns no artist run
+    assert "fallbackArtist.isEmpty ? track.artist : fallbackArtist" not in audio_src
+    # Must use unified rankYouTubeCandidates instead of blind YTM-first sort
+    assert "static func rankYouTubeCandidates(" in audio_src
+    assert "Self.rankYouTubeCandidates(scored, expectedArtists: expectedArtists)" in audio_src
+    # Phase 1 & 2 must enforce requireArtistMatch: true
+    assert "requireArtistMatch: true" in audio_src
+
+
+
+

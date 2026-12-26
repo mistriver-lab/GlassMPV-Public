@@ -861,7 +861,9 @@ enum AudioService {
                         }
                     }
 
-                    let artist = artistParts.isEmpty ? (fallbackArtist.isEmpty ? track.artist : fallbackArtist) : artistParts.joined(separator: " / ")
+                    // Never forge `track.artist` when YTM omits an artist run — fabricating the expected
+                    // artist causes unknown/cover tracks to falsely pass original-artist verification.
+                    let artist = artistParts.isEmpty ? fallbackArtist : artistParts.joined(separator: " / ")
                     let nonOrig = isLikelyNonOriginal(candidateTitle: title, expectedTitle: track.title)
                     var conf: Double
                     if !track.title.isEmpty {
@@ -884,7 +886,9 @@ enum AudioService {
                         )
                     }
                     conf += originalityAdjustment(candidateTitle: title, expectedTitle: track.title)
-                    if !nonOrig {
+                    let artistMatched = track.artist.isEmpty
+                        || RealAudioService.matchesExpectedArtist(candidateTitle: title, uploader: artist, expectedArtist: track.artist)
+                    if !nonOrig && artistMatched {
                         conf += 0.08
                     }
                     conf = min(1.0, max(0.05, conf))
@@ -1526,7 +1530,12 @@ enum AudioService {
         }
 
         let strippedExpectedCore = BilibiliAudioResolver.stripParentheticalSubtitle(ArtistNormalizer.cleanTitleForSearch(expectedTitle))
-        func filterQualified(_ batch: [AudioCandidate], minConfidence: Double, maxDurationDiff: TimeInterval) -> [AudioCandidate] {
+        func filterQualified(
+            _ batch: [AudioCandidate],
+            minConfidence: Double,
+            maxDurationDiff: TimeInterval,
+            requireArtistMatch: Bool
+        ) -> [AudioCandidate] {
             var out: [AudioCandidate] = []
             for cand in batch {
                 guard !cand.isLikelyNonOriginal else { continue }
@@ -1539,16 +1548,20 @@ enum AudioService {
                     uploader: cand.artist,
                     expectedArtists: expectedArtists
                 )
-                let normCandTitle = RealAudioService.normalised(cand.title)
-                let normExpected = RealAudioService.normalised(expectedTitle)
-                let normCore = RealAudioService.normalised(strippedExpectedCore)
-                let titleMatched = (!normExpected.isEmpty && normCandTitle.contains(normExpected))
-                    || (!normCore.isEmpty && normCore.count >= 2 && normCandTitle.contains(normCore))
-                let strongTitleDurationMatch: Bool = {
-                    guard let exp = expectedDuration, exp >= 40, let dur = cand.duration else { return false }
-                    return abs(dur - exp) <= 8 && titleMatched
-                }()
-                guard artistOK || strongTitleDurationMatch else { continue }
+                if requireArtistMatch && !expectedArtists.isEmpty {
+                    guard artistOK else { continue }
+                } else {
+                    let normCandTitle = RealAudioService.normalised(cand.title)
+                    let normExpected = RealAudioService.normalised(expectedTitle)
+                    let normCore = RealAudioService.normalised(strippedExpectedCore)
+                    let titleMatched = (!normExpected.isEmpty && normCandTitle.contains(normExpected))
+                        || (!normCore.isEmpty && normCore.count >= 2 && normCandTitle.contains(normCore))
+                    let strongTitleDurationMatch: Bool = {
+                        guard let exp = expectedDuration, exp >= 40, let dur = cand.duration else { return false }
+                        return abs(dur - exp) <= 8 && titleMatched
+                    }()
+                    guard artistOK || strongTitleDurationMatch else { continue }
+                }
                 out.append(cand)
             }
             return out
@@ -1559,55 +1572,85 @@ enum AudioService {
         var rawYTMCount = 0
         var rawYTCount = 0
         var rawPool: [AudioCandidate] = []
+        let allowVideoFallback = AudioSourcePriorityStore.allowYouTubeVideoFallback
 
-        // Phase 1: Official YouTube Music Songs (WEB_REMIX) — clean Art Tracks with exact duration & metadata.
-        for q in searchQueries {
-            let batch = await searchYouTubeMusicCandidates(track: targetTrack, query: q)
-            rawYTMCount += batch.count
-            rawPool.append(contentsOf: batch)
-            let qualified = filterQualified(batch, minConfidence: 0.45, maxDurationDiff: 25)
+        func ingest(_ batch: [AudioCandidate], minConfidence: Double, maxDurationDiff: TimeInterval, requireArtistMatch: Bool) {
+            let qualified = filterQualified(
+                batch,
+                minConfidence: minConfidence,
+                maxDurationDiff: maxDurationDiff,
+                requireArtistMatch: requireArtistMatch
+            )
             for cand in qualified {
                 guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
                 scored.append(cand)
             }
-            if !scored.isEmpty { break }
         }
 
-        // Phase 2: Fallback to YouTube main video search if YTM Songs returned no strict match
-        // and the user allows falling back to regular YouTube videos/MVs.
-        let allowVideoFallback = AudioSourcePriorityStore.allowYouTubeVideoFallback
-        if scored.isEmpty && allowVideoFallback {
-            for q in searchQueries {
-                let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
-                rawYTCount += batch.count
-                rawPool.append(contentsOf: batch)
-                let qualified = filterQualified(batch, minConfidence: 0.40, maxDurationDiff: 28)
-                for cand in qualified {
-                    guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
-                    scored.append(cand)
-                }
-                if !scored.isEmpty { break }
+        let highConfidenceThreshold = 0.85
+        func hasHighConfidenceOriginal() -> Bool {
+            scored.contains { $0.confidence >= highConfidenceThreshold }
+        }
+
+        // Phase 1 + Primary Parallel Phase 2:
+        // When video fallback is enabled, query [YTM-Songs] and [YT-Video] in parallel for the primary
+        // query so a mediocre/cover YTM hit never blocks a 100%-matched original artist track.
+        if let firstQuery = searchQueries.first {
+            if allowVideoFallback {
+                async let ytmBatchTask = searchYouTubeMusicCandidates(track: targetTrack, query: firstQuery)
+                async let ytBatchTask = searchInnerTubeCandidates(track: targetTrack, query: firstQuery)
+                let (ytmBatch, ytBatch) = await (ytmBatchTask, ytBatchTask)
+                rawYTMCount += ytmBatch.count
+                rawYTCount += ytBatch.count
+                rawPool.append(contentsOf: ytmBatch)
+                rawPool.append(contentsOf: ytBatch)
+                ingest(ytmBatch, minConfidence: 0.45, maxDurationDiff: 25, requireArtistMatch: true)
+                ingest(ytBatch, minConfidence: 0.40, maxDurationDiff: 28, requireArtistMatch: true)
+            } else {
+                let ytmBatch = await searchYouTubeMusicCandidates(track: targetTrack, query: firstQuery)
+                rawYTMCount += ytmBatch.count
+                rawPool.append(contentsOf: ytmBatch)
+                ingest(ytmBatch, minConfidence: 0.45, maxDurationDiff: 25, requireArtistMatch: true)
             }
-        } else if scored.isEmpty {
+        }
+
+        // Additional query variants if the primary pass did not yet yield a high-confidence original-artist hit.
+        if !hasHighConfidenceOriginal(), searchQueries.count > 1 {
+            for q in searchQueries.dropFirst() {
+                if allowVideoFallback {
+                    async let ytmBatchTask = searchYouTubeMusicCandidates(track: targetTrack, query: q)
+                    async let ytBatchTask = searchInnerTubeCandidates(track: targetTrack, query: q)
+                    let (ytmBatch, ytBatch) = await (ytmBatchTask, ytBatchTask)
+                    rawYTMCount += ytmBatch.count
+                    rawYTCount += ytBatch.count
+                    rawPool.append(contentsOf: ytmBatch)
+                    rawPool.append(contentsOf: ytBatch)
+                    ingest(ytmBatch, minConfidence: 0.45, maxDurationDiff: 25, requireArtistMatch: true)
+                    ingest(ytBatch, minConfidence: 0.40, maxDurationDiff: 28, requireArtistMatch: true)
+                } else {
+                    let ytmBatch = await searchYouTubeMusicCandidates(track: targetTrack, query: q)
+                    rawYTMCount += ytmBatch.count
+                    rawPool.append(contentsOf: ytmBatch)
+                    ingest(ytmBatch, minConfidence: 0.45, maxDurationDiff: 25, requireArtistMatch: true)
+                }
+                if hasHighConfidenceOriginal() { break }
+            }
+        }
+
+        if scored.isEmpty && !allowVideoFallback {
             await AppLogger.shared.log(.audio, "YouTube Music strict-song mode: no [YTM-Songs] match for '\(expectedTitle)', skipping [YT-Video] fallback")
         }
 
-        // Phase 3: Relaxed rescue pass on already-fetched candidates for niche/indie tracks whose YouTube
-        // uploads carry slightly different duration/subtitle formatting (still blocks covers & instrumentals).
+        // Phase 3: Relaxed rescue pass on already-fetched candidates only when no verified original-artist
+        // match was found in Phases 1–2 (still prefers artist matches first and blocks covers/instrumentals).
         if scored.isEmpty && allowVideoFallback && !rawPool.isEmpty {
-            let relaxed = filterQualified(rawPool, minConfidence: 0.30, maxDurationDiff: 45)
-            for cand in relaxed {
-                guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
-                scored.append(cand)
+            ingest(rawPool, minConfidence: 0.30, maxDurationDiff: 45, requireArtistMatch: true)
+            if scored.isEmpty {
+                ingest(rawPool, minConfidence: 0.30, maxDurationDiff: 45, requireArtistMatch: false)
             }
         }
 
-        scored.sort {
-            if $0.isYouTubeMusicSong != $1.isYouTubeMusicSong {
-                return $0.isYouTubeMusicSong
-            }
-            return $0.confidence > $1.confidence
-        }
+        scored = Self.rankYouTubeCandidates(scored, expectedArtists: expectedArtists)
 
         let orderedCandidates = Array(scored.prefix(4))
         let fallbackIDs: [String]
@@ -1654,7 +1697,18 @@ enum AudioService {
                     if let matchedCandidate {
                         await youtubeResolveCache.storeCandidate(matchedCandidate, for: queryCacheKey)
                     }
-                    await AppLogger.shared.log(.audio, "YouTube matched \(tag) \(vid) via \(audio.providerDetail)")
+                    let matchSummary: String
+                    if let matchedCandidate {
+                        let artistOK = RealAudioService.matchesAnyExpectedArtist(
+                            candidateTitle: matchedCandidate.title,
+                            uploader: matchedCandidate.artist,
+                            expectedArtists: expectedArtists
+                        )
+                        matchSummary = " '\(matchedCandidate.title)' by '\(matchedCandidate.artist)' (score=\(Int((matchedCandidate.confidence * 100).rounded()))%, artistOK=\(artistOK))"
+                    } else {
+                        matchSummary = ""
+                    }
+                    await AppLogger.shared.log(.audio, "YouTube matched \(tag) \(vid)\(matchSummary) via \(audio.providerDetail)")
                     if let matchedCandidate {
                         return audio.withCandidateMetadata(matchedCandidate)
                     }
@@ -1666,6 +1720,44 @@ enum AudioService {
             NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: "YouTube 候选解析全部失败")
         }
         return nil
+    }
+
+    /// Deterministic YouTube candidate ranker:
+    /// 1. Original recordings strictly beat likely covers/remixes/instrumentals.
+    /// 2. Verified original-artist matches strictly beat unknown/mismatched artists.
+    /// 3. Higher confidence (matching the UI "匹配 XX%" recommendation score) wins whenever scores differ by > 6%.
+    /// 4. `[YTM-Songs]` acts only as a tie-breaker within 6% confidence — never overriding a 100% original track.
+    static func rankYouTubeCandidates(
+        _ candidates: [AudioCandidate],
+        expectedArtists: [String]
+    ) -> [AudioCandidate] {
+        let hasExpectedArtist = !expectedArtists.isEmpty
+        func isArtistMatched(_ cand: AudioCandidate) -> Bool {
+            guard hasExpectedArtist else { return true }
+            return RealAudioService.matchesAnyExpectedArtist(
+                candidateTitle: cand.title,
+                uploader: cand.artist,
+                expectedArtists: expectedArtists
+            )
+        }
+        return candidates.sorted { lhs, rhs in
+            if lhs.isLikelyNonOriginal != rhs.isLikelyNonOriginal {
+                return !lhs.isLikelyNonOriginal
+            }
+            let lhsArtist = isArtistMatched(lhs)
+            let rhsArtist = isArtistMatched(rhs)
+            if lhsArtist != rhsArtist {
+                return lhsArtist
+            }
+            let confDiff = lhs.confidence - rhs.confidence
+            if abs(confDiff) > 0.06 {
+                return confDiff > 0
+            }
+            if lhs.isYouTubeMusicSong != rhs.isYouTubeMusicSong {
+                return lhs.isYouTubeMusicSong
+            }
+            return lhs.confidence > rhs.confidence
+        }
     }
 
     /// Testable parser: prefers audio/mp4 itag 140 -> highest bitrate audio/mp4 -> progressive MP4 -> HLS manifest.

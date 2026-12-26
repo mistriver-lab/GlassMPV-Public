@@ -1,3 +1,4 @@
+import Metal
 import XCTest
 @testable import GlassMusic
 
@@ -128,5 +129,93 @@ final class BenchmarkEnhancementsTests: XCTestCase {
         XCTAssertFalse(duetResult.isRejected)
         XCTAssertEqual(duetResult.artistOverlap, 1.0, accuracy: 0.01)
         XCTAssertGreaterThan(duetResult.score, 0.9)
+    }
+
+    // MARK: - FluidMetalBackdropView MSL Compilation
+
+    func testFluidMetalBackdropShaderCompilesCleanly() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device available in test environment")
+        }
+        let library = try device.makeLibrary(source: FluidBackdropShader.mslSource, options: nil)
+        XCTAssertNotNil(library.makeFunction(name: "fluidBackdropVertex"))
+        XCTAssertNotNil(library.makeFunction(name: "fluidBackdropFragment"))
+    }
+
+    // MARK: - YouTube Original-Artist & Score-100 Candidate Ranking
+
+    func testRankYouTubeCandidatesPrefersOriginalArtistAndScore100OverWeakYTM() {
+        let nonOriginalYTM = AudioService.AudioCandidate(
+            id: "ytm:iHIwcBHjxiw",
+            title: "I Really Like You",
+            artist: "Some Cover Singer",
+            duration: 204,
+            source: .youtube,
+            confidence: 0.72,
+            videoID: "iHIwcBHjxiw",
+            neteaseSongID: nil,
+            bvid: nil,
+            isLikelyNonOriginal: false,
+            isYouTubeMusicSong: true
+        )
+        let originalScore100YT = AudioService.AudioCandidate(
+            id: "yt:77PzXCKDyVQ",
+            title: "Carly Rae Jepsen - I Really Like You",
+            artist: "CarlyRaeJepsenVEVO",
+            duration: 204,
+            source: .youtube,
+            confidence: 1.00,
+            videoID: "77PzXCKDyVQ",
+            neteaseSongID: nil,
+            bvid: nil,
+            isLikelyNonOriginal: false,
+            isYouTubeMusicSong: false
+        )
+        let weakOriginalYTM = AudioService.AudioCandidate(
+            id: "ytm:weak1234567",
+            title: "I Really Like You",
+            artist: "Carly Rae Jepsen",
+            duration: 204,
+            source: .youtube,
+            confidence: 0.76,
+            videoID: "weak1234567",
+            neteaseSongID: nil,
+            bvid: nil,
+            isLikelyNonOriginal: false,
+            isYouTubeMusicSong: true
+        )
+
+        let ranked = AudioService.rankYouTubeCandidates(
+            [nonOriginalYTM, weakOriginalYTM, originalScore100YT],
+            expectedArtists: ["Carly Rae Jepsen"]
+        )
+        XCTAssertEqual(ranked.map(\.videoID), ["77PzXCKDyVQ", "weak1234567", "iHIwcBHjxiw"])
+    }
+
+    func testParseYouTubeMusicSearchResultsDoesNotForgeExpectedArtistWhenMissing() {
+        let json: [String: Any] = [
+            "contents": [[
+                "musicResponsiveListItemRenderer": [
+                    "playlistItemData": ["videoId": "coverNoArt1"],
+                    "flexColumns": [
+                        [
+                            "musicResponsiveListItemFlexColumnRenderer": [
+                                "text": ["runs": [["text": "I Really Like You"]]]
+                            ]
+                        ],
+                        [
+                            "musicResponsiveListItemFlexColumnRenderer": [
+                                "text": ["runs": [["text": "Song"], ["text": " • "], ["text": "3:24"]]]
+                            ]
+                        ]
+                    ]
+                ]
+            ]]
+        ]
+        let track = Track(id: "t-irly", title: "I Really Like You", artist: "Carly Rae Jepsen", duration: 204)
+        let results = AudioService.parseYouTubeMusicSearchResults(from: json, track: track, query: "I Really Like You Carly Rae Jepsen")
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].artist, "")
+        XCTAssertLessThan(results[0].confidence, 0.50)
     }
 }

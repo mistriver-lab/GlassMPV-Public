@@ -860,59 +860,7 @@ private struct PlayerProgressTimelineSection: View {
     }
 }
 
-// MARK: - Pre-Blurred Ambient Background (Zero real-time radius-98 GPU stall at 120Hz)
-
-private actor AmbientBlurCache {
-    static let shared = AmbientBlurCache()
-    private var store: [URL: UIImage] = [:]
-    private var order: [URL] = []
-
-    func image(for url: URL) -> UIImage? {
-        store[url]
-    }
-
-    func set(_ image: UIImage, for url: URL) {
-        if store[url] == nil {
-            order.append(url)
-            if order.count > 24, let evicted = order.first {
-                order.removeFirst()
-                store.removeValue(forKey: evicted)
-            }
-        }
-        store[url] = image
-    }
-}
-
-private enum AmbientBlurEngine {
-    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-
-    /// Downscales artwork to 96x96 and applies CoreImage Gaussian blur + saturation boost off the main thread.
-    /// Rendering the resulting tiny pre-blurred texture costs near-zero GPU time during 120Hz drag gestures.
-    static func makePreBlurredImage(from source: UIImage) -> UIImage? {
-        let targetSide: CGFloat = 96
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let small = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format).image { _ in
-            source.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
-        }
-        guard let ciInput = CIImage(image: small) else { return small }
-        let extent = ciInput.extent
-
-        let saturated = ciInput.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 1.55,
-            kCIInputBrightnessKey: -0.04,
-            kCIInputContrastKey: 1.08,
-        ])
-        let clamped = saturated.clampedToExtent()
-        let blurred = clamped.applyingFilter("CIGaussianBlur", parameters: [
-            kCIInputRadiusKey: 15.0,
-        ]).cropped(to: extent)
-
-        guard let cgImage = ciContext.createCGImage(blurred, from: extent) else { return small }
-        return UIImage(cgImage: cgImage)
-    }
-}
+// MARK: - Pre-Blurred Ambient Background (Off-Main Metal Fluid Mesh + Translucent Fallback)
 
 struct AmbientArtworkBackground: View {
     let url: URL?
