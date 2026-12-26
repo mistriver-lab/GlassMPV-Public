@@ -148,33 +148,26 @@ enum AudioService {
             return nil
         }
 
-        // BestSourceMemory fast-lane: if we already verified a winning source for this track,
-        // promote its slot to slot 0 (0s launch) while keeping staggered hedging intact so we never stall.
-        let orderedSlots: [AudioExecutionSlot]
-        if let remembered = await BestSourceMemory.shared.preferredSource(for: track),
-           let idx = eligibleSlots.firstIndex(where: { $0.resolvedSource == remembered }),
-           idx > 0 {
-            var promoted = eligibleSlots
-            promoted.remove(at: idx)
-            promoted.insert(eligibleSlots[idx], at: 0)
-            orderedSlots = promoted
-        } else {
-            orderedSlots = eligibleSlots
-        }
+        // Strictly honor the user's configured priority order (slot 0 always stays first).
+        // BestSourceMemory is no longer allowed to promote a lower-priority source (e.g. Bilibili)
+        // ahead of the user's explicit #1 source (e.g. YouTube).
+        let orderedSlots: [AudioExecutionSlot] = eligibleSlots
 
         let startClock = ContinuousClock.now
+        let primaryIsYouTube = orderedSlots.first == .native(.youtube)
 
         // Staggered Hedged Parallel Racing:
-        // Launch highest-priority (or BestSourceMemory-promoted) slot immediately (0s). If it hasn't resolved
-        // within 1.8s, concurrently hedge with the next slot(s) so a slow fallback never blocks playback.
+        // When YouTube is explicitly #1, give it a full 5.5s head-start window so WebKit extraction
+        // (typically 2.2-4.5s) finishes cleanly without being preempted by a faster #2 Bilibili hedge.
+        // Only if the primary fails or exceeds the head-start window do we launch the fallback slot.
         return await withTaskGroup(of: ResolvedAudio?.self) { group in
             for (index, slot) in orderedSlots.enumerated() {
                 let delaySeconds: Double
                 switch index {
                 case 0: delaySeconds = 0.0
-                case 1: delaySeconds = 1.8
-                case 2: delaySeconds = 3.5
-                default: delaySeconds = 3.5 + Double(index - 2) * 1.8
+                case 1: delaySeconds = primaryIsYouTube ? 5.5 : 2.2
+                case 2: delaySeconds = primaryIsYouTube ? 8.0 : 4.2
+                default: delaySeconds = (primaryIsYouTube ? 8.0 : 4.2) + Double(index - 2) * 2.0
                 }
                 group.addTask {
                     if delaySeconds > 0 {

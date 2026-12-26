@@ -124,70 +124,18 @@ final class AudioSpectrumEngine: @unchecked Sendable {
         return snap
     }
 
-    /// Asynchronously attaches an MTAudioProcessingTap to a non-HLS AVPlayerItem when safe.
-    /// Never throws or blocks playback; silently skips HLS and unsupported custom resource loaders.
+    /// Disabled by design: attaching an MTAudioProcessingTap to AVPlayerItem forces CoreAudio off
+    /// the hardware decode path and causes audible crackling/tearing/static on progressive MP4 streams
+    /// (both YouTube and Bilibili). `sample(isPlaying:time:)` seamlessly provides a smooth ambient
+    /// rhythm envelope for the Metal fluid backdrop with zero audio pipeline interference.
     @MainActor
     static func attachTapIfSupported(
         to item: AVPlayerItem,
+        source: AudioService.ResolvedSource,
         format: AudioStreamFormat,
         isDashProxied: Bool
     ) {
-        // HLS streams do not support MTAudioProcessingTap and custom DASH loaders are safest untouched.
-        guard format != .hls, !isDashProxied else { return }
-        let asset = item.asset
-        Task { @MainActor in
-            guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio),
-                  let track = audioTracks.first else {
-                return
-            }
-            guard item.status != .failed,
-                  let mix = AudioSpectrumEngine.shared.makeAudioMix(for: track) else {
-                return
-            }
-            item.audioMix = mix
-        }
-    }
-
-    private func makeAudioMix(for track: AVAssetTrack) -> AVAudioMix? {
-        var callbacks = MTAudioProcessingTapCallbacks(
-            version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passUnretained(self).toOpaque(),
-            init: { _, clientInfo, tapStorageOut in
-                tapStorageOut.pointee = clientInfo
-            },
-            finalize: { _ in },
-            prepare: { _, _, _ in },
-            unprepare: { _ in },
-            process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-                let status = MTAudioProcessingTapGetSourceAudio(
-                    tap,
-                    numberFrames,
-                    bufferListInOut,
-                    flagsOut,
-                    nil,
-                    numberFramesOut
-                )
-                guard status == noErr, numberFramesOut.pointee > 0 else { return }
-                let storage = MTAudioProcessingTapGetStorage(tap)
-                let engine = Unmanaged<AudioSpectrumEngine>.fromOpaque(storage).takeUnretainedValue()
-                engine.processAudioBuffers(bufferListInOut, frameCount: Int(numberFramesOut.pointee))
-            }
-        )
-
-        var tapRef: MTAudioProcessingTap?
-        let status = MTAudioProcessingTapCreate(
-            kCFAllocatorDefault,
-            &callbacks,
-            kMTAudioProcessingTapCreationFlag_PostEffects,
-            &tapRef
-        )
-        guard status == noErr, let tap = tapRef else { return nil }
-
-        let inputParams = AVMutableAudioMixInputParameters(track: track)
-        inputParams.audioTapProcessor = tap
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [inputParams]
-        return mix
+        // Intentionally no-op: keep AVPlayerItem on 100% pure hardware audio decode.
     }
 
     /// Runs on CoreAudio render thread: zero allocations, 512-pt real FFT -> 6 log bands + onset pulses.

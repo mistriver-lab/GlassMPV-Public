@@ -938,25 +938,23 @@ struct AppleMusicScrubber: View {
                         .shadow(color: isDragging ? Color.white.opacity(0.35) : .clear, radius: 6)
                 }
                 .frame(maxHeight: .infinity)
-                .contentShape(Rectangle().inset(by: -10))
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
+                .overlay {
+                    HorizontalSliderGestureOverlay(
+                        onChanged: { pct in
                             if !isDragging {
                                 isDragging = true
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             }
-                            let pct = min(max(value.location.x / width, 0), 1)
                             dragValue = Double(pct) * duration
-                        }
-                        .onEnded { value in
-                            let pct = min(max(value.location.x / width, 0), 1)
+                        },
+                        onEnded: { pct in
                             let target = Double(pct) * duration
                             dragValue = target
                             isDragging = false
                             onSeek(target)
                         }
-                )
+                    )
+                }
                 .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isDragging)
             }
             .frame(height: 28)

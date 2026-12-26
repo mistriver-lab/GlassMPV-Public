@@ -288,10 +288,10 @@ final class NetworkRegionStore: ObservableObject {
 final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
     static let shared = YouTubeStreamCircuitBreaker()
 
-    static let failureThreshold = 2
-    static let failureWindowSeconds: TimeInterval = 900
-    static let cooldownSeconds: TimeInterval = 600
-    static let stableSuccessSeconds: TimeInterval = 20
+    static let failureThreshold = 3
+    static let failureWindowSeconds: TimeInterval = 300
+    static let cooldownSeconds: TimeInterval = 120
+    static let stableSuccessSeconds: TimeInterval = 15
 
     private let lock = NSLock()
     private var consecutiveFailures: Int = 0

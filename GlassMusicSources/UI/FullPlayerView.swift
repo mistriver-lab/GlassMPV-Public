@@ -943,35 +943,34 @@ struct AppleMusicVolumeSlider: View {
                         .frame(width: max(width * fraction, 0), height: trackHeight)
                 }
                 .frame(maxHeight: .infinity)
-                .contentShape(Rectangle().inset(by: -10))
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
+                .overlay {
+                    HorizontalSliderGestureOverlay(
+                        onChanged: { pct in
                             if !isDragging {
                                 isDragging = true
                                 controller.isUserDragging = true
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             }
-                            let pct = Float(min(max(value.location.x / width, 0), 1))
-                            controller.setSystemVolume(pct)
-                            if pct <= 0.005, hitBoundary != -1 {
+                            let val = Float(pct)
+                            controller.setSystemVolume(val)
+                            if val <= 0.005, hitBoundary != -1 {
                                 hitBoundary = -1
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            } else if pct >= 0.995, hitBoundary != 1 {
+                            } else if val >= 0.995, hitBoundary != 1 {
                                 hitBoundary = 1
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            } else if pct > 0.02 && pct < 0.98 {
+                            } else if val > 0.02 && val < 0.98 {
                                 hitBoundary = 0
                             }
-                        }
-                        .onEnded { value in
-                            let pct = Float(min(max(value.location.x / width, 0), 1))
-                            controller.setSystemVolume(pct)
+                        },
+                        onEnded: { pct in
+                            controller.setSystemVolume(Float(pct))
                             isDragging = false
                             controller.isUserDragging = false
                             hitBoundary = 0
                         }
-                )
+                    )
+                }
                 .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
             }
             .frame(height: 24)
@@ -2194,6 +2193,85 @@ private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
             default:
                 break
             }
+        }
+    }
+}
+
+/// Direction-locked UIKit horizontal slider gesture overlay shared by progress & volume bars.
+/// Rejects vertical drags up-front in `gestureRecognizerShouldBegin(_:)` so pulling down
+/// anywhere in the middle of the full-screen player reliably drives iOS 26's native zoom dismiss.
+struct HorizontalSliderGestureOverlay: UIViewRepresentable {
+    let onChanged: @MainActor (CGFloat) -> Void
+    let onEnded: @MainActor (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        view.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onChanged: @MainActor (CGFloat) -> Void
+        var onEnded: @MainActor (CGFloat) -> Void
+
+        init(
+            onChanged: @escaping @MainActor (CGFloat) -> Void,
+            onEnded: @escaping @MainActor (CGFloat) -> Void
+        ) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            // Only claim horizontal scrubbing; let vertical pulls pass through to system zoom dismiss.
+            return abs(v.x) >= abs(v.y) * 0.9
+        }
+
+        private func fraction(for gesture: UIGestureRecognizer) -> CGFloat {
+            guard let view = gesture.view, view.bounds.width > 0 else { return 0 }
+            let x = gesture.location(in: view).x
+            return min(max(x / view.bounds.width, 0), 1)
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            let pct = fraction(for: pan)
+            switch pan.state {
+            case .began, .changed:
+                onChanged(pct)
+            case .ended, .cancelled, .failed:
+                onEnded(pct)
+            default:
+                break
+            }
+        }
+
+        @objc func handleTap(_ tap: UITapGestureRecognizer) {
+            guard tap.state == .ended else { return }
+            let pct = fraction(for: tap)
+            onChanged(pct)
+            onEnded(pct)
         }
     }
 }

@@ -735,9 +735,11 @@ final class AudioPlayerManager: ObservableObject {
         }
         AudioSpectrumEngine.attachTapIfSupported(
             to: item,
+            source: resolved.source,
             format: resolved.format,
             isDashProxied: needsDashProxy
         )
+        player.volume = targetVolume(for: resolved.source)
         // 平衡起播延迟与前向缓冲：8 秒前向预缓冲保证快速起播且弱网不易卡顿
         item.preferredForwardBufferDuration = 8.0
         player.automaticallyWaitsToMinimizeStalling = true
@@ -930,18 +932,31 @@ final class AudioPlayerManager: ObservableObject {
         await task.value
     }
 
+    /// Pure hardware-mixer loudness normalization across sources (zero software DSP / zero static).
+    /// Bilibili UGC audio is typically ~2-4 dB quieter than YouTube's -14 LUFS normalization,
+    /// so we keep Bilibili at full 1.0 and attenuate YouTube/Piped slightly to balance perceived loudness.
+    private func targetVolume(for source: AudioService.ResolvedSource?) -> Float {
+        switch source {
+        case .youtube, .piped:
+            return 0.78
+        default:
+            return 1.0
+        }
+    }
+
     func playPause() {
+        let nominalVolume = targetVolume(for: resolvedSource)
         if isPlaying {
             isPlaying = false
             fadePlayerVolume(from: player.volume, to: 0.0, duration: 0.09) { [weak self] in
                 guard let self, !self.isPlaying else { return }
                 self.player.pause()
-                self.player.volume = 1.0
+                self.player.volume = nominalVolume
             }
             savePlaybackSession()
         } else if player.currentItem != nil {
             activateAudioSession()
-            fadePlayerVolume(from: 0.15, to: 1.0, duration: 0.14)
+            fadePlayerVolume(from: min(0.15, nominalVolume), to: nominalVolume, duration: 0.14)
             player.play()
             isPlaying = true
         } else if let track = currentTrack {

@@ -275,7 +275,7 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            // 1. 顶部个人账号概览卡片（统一入口，直达账号登录与红心同步）
+            // 1. 顶部个人账号概览卡片
             Section {
                 NavigationLink {
                     PluginsCenterView(initialTab: .accounts)
@@ -290,7 +290,7 @@ struct SettingsView: View {
                                         endPoint: .bottomTrailing
                                     )
                                 )
-                                .frame(width: 48, height: 48)
+                                .frame(width: 50, height: 50)
                             let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
                             if let initial, !initial.isEmpty {
                                 Text(initial)
@@ -307,7 +307,7 @@ struct SettingsView: View {
                             Text(spotify.userProfile?.displayName ?? (connectedPlatformNames.isEmpty ? "登录与账号管理" : "已连接 \(connectedPlatformNames.count) 个平台"))
                                 .font(.headline)
                             Text(connectedPlatformNames.isEmpty
-                                 ? "管理 Spotify / 网易云 / QQ / 汽水 / YouTube 登录与红心同步"
+                                 ? "连接 Spotify / 网易云 / QQ / 汽水 / YouTube"
                                  : "\(connectedPlatformNames.joined(separator: " · ")) · \(library.likedTracks.count) 首喜欢")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -318,154 +318,118 @@ struct SettingsView: View {
                 }
             }
 
-            // 2. 音源、扩展与云同步（清晰直达各子模块）
-            Section("音源与扩展") {
+            // 2. 核心管理（账号同步 · 音源扩展 · 云备份）
+            Section("核心管理") {
+                NavigationLink {
+                    PluginsCenterView(initialTab: .accounts)
+                } label: {
+                    settingsRow(
+                        icon: "person.2.fill",
+                        tint: .orange,
+                        title: "账号与歌单同步",
+                        subtitle: connectedPlatformNames.isEmpty ? "未登录平台账号" : "已连 \(connectedPlatformNames.count) 个平台 · \(library.likedTracks.count) 首红心"
+                    )
+                }
+
                 NavigationLink {
                     PluginsCenterView(initialTab: .extensions)
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "waveform.badge.magnifyingglass")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("播放音源与扩展中心")
-                                .font(.subheadline.weight(.medium))
-                            Text(activeAudioSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    settingsRow(
+                        icon: "waveform.badge.magnifyingglass",
+                        tint: Color.appleMusicPink,
+                        title: "播放音源与扩展",
+                        subtitle: activeAudioSummary
+                    )
                 }
 
                 NavigationLink {
                     PluginsCenterView(initialTab: .cloud)
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "icloud.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("云同步与缓存维护")
-                                .font(.subheadline.weight(.medium))
-                            Text(accounts.isWebDAVConfigured ? "WebDAV 已配置 · 支持跨设备备份与换源记忆清理" : "配置 WebDAV 云同步与清理单曲换源记忆")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    settingsRow(
+                        icon: "icloud.fill",
+                        tint: .blue,
+                        title: "云同步与缓存维护",
+                        subtitle: accounts.isWebDAVConfigured ? "WebDAV 已配置 · 换源记忆管理" : "配置 WebDAV 同步与清理换源缓存"
+                    )
                 }
             }
 
-            // 3. 播放与外观（日常高频设置）
-            Section("播放与外观") {
+            // 3. 偏好与体验（首页布局 + 独立播放偏好二级页）
+            Section("偏好与体验") {
                 Button {
                     showHomeCustomize = true
                 } label: {
                     HStack {
-                        Label("自定义首页模块与排序", systemImage: "slider.horizontal.3")
-                            .foregroundStyle(.primary)
+                        settingsRow(
+                            icon: "rectangle.grid.1x2.fill",
+                            tint: .indigo,
+                            title: "首页模块与排序",
+                            subtitle: "推荐源：\(homeLayout.recommendationSource.shortLabel)"
+                        )
                         Spacer()
-                        Text(homeLayout.recommendationSource.shortLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
                             .font(.caption.bold())
                             .foregroundStyle(.tertiary)
                     }
                 }
+                .buttonStyle(.plain)
 
-                Toggle(isOn: $convertTraditionalToSimplified) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("繁体转简体显示")
-                        Text("仅优化界面与歌词显示，不影响曲库搜索")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
-                    ForEach(ShuffleAlgorithm.allCases) { algo in
-                        Text(algo.title).tag(algo)
-                    }
-                }
-
-                Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
-
-                HStack {
-                    Text("当前曲目歌词偏移")
-                    Spacer()
-                    Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Text(String(format: "%+.1fs", player.lyricsOffset))
-                        .monospacedDigit()
-                        .frame(minWidth: 50)
-                    Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-
-                let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
-                if blacklistTotal == 0 {
-                    HStack {
-                        Label("歌曲与艺人黑名单", systemImage: "hand.raised")
-                        Spacer()
-                        Text("0 项")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    DisclosureGroup("歌曲与艺人黑名单（\(blacklistTotal) 项）") {
-                        ForEach(library.blacklistedTrackIDs, id: \.self) { id in
-                            HStack {
-                                Text(id).lineLimit(1)
-                                Spacer()
-                                Button("移出") { library.removeBlacklistedTrack(id: id) }
-                                    .foregroundStyle(Color.nowPlayingAccent)
-                            }
-                        }
-                        ForEach(library.blacklistedArtists, id: \.self) { artist in
-                            HStack {
-                                Text("艺人：\(artist)").lineLimit(1)
-                                Spacer()
-                                Button("移出") { library.removeBlacklistedArtist(artist) }
-                                    .foregroundStyle(Color.nowPlayingAccent)
-                            }
-                        }
-                    }
-                }
-
-                HStack {
-                    Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
-                    Spacer()
-                    Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
+                NavigationLink {
+                    PlaybackPreferencesView()
+                } label: {
+                    let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
+                    settingsRow(
+                        icon: "slider.horizontal.3",
+                        tint: .purple,
+                        title: "播放与显示设置",
+                        subtitle: "随机算法 · 续播 · 繁简转换 · 歌词偏移\(blacklistTotal > 0 ? " · 黑名单 \(blacklistTotal)" : "")"
+                    )
                 }
             }
 
-            // 4. 网络地区与代理适配
-            RegionSettingsSection()
+            // 4. 网络与诊断（独立二级页，保持首页极简清爽）
+            Section("网络与诊断") {
+                NavigationLink {
+                    RegionSettingsPage()
+                } label: {
+                    settingsRow(
+                        icon: "globe.asia.australia.fill",
+                        tint: .teal,
+                        title: "网络地区与代理适配",
+                        subtitle: "自动检测或手动指定海内外音源路由"
+                    )
+                }
 
-            // 5. 高级与诊断（折叠收纳，保持主页面清爽）
-            advancedDiagnosticsSection
+                NavigationLink {
+                    AdvancedDiagnosticsView(
+                        customResolverURL: $customResolverURL,
+                        customResolverToken: $customResolverToken,
+                        diagnostics: diagnostics,
+                        logEntries: logEntries,
+                        copiedLogs: $copiedLogs,
+                        showLogSheet: $showLogSheet,
+                        onRefreshLogs: { await refreshLogs() }
+                    )
+                } label: {
+                    settingsRow(
+                        icon: "stethoscope",
+                        tint: .gray,
+                        title: "诊断日志与高级设置",
+                        subtitle: logEntries.isEmpty ? "查看实时日志与自建解析器" : "\(logEntries.count) 条运行日志 · 分享 / 复制 / 自建源"
+                    )
+                }
+            }
 
-            // 6. 关于
-            Section("关于") {
+            // 5. 关于
+            Section {
                 HStack {
                     Text("GlassMusic")
+                        .font(.subheadline.weight(.medium))
                     Spacer()
                     Text("v0.5.0 · 侧载原生版")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Text("原生 Liquid Glass 多平台聚合播放器：双层音源解耦、B 站 / YouTube 聚合源自由排序与逐字流光歌词。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
         }
         .listStyle(.insetGrouped)
@@ -496,10 +460,195 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var advancedDiagnosticsSection: some View {
-        Section("高级与诊断") {
-            DisclosureGroup("音源状态与自建解析器") {
+    private func settingsRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func refreshLogs() async {
+        logEntries = await AppLogger.shared.recentEntries()
+        exportedLogText = await AppLogger.shared.exportText()
+    }
+}
+
+private struct PlaybackPreferencesView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var library: LibraryStore
+    @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
+    @AppStorage(TextDisplayConverter.storageKey) private var convertTraditionalToSimplified = true
+
+    var body: some View {
+        List {
+            Section("播放控制") {
+                Picker("随机播放算法", selection: $player.shuffleAlgorithm) {
+                    ForEach(ShuffleAlgorithm.allCases) { algo in
+                        Text(algo.title).tag(algo)
+                    }
+                }
+
+                Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
+
+                HStack {
+                    Text("当前曲目歌词偏移")
+                    Spacer()
+                    Button("−0.5s") { player.adjustLyricsOffset(by: -0.5) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Text(String(format: "%+.1fs", player.lyricsOffset))
+                        .monospacedDigit()
+                        .frame(minWidth: 50)
+                    Button("+0.5s") { player.adjustLyricsOffset(by: 0.5) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+
+            Section("界面与触感") {
+                Toggle(isOn: $convertTraditionalToSimplified) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("繁体转简体显示")
+                        Text("仅优化界面与歌词显示，不影响曲库搜索")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack {
+                    Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                    Spacer()
+                    Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
+                }
+            }
+
+            Section("屏蔽管理") {
+                let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
+                if blacklistTotal == 0 {
+                    HStack {
+                        Label("歌曲与艺人黑名单", systemImage: "hand.raised")
+                        Spacer()
+                        Text("0 项")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(library.blacklistedTrackIDs, id: \.self) { id in
+                        HStack {
+                            Text(id).lineLimit(1)
+                            Spacer()
+                            Button("移出") { library.removeBlacklistedTrack(id: id) }
+                                .foregroundStyle(Color.nowPlayingAccent)
+                        }
+                    }
+                    ForEach(library.blacklistedArtists, id: \.self) { artist in
+                        HStack {
+                            Text("艺人：\(artist)").lineLimit(1)
+                            Spacer()
+                            Button("移出") { library.removeBlacklistedArtist(artist) }
+                                .foregroundStyle(Color.nowPlayingAccent)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("播放与显示设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct RegionSettingsPage: View {
+    var body: some View {
+        List {
+            RegionSettingsSection()
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("网络地区与代理")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AdvancedDiagnosticsView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @Binding var customResolverURL: String
+    @Binding var customResolverToken: String
+    let diagnostics: AudioDiagnosticsStore.Snapshot
+    let logEntries: [AppLogger.Entry]
+    @Binding var copiedLogs: Bool
+    @Binding var showLogSheet: Bool
+    let onRefreshLogs: () async -> Void
+
+    var body: some View {
+        List {
+            Section("诊断日志（\(logEntries.count) 条）") {
+                if let detail = diagnostics.lastProviderDetail {
+                    HStack {
+                        Text("最近成功音源")
+                        Spacer()
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                if let lastError = diagnostics.lastResolveError {
+                    Text("上次失败：\(lastError)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    showLogSheet = true
+                } label: {
+                    Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
+                }
+                Button {
+                    Task {
+                        if let fileURL = await AppLogger.shared.writeExportFile() {
+                            GlassMusicSharePresenter.present(fileURL: fileURL)
+                        }
+                    }
+                } label: {
+                    Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    Task {
+                        let text = await AppLogger.shared.exportText()
+                        UIPasteboard.general.string = text
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        copiedLogs = true
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedLogs = false
+                    }
+                } label: {
+                    Label(
+                        copiedLogs ? "已复制日志到剪贴板" : "复制日志到剪贴板",
+                        systemImage: copiedLogs ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .foregroundStyle(copiedLogs ? Color.green : Color.primary)
+                }
+                if !logEntries.isEmpty {
+                    Button("清空诊断日志", role: .destructive) {
+                        Task {
+                            await AppLogger.shared.clear()
+                            await onRefreshLogs()
+                        }
+                    }
+                }
+            }
+
+            Section("当前音源与自建解析器") {
                 HStack {
                     Text("已启用音源扩展")
                     Spacer()
@@ -533,66 +682,10 @@ struct SettingsView: View {
                     }
                 }
             }
-
-            DisclosureGroup("网络诊断与日志（\(logEntries.count) 条）") {
-                if let detail = diagnostics.lastProviderDetail {
-                    HStack {
-                        Text("最近成功音源")
-                        Spacer()
-                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                if let lastError = diagnostics.lastResolveError {
-                    Text("上次失败：\(lastError)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button {
-                    showLogSheet = true
-                } label: {
-                    Label("查看实时日志", systemImage: "doc.text.magnifyingglass")
-                }
-                Button {
-                    Task {
-                        if let fileURL = await AppLogger.shared.writeExportFile() {
-                            GlassMusicSharePresenter.present(fileURL: fileURL)
-                        }
-                    }
-                } label: {
-                    Label("分享日志 .txt（微信 / 隔空投送）", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    Task {
-                        let text = await AppLogger.shared.exportText()
-                        exportedLogText = text
-                        UIPasteboard.general.string = text
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        copiedLogs = true
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedLogs = false
-                    }
-                } label: {
-                    Label(
-                        copiedLogs ? "已复制日志到剪贴板" : "复制日志到剪贴板",
-                        systemImage: copiedLogs ? "checkmark.circle.fill" : "doc.on.doc"
-                    )
-                    .foregroundStyle(copiedLogs ? Color.green : Color.primary)
-                }
-                if !logEntries.isEmpty {
-                    Button("清空诊断日志", role: .destructive) {
-                        Task {
-                            await AppLogger.shared.clear()
-                            await refreshLogs()
-                        }
-                    }
-                }
-            }
         }
-    }
-
-    private func refreshLogs() async {
-        logEntries = await AppLogger.shared.recentEntries()
-        exportedLogText = await AppLogger.shared.exportText()
+        .listStyle(.insetGrouped)
+        .navigationTitle("诊断日志与高级设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
