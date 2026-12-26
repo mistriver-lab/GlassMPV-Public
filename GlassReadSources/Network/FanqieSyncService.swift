@@ -118,30 +118,137 @@ public actor FanqieSyncService {
         return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
-    /// 实验性直连回写番茄网页端阅读进度；遇风控或接口拒绝时自动降级，绝不阻塞阅读。
+    /// 回传阅读进度到番茄官方 Web 端 (`/api/reader/book/update_progress`)；遇风控或接口拒绝时自动降级，绝不阻塞阅读。
     public func attemptWriteBackProgress(
         bookId: String,
         itemId: String,
-        sessionId: String
+        chapterIndex: Int = 0,
+        sessionId: String,
+        fullCookie: String = ""
     ) async -> FanqieWriteBackResult {
-        let cleaned = Self.sanitizeSessionId(sessionId)
-        guard !cleaned.isEmpty, !bookId.isEmpty, !itemId.isEmpty else {
+        let cookieHeader = Self.resolvedCookieHeader(sessionId: sessionId, fullCookie: fullCookie)
+        guard !cookieHeader.isEmpty, !bookId.isEmpty, !itemId.isEmpty else {
             return FanqieWriteBackResult(succeeded: false, statusSummary: "未登录番茄或缺少章节 ID")
         }
-        guard let url = URL(string: "https://fanqienovel.com/api/bookshelf/multidetail") else {
-            return FanqieWriteBackResult(succeeded: false, statusSummary: "无效的番茄回写地址")
+        var components = URLComponents(string: "https://fanqienovel.com/api/reader/book/update_progress")
+        let safeIndex = max(0, chapterIndex)
+        let nowSec = String(Int(Date().timeIntervalSince1970))
+        components?.queryItems = [
+            URLQueryItem(name: "book_id", value: bookId),
+            URLQueryItem(name: "item_id", value: itemId),
+            URLQueryItem(name: "read_progress", value: String(safeIndex)),
+            URLQueryItem(name: "index", value: String(safeIndex)),
+            URLQueryItem(name: "read_timestamp", value: nowSec),
+            URLQueryItem(name: "genre_type", value: "1")
+        ]
+        guard let url = components?.url else {
+            return FanqieWriteBackResult(succeeded: false, statusSummary: "无效的番茄进度回写地址")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("sessionid=\(cleaned)", forHTTPHeaderField: "Cookie")
-        req.setValue("https://fanqienovel.com/reader/\(itemId)", forHTTPHeaderField: "Referer")
-        req.setValue("https://fanqienovel.com", forHTTPHeaderField: "Origin")
+        for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/reader/\(itemId)") {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        req.httpBody = Data("{}".utf8)
+        do {
+            let (data, response) = try await session.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let rawText = String(data: data, encoding: .utf8) ?? ""
+            if code == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (json["code"] as? Int) == 0 {
+                ReadLog.info(.sync, "番茄阅读进度回传成功 book=\(bookId) ch=\(safeIndex + 1)", detail: String(rawText.prefix(180)))
+                return FanqieWriteBackResult(succeeded: true, statusSummary: "番茄进度已回传")
+            }
+            let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String) ?? ""
+            let summary = message.isEmpty ? "番茄进度回传未通过 (HTTP \(code))" : "番茄进度回传失败：\(message)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId) item=\(itemId) raw=\(String(rawText.prefix(200)))")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+        } catch {
+            let summary = "番茄进度回传网络异常：\(error.localizedDescription)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId)")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+        }
+    }
+
+    /// 同步将书籍加入番茄官方书架 (`/reading/bookapi/bookshelf/add/v:version/`)。
+    public func addToBookshelf(
+        bookId: String,
+        sessionId: String,
+        fullCookie: String = ""
+    ) async -> FanqieWriteBackResult {
+        let cookieHeader = Self.resolvedCookieHeader(sessionId: sessionId, fullCookie: fullCookie)
+        guard !cookieHeader.isEmpty, !bookId.isEmpty else {
+            return FanqieWriteBackResult(succeeded: false, statusSummary: "未登录番茄或缺少书籍 ID")
+        }
+        guard let url = URL(string: "https://fanqienovel.com/reading/bookapi/bookshelf/add/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700") else {
+            return FanqieWriteBackResult(succeeded: false, statusSummary: "无效的番茄加书架地址")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/page/\(bookId)") {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let payload: [String: Any] = [
-            "book_list": [
+            "identify_data": [
                 [
                     "book_id": bookId,
-                    "item_id": itemId
+                    "book_type": 0,
+                    "asterisked": false,
+                    "modify_time": nowMs
+                ]
+            ],
+            "add_book_source": 0
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        do {
+            let (data, response) = try await session.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let rawText = String(data: data, encoding: .utf8) ?? ""
+            if code == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (json["code"] as? Int) == 0 {
+                ReadLog.info(.sync, "番茄加入书架成功 book=\(bookId)", detail: String(rawText.prefix(180)))
+                return FanqieWriteBackResult(succeeded: true, statusSummary: "已同步加入番茄书架")
+            }
+            let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String) ?? ""
+            let summary = message.isEmpty ? "番茄加入书架未通过 (HTTP \(code))" : "番茄加入书架失败：\(message)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId) raw=\(String(rawText.prefix(200)))")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+        } catch {
+            let summary = "番茄加入书架网络异常：\(error.localizedDescription)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId)")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+        }
+    }
+
+    /// 同步将书籍移出番茄官方书架 (`/reading/bookapi/bookshelf/delete/v:version/`)。
+    public func removeFromBookshelf(
+        bookId: String,
+        sessionId: String,
+        fullCookie: String = ""
+    ) async -> FanqieWriteBackResult {
+        let cookieHeader = Self.resolvedCookieHeader(sessionId: sessionId, fullCookie: fullCookie)
+        guard !cookieHeader.isEmpty, !bookId.isEmpty else {
+            return FanqieWriteBackResult(succeeded: false, statusSummary: "未登录番茄或缺少书籍 ID")
+        }
+        guard let url = URL(string: "https://fanqienovel.com/reading/bookapi/bookshelf/delete/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700") else {
+            return FanqieWriteBackResult(succeeded: false, statusSummary: "无效的番茄移出书架地址")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let payload: [String: Any] = [
+            "identify_data": [
+                [
+                    "book_id": bookId,
+                    "book_type": 0,
+                    "remove_type": 1,
+                    "modify_time": nowMs
                 ]
             ]
         ]
@@ -149,28 +256,85 @@ public actor FanqieSyncService {
         do {
             let (data, response) = try await session.data(for: req)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let rawText = String(data: data, encoding: .utf8) ?? ""
             if code == 200,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                (json["code"] as? Int) == 0 {
-                return FanqieWriteBackResult(succeeded: true, statusSummary: "番茄 Web 端已响应同步")
+                ReadLog.info(.sync, "番茄移出书架成功 book=\(bookId)", detail: String(rawText.prefix(180)))
+                return FanqieWriteBackResult(succeeded: true, statusSummary: "已同步移出番茄书架")
             }
-            return FanqieWriteBackResult(
-                succeeded: false,
-                statusSummary: "番茄官方回写受风控/签名限制 (HTTP \(code))，已保存在本地与大灰狼云端，可一键跳回番茄"
-            )
+            let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String) ?? ""
+            let summary = message.isEmpty ? "番茄移出书架未通过 (HTTP \(code))" : "番茄移出书架失败：\(message)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId) raw=\(String(rawText.prefix(200)))")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
         } catch {
-            return FanqieWriteBackResult(
-                succeeded: false,
-                statusSummary: "番茄回写网络异常：\(error.localizedDescription)"
-            )
+            let summary = "番茄移出书架网络异常：\(error.localizedDescription)"
+            ReadLog.warn(.sync, summary, detail: "book=\(bookId)")
+            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
         }
+    }
+
+    public nonisolated static func normalizeCookieHeader(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("=") {
+            return trimmed
+        }
+        return "sessionid=\(trimmed)"
+    }
+
+    public nonisolated static func resolvedCookieHeader(sessionId: String, fullCookie: String) -> String {
+        let full = fullCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !full.isEmpty {
+            return normalizeCookieHeader(full)
+        }
+        let cleaned = sanitizeSessionId(sessionId)
+        return cleaned.isEmpty ? "" : "sessionid=\(cleaned)"
+    }
+
+    public nonisolated static func extractCsrfToken(from cookie: String) -> String {
+        for part in cookie.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                let name = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                if name == "passport_csrf_token" {
+                    return kv[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        return ""
+    }
+
+    public nonisolated static func buildWebWriteHeaders(
+        cookie: String,
+        referer: String = "https://fanqienovel.com/bookshelf?enter_from=menu"
+    ) -> [String: String] {
+        var headers: [String: String] = [
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Referer": referer,
+            "Origin": "https://fanqienovel.com",
+            "Content-Type": "application/json",
+            "Cookie": cookie
+        ]
+        let csrf = extractCsrfToken(from: cookie)
+        if !csrf.isEmpty {
+            headers["x-secsdk-csrf-token"] = csrf
+        }
+        return headers
     }
 
     public nonisolated static func sanitizeSessionId(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = trimmed.range(of: "sessionid=") {
-            let after = String(trimmed[range.upperBound...])
-            return after.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        for key in ["sessionid=", "sessionid_ss="] {
+            if let range = trimmed.range(of: key) {
+                let after = String(trimmed[range.upperBound...])
+                if let val = after.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty {
+                    return val
+                }
+            }
         }
         return trimmed
     }

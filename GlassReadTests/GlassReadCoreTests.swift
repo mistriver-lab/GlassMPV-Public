@@ -38,10 +38,43 @@ final class GlassReadCoreTests: XCTestCase {
     func testFanqieSessionSanitizeAndDeepLinks() {
         XCTAssertEqual(FanqieSyncService.sanitizeSessionId("foo=1; sessionid=xyz789; path=/"), "xyz789")
         XCTAssertEqual(FanqieSyncService.sanitizeSessionId("  rawtoken  "), "rawtoken")
+        XCTAssertEqual(
+            FanqieSyncService.extractCsrfToken(from: "sessionid=abc; passport_csrf_token=csrf_9988; ttwid=t1"),
+            "csrf_9988"
+        )
+        let headers = FanqieSyncService.buildWebWriteHeaders(
+            cookie: "sessionid=abc; passport_csrf_token=csrf_9988",
+            referer: "https://fanqienovel.com/reader/123"
+        )
+        XCTAssertEqual(headers["x-secsdk-csrf-token"], "csrf_9988")
+        XCTAssertEqual(headers["Origin"], "https://fanqienovel.com")
 
         let urls = FanqieSyncService.fanqieDeepLinkURLs(bookId: "12345", itemId: "67890")
         XCTAssertTrue(urls.contains(where: { $0.absoluteString.contains("dragon1967://reader") }))
         XCTAssertTrue(urls.contains(where: { $0.absoluteString == "https://fanqienovel.com/reader/67890" }))
+    }
+
+    func testAccountStateDecodesLegacyPayloadWithoutFullCookie() throws {
+        let legacyJSON = """
+        {
+            "currentHost": "https://v5.langge.uk",
+            "customHost": "",
+            "qtToken": "tok_1",
+            "qtEmail": "a@b.com",
+            "qtNickname": "nick",
+            "qtVipSummary": "VIP",
+            "deviceId": "dev1234567890123",
+            "fanqieSessionId": "sid_legacy_01",
+            "fanqieUserName": "番茄用户",
+            "autoSyncDahuilangShelf": true,
+            "experimentalFanqieWriteBack": true,
+            "preferredSource": "番茄"
+        }
+        """
+        let decoded = try JSONDecoder().decode(AccountState.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.fanqieSessionId, "sid_legacy_01")
+        XCTAssertEqual(decoded.fanqieFullCookie, "")
+        XCTAssertEqual(decoded.effectiveFanqieCookie, "sessionid=sid_legacy_01")
     }
 
     @MainActor

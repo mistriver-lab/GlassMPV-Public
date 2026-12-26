@@ -143,8 +143,10 @@ public struct BookDetailView: View {
             Button {
                 if inShelf {
                     bookshelfStore.removeBook(activeBook)
+                    syncFanqieBookshelf(add: false)
                 } else {
                     bookshelfStore.addOrUpdateBook(activeBook)
+                    syncFanqieBookshelf(add: true)
                 }
             } label: {
                 Label(inShelf ? "已在书架" : "加入书架", systemImage: inShelf ? "checkmark" : "plus")
@@ -185,6 +187,35 @@ public struct BookDetailView: View {
                 configStore.updateHost(usedHost)
             }
             detailedBook = fetched
+        }
+    }
+
+    private func syncFanqieBookshelf(add: Bool) {
+        let acc = configStore.account
+        guard acc.experimentalFanqieWriteBack,
+              acc.isFanqieLoggedIn,
+              activeBook.source == "番茄" else {
+            return
+        }
+        let bookId = activeBook.bookId
+        let sid = acc.fanqieSessionId
+        let fullCookie = acc.effectiveFanqieCookie
+        Task {
+            let res: FanqieWriteBackResult
+            if add {
+                res = await FanqieSyncService.shared.addToBookshelf(
+                    bookId: bookId,
+                    sessionId: sid,
+                    fullCookie: fullCookie
+                )
+            } else {
+                res = await FanqieSyncService.shared.removeFromBookshelf(
+                    bookId: bookId,
+                    sessionId: sid,
+                    fullCookie: fullCookie
+                )
+            }
+            syncFeedback = res.statusSummary
         }
     }
 

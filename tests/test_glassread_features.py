@@ -45,3 +45,25 @@ def test_glassread_app_wires_source_and_subscription_stores():
     assert "subscriptionStore = SubscriptionStore()" in code
     assert "bookSourceStore: bookSourceStore" in code
     assert "subscriptionStore: subscriptionStore" in code
+
+
+def test_fanqie_writeback_progress_and_bookshelf_sync_wired():
+    sync_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    assert "https://fanqienovel.com/api/reader/book/update_progress" in sync_code
+    assert "https://fanqienovel.com/reading/bookapi/bookshelf/add/v:version/" in sync_code
+    assert "https://fanqienovel.com/reading/bookapi/bookshelf/delete/v:version/?aid=1967" in sync_code
+    assert "x-secsdk-csrf-token" in sync_code
+    assert "passport_csrf_token" in sync_code
+
+    config_code = (GLASSREAD / "Models" / "SourceConfig.swift").read_text(encoding="utf-8")
+    assert "fanqieFullCookie" in config_code
+    assert "effectiveFanqieCookie" in config_code
+    assert "decodeIfPresent" in config_code
+
+    detail_code = (GLASSREAD / "UI" / "BookDetailView.swift").read_text(encoding="utf-8")
+    assert "addToBookshelf(" in detail_code
+    assert "removeFromBookshelf(" in detail_code
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    assert "fullCookie: acc.effectiveFanqieCookie" in reader_code
+    assert "chapterIndex: chapterIndex" in reader_code

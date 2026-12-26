@@ -77,9 +77,9 @@ public struct AccountSettingsView: View {
                 }
             }
             .sheet(isPresented: $showFanqieWebLogin) {
-                FanqieWebLoginSheet { extractedSessionId in
-                    manualFanqieToken = extractedSessionId
-                    Task { await verifyAndSaveFanqieSession(extractedSessionId) }
+                FanqieWebLoginSheet { extractedCookie in
+                    manualFanqieToken = FanqieSyncService.sanitizeSessionId(extractedCookie)
+                    Task { await verifyAndSaveFanqieSession(extractedCookie) }
                 }
             }
         }
@@ -187,7 +187,7 @@ public struct AccountSettingsView: View {
             }
 
             HStack {
-                TextField("或手动粘贴番茄 sessionid", text: $manualFanqieToken)
+                TextField("或手动粘贴番茄 Cookie / sessionid", text: $manualFanqieToken)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .fanqieToken)
@@ -200,9 +200,17 @@ public struct AccountSettingsView: View {
                 .disabled(manualFanqieToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
             }
 
-            Toggle("阅读时尝试实验性回写番茄 Web 进度", isOn: $configStore.account.experimentalFanqieWriteBack)
+            Toggle("同步阅读进度与书架操作到番茄官方", isOn: $configStore.account.experimentalFanqieWriteBack)
 
             if configStore.account.isFanqieLoggedIn {
+                let hasCsrf = !FanqieSyncService.extractCsrfToken(from: configStore.account.effectiveFanqieCookie).isEmpty
+                HStack(spacing: 6) {
+                    Image(systemName: hasCsrf ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(hasCsrf ? .green : .orange)
+                    Text(hasCsrf ? "已含完整 Cookie（支持番茄进度回传与加/删书架）" : "缺少 passport_csrf_token，请点右上角「重登」重新提取以启用番茄回传")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Button("退出番茄绑定", role: .destructive) {
                     configStore.logoutFanqie()
                     manualFanqieToken = ""
@@ -211,7 +219,7 @@ public struct AccountSettingsView: View {
         } header: {
             Text("番茄小说同步")
         } footer: {
-            Text("点击「网页登录」登录番茄官网后，点右上角「提取登录态」即可自动捕获 HttpOnly sessionid。阅读器内另提供一键「转回番茄」直达原 App/网页。")
+            Text("点击「网页登录」登录番茄官网后，点右上角「提取登录态」即可自动捕获完整 Cookie（含 sessionid 与 passport_csrf_token），用于同步书架与回传阅读进度。")
         }
     }
 
@@ -326,20 +334,26 @@ public struct AccountSettingsView: View {
         isBusy = true
         defer { isBusy = false }
         let cleaned = FanqieSyncService.sanitizeSessionId(raw)
+        let fullCookie = FanqieSyncService.normalizeCookieHeader(raw)
+        let hasCsrf = !FanqieSyncService.extractCsrfToken(from: fullCookie).isEmpty
         let profile = await FanqieSyncService.shared.verifySession(
             sessionId: cleaned,
             host: configStore.account.effectiveHost
         )
         if profile.isValid {
             configStore.account.fanqieSessionId = cleaned
+            configStore.account.fanqieFullCookie = fullCookie
             configStore.account.fanqieUserName = profile.name
-            statusBanner = "番茄登录成功：欢迎 \(profile.name)"
-            ReadLog.info(.sync, "番茄账号验证成功：\(profile.name)")
+            statusBanner = hasCsrf
+                ? "番茄登录成功：欢迎 \(profile.name)（已启用完整同步）"
+                : "番茄登录成功：欢迎 \(profile.name)（建议网页重登以补齐书架/进度回传权限）"
+            ReadLog.info(.sync, "番茄账号验证成功：\(profile.name) csrf=\(hasCsrf)")
         } else if !cleaned.isEmpty {
             configStore.account.fanqieSessionId = cleaned
+            configStore.account.fanqieFullCookie = fullCookie
             configStore.account.fanqieUserName = "已保存（待同步验证）"
-            statusBanner = "已保存 sessionid，但官网校验暂未返回昵称，请尝试在书架同步"
-            ReadLog.warn(.sync, "番茄 sessionid 已保存，但官网校验未返回昵称")
+            statusBanner = "已保存登录态，但官网校验暂未返回昵称，请尝试在书架同步"
+            ReadLog.warn(.sync, "番茄 sessionid 已保存，但官网校验未返回昵称 csrf=\(hasCsrf)")
         } else {
             statusBanner = "未获取到有效 sessionid"
         }
@@ -456,14 +470,24 @@ public struct FanqieWebLoginSheet: View {
             return
         }
         store.getAllCookies { cookies in
-            let target = cookies.first { cookie in
+            let fanqieCookies = cookies.filter { cookie in
                 (cookie.domain.contains("fanqienovel.com") || cookie.domain.contains("snssdk.com"))
-                    && (cookie.name == "sessionid" || cookie.name == "sessionid_ss")
                     && !cookie.value.isEmpty
             }
+            let hasSession = fanqieCookies.contains { $0.name == "sessionid" || $0.name == "sessionid_ss" }
+            var deduplicated: [String: String] = [:]
+            for cookie in fanqieCookies {
+                if deduplicated[cookie.name] == nil || cookie.domain.contains("fanqienovel.com") {
+                    deduplicated[cookie.name] = cookie.value
+                }
+            }
+            let cookieHeader = deduplicated
+                .sorted(by: { $0.key < $1.key })
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: "; ")
             Task { @MainActor in
-                if let target {
-                    onExtractedSessionId(target.value)
+                if hasSession, !cookieHeader.isEmpty {
+                    onExtractedSessionId(cookieHeader)
                     dismiss()
                 } else {
                     hintText = "暂未检测到 sessionid，请确认已在页面内完成登录"

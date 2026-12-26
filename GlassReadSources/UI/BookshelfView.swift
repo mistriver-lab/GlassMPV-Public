@@ -323,6 +323,21 @@ public struct BookshelfView: View {
         }
         Button(role: .destructive) {
             bookshelfStore.removeBook(entry.book)
+            let acc = configStore.account
+            if acc.experimentalFanqieWriteBack,
+               acc.isFanqieLoggedIn,
+               (entry.book.source == "番茄" || entry.isFromFanqie) {
+                let bookId = entry.book.bookId
+                let sid = acc.fanqieSessionId
+                let fullCookie = acc.effectiveFanqieCookie
+                Task {
+                    _ = await FanqieSyncService.shared.removeFromBookshelf(
+                        bookId: bookId,
+                        sessionId: sid,
+                        fullCookie: fullCookie
+                    )
+                }
+            }
         } label: {
             Label("移出书架", systemImage: "trash")
         }

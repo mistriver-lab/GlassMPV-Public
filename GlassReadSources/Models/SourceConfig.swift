@@ -40,6 +40,7 @@ public struct AccountState: Codable, Equatable, Sendable {
     public var qtVipSummary: String = ""
     public var deviceId: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
     public var fanqieSessionId: String = ""
+    public var fanqieFullCookie: String = ""
     public var fanqieUserName: String = ""
     public var autoSyncDahuilangShelf: Bool = true
     public var experimentalFanqieWriteBack: Bool = true
@@ -51,6 +52,15 @@ public struct AccountState: Codable, Equatable, Sendable {
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 
+    public var effectiveFanqieCookie: String {
+        let full = fanqieFullCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !full.isEmpty {
+            return full
+        }
+        let sid = fanqieSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sid.isEmpty ? "" : "sessionid=\(sid)"
+    }
+
     public var isDahuilangLoggedIn: Bool {
         !qtToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -60,6 +70,24 @@ public struct AccountState: Codable, Equatable, Sendable {
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.currentHost = try c.decodeIfPresent(String.self, forKey: .currentHost) ?? DahuilangHosts.defaults[0]
+        self.customHost = try c.decodeIfPresent(String.self, forKey: .customHost) ?? ""
+        self.qtToken = try c.decodeIfPresent(String.self, forKey: .qtToken) ?? ""
+        self.qtEmail = try c.decodeIfPresent(String.self, forKey: .qtEmail) ?? ""
+        self.qtNickname = try c.decodeIfPresent(String.self, forKey: .qtNickname) ?? ""
+        self.qtVipSummary = try c.decodeIfPresent(String.self, forKey: .qtVipSummary) ?? ""
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+            ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
+        self.fanqieSessionId = try c.decodeIfPresent(String.self, forKey: .fanqieSessionId) ?? ""
+        self.fanqieFullCookie = try c.decodeIfPresent(String.self, forKey: .fanqieFullCookie) ?? ""
+        self.fanqieUserName = try c.decodeIfPresent(String.self, forKey: .fanqieUserName) ?? ""
+        self.autoSyncDahuilangShelf = try c.decodeIfPresent(Bool.self, forKey: .autoSyncDahuilangShelf) ?? true
+        self.experimentalFanqieWriteBack = try c.decodeIfPresent(Bool.self, forKey: .experimentalFanqieWriteBack) ?? true
+        self.preferredSource = try c.decodeIfPresent(String.self, forKey: .preferredSource) ?? "番茄"
+    }
 }
 
 @MainActor
@@ -91,6 +119,7 @@ public final class SourceConfigStore: ObservableObject {
 
     public func logoutFanqie() {
         account.fanqieSessionId = ""
+        account.fanqieFullCookie = ""
         account.fanqieUserName = ""
     }
 

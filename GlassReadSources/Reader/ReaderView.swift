@@ -360,7 +360,22 @@ public struct ReaderView: View {
                         showToast("已在书架中")
                     } else {
                         bookshelfStore.addOrUpdateBook(activeBook)
-                        showToast("已加入书架")
+                        let acc = configStore.account
+                        if acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && activeBook.source == "番茄" {
+                            let bookId = activeBook.bookId
+                            let sid = acc.fanqieSessionId
+                            let fullCookie = acc.effectiveFanqieCookie
+                            Task {
+                                let res = await FanqieSyncService.shared.addToBookshelf(
+                                    bookId: bookId,
+                                    sessionId: sid,
+                                    fullCookie: fullCookie
+                                )
+                                showToast(res.succeeded ? "已加入本地与番茄书架" : "已加入本地书架（\(res.statusSummary)）")
+                            }
+                        } else {
+                            showToast("已加入书架")
+                        }
                     }
                 } label: {
                     Image(systemName: bookshelfStore.isInShelf(activeBook) ? "bookmark.fill" : "bookmark")
@@ -948,7 +963,9 @@ public struct ReaderView: View {
             let res = await FanqieSyncService.shared.attemptWriteBackProgress(
                 bookId: targetBook.bookId,
                 itemId: chapter.itemId,
-                sessionId: acc.fanqieSessionId
+                chapterIndex: chapterIndex,
+                sessionId: acc.fanqieSessionId,
+                fullCookie: acc.effectiveFanqieCookie
             )
             if res.succeeded {
                 hints.append("番茄已回写")
