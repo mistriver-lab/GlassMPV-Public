@@ -1898,23 +1898,53 @@ final class AudioPlayerManager: ObservableObject {
         return MPMediaItemArtwork(boundsSize: size) { _ in image }
     }
 
+    /// Builds a clean `MPNowPlayingInfoCenter` payload conforming to Apple's MediaRemote & Music Haptics specs.
+    /// Keeps `MPNowPlayingInfoPropertyExternalContentIdentifier` bound to the stable track ID rather than ISRC,
+    /// sets `MPNowPlayingInfoPropertyDefaultPlaybackRate = 1.0`, and omits zero/non-finite durations.
+    nonisolated static func buildNowPlayingMetadata(
+        track: Track,
+        duration: TimeInterval,
+        elapsed: TimeInterval,
+        isPlaying: Bool,
+        queueIndex: Int,
+        queueCount: Int,
+        resolvedISRC: String?
+    ) -> [String: Any] {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.displayTitle,
+            MPMediaItemPropertyArtist: track.displayArtist,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyPlaybackQueueIndex: queueIndex,
+            MPNowPlayingInfoPropertyPlaybackQueueCount: queueCount,
+            MPNowPlayingInfoPropertyExternalContentIdentifier: track.id,
+        ]
+        if duration.isFinite && duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        if elapsed.isFinite && elapsed >= 0 {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        }
+        if let isrc = MusicHapticsEngine.normalizeISRC(track.isrc ?? resolvedISRC) {
+            info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc
+        }
+        return info
+    }
+
     func updateNowPlaying() {
         var info: [String: Any] = [:]
         if let track = currentTrack {
-            info[MPMediaItemPropertyTitle] = track.displayTitle
-            info[MPMediaItemPropertyArtist] = track.displayArtist
-            info[MPMediaItemPropertyAlbumTitle] = track.album
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime()
-            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-            info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
-            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = currentIndex
-            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
-            let activeISRC = MusicHapticsEngine.normalizeISRC(track.isrc ?? resolvedISRCByTrackID[track.id])
-            if let isrc = activeISRC {
-                info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc
-                info[MPNowPlayingInfoPropertyExternalContentIdentifier] = isrc
-            }
+            info = Self.buildNowPlayingMetadata(
+                track: track,
+                duration: duration,
+                elapsed: currentTime(),
+                isPlaying: isPlaying,
+                queueIndex: currentIndex,
+                queueCount: queue.count,
+                resolvedISRC: resolvedISRCByTrackID[track.id]
+            )
             if nowPlayingArtworkTrackID == track.id {
                 if let art = nowPlayingArtwork {
                     info[MPMediaItemPropertyArtwork] = art

@@ -14,9 +14,25 @@ import UIKit
 final class MusicHapticsEngine: ObservableObject {
     static let shared = MusicHapticsEngine()
 
+    struct StatusDisplay: Equatable, Sendable {
+        enum Tone: Equatable, Sendable {
+            case inactive
+            case activeIdle
+            case matchedWaiting
+            case streaming
+        }
+        let pillText: String
+        let subtitle: String
+        let tone: Tone
+    }
+
     @Published private(set) var isSystemMusicHapticsActive: Bool = false
     @Published private(set) var systemTrackHasAppleHaptics: Bool = false
+    @Published private(set) var isSystemHapticsStreaming: Bool = false
+    @Published private(set) var systemHapticsStreamCode: String?
     @Published private(set) var activeISRC: String?
+
+    private var statusObserverToken: (any NSCopying)?
 
     /// Normalizes raw ISRC strings (strips hyphens/spaces, uppercases) and validates standard 12-char format.
     /// Apple MediaAccessibility (`MAMusicHapticsManager`) requires clean 12-char alphanumeric ISRC codes.
@@ -42,8 +58,78 @@ final class MusicHapticsEngine: ObservableObject {
         return cleaned
     }
 
+    nonisolated static func statusSummary(
+        isSystemActive: Bool,
+        hasAppleHaptics: Bool,
+        isStreaming: Bool,
+        activeISRC: String?,
+        streamCode: String?
+    ) -> StatusDisplay {
+        guard isSystemActive else {
+            return StatusDisplay(
+                pillText: "未开启",
+                subtitle: "需在 iOS 设置 → 辅助功能 → 音乐触感反馈 中开启",
+                tone: .inactive
+            )
+        }
+        let normalizedStreamCode = normalizeISRC(streamCode)
+        let effectiveISRC = normalizeISRC(activeISRC) ?? normalizedStreamCode
+        if isStreaming {
+            let codeText = normalizedStreamCode ?? effectiveISRC ?? "已识别"
+            return StatusDisplay(
+                pillText: "触感震动中",
+                subtitle: "当前曲目 ISRC：\(codeText) · 系统正在同步触感流",
+                tone: .streaming
+            )
+        }
+        if let code = effectiveISRC {
+            if hasAppleHaptics {
+                return StatusDisplay(
+                    pillText: "已匹配·待下发",
+                    subtitle: "当前曲目 ISRC：\(code) · 已匹配 Apple 触感轨，等待系统下发",
+                    tone: .matchedWaiting
+                )
+            }
+            return StatusDisplay(
+                pillText: "系统已开启",
+                subtitle: "当前曲目 ISRC：\(code) · Apple 暂无该曲目触感轨",
+                tone: .activeIdle
+            )
+        }
+        return StatusDisplay(
+            pillText: "系统已开启",
+            subtitle: "当前曲目未获取到 ISRC，无法匹配 Apple 触感轨",
+            tone: .activeIdle
+        )
+    }
+
+    var statusDisplay: StatusDisplay {
+        Self.statusSummary(
+            isSystemActive: isSystemMusicHapticsActive,
+            hasAppleHaptics: systemTrackHasAppleHaptics,
+            isStreaming: isSystemHapticsStreaming,
+            activeISRC: activeISRC,
+            streamCode: systemHapticsStreamCode
+        )
+    }
+
     private init() {
         self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
+
+        self.statusObserverToken = MAMusicHapticsManager.shared.addStatusObserver { [weak self] (code: String, active: Bool) in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let normalizedCode = Self.normalizeISRC(code) ?? (code.isEmpty ? nil : code)
+                self.isSystemHapticsStreaming = active
+                self.systemHapticsStreamCode = active ? normalizedCode : nil
+                Task {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Apple Music Haptics statusObserver code=\(code) active=\(active)"
+                    )
+                }
+            }
+        }
 
         NotificationCenter.default.addObserver(
             forName: MAMusicHapticsManager.activeStatusDidChangeNotification,
@@ -51,7 +137,12 @@ final class MusicHapticsEngine: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
+                guard let self else { return }
+                self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
+                if !self.isSystemMusicHapticsActive {
+                    self.isSystemHapticsStreaming = false
+                    self.systemHapticsStreamCode = nil
+                }
             }
         }
 
@@ -71,6 +162,10 @@ final class MusicHapticsEngine: ObservableObject {
         guard normalized != activeISRC else { return }
         activeISRC = normalized
         systemTrackHasAppleHaptics = false
+        if normalized == nil || normalized != Self.normalizeISRC(systemHapticsStreamCode) {
+            isSystemHapticsStreaming = false
+            systemHapticsStreamCode = nil
+        }
         isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
 
         guard let code = normalized else { return }
@@ -79,10 +174,11 @@ final class MusicHapticsEngine: ObservableObject {
                 guard let self, self.activeISRC == code else { return }
                 self.systemTrackHasAppleHaptics = available
                 let active = self.isSystemMusicHapticsActive
+                let streaming = self.isSystemHapticsStreaming
                 Task {
                     await AppLogger.shared.log(
                         .player,
-                        "Apple Music Haptics ISRC=\(code) available=\(available) systemActive=\(active)"
+                        "Apple Music Haptics ISRC=\(code) available=\(available) systemActive=\(active) streaming=\(streaming)"
                     )
                 }
             }
@@ -91,6 +187,8 @@ final class MusicHapticsEngine: ObservableObject {
 
     /// Kept as a no-op hook for playback state callers; native iOS Music Haptics tracks NowPlaying automatically.
     func setPlaying(_ playing: Bool) {
-        _ = playing
+        if !playing {
+            isSystemHapticsStreaming = false
+        }
     }
 }

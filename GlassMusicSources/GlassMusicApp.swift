@@ -593,26 +593,24 @@ private struct PlaybackPreferencesView: View {
                 }
 
                 HStack {
+                    let hapticsStatus = musicHaptics.statusDisplay
                     VStack(alignment: .leading, spacing: 2) {
                         Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
-                        if let isrc = musicHaptics.activeISRC {
-                            Text("当前曲目 ISRC：\(isrc)\(musicHaptics.systemTrackHasAppleHaptics ? " · 已匹配 Apple 触感轨" : " · Apple 暂无该曲目触感轨")")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("需在 iOS 设置 → 辅助功能 → 音乐触感反馈 中开启")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(hapticsStatus.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
                     ProfileStatusPill(
-                        text: musicHaptics.isSystemMusicHapticsActive
-                            ? (musicHaptics.systemTrackHasAppleHaptics ? "触感生效中" : "系统已开启")
-                            : "未开启",
-                        tint: musicHaptics.isSystemMusicHapticsActive
-                            ? (musicHaptics.systemTrackHasAppleHaptics ? .green : .teal)
-                            : .secondary
+                        text: hapticsStatus.pillText,
+                        tint: {
+                            switch hapticsStatus.tone {
+                            case .streaming: return .green
+                            case .matchedWaiting: return .orange
+                            case .activeIdle: return .teal
+                            case .inactive: return .secondary
+                            }
+                        }()
                     )
                 }
             }
