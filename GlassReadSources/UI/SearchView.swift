@@ -1,0 +1,153 @@
+import SwiftUI
+
+public struct SearchView: View {
+    @ObservedObject public var bookshelfStore: BookshelfStore
+    @ObservedObject public var settingsStore: ReaderSettingsStore
+    @ObservedObject public var configStore: SourceConfigStore
+
+    @State private var query = ""
+    @State private var selectedSource = "番茄"
+    @State private var results: [BookItem] = []
+    @State private var isSearching = false
+    @State private var errorMessage: String?
+
+    private let sourceOptions = ["番茄", "全部", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"]
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                sourcePickerStrip
+                if isSearching {
+                    Spacer()
+                    ProgressView("正在搜索...")
+                    Spacer()
+                } else if let errorMessage {
+                    Spacer()
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                    Spacer()
+                } else if results.isEmpty {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass.circle")
+                            .font(.system(size: 44))
+                            .foregroundStyle(.secondary)
+                        Text("输入书名或作者开始搜索")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("支持快捷语法，如：十日终焉@番茄")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                } else {
+                    List(results) { book in
+                        NavigationLink(value: book) {
+                            HStack(alignment: .top, spacing: 12) {
+                                BookCoverView(
+                                    urlString: book.coverUrl,
+                                    title: book.cleanDisplayName,
+                                    width: 62,
+                                    height: 84,
+                                    score: book.score
+                                )
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(book.cleanDisplayName)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                    Text("\(book.author) · \(book.source)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(book.abstract)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("搜索")
+            .searchable(text: $query, prompt: "搜索书名 / 作者")
+            .onSubmit(of: .search) {
+                Task { await performSearch() }
+            }
+            .navigationDestination(for: BookItem.self) { book in
+                BookDetailView(
+                    book: book,
+                    bookshelfStore: bookshelfStore,
+                    settingsStore: settingsStore,
+                    configStore: configStore
+                )
+            }
+        }
+    }
+
+    private var sourcePickerStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(sourceOptions, id: \.self) { src in
+                    let selected = selectedSource == src
+                    Button {
+                        selectedSource = src
+                        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Task { await performSearch() }
+                        }
+                    } label: {
+                        Text(src)
+                            .font(.caption.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? .white : .primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(selected ? Color.orange : Color(.secondarySystemGroupedBackground), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func performSearch() async {
+        var keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        var targetSource = selectedSource
+        if keyword.contains("@") {
+            let parts = keyword.split(separator: "@", maxSplits: 1)
+            keyword = String(parts[0])
+            if parts.count > 1 {
+                targetSource = String(parts[1])
+            }
+        }
+        isSearching = true
+        errorMessage = nil
+        do {
+            let acc = configStore.account
+            let (found, usedHost) = try await DahuilangClient.shared.search(
+                keyword: keyword,
+                source: targetSource,
+                tab: "小说",
+                page: 1,
+                host: acc.effectiveHost,
+                token: acc.qtToken,
+                deviceId: acc.deviceId
+            )
+            if usedHost != acc.currentHost {
+                configStore.updateHost(usedHost)
+            }
+            results = found
+            if found.isEmpty {
+                errorMessage = "未找到相关书籍，可尝试切换来源为「全部」"
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isSearching = false
+    }
+}

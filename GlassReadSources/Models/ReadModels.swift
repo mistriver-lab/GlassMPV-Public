@@ -1,0 +1,302 @@
+import Foundation
+
+public struct BookItem: Identifiable, Codable, Hashable, Sendable {
+    public let bookId: String
+    public let name: String
+    public let author: String
+    public let coverUrl: String
+    public let abstract: String
+    public let category: String
+    public let score: String
+    public let status: String
+    public let wordCount: String
+    public let tags: String
+    public let source: String
+    public let tab: String
+    public let tocUrl: String
+    public let lastChapterTitle: String
+    public let lastUpdateTime: String
+    public let role: String
+    public let copyrightInfo: String
+
+    public var id: String { "\(source)::\(bookId)" }
+
+    public init(
+        bookId: String,
+        name: String,
+        author: String = "",
+        coverUrl: String = "",
+        abstract: String = "",
+        category: String = "",
+        score: String = "",
+        status: String = "",
+        wordCount: String = "",
+        tags: String = "",
+        source: String = "番茄",
+        tab: String = "小说",
+        tocUrl: String = "",
+        lastChapterTitle: String = "",
+        lastUpdateTime: String = "",
+        role: String = "",
+        copyrightInfo: String = ""
+    ) {
+        self.bookId = bookId
+        self.name = name
+        self.author = author
+        self.coverUrl = coverUrl
+        self.abstract = abstract
+        self.category = category
+        self.score = score
+        self.status = status
+        self.wordCount = wordCount
+        self.tags = tags
+        self.source = source
+        self.tab = tab
+        self.tocUrl = tocUrl
+        self.lastChapterTitle = lastChapterTitle
+        self.lastUpdateTime = lastUpdateTime
+        self.role = role
+        self.copyrightInfo = copyrightInfo
+    }
+
+    public var cleanDisplayName: String {
+        if let range = name.range(of: "（别名：") {
+            return String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var tagList: [String] {
+        var result: [String] = []
+        for raw in [category, status, wordCount] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !result.contains(trimmed) {
+                result.append(trimmed)
+            }
+        }
+        for part in tags.split(whereSeparator: { $0 == "," || $0 == "、" || $0 == " " || $0 == "/" }) {
+            let trimmed = String(part).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !result.contains(trimmed) {
+                result.append(trimmed)
+            }
+        }
+        return Array(result.prefix(4))
+    }
+}
+
+public struct ChapterItem: Identifiable, Codable, Hashable, Sendable {
+    public let index: Int
+    public let itemId: String
+    public let title: String
+    public let source: String
+    public let tab: String
+    public let tocUrl: String
+    public let updateTime: String
+
+    public var id: String { "\(index)::\(itemId)" }
+    public var isVolume: Bool { source == "卷" }
+
+    public init(
+        index: Int,
+        itemId: String,
+        title: String,
+        source: String = "番茄",
+        tab: String = "小说",
+        tocUrl: String = "",
+        updateTime: String = ""
+    ) {
+        self.index = index
+        self.itemId = itemId
+        self.title = title
+        self.source = source
+        self.tab = tab
+        self.tocUrl = tocUrl
+        self.updateTime = updateTime
+    }
+}
+
+public struct BookshelfEntry: Identifiable, Codable, Hashable, Sendable {
+    public var book: BookItem
+    public var groupName: String
+    public var addedAt: Date
+    public var lastReadAt: Date
+    public var chapterIndex: Int
+    public var chapterItemId: String
+    public var chapterTitle: String
+    public var charOffset: Int
+    public var totalChapters: Int
+    public var isPinned: Bool
+    public var isFromFanqie: Bool
+
+    public var id: String { book.id }
+
+    public var progressFraction: Double {
+        guard totalChapters > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(chapterIndex + 1) / Double(totalChapters)))
+    }
+
+    public init(
+        book: BookItem,
+        groupName: String = "全部",
+        addedAt: Date = Date(),
+        lastReadAt: Date = Date(),
+        chapterIndex: Int = 0,
+        chapterItemId: String = "",
+        chapterTitle: String = "",
+        charOffset: Int = 0,
+        totalChapters: Int = 0,
+        isPinned: Bool = false,
+        isFromFanqie: Bool = false
+    ) {
+        self.book = book
+        self.groupName = groupName
+        self.addedAt = addedAt
+        self.lastReadAt = lastReadAt
+        self.chapterIndex = chapterIndex
+        self.chapterItemId = chapterItemId
+        self.chapterTitle = chapterTitle
+        self.charOffset = charOffset
+        self.totalChapters = totalChapters
+        self.isPinned = isPinned
+        self.isFromFanqie = isFromFanqie
+    }
+}
+
+public struct BookshelfGroup: Identifiable, Codable, Hashable, Sendable {
+    public let name: String
+    public let bookIds: [String]
+    public var id: String { name }
+
+    public init(name: String, bookIds: [String]) {
+        self.name = name
+        self.bookIds = bookIds
+    }
+}
+
+public struct DiscoverCategory: Identifiable, Codable, Hashable, Sendable {
+    public let title: String
+    public let url: String
+    public var id: String { "\(title)::\(url)" }
+
+    public init(title: String, url: String) {
+        self.title = title
+        self.url = url
+    }
+}
+
+public struct FanqieFilterState: Equatable, Sendable {
+    public var wordFilter: String = "不限"
+    public var statusFilter: String = "不限"
+    public var sortFilter: String = "不限"
+
+    public static let wordOptions = [
+        "不限", "10万字以内", "30万字以内", "50万字以内",
+        "30万字以上", "50万字以上", "100万字以上", "200万字以上"
+    ]
+    public static let statusOptions = [
+        "不限", "完结", "连载", "半年内完结", "3日内更新", "7日内更新", "1月内更新"
+    ]
+    public static let sortOptions = [
+        "不限", "热门", "新书", "评分", "字数"
+    ]
+
+    private static let wordMap: [String: String] = [
+        "不限": "word_num_default",
+        "10万字以内": "word_num_lte10",
+        "30万字以内": "word_num_lte30",
+        "50万字以内": "word_num_lte50",
+        "30万字以上": "word_num_gte30",
+        "50万字以上": "word_num_gte50",
+        "100万字以上": "word_num_gte100",
+        "200万字以上": "word_num_gte200",
+        "300万字以上": "word_num_gte300",
+        "500万字以上": "word_num_gte500"
+    ]
+
+    private static let statusMap: [String: String] = [
+        "不限": "creation_status_default",
+        "完结": "creation_status_end",
+        "连载": "creation_status_loading",
+        "半年内完结": "creation_status_half_year_end",
+        "3日内更新": "creation_status_3day_update",
+        "7日内更新": "creation_status_7day_update",
+        "1月内更新": "creation_status_1month_update"
+    ]
+
+    private static let sortMap: [String: String] = [
+        "不限": "sort_default",
+        "热门": "sort_hot",
+        "新书": "sort_new_book",
+        "评分": "sort_score",
+        "字数": "sort_word_number",
+        "有声": "sort_audio_book"
+    ]
+
+    public var isActive: Bool {
+        wordFilter != "不限" || statusFilter != "不限" || sortFilter != "不限"
+    }
+
+    public var selectedItemsQueryValue: String {
+        [
+            Self.wordMap[wordFilter] ?? "word_num_default",
+            Self.statusMap[statusFilter] ?? "creation_status_default",
+            Self.sortMap[sortFilter] ?? "sort_default"
+        ].joined(separator: ",")
+    }
+
+    public init(wordFilter: String = "不限", statusFilter: String = "不限", sortFilter: String = "不限") {
+        self.wordFilter = wordFilter
+        self.statusFilter = statusFilter
+        self.sortFilter = sortFilter
+    }
+}
+
+public struct ParagraphBlock: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let text: String
+    public let commentCount: Int
+    public let commentUrl: String?
+    public let godNoteText: String?
+    public let godNoteUrl: String?
+
+    public init(
+        id: Int,
+        text: String,
+        commentCount: Int = 0,
+        commentUrl: String? = nil,
+        godNoteText: String? = nil,
+        godNoteUrl: String? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.commentCount = commentCount
+        self.commentUrl = commentUrl
+        self.godNoteText = godNoteText
+        self.godNoteUrl = godNoteUrl
+    }
+}
+
+public struct ChapterContentPayload: Equatable, Sendable {
+    public let bookId: String
+    public let itemId: String
+    public let title: String
+    public let paragraphs: [ParagraphBlock]
+    public let chapterReviewUrl: String?
+    public let rawMessage: String?
+
+    public init(
+        bookId: String,
+        itemId: String,
+        title: String,
+        paragraphs: [ParagraphBlock],
+        chapterReviewUrl: String? = nil,
+        rawMessage: String? = nil
+    ) {
+        self.bookId = bookId
+        self.itemId = itemId
+        self.title = title
+        self.paragraphs = paragraphs
+        self.chapterReviewUrl = chapterReviewUrl
+        self.rawMessage = rawMessage
+    }
+}

@@ -96,3 +96,44 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GlassMusic.app/GlassMusic"
         BUNDLE_LOADER: "$(TEST_HOST)"
+
+  GlassRead:
+    type: application
+    platform: iOS
+    sources:
+      - path: GlassReadSources
+        excludes:
+          - Info.plist
+      - path: GlassReadResources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.read
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: GlassReadSources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: "YES"
+    scheme:
+      testTargets:
+        - GlassReadTests
+
+  GlassReadTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GlassReadTests
+        includes:
+          - "**/*.swift"
+    dependencies:
+      - target: GlassRead
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.read.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GlassRead.app/GlassRead"
+        BUNDLE_LOADER: "$(TEST_HOST)"

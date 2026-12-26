@@ -16,8 +16,13 @@ on:
       - 'GlassMusicSources/**'
       - 'GlassMusicResources/**'
       - 'GlassMusicTests/**'
+      - 'GlassReadSources/**'
+      - 'GlassReadResources/**'
+      - 'GlassReadTests/**'
+      - 'VERSION.glassread'
       - '.github/workflows/build-pg-qos-boost.yml'
       - '.github/workflows/build-glassmusic.yml'
+      - '.github/workflows/build-glassread.yml'
   workflow_dispatch:
   workflow_call:
 

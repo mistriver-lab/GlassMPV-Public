@@ -1,0 +1,274 @@
+import SwiftUI
+import WebKit
+
+public struct AccountSettingsView: View {
+    @ObservedObject public var configStore: SourceConfigStore
+    @ObservedObject public var bookshelfStore: BookshelfStore
+
+    @State private var emailInput = ""
+    @State private var passwordInput = ""
+    @State private var manualFanqieToken = ""
+    @State private var statusBanner = ""
+    @State private var isBusy = false
+    @State private var showFanqieWebLogin = false
+    @State private var hostLatencies: [String: String] = [:]
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                fanqieSection
+                dahuilangSection
+                serverSection
+            }
+            .navigationTitle("我的与同步")
+            .onAppear {
+                emailInput = configStore.account.qtEmail
+                manualFanqieToken = configStore.account.fanqieSessionId
+            }
+            .sheet(isPresented: $showFanqieWebLogin) {
+                FanqieWebLoginSheet { extractedSessionId in
+                    manualFanqieToken = extractedSessionId
+                    Task { await verifyAndSaveFanqieSession(extractedSessionId) }
+                }
+            }
+        }
+    }
+
+    private var fanqieSection: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(configStore.account.isFanqieLoggedIn ? "番茄账号：\(configStore.account.fanqieUserName.isEmpty ? "已绑定" : configStore.account.fanqieUserName)" : "未绑定番茄小说账号")
+                        .font(.subheadline.weight(.semibold))
+                    Text("用于拉取番茄书架、分组、历史与个性推荐")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(configStore.account.isFanqieLoggedIn ? "重登" : "网页登录") {
+                    showFanqieWebLogin = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+            }
+
+            HStack {
+                TextField("或手动粘贴番茄 sessionid", text: $manualFanqieToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("验证") {
+                    Task { await verifyAndSaveFanqieSession(manualFanqieToken) }
+                }
+                .disabled(manualFanqieToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
+            }
+
+            Toggle("阅读时尝试实验性回写番茄 Web 进度", isOn: $configStore.account.experimentalFanqieWriteBack)
+
+            if configStore.account.isFanqieLoggedIn {
+                Button("退出番茄绑定", role: .destructive) {
+                    configStore.logoutFanqie()
+                    manualFanqieToken = ""
+                }
+            }
+        } header: {
+            Text("番茄小说同步")
+        } footer: {
+            Text("点击「网页登录」登录番茄官网后，点右上角「提取登录态」即可自动捕获 HttpOnly sessionid。阅读器内另提供一键「转回番茄」直达原 App/网页。")
+        }
+    }
+
+    private var dahuilangSection: some View {
+        Section {
+            if configStore.account.isDahuilangLoggedIn {
+                LabeledContent("昵称", value: configStore.account.qtNickname.isEmpty ? configStore.account.qtEmail : configStore.account.qtNickname)
+                LabeledContent("会员状态", value: configStore.account.qtVipSummary.isEmpty ? "已登录" : configStore.account.qtVipSummary)
+                Toggle("同步阅读进度到大灰狼云端书架", isOn: $configStore.account.autoSyncDahuilangShelf)
+                Button("刷新会员状态") {
+                    Task { await refreshDahuilangProfile() }
+                }
+                Button("退出大灰狼账号", role: .destructive) {
+                    configStore.logoutDahuilang()
+                }
+            } else {
+                TextField("大灰狼书源邮箱", text: $emailInput)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("密码", text: $passwordInput)
+                Button("登录大灰狼书源") {
+                    Task { await loginDahuilang() }
+                }
+                .disabled(emailInput.isEmpty || passwordInput.isEmpty || isBusy)
+            }
+
+            if !statusBanner.isEmpty {
+                Text(statusBanner)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("大灰狼聚合书源账号")
+        }
+    }
+
+    private var serverSection: some View {
+        Section {
+            Picker("当前线路", selection: $configStore.account.currentHost) {
+                ForEach(DahuilangHosts.defaults, id: \.self) { host in
+                    let latency = hostLatencies[host].map { " (\($0))" } ?? ""
+                    Text(host + latency).tag(host)
+                }
+            }
+            TextField("自定义服务器地址（可留空）", text: $configStore.account.customHost)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("测速当前线路") {
+                Task { await pingCurrentHost() }
+            }
+        } header: {
+            Text("书源线路与网络")
+        }
+    }
+
+    private func verifyAndSaveFanqieSession(_ raw: String) async {
+        isBusy = true
+        defer { isBusy = false }
+        let cleaned = FanqieSyncService.sanitizeSessionId(raw)
+        let profile = await FanqieSyncService.shared.verifySession(
+            sessionId: cleaned,
+            host: configStore.account.effectiveHost
+        )
+        if profile.isValid {
+            configStore.account.fanqieSessionId = cleaned
+            configStore.account.fanqieUserName = profile.name
+            statusBanner = "番茄登录成功：欢迎 \(profile.name)"
+        } else if !cleaned.isEmpty {
+            configStore.account.fanqieSessionId = cleaned
+            configStore.account.fanqieUserName = "已保存（待同步验证）"
+            statusBanner = "已保存 sessionid，但官网校验暂未返回昵称，请尝试在书架同步"
+        } else {
+            statusBanner = "未获取到有效 sessionid"
+        }
+    }
+
+    private func loginDahuilang() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let (token, _) = try await DahuilangClient.shared.login(
+                email: emailInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: passwordInput,
+                host: configStore.account.effectiveHost
+            )
+            configStore.account.qtEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            configStore.account.qtToken = token
+            passwordInput = ""
+            statusBanner = "大灰狼书源登录成功"
+            await refreshDahuilangProfile()
+        } catch {
+            statusBanner = error.localizedDescription
+        }
+    }
+
+    private func refreshDahuilangProfile() async {
+        let acc = configStore.account
+        guard acc.isDahuilangLoggedIn else { return }
+        do {
+            let info = try await DahuilangClient.shared.fetchUserInfo(
+                host: acc.effectiveHost,
+                token: acc.qtToken,
+                deviceId: acc.deviceId
+            )
+            configStore.account.qtNickname = info.nickname
+            configStore.account.qtVipSummary = info.vipSummary
+            statusBanner = "账号正常 · 今日已读 \(info.dayReadCount) · 累计 \(info.allReadCount)"
+        } catch {
+            statusBanner = error.localizedDescription
+        }
+    }
+
+    private func pingCurrentHost() async {
+        let host = configStore.account.effectiveHost
+        let result = await DahuilangClient.shared.healthCheck(host: host)
+        hostLatencies[host] = result.healthy ? "\(result.latencyMs)ms" : "超时"
+        statusBanner = result.healthy ? "线路 \(host) 正常（\(result.latencyMs)ms）" : "线路 \(host) 异常，建议切换备用线路"
+    }
+}
+
+public struct FanqieWebLoginSheet: View {
+    public let onExtractedSessionId: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var webViewRef: WKWebView?
+    @State private var hintText = "请在下方页面登录番茄账号，登录完成后点击右上角「提取登录态」"
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text(hintText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground))
+
+                FanqieLoginWebView { web in
+                    webViewRef = web
+                }
+            }
+            .navigationTitle("番茄小说登录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("提取登录态") {
+                        extractSessionCookie()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    private func extractSessionCookie() {
+        guard let store = webViewRef?.configuration.websiteDataStore.httpCookieStore else {
+            hintText = "网页容器未就绪，请稍后再试"
+            return
+        }
+        store.getAllCookies { cookies in
+            let target = cookies.first { cookie in
+                (cookie.domain.contains("fanqienovel.com") || cookie.domain.contains("snssdk.com"))
+                    && (cookie.name == "sessionid" || cookie.name == "sessionid_ss")
+                    && !cookie.value.isEmpty
+            }
+            Task { @MainActor in
+                if let target {
+                    onExtractedSessionId(target.value)
+                    dismiss()
+                } else {
+                    hintText = "暂未检测到 sessionid，请确认已在页面内完成登录"
+                }
+            }
+        }
+    }
+}
+
+private struct FanqieLoginWebView: UIViewRepresentable {
+    let onCreated: (WKWebView) -> Void
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let web = WKWebView(frame: .zero, configuration: config)
+        onCreated(web)
+        if let url = URL(string: "https://fanqienovel.com/") {
+            web.load(URLRequest(url: url))
+        }
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
