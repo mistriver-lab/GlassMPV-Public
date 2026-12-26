@@ -1426,24 +1426,27 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(YouTubeStreamCircuitBreaker.stableSuccessSeconds, 10)
         let breaker = YouTubeStreamCircuitBreaker()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        // 起播即断流：不调用 recordSuccess，两次失败必须熔断
+        // 起播即断流：不调用 recordSuccess，连续 3 次失败才触发熔断
         XCTAssertFalse(breaker.recordFailure(now: t0))
-        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(5)))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(5)))
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(10)))
     }
 
     func testYouTubeStreamCircuitBreakerTripsDemotesAndRecovers() {
         let breaker = YouTubeStreamCircuitBreaker()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-        // First failure does not trip immediately
+        // First two failures do not trip immediately
         XCTAssertFalse(breaker.recordFailure(now: t0))
         XCTAssertFalse(breaker.isDemoted(now: t0))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(10)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(11)))
 
-        // Second consecutive failure within window trips 300s cooldown
+        // Third consecutive failure within 300s window trips 120s cooldown
         XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(20)))
         XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(21)))
-        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(619)))
-        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(621)))
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(139)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(141)))
 
         // Demoted order moves YouTube right behind Bilibili while preserving fallback
         let baseOrder: [AudioService.ResolvedSource] = [.youtube, .bilibili, .netease]
@@ -1460,10 +1463,11 @@ final class GlassMusicTests: XCTestCase {
         breaker.recordSuccess()
         XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(30)))
 
-        // Failure outside 900s window resets counter to 1 instead of tripping
+        // Failure outside 300s window resets counter to 1 instead of tripping
         XCTAssertFalse(breaker.recordFailure(now: t0))
-        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(1000)))
-        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(1001)))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(10)))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(400)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(401)))
     }
 
     func testSpotifyNativeHomeFeedMergingPreservesCachedShelvesOn429() {
