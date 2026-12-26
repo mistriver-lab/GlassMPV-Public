@@ -438,13 +438,15 @@ public actor DahuilangClient {
                     jsonBody: endpoint.method == "POST" ? [:] : nil,
                     cookie: cookie
                 )
+                let code = intValue(dict["code"])
+                let hasData = dict["data"] != nil
                 let records = Self.parseSyncedBookArray(
                     dict["data"] ?? dict["list"] ?? dict["books"],
                     defaultSource: "番茄",
                     defaultTab: "小说",
                     origin: "dahuilang"
                 )
-                if !records.isEmpty || (intValue(dict["code"]) == 0 && dict["data"] != nil) {
+                if !records.isEmpty || (code == 0 && hasData) {
                     return records
                 }
             } catch {

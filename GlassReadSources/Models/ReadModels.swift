@@ -244,11 +244,10 @@ public enum ChapterLocator {
                 return exact
             }
             if normalizedTarget.count >= 3,
-               let fuzzy = chapters.firstIndex(where: {
-                   !$0.isVolume && {
-                       let cand = normalizeTitle($0.title)
-                       return !cand.isEmpty && (cand.contains(normalizedTarget) || normalizedTarget.contains(cand))
-                   }()
+               let fuzzy = chapters.firstIndex(where: { chapter in
+                   guard !chapter.isVolume else { return false }
+                   let cand = normalizeTitle(chapter.title)
+                   return !cand.isEmpty && (cand.contains(normalizedTarget) || normalizedTarget.contains(cand))
                }) {
                 return fuzzy
             }

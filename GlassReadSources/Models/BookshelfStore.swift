@@ -9,7 +9,7 @@ public final class BookshelfStore: ObservableObject {
     private let entriesKey = "glassread.bookshelf.entries.v1"
     private let groupsKey = "glassread.bookshelf.groups.v1"
     private let icloudProgressKey = "glassread.icloud.progress.v1"
-    private var icloudObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var icloudObserver: NSObjectProtocol?
 
     public init() {
         load()
