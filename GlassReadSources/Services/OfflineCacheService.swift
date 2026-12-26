@@ -488,7 +488,7 @@ public actor OfflineChapterCache {
     public func stats(includeCoverCache: Bool = true) async -> OfflineCacheStats {
         let tempScan = scanRoot(tempDirectory)
         let permScan = scanRoot(permanentDirectory)
-        let legacyScan = legacyDirectory.map { scanRoot($0) } ?? (Set<String>(), 0, Int64(0))
+        let legacyScan: (bookKeys: Set<String>, chapters: Int, bytes: Int64) = legacyDirectory.map { scanRoot($0) } ?? (bookKeys: [], chapters: 0, bytes: 0)
         let coverStats = (includeCoverCache && ownsSharedCoverCache) ? await CoverImageCache.shared.stats() : CoverCacheStats()
 
         let uniqueBooks = tempScan.bookKeys.union(permScan.bookKeys).union(legacyScan.bookKeys)
