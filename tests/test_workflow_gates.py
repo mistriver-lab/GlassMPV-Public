@@ -219,8 +219,16 @@ def test_model_router_deterministic_tiers_and_long_chat_gate():
     assert "STATE.md" in hard_rec.long_chat_action
 
 
+def _read_project_rules_text() -> str:
+    parts = [(ROOT / ".agents" / "rules" / "GEMINI.md").read_text(encoding="utf-8")]
+    ops_guide = ROOT / "docs" / "OPERATIONS_GUIDE.md"
+    if ops_guide.is_file():
+        parts.append(ops_guide.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def test_gemini_rule_contains_codified_model_router_gate():
-    gemini_rule = (ROOT / ".agents" / "rules" / "GEMINI.md").read_text(encoding="utf-8")
+    gemini_rule = _read_project_rules_text()
     assert "scripts/model_router.py" in gemini_rule
     assert "Hydrogen (Low)" in gemini_rule
     assert "Hydrogen (Medium)" in gemini_rule
@@ -357,8 +365,16 @@ def test_pack_gemini_consult_desktop_drop_replaces_old_pack_and_sanitizes(tmp_pa
 
 
 def test_gemini_rule_contains_web_brain_z_axis_gate():
-    gemini_rule = (ROOT / ".agents" / "rules" / "GEMINI.md").read_text(encoding="utf-8")
+    gemini_rule = _read_project_rules_text()
     assert "Z 轴外脑分流门禁" in gemini_rule
     assert "pack_gemini_consult.py" in gemini_rule
     assert "桌面/外脑投递箱" in gemini_rule
     assert "GlassMusicSources/UI/" in gemini_rule
+
+
+def test_ci_watch_native_git_helpers_and_no_plugin_rule():
+    assert ci_watch.parse_github_repo_slug("https://github.com/mistriver-lab/GlassMPV-Public.git") == "mistriver-lab/GlassMPV-Public"
+    assert ci_watch.parse_github_repo_slug("git@github.com:mistriver-lab/GlassMPV.git") == "mistriver-lab/GlassMPV"
+    gemini_rule = _read_project_rules_text()
+    assert "git credential fill" in gemini_rule
+    assert "严禁调用 Antigravity `github` 插件" in gemini_rule
