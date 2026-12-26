@@ -10,6 +10,7 @@ public struct AccountSettingsView: View {
     @State private var manualFanqieToken = ""
     @State private var statusBanner = ""
     @State private var isBusy = false
+    @State private var isBenchmarking = false
     @State private var showFanqieWebLogin = false
     @State private var hostLatencies: [String: String] = [:]
 
@@ -114,6 +115,12 @@ public struct AccountSettingsView: View {
 
     private var serverSection: some View {
         Section {
+            Picker("默认书源", selection: $configStore.account.preferredSource) {
+                ForEach(GlassReadSourceCatalog.discoverSources, id: \.self) { src in
+                    Text(src).tag(src)
+                }
+            }
+
             Picker("当前线路", selection: $configStore.account.currentHost) {
                 ForEach(DahuilangHosts.defaults, id: \.self) { host in
                     let latency = hostLatencies[host].map { " (\($0))" } ?? ""
@@ -123,11 +130,28 @@ public struct AccountSettingsView: View {
             TextField("自定义服务器地址（可留空）", text: $configStore.account.customHost)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("测速当前线路") {
+
+            Button {
+                Task { await benchmarkAndSelectFastestHost() }
+            } label: {
+                HStack {
+                    Label("一键全节点测速并优选最快线路", systemImage: "bolt.horizontal.circle.fill")
+                    Spacer()
+                    if isBenchmarking {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isBenchmarking)
+
+            Button("仅测速当前线路") {
                 Task { await pingCurrentHost() }
             }
+            .disabled(isBenchmarking)
         } header: {
-            Text("书源线路与网络")
+            Text("书源与线路管理")
+        } footer: {
+            Text("切换默认书源后，书城与搜索页会自动同步生效；阅读界面内也可随时点击右上角「换源」无缝切换。")
         }
     }
 
@@ -193,6 +217,24 @@ public struct AccountSettingsView: View {
         let result = await DahuilangClient.shared.healthCheck(host: host)
         hostLatencies[host] = result.healthy ? "\(result.latencyMs)ms" : "超时"
         statusBanner = result.healthy ? "线路 \(host) 正常（\(result.latencyMs)ms）" : "线路 \(host) 异常，建议切换备用线路"
+    }
+
+    private func benchmarkAndSelectFastestHost() async {
+        isBenchmarking = true
+        defer { isBenchmarking = false }
+        statusBanner = "正在并发测速 \(DahuilangHosts.defaults.count) 条书源线路..."
+        let results = await DahuilangClient.shared.benchmarkHosts(DahuilangHosts.defaults)
+        for item in results {
+            hostLatencies[item.host] = item.healthy ? "\(item.latencyMs)ms" : "超时"
+        }
+        if let best = results.first(where: { $0.healthy }) {
+            configStore.account.customHost = ""
+            configStore.updateHost(best.host)
+            let healthyCount = results.filter(\.healthy).count
+            statusBanner = "测速完成（\(healthyCount)/\(results.count) 可用），已优选最快线路：\(best.host)（\(best.latencyMs)ms）"
+        } else {
+            statusBanner = "全部默认线路均超时，请检查网络或填写自定义地址"
+        }
     }
 }
 

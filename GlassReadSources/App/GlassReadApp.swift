@@ -37,7 +37,8 @@ public struct GlassReadApp: App {
                 SearchView(
                     bookshelfStore: bookshelfStore,
                     settingsStore: settingsStore,
-                    configStore: configStore
+                    configStore: configStore,
+                    onTapSourceSettings: { selectedTab = 3 }
                 )
                 .tabItem {
                     Label("搜索", systemImage: "magnifyingglass")

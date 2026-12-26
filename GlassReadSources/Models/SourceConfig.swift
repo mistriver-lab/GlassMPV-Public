@@ -13,6 +13,24 @@ public enum DahuilangHosts {
     ]
 }
 
+public enum GlassReadSourceCatalog {
+    public static let discoverSources: [String] = [
+        "番茄", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"
+    ]
+
+    public static let searchSources: [String] = [
+        "番茄", "全部", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"
+    ]
+
+    public static func normalizedDiscoverSource(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if discoverSources.contains(trimmed) {
+            return trimmed
+        }
+        return "番茄"
+    }
+}
+
 public struct AccountState: Codable, Equatable, Sendable {
     public var currentHost: String = DahuilangHosts.defaults[0]
     public var customHost: String = ""

@@ -27,15 +27,19 @@ public struct FanqieDiscoverView: View {
 
     private let fanqieOrange = Color(red: 0.98, green: 0.37, blue: 0.22)
 
+    private var activeDiscoverSource: String {
+        GlassReadSourceCatalog.normalizedDiscoverSource(configStore.account.preferredSource)
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 fanqieTopHeader
                 channelTabBar
-                if selectedChannel != .recommend && !categories.isEmpty {
+                if !(selectedChannel == .recommend && activeDiscoverSource == "番茄" && categories.isEmpty) && !categories.isEmpty {
                     categoryStrip
                 }
-                if selectedChannel == .male || selectedChannel == .female {
+                if activeDiscoverSource == "番茄" && (selectedChannel == .male || selectedChannel == .female) {
                     filterBar
                 }
                 feedContent
@@ -50,7 +54,7 @@ public struct FanqieDiscoverView: View {
                 )
             }
         }
-        .task(id: selectedChannel) {
+        .task(id: "\(activeDiscoverSource)::\(selectedChannel.rawValue)") {
             await reloadChannel()
         }
     }
@@ -62,7 +66,7 @@ public struct FanqieDiscoverView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        Text("搜索番茄热门好书、作者或书名@来源")
+                        Text("搜索\(activeDiscoverSource)好书、作者或书名@来源")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -74,10 +78,34 @@ public struct FanqieDiscoverView: View {
                 }
                 .buttonStyle(.plain)
 
-                if configStore.account.isFanqieLoggedIn {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(.white)
-                        .font(.title3)
+                Menu {
+                    Section("切换书城书源") {
+                        ForEach(GlassReadSourceCatalog.discoverSources, id: \.self) { src in
+                            Button {
+                                configStore.account.preferredSource = src
+                            } label: {
+                                if src == activeDiscoverSource {
+                                    Label(src, systemImage: "checkmark")
+                                } else {
+                                    Text(src)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption2)
+                        Text(activeDiscoverSource)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.white.opacity(0.22), in: Capsule())
                 }
             }
             .padding(.horizontal, 16)
@@ -207,7 +235,7 @@ public struct FanqieDiscoverView: View {
                 VStack(spacing: 10) {
                     Spacer()
                     ProgressView()
-                    Text("正在拉取番茄书城...")
+                    Text("正在拉取\(activeDiscoverSource)书城...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -317,9 +345,10 @@ public struct FanqieDiscoverView: View {
         errorMessage = nil
         currentPage = 1
         let acc = configStore.account
+        let currentSource = activeDiscoverSource
 
         do {
-            if selectedChannel == .recommend && acc.isFanqieLoggedIn {
+            if currentSource == "番茄" && selectedChannel == .recommend && acc.isFanqieLoggedIn {
                 let rec = try await FanqieSyncService.shared.fetchRecommendations(
                     sessionId: acc.fanqieSessionId,
                     page: 1,
@@ -341,10 +370,10 @@ public struct FanqieDiscoverView: View {
             }
 
             let (cats, usedHost) = try await DahuilangClient.shared.fetchDiscoverStyles(
-                source: "番茄",
+                source: currentSource,
                 sourceType: channelType,
                 tab: "小说",
-                filter: activeFilter,
+                filter: currentSource == "番茄" ? activeFilter : FanqieFilterState(),
                 host: acc.effectiveHost
             )
             if usedHost != acc.currentHost {

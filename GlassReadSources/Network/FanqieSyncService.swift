@@ -55,13 +55,17 @@ public actor FanqieSyncService {
     }
 
     public func fetchBookshelf(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {
+        try await fetchBookshelfWithProgress(sessionId: sessionId, page: page, host: host).map(\.book)
+    }
+
+    public func fetchBookshelfWithProgress(sessionId: String, page: Int = 1, host: String) async throws -> [SyncedBookRecord] {
         let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
         let rawData = try await client.fetchRawData(urlString: "\(normalized)/bookshelf?page=\(page)&ssionid=\(cleaned)")
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
             throw DahuilangError.invalidJSON
         }
-        return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        return DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_shelf")
     }
 
     public func fetchGroups(sessionId: String, host: String) async throws -> [BookshelfGroup] {
@@ -87,13 +91,17 @@ public actor FanqieSyncService {
     }
 
     public func fetchHistory(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {
+        try await fetchHistoryWithProgress(sessionId: sessionId, page: page, host: host).map(\.book)
+    }
+
+    public func fetchHistoryWithProgress(sessionId: String, page: Int = 1, host: String) async throws -> [SyncedBookRecord] {
         let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
         let rawData = try await client.fetchRawData(urlString: "\(normalized)/fqhistory?page=\(page)&ssionid=\(cleaned)")
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
             throw DahuilangError.invalidJSON
         }
-        return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        return DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_history")
     }
 
     public func fetchRecommendations(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {

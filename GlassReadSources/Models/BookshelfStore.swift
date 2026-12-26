@@ -8,9 +8,32 @@ public final class BookshelfStore: ObservableObject {
 
     private let entriesKey = "glassread.bookshelf.entries.v1"
     private let groupsKey = "glassread.bookshelf.groups.v1"
+    private let icloudProgressKey = "glassread.icloud.progress.v1"
+    private var icloudObserver: NSObjectProtocol?
 
     public init() {
         load()
+        _ = mergeFromICloudSnapshot()
+        icloudObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let updated = self.mergeFromICloudSnapshot()
+                if updated > 0 {
+                    self.lastSyncMessage = "已通过 iCloud 自动同步 \(updated) 本阅读进度"
+                }
+            }
+        }
+        NSUbiquitousKeyValueStore.default.synchronize()
+    }
+
+    deinit {
+        if let icloudObserver {
+            NotificationCenter.default.removeObserver(icloudObserver)
+        }
     }
 
     public func isInShelf(_ book: BookItem) -> Bool {
@@ -87,34 +110,181 @@ public final class BookshelfStore: ObservableObject {
     }
 
     public func mergeFanqieSync(books: [BookItem], groups: [BookshelfGroup]) {
-        self.groups = groups
+        let records = books.map { SyncedBookRecord(book: $0, progress: nil) }
+        _ = mergeCloudRecords(records, groups: groups, markFromFanqie: true)
+    }
+
+    /// 合并云端书籍与阅读进度，返回实际更新/恢复了进度的书籍数量。
+    @discardableResult
+    public func mergeCloudRecords(
+        _ records: [SyncedBookRecord],
+        groups: [BookshelfGroup] = [],
+        markFromFanqie: Bool = false
+    ) -> Int {
+        if !groups.isEmpty {
+            self.groups = groups
+        }
         var bookGroupMap: [String: String] = [:]
-        for group in groups {
+        for group in self.groups {
             for bid in group.bookIds {
                 bookGroupMap[bid] = group.name
             }
         }
-        for book in books {
+
+        var progressUpdatedCount = 0
+        for record in records {
+            let book = record.book
             let groupName = bookGroupMap[book.bookId] ?? "全部"
             if let idx = entries.firstIndex(where: { $0.book.bookId == book.bookId && $0.book.source == book.source }) {
                 entries[idx].book = book
-                entries[idx].isFromFanqie = true
+                if markFromFanqie || book.source == "番茄" {
+                    entries[idx].isFromFanqie = true
+                }
                 if groupName != "全部" {
                     entries[idx].groupName = groupName
                 }
+                if let progress = record.progress,
+                   applyCloudProgressIfNewer(progress, to: &entries[idx]) {
+                    progressUpdatedCount += 1
+                }
             } else {
-                entries.append(
-                    BookshelfEntry(
-                        book: book,
-                        groupName: groupName,
-                        addedAt: Date(),
-                        lastReadAt: Date(),
-                        isFromFanqie: true
-                    )
+                var newEntry = BookshelfEntry(
+                    book: book,
+                    groupName: groupName,
+                    addedAt: Date(),
+                    lastReadAt: record.progress?.updatedAt ?? Date(),
+                    isFromFanqie: markFromFanqie || book.source == "番茄"
                 )
+                if let progress = record.progress, progress.hasMeaningfulProgress {
+                    newEntry.chapterIndex = max(0, progress.chapterIndex ?? 0)
+                    newEntry.chapterItemId = progress.chapterItemId
+                    newEntry.chapterTitle = progress.chapterTitle
+                    newEntry.charOffset = max(0, progress.charOffset)
+                    newEntry.totalChapters = max(0, progress.totalChapters)
+                    progressUpdatedCount += 1
+                }
+                entries.append(newEntry)
             }
         }
         persist()
+        return progressUpdatedCount
+    }
+
+    /// 换源后在书架中平滑迁移书籍并保留置顶、分组与当前进度。
+    public func switchBookSource(
+        from oldBook: BookItem,
+        to newBook: BookItem,
+        chapterIndex: Int,
+        chapterItemId: String,
+        chapterTitle: String,
+        totalChapters: Int
+    ) {
+        let oldEntry = entry(for: oldBook)
+        let preservedGroup = oldEntry?.groupName ?? "全部"
+        let preservedPinned = oldEntry?.isPinned ?? false
+        let preservedAddedAt = oldEntry?.addedAt ?? Date()
+
+        if oldBook.id != newBook.id {
+            entries.removeAll(where: { $0.id == oldBook.id })
+        }
+        if let idx = entries.firstIndex(where: { $0.id == newBook.id }) {
+            entries[idx].book = newBook
+            entries[idx].groupName = preservedGroup
+            entries[idx].isPinned = preservedPinned || entries[idx].isPinned
+            entries[idx].chapterIndex = chapterIndex
+            entries[idx].chapterItemId = chapterItemId
+            entries[idx].chapterTitle = chapterTitle
+            entries[idx].charOffset = 0
+            entries[idx].totalChapters = max(totalChapters, entries[idx].totalChapters)
+            entries[idx].lastReadAt = Date()
+            entries[idx].isFromFanqie = newBook.source == "番茄"
+        } else {
+            entries.insert(
+                BookshelfEntry(
+                    book: newBook,
+                    groupName: preservedGroup,
+                    addedAt: preservedAddedAt,
+                    lastReadAt: Date(),
+                    chapterIndex: chapterIndex,
+                    chapterItemId: chapterItemId,
+                    chapterTitle: chapterTitle,
+                    charOffset: 0,
+                    totalChapters: totalChapters,
+                    isPinned: preservedPinned,
+                    isFromFanqie: newBook.source == "番茄"
+                ),
+                at: 0
+            )
+        }
+        persist()
+    }
+
+    @discardableResult
+    public func mergeFromICloudSnapshot() -> Int {
+        NSUbiquitousKeyValueStore.default.synchronize()
+        guard let data = NSUbiquitousKeyValueStore.default.data(forKey: icloudProgressKey),
+              let snapshots = try? JSONDecoder().decode([CloudReadingProgress].self, from: data),
+              !snapshots.isEmpty else {
+            return 0
+        }
+        var updatedCount = 0
+        for snap in snapshots where snap.hasMeaningfulProgress {
+            guard let idx = entries.firstIndex(where: {
+                $0.book.bookId == snap.bookId && $0.book.source == snap.source
+            }) else {
+                continue
+            }
+            if applyCloudProgressIfNewer(snap, to: &entries[idx]) {
+                updatedCount += 1
+            }
+        }
+        if updatedCount > 0 {
+            persistLocalOnly()
+        }
+        return updatedCount
+    }
+
+    private func applyCloudProgressIfNewer(_ progress: CloudReadingProgress, to entry: inout BookshelfEntry) -> Bool {
+        guard progress.hasMeaningfulProgress else { return false }
+
+        let localHasProgress = entry.chapterIndex > 0 || !entry.chapterItemId.isEmpty || entry.charOffset > 0
+        let shouldAdopt: Bool
+        if !localHasProgress {
+            shouldAdopt = true
+        } else if let remoteDate = progress.updatedAt, remoteDate.timeIntervalSince(entry.lastReadAt) > 5 {
+            shouldAdopt = true
+        } else if let remoteIdx = progress.chapterIndex, remoteIdx > entry.chapterIndex {
+            shouldAdopt = true
+        } else if entry.chapterItemId.isEmpty && !progress.chapterItemId.isEmpty {
+            shouldAdopt = true
+        } else {
+            shouldAdopt = false
+        }
+
+        guard shouldAdopt else { return false }
+
+        let chapterChanged = (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
+            || (progress.chapterIndex != nil && progress.chapterIndex != entry.chapterIndex)
+
+        if let remoteIdx = progress.chapterIndex, remoteIdx >= 0 {
+            entry.chapterIndex = remoteIdx
+        }
+        if !progress.chapterItemId.isEmpty {
+            entry.chapterItemId = progress.chapterItemId
+        }
+        if !progress.chapterTitle.isEmpty {
+            entry.chapterTitle = progress.chapterTitle
+        }
+        if progress.charOffset > 0 || chapterChanged {
+            entry.charOffset = max(0, progress.charOffset)
+        }
+        if progress.totalChapters > entry.totalChapters {
+            entry.totalChapters = progress.totalChapters
+        }
+        if let remoteDate = progress.updatedAt, remoteDate > entry.lastReadAt {
+            entry.lastReadAt = remoteDate
+        }
+        return true
     }
 
     public var availableGroupNames: [String] {
@@ -154,6 +324,27 @@ public final class BookshelfStore: ObservableObject {
     }
 
     private func persist() {
+        persistLocalOnly()
+        let snapshots: [CloudReadingProgress] = entries.compactMap { entry in
+            let snap = CloudReadingProgress(
+                bookId: entry.book.bookId,
+                source: entry.book.source,
+                chapterIndex: entry.chapterIndex,
+                chapterItemId: entry.chapterItemId,
+                chapterTitle: entry.chapterTitle,
+                charOffset: entry.charOffset,
+                totalChapters: entry.totalChapters,
+                updatedAt: entry.lastReadAt,
+                origin: "icloud"
+            )
+            return snap.hasMeaningfulProgress ? snap : nil
+        }
+        if let data = try? JSONEncoder().encode(snapshots) {
+            NSUbiquitousKeyValueStore.default.set(data, forKey: icloudProgressKey)
+        }
+    }
+
+    private func persistLocalOnly() {
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: entriesKey)
         }

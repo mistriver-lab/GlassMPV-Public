@@ -111,4 +111,98 @@ final class GlassReadCoreTests: XCTestCase {
 
         store.removeBook(book)
     }
+
+    func testParseCloudProgressExtractsDahuilangAndFanqieFields() {
+        let rawList: [[String: Any]] = [
+            [
+                "book_id": "7001",
+                "book_name": "云端进度测试书",
+                "author": "测试作者",
+                "source": "番茄",
+                "last_chapter_item_id": "item_88",
+                "last_chapter_title": "第88章 决战",
+                "chapter_index": 87,
+                "char_offset": 412,
+                "total_chapters": 500,
+                "last_read_time": 1_760_000_000
+            ]
+        ]
+        let records = DahuilangClient.parseSyncedBookArray(
+            rawList,
+            defaultSource: "番茄",
+            defaultTab: "小说",
+            origin: "dahuilang"
+        )
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records[0].progress?.chapterItemId, "item_88")
+        XCTAssertEqual(records[0].progress?.chapterTitle, "第88章 决战")
+        XCTAssertEqual(records[0].progress?.chapterIndex, 87)
+        XCTAssertEqual(records[0].progress?.charOffset, 412)
+        XCTAssertEqual(records[0].progress?.totalChapters, 500)
+        XCTAssertNotNil(records[0].progress?.updatedAt)
+    }
+
+    @MainActor
+    func testMergeCloudRecordsAdoptsNewerProgressAndSwitchSourcePreservesState() {
+        let store = BookshelfStore()
+        let book = BookItem(bookId: "cloud_sync_01", name: "同步测试", author: "作者A", source: "番茄")
+        store.addOrUpdateBook(book, groupName: "追更")
+        store.togglePin(book)
+
+        let cloudProgress = CloudReadingProgress(
+            bookId: "cloud_sync_01",
+            source: "番茄",
+            chapterIndex: 25,
+            chapterItemId: "item_25",
+            chapterTitle: "第26章 突破",
+            charOffset: 150,
+            totalChapters: 200,
+            updatedAt: Date().addingTimeInterval(60),
+            origin: "dahuilang"
+        )
+        let updated = store.mergeCloudRecords([SyncedBookRecord(book: book, progress: cloudProgress)])
+        XCTAssertEqual(updated, 1)
+        let syncedEntry = store.entry(for: book)
+        XCTAssertEqual(syncedEntry?.chapterIndex, 25)
+        XCTAssertEqual(syncedEntry?.chapterItemId, "item_25")
+        XCTAssertEqual(syncedEntry?.chapterTitle, "第26章 突破")
+
+        let altBook = BookItem(bookId: "qimao_99", name: "同步测试", author: "作者A", source: "七猫")
+        store.switchBookSource(
+            from: book,
+            to: altBook,
+            chapterIndex: 26,
+            chapterItemId: "qm_26",
+            chapterTitle: "第26章 突破",
+            totalChapters: 210
+        )
+        XCTAssertNil(store.entry(for: book))
+        let switched = store.entry(for: altBook)
+        XCTAssertEqual(switched?.isPinned, true)
+        XCTAssertEqual(switched?.groupName, "追更")
+        XCTAssertEqual(switched?.chapterItemId, "qm_26")
+
+        store.removeBook(altBook)
+    }
+
+    func testChapterLocatorResolvesByItemIdThenTitleThenIndexSkippingVolumes() {
+        let chapters = [
+            ChapterItem(index: 0, itemId: "v1", title: "第一卷 启程", source: "卷"),
+            ChapterItem(index: 1, itemId: "c1", title: "第1章 初入江湖", source: "番茄"),
+            ChapterItem(index: 2, itemId: "c2", title: "第2章 奇遇", source: "番茄"),
+            ChapterItem(index: 3, itemId: "c3", title: "第3章 试炼", source: "番茄")
+        ]
+        XCTAssertEqual(
+            ChapterLocator.resolveInitialChapterIndex(chapters: chapters, savedItemId: "c3", savedTitle: "", savedIndex: 0),
+            3
+        )
+        XCTAssertEqual(
+            ChapterLocator.resolveInitialChapterIndex(chapters: chapters, savedItemId: "", savedTitle: "第2章　奇遇", savedIndex: 0),
+            2
+        )
+        XCTAssertEqual(
+            ChapterLocator.resolveInitialChapterIndex(chapters: chapters, savedItemId: "", savedTitle: "", savedIndex: 0),
+            1
+        )
+    }
 }

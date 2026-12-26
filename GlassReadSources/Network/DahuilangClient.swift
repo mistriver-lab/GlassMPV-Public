@@ -59,6 +59,44 @@ public actor DahuilangClient {
         }
     }
 
+    public struct HostBenchmarkResult: Sendable {
+        public let host: String
+        public let healthy: Bool
+        public let latencyMs: Int
+
+        public init(host: String, healthy: Bool, latencyMs: Int) {
+            self.host = host
+            self.healthy = healthy
+            self.latencyMs = latencyMs
+        }
+    }
+
+    public func benchmarkHosts(_ hosts: [String] = DahuilangHosts.defaults) async -> [HostBenchmarkResult] {
+        var uniqueHosts: [String] = []
+        for h in hosts {
+            let norm = normalize(h)
+            if !norm.isEmpty && !uniqueHosts.contains(norm) {
+                uniqueHosts.append(norm)
+            }
+        }
+        return await withTaskGroup(of: HostBenchmarkResult.self, returning: [HostBenchmarkResult].self) { group in
+            for host in uniqueHosts {
+                group.addTask {
+                    let res = await self.healthCheck(host: host)
+                    return HostBenchmarkResult(host: host, healthy: res.healthy, latencyMs: res.latencyMs)
+                }
+            }
+            var results: [HostBenchmarkResult] = []
+            for await item in group {
+                results.append(item)
+            }
+            return results.sorted { lhs, rhs in
+                if lhs.healthy != rhs.healthy { return lhs.healthy }
+                return lhs.latencyMs < rhs.latencyMs
+            }
+        }
+    }
+
     public func login(email: String, password: String, host: String) async throws -> (token: String, message: String) {
         let base = normalize(host)
         let body: [String: Any] = ["register_email": email, "password": password]
@@ -304,15 +342,21 @@ public actor DahuilangClient {
         return (parsed, usedHost)
     }
 
+    @discardableResult
     public func syncBookToDahuilangShelf(
         book: BookItem,
+        chapterIndex: Int = 0,
         chapterItemId: String,
         chapterTitle: String,
+        charOffset: Int = 0,
+        totalChapters: Int = 0,
         host: String,
         token: String,
         deviceId: String
-    ) async {
-        guard !token.isEmpty else { return }
+    ) async -> (succeeded: Bool, summary: String) {
+        guard !token.isEmpty else {
+            return (false, "未登录大灰狼账号")
+        }
         let base = normalize(host)
         let cookie = makeQtCookie(token: token, deviceId: deviceId)
         var body: [String: Any] = [
@@ -323,32 +367,91 @@ public actor DahuilangClient {
             "source": book.source,
             "tab": book.tab,
             "read_status": 1,
+            "chapter_index": chapterIndex,
+            "read_chapter_index": chapterIndex,
+            "char_offset": charOffset,
+            "total_chapters": totalChapters,
             "last_chapter_item_id": chapterItemId,
-            "last_chapter_title": chapterTitle
+            "last_chapter_title": chapterTitle,
+            "last_read_time": Int(Date().timeIntervalSince1970)
         ]
-        if let check = try? await requestJSON(
-            urlString: "\(base)/check_book_in_book_shelf",
-            method: "POST",
-            jsonBody: body,
-            cookie: cookie
-        ),
-           let data = check["data"] as? [String: Any],
-           let existingId = data["id"] {
-            body["id"] = existingId
-            _ = try? await requestJSON(
-                urlString: "\(base)/update_book_shelf",
+        do {
+            let check = try? await requestJSON(
+                urlString: "\(base)/check_book_in_book_shelf",
                 method: "POST",
                 jsonBody: body,
                 cookie: cookie
             )
-        } else {
-            _ = try? await requestJSON(
-                urlString: "\(base)/add_book_to_book_shelf",
-                method: "POST",
-                jsonBody: body,
-                cookie: cookie
-            )
+            if let data = check?["data"] as? [String: Any],
+               let existingId = data["id"] {
+                body["id"] = existingId
+                let resp = try await requestJSON(
+                    urlString: "\(base)/update_book_shelf",
+                    method: "POST",
+                    jsonBody: body,
+                    cookie: cookie
+                )
+                let code = intValue(resp["code"]) ?? 0
+                if code == 0 || resp["data"] != nil {
+                    return (true, "已同步至大灰狼云端")
+                }
+                return (false, stringValue(resp["msg"]) ?? "大灰狼云端更新返回异常")
+            } else {
+                let resp = try await requestJSON(
+                    urlString: "\(base)/add_book_to_book_shelf",
+                    method: "POST",
+                    jsonBody: body,
+                    cookie: cookie
+                )
+                let code = intValue(resp["code"]) ?? 0
+                if code == 0 || resp["data"] != nil {
+                    return (true, "已加入大灰狼云端书架")
+                }
+                return (false, stringValue(resp["msg"]) ?? "大灰狼云端写入返回异常")
+            }
+        } catch {
+            return (false, "大灰狼云端同步失败：\(error.localizedDescription)")
         }
+    }
+
+    public func fetchDahuilangShelf(
+        host: String,
+        token: String,
+        deviceId: String
+    ) async throws -> [SyncedBookRecord] {
+        guard !token.isEmpty else { return [] }
+        let base = normalize(host)
+        let cookie = makeQtCookie(token: token, deviceId: deviceId)
+        let candidateEndpoints: [(path: String, method: String)] = [
+            ("/get_book_shelf", "POST"),
+            ("/get_book_shelf", "GET"),
+            ("/book_shelf_list", "POST"),
+            ("/book_shelf_list", "GET"),
+            ("/user_book_shelf", "GET")
+        ]
+        var lastError: Error = DahuilangError.serverMessage("未拉取到大灰狼云端书架")
+        for endpoint in candidateEndpoints {
+            do {
+                let dict = try await requestJSON(
+                    urlString: "\(base)\(endpoint.path)",
+                    method: endpoint.method,
+                    jsonBody: endpoint.method == "POST" ? [:] : nil,
+                    cookie: cookie
+                )
+                let records = Self.parseSyncedBookArray(
+                    dict["data"] ?? dict["list"] ?? dict["books"],
+                    defaultSource: "番茄",
+                    defaultTab: "小说",
+                    origin: "dahuilang"
+                )
+                if !records.isEmpty || (intValue(dict["code"]) == 0 && dict["data"] != nil) {
+                    return records
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     // MARK: - Helpers
@@ -420,8 +523,153 @@ public actor DahuilangClient {
     }
 
     public nonisolated static func parseBookArray(_ raw: Any?, defaultSource: String, defaultTab: String) -> [BookItem] {
-        guard let arr = raw as? [[String: Any]] else { return [] }
-        return arr.map { parseBook($0, defaultSource: defaultSource, defaultTab: defaultTab) }
+        extractDictArray(raw).map { parseBook($0, defaultSource: defaultSource, defaultTab: defaultTab) }
+    }
+
+    public nonisolated static func parseSyncedBookArray(
+        _ raw: Any?,
+        defaultSource: String,
+        defaultTab: String,
+        origin: String
+    ) -> [SyncedBookRecord] {
+        extractDictArray(raw).map { dict in
+            let book = parseBook(dict, defaultSource: defaultSource, defaultTab: defaultTab)
+            let progress = parseCloudProgress(dict, book: book, origin: origin)
+            return SyncedBookRecord(book: book, progress: progress)
+        }
+    }
+
+    public nonisolated static func parseCloudProgress(
+        _ dict: [String: Any],
+        book: BookItem,
+        origin: String
+    ) -> CloudReadingProgress? {
+        let itemId = firstNonEmptyString(dict, keys: [
+            "read_item_id",
+            "last_read_item_id",
+            "last_chapter_item_id",
+            "cur_item_id",
+            "reading_item_id",
+            "dur_chapter_id",
+            "item_id",
+            "chapter_id"
+        ]) ?? ""
+
+        var titleKeys = [
+            "read_chapter_title",
+            "last_read_chapter_title",
+            "cur_chapter_title",
+            "reading_chapter_title",
+            "dur_chapter_title",
+            "read_title",
+            "chapter_title"
+        ]
+        if origin == "dahuilang" || origin == "fanqie_history" {
+            titleKeys.append("last_chapter_title")
+        }
+        let chapterTitle = firstNonEmptyString(dict, keys: titleKeys) ?? ""
+
+        let chapterIndex = firstIntValue(dict, keys: [
+            "read_chapter_index",
+            "chapter_index",
+            "dur_chapter_index",
+            "cur_chapter_index",
+            "read_index",
+            "last_chapter_index"
+        ])
+
+        let charOffset = firstIntValue(dict, keys: [
+            "char_offset",
+            "dur_chapter_pos",
+            "read_offset",
+            "offset"
+        ]) ?? 0
+
+        let totalChapters = firstIntValue(dict, keys: [
+            "total_chapters",
+            "chapter_count",
+            "serial_count"
+        ]) ?? 0
+
+        let updatedAt = parseTimestamp(dict, keys: [
+            "last_read_time",
+            "read_time",
+            "read_timestamp",
+            "update_time",
+            "updated_at"
+        ])
+
+        let progress = CloudReadingProgress(
+            bookId: book.bookId,
+            source: book.source,
+            chapterIndex: chapterIndex,
+            chapterItemId: itemId,
+            chapterTitle: chapterTitle,
+            charOffset: max(0, charOffset),
+            totalChapters: max(0, totalChapters),
+            updatedAt: updatedAt,
+            origin: origin
+        )
+        return progress.hasMeaningfulProgress ? progress : nil
+    }
+
+    private nonisolated static func extractDictArray(_ raw: Any?) -> [[String: Any]] {
+        if let arr = raw as? [[String: Any]] {
+            return arr
+        }
+        if let dict = raw as? [String: Any] {
+            for key in ["book_list", "list", "books", "data", "items", "records"] {
+                if let arr = dict[key] as? [[String: Any]] {
+                    return arr
+                }
+            }
+        }
+        return []
+    }
+
+    private nonisolated static func firstNonEmptyString(_ dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let val = staticStringValue(dict[key])?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty,
+               val != "0" {
+                return val
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func firstIntValue(_ dict: [String: Any], keys: [String]) -> Int? {
+        for key in keys {
+            if let i = dict[key] as? Int { return i }
+            if let n = dict[key] as? NSNumber { return n.intValue }
+            if let s = dict[key] as? String, let i = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return i
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func parseTimestamp(_ dict: [String: Any], keys: [String]) -> Date? {
+        for key in keys {
+            guard let raw = dict[key] else { continue }
+            let numeric: Double?
+            if let d = raw as? Double {
+                numeric = d
+            } else if let i = raw as? Int {
+                numeric = Double(i)
+            } else if let n = raw as? NSNumber {
+                numeric = n.doubleValue
+            } else if let s = raw as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                numeric = d
+            } else {
+                numeric = nil
+            }
+            if let ts = numeric, ts > 1_000_000_000 {
+                let seconds = ts > 10_000_000_000 ? ts / 1000.0 : ts
+                return Date(timeIntervalSince1970: seconds)
+            }
+        }
+        return nil
     }
 
     public nonisolated static func parseBook(_ dict: [String: Any], defaultSource: String, defaultTab: String) -> BookItem {

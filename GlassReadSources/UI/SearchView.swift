@@ -4,6 +4,7 @@ public struct SearchView: View {
     @ObservedObject public var bookshelfStore: BookshelfStore
     @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject public var configStore: SourceConfigStore
+    public var onTapSourceSettings: (() -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedSource = "番茄"
@@ -11,7 +12,7 @@ public struct SearchView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
 
-    private let sourceOptions = ["番茄", "全部", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"]
+    private var sourceOptions: [String] { GlassReadSourceCatalog.searchSources }
 
     public var body: some View {
         NavigationStack {
@@ -73,7 +74,30 @@ public struct SearchView: View {
                 }
             }
             .navigationTitle("搜索")
-            .searchable(text: $query, prompt: "搜索书名 / 作者")
+            .toolbar {
+                if let onTapSourceSettings {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            onTapSourceSettings()
+                        } label: {
+                            Label("线路与书源", systemImage: "slider.horizontal.3")
+                                .font(.caption)
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                let preferred = configStore.account.preferredSource
+                if sourceOptions.contains(preferred) {
+                    selectedSource = preferred
+                }
+            }
+            .onChange(of: configStore.account.preferredSource) { _, newVal in
+                if sourceOptions.contains(newVal), selectedSource != "全部" {
+                    selectedSource = newVal
+                }
+            }
+            .searchable(text: $query, prompt: "搜索书名 / 作者（当前：\(selectedSource)）")
             .onSubmit(of: .search) {
                 Task { await performSearch() }
             }
@@ -95,6 +119,9 @@ public struct SearchView: View {
                     let selected = selectedSource == src
                     Button {
                         selectedSource = src
+                        if src != "全部" {
+                            configStore.account.preferredSource = src
+                        }
                         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Task { await performSearch() }
                         }

@@ -64,26 +64,44 @@ public struct BookshelfView: View {
     }
 
     private var fanqieSyncBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: configStore.account.isFanqieLoggedIn ? "checkmark.circle.fill" : "person.crop.circle.badge.plus")
-                .foregroundStyle(configStore.account.isFanqieLoggedIn ? .green : .orange)
+        let acc = configStore.account
+        let hasAnyCloud = acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn
+        return HStack(spacing: 10) {
+            Image(systemName: hasAnyCloud ? "checkmark.icloud.fill" : "person.crop.circle.badge.plus")
+                .foregroundStyle(hasAnyCloud ? .green : .orange)
             VStack(alignment: .leading, spacing: 2) {
-                if configStore.account.isFanqieLoggedIn {
-                    Text("已绑定番茄账号：\(configStore.account.fanqieUserName.isEmpty ? "已登录" : configStore.account.fanqieUserName)")
+                if hasAnyCloud {
+                    let channels: [String] = [
+                        acc.isFanqieLoggedIn ? "番茄(\(acc.fanqieUserName.isEmpty ? "已连" : acc.fanqieUserName))" : nil,
+                        acc.isDahuilangLoggedIn ? "大灰狼云端" : nil
+                    ].compactMap { $0 }
+                    Text("云端同步已就绪：\(channels.joined(separator: " + "))")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    if !bookshelfStore.lastSyncMessage.isEmpty {
+                        Text(bookshelfStore.lastSyncMessage)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("下拉书架或点右侧按钮拉取最新书架与阅读进度")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("绑定番茄或大灰狼账号，自动同步书架与阅读进度")
                         .font(.caption.weight(.semibold))
                     if !bookshelfStore.lastSyncMessage.isEmpty {
                         Text(bookshelfStore.lastSyncMessage)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                } else {
-                    Text("绑定番茄账号，一键同步书架与分组")
-                        .font(.caption.weight(.semibold))
                 }
             }
             Spacer()
-            Button(configStore.account.isFanqieLoggedIn ? "立即同步" : "去绑定") {
-                if configStore.account.isFanqieLoggedIn {
+            Button(hasAnyCloud ? "立即同步" : "去绑定") {
+                if hasAnyCloud {
                     Task { await syncFromFanqie() }
                 } else {
                     onTapAccount()
@@ -93,6 +111,7 @@ public struct BookshelfView: View {
             .buttonStyle(.borderedProminent)
             .tint(.orange)
             .controlSize(.small)
+            .disabled(isSyncing)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -285,43 +304,100 @@ public struct BookshelfView: View {
             let pct = Int(round(entry.progressFraction * 100))
             return "已读 \(pct)% · 第\(entry.chapterIndex + 1)章"
         }
+        if !entry.chapterTitle.isEmpty {
+            return "读至 \(entry.chapterTitle)"
+        }
         return entry.chapterIndex > 0 ? "第\(entry.chapterIndex + 1)章" : "未开始阅读"
     }
 
     private func syncFromFanqie() async {
         let acc = configStore.account
-        guard acc.isFanqieLoggedIn else {
-            onTapAccount()
+        guard acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn else {
+            let icloudUpdated = bookshelfStore.mergeFromICloudSnapshot()
+            if icloudUpdated > 0 {
+                bookshelfStore.lastSyncMessage = "已通过 iCloud 同步 \(icloudUpdated) 本阅读进度"
+            } else {
+                onTapAccount()
+            }
             return
         }
         isSyncing = true
         defer { isSyncing = false }
 
-        do {
-            async let shelfBooks = FanqieSyncService.shared.fetchBookshelf(
-                sessionId: acc.fanqieSessionId,
-                page: 1,
-                host: acc.effectiveHost
-            )
-            async let groups = FanqieSyncService.shared.fetchGroups(
-                sessionId: acc.fanqieSessionId,
-                host: acc.effectiveHost
-            )
-            async let history = FanqieSyncService.shared.fetchHistory(
-                sessionId: acc.fanqieSessionId,
-                page: 1,
-                host: acc.effectiveHost
-            )
-            let fetchedBooks = try await shelfBooks
-            let fetchedGroups = (try? await groups) ?? []
-            let fetchedHistory = (try? await history) ?? []
-            var combined = fetchedBooks
-            let existingIds = Set(combined.map(\.bookId))
-            combined.append(contentsOf: fetchedHistory.filter { !existingIds.contains($0.bookId) })
-            bookshelfStore.mergeFanqieSync(books: combined, groups: fetchedGroups)
-            bookshelfStore.lastSyncMessage = "已同步 \(fetchedBooks.count) 本书架 + \(fetchedHistory.count) 本历史"
-        } catch {
-            bookshelfStore.lastSyncMessage = "同步失败：\(error.localizedDescription)"
+        var summaryParts: [String] = []
+        var totalProgressUpdated = 0
+        var lastError: String?
+
+        if acc.isFanqieLoggedIn {
+            do {
+                async let shelfRecordsTask = FanqieSyncService.shared.fetchBookshelfWithProgress(
+                    sessionId: acc.fanqieSessionId,
+                    page: 1,
+                    host: acc.effectiveHost
+                )
+                async let groupsTask = FanqieSyncService.shared.fetchGroups(
+                    sessionId: acc.fanqieSessionId,
+                    host: acc.effectiveHost
+                )
+                async let historyRecordsTask = FanqieSyncService.shared.fetchHistoryWithProgress(
+                    sessionId: acc.fanqieSessionId,
+                    page: 1,
+                    host: acc.effectiveHost
+                )
+                let shelfRecords = try await shelfRecordsTask
+                let fetchedGroups = (try? await groupsTask) ?? []
+                let historyRecords = (try? await historyRecordsTask) ?? []
+
+                // 历史记录通常包含更准确的阅读章节，按 bookId 优先合并进度
+                var mergedMap: [String: SyncedBookRecord] = [:]
+                for rec in shelfRecords {
+                    mergedMap[rec.book.bookId] = rec
+                }
+                for hist in historyRecords {
+                    if let existing = mergedMap[hist.book.bookId] {
+                        let chosenProgress = hist.progress ?? existing.progress
+                        mergedMap[hist.book.bookId] = SyncedBookRecord(book: existing.book, progress: chosenProgress)
+                    } else {
+                        mergedMap[hist.book.bookId] = hist
+                    }
+                }
+                let updated = bookshelfStore.mergeCloudRecords(
+                    Array(mergedMap.values),
+                    groups: fetchedGroups,
+                    markFromFanqie: true
+                )
+                totalProgressUpdated += updated
+                summaryParts.append("番茄 \(shelfRecords.count) 书架/\(historyRecords.count) 历史")
+            } catch {
+                lastError = "番茄同步失败：\(error.localizedDescription)"
+            }
+        }
+
+        if acc.isDahuilangLoggedIn {
+            do {
+                let dhlRecords = try await DahuilangClient.shared.fetchDahuilangShelf(
+                    host: acc.effectiveHost,
+                    token: acc.qtToken,
+                    deviceId: acc.deviceId
+                )
+                let updated = bookshelfStore.mergeCloudRecords(dhlRecords, markFromFanqie: false)
+                totalProgressUpdated += updated
+                summaryParts.append("大灰狼 \(dhlRecords.count) 本")
+            } catch {
+                if lastError == nil {
+                    lastError = "大灰狼云端暂未返回书架"
+                }
+            }
+        }
+
+        let icloudUpdated = bookshelfStore.mergeFromICloudSnapshot()
+        totalProgressUpdated += icloudUpdated
+
+        if !summaryParts.isEmpty {
+            let progressHint = totalProgressUpdated > 0 ? " · 已更新 \(totalProgressUpdated) 本进度" : " · 进度已是最新"
+            bookshelfStore.lastSyncMessage = "已同步 " + summaryParts.joined(separator: " + ") + progressHint
+        } else if let lastError {
+            bookshelfStore.lastSyncMessage = lastError
         }
     }
 }

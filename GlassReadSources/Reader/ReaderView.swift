@@ -10,6 +10,7 @@ public struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
+    @State private var activeBook: BookItem
     @State private var chapters: [ChapterItem] = []
     @State private var currentChapterIndex: Int = 0
     @State private var currentPayload: ChapterContentPayload?
@@ -23,8 +24,24 @@ public struct ReaderView: View {
     @State private var showHUD = false
     @State private var showCatalog = false
     @State private var showAppearance = false
+    @State private var showSourceSwitch = false
     @State private var activeCommentURL: URL?
     @State private var syncToast: String?
+    @State private var cloudSyncTask: Task<Void, Never>?
+    @State private var lastCloudSyncHint: String = ""
+
+    public init(
+        book: BookItem,
+        bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore,
+        configStore: SourceConfigStore
+    ) {
+        self.book = book
+        self.bookshelfStore = bookshelfStore
+        self.settingsStore = settingsStore
+        self.configStore = configStore
+        self._activeBook = State(initialValue: book)
+    }
 
     public var body: some View {
         GeometryReader { geo in
@@ -117,12 +134,16 @@ public struct ReaderView: View {
         .task {
             await loadInitial()
         }
+        .onDisappear {
+            cloudSyncTask?.cancel()
+            flushCloudProgressSyncImmediately()
+        }
         .onChange(of: settingsStore.settings) { _, _ in
             repaginatePreservingOffset()
         }
         .sheet(isPresented: $showCatalog) {
             ReaderCatalogSheet(
-                bookTitle: book.cleanDisplayName,
+                bookTitle: activeBook.cleanDisplayName,
                 chapters: chapters,
                 currentChapterIndex: currentChapterIndex
             ) { targetIdx in
@@ -133,6 +154,15 @@ public struct ReaderView: View {
         .sheet(isPresented: $showAppearance) {
             ReaderAppearanceSheet(settingsStore: settingsStore)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showSourceSwitch) {
+            ReaderSourceSwitchSheet(
+                currentBook: activeBook,
+                configStore: configStore
+            ) { candidate in
+                Task { await switchBookSource(to: candidate) }
+            }
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $activeCommentURL) { url in
             CommentWebSheet(url: url, title: "段评 / 本章说")
@@ -210,36 +240,54 @@ public struct ReaderView: View {
                         .font(.title3.weight(.semibold))
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(book.cleanDisplayName)
+                    Text(activeBook.cleanDisplayName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     if chapters.indices.contains(currentChapterIndex) {
-                        Text(chapters[currentChapterIndex].title)
+                        Text("\(activeBook.source) · \(chapters[currentChapterIndex].title)")
                             .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if !lastCloudSyncHint.isEmpty {
+                        Text(lastCloudSyncHint)
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 Spacer()
                 Button {
-                    jumpBackToFanqie()
+                    showSourceSwitch = true
                 } label: {
-                    Label("转回番茄", systemImage: "arrow.up.forward.app")
+                    Label("换源", systemImage: "arrow.left.arrow.right")
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.15), in: Capsule())
-                        .foregroundStyle(.orange)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
+                }
+                if activeBook.source == "番茄" {
+                    Button {
+                        jumpBackToFanqie()
+                    } label: {
+                        Label("番茄", systemImage: "arrow.up.forward.app")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
                 }
                 Button {
-                    if bookshelfStore.isInShelf(book) {
+                    if bookshelfStore.isInShelf(activeBook) {
                         showToast("已在书架中")
                     } else {
-                        bookshelfStore.addOrUpdateBook(book)
+                        bookshelfStore.addOrUpdateBook(activeBook)
                         showToast("已加入书架")
                     }
                 } label: {
-                    Image(systemName: bookshelfStore.isInShelf(book) ? "bookmark.fill" : "bookmark")
+                    Image(systemName: bookshelfStore.isInShelf(activeBook) ? "bookmark.fill" : "bookmark")
                         .font(.body)
                 }
             }
@@ -333,16 +381,18 @@ public struct ReaderView: View {
     private func loadInitial() async {
         isLoading = true
         errorMessage = nil
-        let savedEntry = bookshelfStore.entry(for: book)
+        let savedEntry = bookshelfStore.entry(for: activeBook)
         let savedChapter = savedEntry?.chapterIndex ?? 0
+        let savedItemId = savedEntry?.chapterItemId ?? ""
+        let savedTitle = savedEntry?.chapterTitle ?? ""
         let savedOffset = savedEntry?.charOffset ?? 0
 
         do {
             let acc = configStore.account
             let (list, usedHost) = try await DahuilangClient.shared.fetchCatalog(
-                bookId: book.bookId,
-                source: book.source,
-                tab: book.tab,
+                bookId: activeBook.bookId,
+                source: activeBook.source,
+                tab: activeBook.tab,
                 host: acc.effectiveHost,
                 token: acc.qtToken,
                 deviceId: acc.deviceId
@@ -352,15 +402,73 @@ public struct ReaderView: View {
             }
             chapters = list
             guard !chapters.isEmpty else {
-                errorMessage = "未获取到章节目录，请检查网络或书源登录状态"
+                errorMessage = "未获取到章节目录，请检查网络或尝试点击右上角「换源」"
                 isLoading = false
                 return
             }
-            let targetIndex = min(max(0, savedChapter), chapters.count - 1)
+            let targetIndex = ChapterLocator.resolveInitialChapterIndex(
+                chapters: chapters,
+                savedItemId: savedItemId,
+                savedTitle: savedTitle,
+                savedIndex: savedChapter
+            )
             await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
+        }
+    }
+
+    private func switchBookSource(to newBook: BookItem) async {
+        let oldBook = activeBook
+        let oldTitle = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].title : ""
+        let oldIndex = currentChapterIndex
+
+        isLoading = true
+        errorMessage = nil
+        showHUD = false
+
+        do {
+            let acc = configStore.account
+            let (newChapters, usedHost) = try await DahuilangClient.shared.fetchCatalog(
+                bookId: newBook.bookId,
+                source: newBook.source,
+                tab: newBook.tab,
+                host: acc.effectiveHost,
+                token: acc.qtToken,
+                deviceId: acc.deviceId
+            )
+            if usedHost != acc.currentHost {
+                configStore.updateHost(usedHost)
+            }
+            guard !newChapters.isEmpty else {
+                isLoading = false
+                showToast("目标书源「\(newBook.source)」暂无目录")
+                return
+            }
+            let targetIndex = ChapterLocator.resolveInitialChapterIndex(
+                chapters: newChapters,
+                savedItemId: "",
+                savedTitle: oldTitle,
+                savedIndex: oldIndex
+            )
+            activeBook = newBook
+            chapters = newChapters
+            chapterCache.removeAll()
+            let targetChapter = newChapters[targetIndex]
+            bookshelfStore.switchBookSource(
+                from: oldBook,
+                to: newBook,
+                chapterIndex: targetIndex,
+                chapterItemId: targetChapter.itemId,
+                chapterTitle: targetChapter.title,
+                totalChapters: newChapters.count
+            )
+            await loadChapter(at: targetIndex, targetCharOffset: 0, startAtLastPage: false)
+            showToast("已切换至「\(newBook.source)」· \(targetChapter.title)")
+        } catch {
+            isLoading = false
+            showToast("换源失败：\(error.localizedDescription)")
         }
     }
 
@@ -393,7 +501,7 @@ public struct ReaderView: View {
             } else {
                 let acc = configStore.account
                 let (fetched, usedHost) = try await DahuilangClient.shared.fetchChapterContent(
-                    bookId: book.bookId,
+                    bookId: activeBook.bookId,
                     itemId: chapter.itemId,
                     title: chapter.title,
                     source: chapter.source,
@@ -458,7 +566,7 @@ public struct ReaderView: View {
             let chapter = chapters[idx]
             Task {
                 if let (fetched, _) = try? await DahuilangClient.shared.fetchChapterContent(
-                    bookId: book.bookId,
+                    bookId: activeBook.bookId,
                     itemId: chapter.itemId,
                     title: chapter.title,
                     source: chapter.source,
@@ -481,40 +589,116 @@ public struct ReaderView: View {
         let chapter = chapters[currentChapterIndex]
         let offset = pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
         bookshelfStore.updateProgress(
-            book: book,
+            book: activeBook,
             chapterIndex: currentChapterIndex,
             chapterItemId: chapter.itemId,
             chapterTitle: chapter.title,
             charOffset: offset,
             totalChapters: chapters.count
         )
+        scheduleCloudProgressSync(
+            book: activeBook,
+            chapterIndex: currentChapterIndex,
+            chapter: chapter,
+            offset: offset,
+            totalChapters: chapters.count
+        )
+    }
+
+    private func scheduleCloudProgressSync(
+        book targetBook: BookItem,
+        chapterIndex: Int,
+        chapter: ChapterItem,
+        offset: Int,
+        totalChapters: Int
+    ) {
+        cloudSyncTask?.cancel()
         let acc = configStore.account
+        guard (acc.autoSyncDahuilangShelf && acc.isDahuilangLoggedIn)
+            || (acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && targetBook.source == "番茄") else {
+            return
+        }
+        cloudSyncTask = Task {
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled else { return }
+            await executeCloudProgressSync(
+                book: targetBook,
+                chapterIndex: chapterIndex,
+                chapter: chapter,
+                offset: offset,
+                totalChapters: totalChapters,
+                account: acc
+            )
+        }
+    }
+
+    private func flushCloudProgressSyncImmediately() {
+        guard chapters.indices.contains(currentChapterIndex) else { return }
+        let chapter = chapters[currentChapterIndex]
+        let offset = pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
+        let targetBook = activeBook
+        let idx = currentChapterIndex
+        let total = chapters.count
+        let acc = configStore.account
+        guard (acc.autoSyncDahuilangShelf && acc.isDahuilangLoggedIn)
+            || (acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && targetBook.source == "番茄") else {
+            return
+        }
+        Task {
+            await executeCloudProgressSync(
+                book: targetBook,
+                chapterIndex: idx,
+                chapter: chapter,
+                offset: offset,
+                totalChapters: total,
+                account: acc
+            )
+        }
+    }
+
+    private func executeCloudProgressSync(
+        book targetBook: BookItem,
+        chapterIndex: Int,
+        chapter: ChapterItem,
+        offset: Int,
+        totalChapters: Int,
+        account acc: AccountState
+    ) async {
+        var hints: [String] = []
         if acc.autoSyncDahuilangShelf && acc.isDahuilangLoggedIn {
-            Task {
-                await DahuilangClient.shared.syncBookToDahuilangShelf(
-                    book: book,
-                    chapterItemId: chapter.itemId,
-                    chapterTitle: chapter.title,
-                    host: acc.effectiveHost,
-                    token: acc.qtToken,
-                    deviceId: acc.deviceId
-                )
+            let res = await DahuilangClient.shared.syncBookToDahuilangShelf(
+                book: targetBook,
+                chapterIndex: chapterIndex,
+                chapterItemId: chapter.itemId,
+                chapterTitle: chapter.title,
+                charOffset: offset,
+                totalChapters: totalChapters,
+                host: acc.effectiveHost,
+                token: acc.qtToken,
+                deviceId: acc.deviceId
+            )
+            hints.append(res.succeeded ? "云端已同步" : res.summary)
+        }
+        if acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && targetBook.source == "番茄" {
+            let res = await FanqieSyncService.shared.attemptWriteBackProgress(
+                bookId: targetBook.bookId,
+                itemId: chapter.itemId,
+                sessionId: acc.fanqieSessionId
+            )
+            if res.succeeded {
+                hints.append("番茄已回写")
+            } else if hints.isEmpty {
+                hints.append("已本地+iCloud保存")
             }
         }
-        if acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && book.source == "番茄" {
-            Task {
-                _ = await FanqieSyncService.shared.attemptWriteBackProgress(
-                    bookId: book.bookId,
-                    itemId: chapter.itemId,
-                    sessionId: acc.fanqieSessionId
-                )
-            }
+        if !hints.isEmpty {
+            lastCloudSyncHint = hints.joined(separator: " · ")
         }
     }
 
     private func jumpBackToFanqie() {
         let itemId = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].itemId : nil
-        let urls = FanqieSyncService.fanqieDeepLinkURLs(bookId: book.bookId, itemId: itemId)
+        let urls = FanqieSyncService.fanqieDeepLinkURLs(bookId: activeBook.bookId, itemId: itemId)
         for url in urls {
             if url.scheme == "dragon1967", UIApplication.shared.canOpenURL(url) {
                 openURL(url)
@@ -537,4 +721,149 @@ public struct ReaderView: View {
 
 extension URL: @retroactive Identifiable {
     public var id: String { absoluteString }
+}
+
+public struct ReaderSourceSwitchSheet: View {
+    public let currentBook: BookItem
+    @ObservedObject public var configStore: SourceConfigStore
+    public let onSelectCandidate: (BookItem) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var candidates: [BookItem] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    public var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在搜索「\(currentBook.cleanDisplayName)」的可用书源...")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage, candidates.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("重新搜索") {
+                            Task { await loadCandidates() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(candidates) { item in
+                        let isCurrent = item.id == currentBook.id
+                        Button {
+                            dismiss()
+                            if !isCurrent {
+                                onSelectCandidate(item)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(item.source)
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(isCurrent ? Color.green : Color.orange, in: Capsule())
+                                        Text(item.cleanDisplayName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+                                    Text(item.author.isEmpty ? "佚名" : item.author)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if !item.lastChapterTitle.isEmpty {
+                                        Text("最新：\(item.lastChapterTitle)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                if isCurrent {
+                                    Text("当前源")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("切换书源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("刷新") {
+                        Task { await loadCandidates() }
+                    }
+                    .disabled(isLoading)
+                }
+            }
+            .task {
+                await loadCandidates()
+            }
+        }
+    }
+
+    private func loadCandidates() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let acc = configStore.account
+            let (found, usedHost) = try await DahuilangClient.shared.search(
+                keyword: currentBook.cleanDisplayName,
+                source: "全部",
+                tab: currentBook.tab,
+                page: 1,
+                host: acc.effectiveHost,
+                token: acc.qtToken,
+                deviceId: acc.deviceId
+            )
+            if usedHost != acc.currentHost {
+                configStore.updateHost(usedHost)
+            }
+            let targetName = ChapterLocator.normalizeTitle(currentBook.cleanDisplayName)
+            let sorted = found.sorted { lhs, rhs in
+                let lhsExact = ChapterLocator.normalizeTitle(lhs.cleanDisplayName) == targetName
+                let rhsExact = ChapterLocator.normalizeTitle(rhs.cleanDisplayName) == targetName
+                if lhsExact != rhsExact { return lhsExact }
+                let lhsAuthor = !currentBook.author.isEmpty && lhs.author == currentBook.author
+                let rhsAuthor = !currentBook.author.isEmpty && rhs.author == currentBook.author
+                if lhsAuthor != rhsAuthor { return lhsAuthor }
+                return lhs.source < rhs.source
+            }
+            candidates = sorted
+            if sorted.isEmpty {
+                errorMessage = "暂未搜索到其他书源的同名书籍"
+            }
+        } catch {
+            errorMessage = "搜索书源失败：\(error.localizedDescription)"
+        }
+        isLoading = false
+    }
 }

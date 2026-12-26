@@ -173,6 +173,112 @@ public struct BookshelfGroup: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public struct CloudReadingProgress: Codable, Hashable, Sendable {
+    public let bookId: String
+    public let source: String
+    public let chapterIndex: Int?
+    public let chapterItemId: String
+    public let chapterTitle: String
+    public let charOffset: Int
+    public let totalChapters: Int
+    public let updatedAt: Date?
+    public let origin: String
+
+    public var hasMeaningfulProgress: Bool {
+        !chapterItemId.isEmpty
+            || !chapterTitle.isEmpty
+            || (chapterIndex ?? 0) > 0
+            || charOffset > 0
+    }
+
+    public init(
+        bookId: String,
+        source: String,
+        chapterIndex: Int? = nil,
+        chapterItemId: String = "",
+        chapterTitle: String = "",
+        charOffset: Int = 0,
+        totalChapters: Int = 0,
+        updatedAt: Date? = nil,
+        origin: String = "cloud"
+    ) {
+        self.bookId = bookId
+        self.source = source
+        self.chapterIndex = chapterIndex
+        self.chapterItemId = chapterItemId
+        self.chapterTitle = chapterTitle
+        self.charOffset = charOffset
+        self.totalChapters = totalChapters
+        self.updatedAt = updatedAt
+        self.origin = origin
+    }
+}
+
+public struct SyncedBookRecord: Sendable {
+    public let book: BookItem
+    public let progress: CloudReadingProgress?
+
+    public init(book: BookItem, progress: CloudReadingProgress? = nil) {
+        self.book = book
+        self.progress = progress
+    }
+}
+
+public enum ChapterLocator {
+    /// 按 chapterItemId -> 规范化章节标题 -> chapterIndex 逐级精准定位章节，并自动跳过卷标。
+    public static func resolveInitialChapterIndex(
+        chapters: [ChapterItem],
+        savedItemId: String,
+        savedTitle: String,
+        savedIndex: Int
+    ) -> Int {
+        guard !chapters.isEmpty else { return 0 }
+        let trimmedItemId = savedItemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedItemId.isEmpty,
+           let matched = chapters.firstIndex(where: { !$0.isVolume && $0.itemId == trimmedItemId }) {
+            return matched
+        }
+        let normalizedTarget = normalizeTitle(savedTitle)
+        if !normalizedTarget.isEmpty {
+            if let exact = chapters.firstIndex(where: { !$0.isVolume && normalizeTitle($0.title) == normalizedTarget }) {
+                return exact
+            }
+            if normalizedTarget.count >= 3,
+               let fuzzy = chapters.firstIndex(where: {
+                   !$0.isVolume && {
+                       let cand = normalizeTitle($0.title)
+                       return !cand.isEmpty && (cand.contains(normalizedTarget) || normalizedTarget.contains(cand))
+                   }()
+               }) {
+                return fuzzy
+            }
+        }
+        var idx = min(max(0, savedIndex), chapters.count - 1)
+        if chapters[idx].isVolume {
+            var forward = idx + 1
+            while chapters.indices.contains(forward) && chapters[forward].isVolume {
+                forward += 1
+            }
+            if chapters.indices.contains(forward) {
+                idx = forward
+            }
+        }
+        return idx
+    }
+
+    public static func normalizeTitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let stripped = trimmed
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{3000}", with: "")
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: "。", with: ".")
+        return stripped.lowercased()
+    }
+}
+
 public struct DiscoverCategory: Identifiable, Codable, Hashable, Sendable {
     public let title: String
     public let url: String
