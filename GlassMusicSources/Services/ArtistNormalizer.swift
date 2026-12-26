@@ -400,14 +400,14 @@ enum ArtistNormalizer {
         splitArtists(raw).first ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Cleans a track title for audio search queries (strips extraneous "(feat. ...)" / "(Remastered)" noise
+    /// Cleans a track title for audio search queries (strips extraneous "(feat. ...)" / "(Remastered)" / "(Original Version)" noise
     /// while preserving intentional keywords like "Live" or "伴奏" if the track title genuinely asks for them).
     static func cleanTitleForSearch(_ title: String) -> String {
         var s = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Remove "(feat. ...)" or "[feat. ...]" suffixes that pollute Bilibili/NetEase searches
+        // Remove "(feat. ...)", "(Original Version)", "(Official Audio)", etc. suffixes that pollute searches
         let patterns = [
-            #"\s*[\(\[（【](?:feat\.?|ft\.?|with|remaster(?:ed)?|deluxe|bonus track|album version|radio edit)[^\)\]）】]*[\)\]）】]"#,
-            #"\s*-\s*(?:remaster(?:ed)?|single version|album version).*$"#
+            #"\s*[\(\[（【](?:feat\.?|ft\.?|with|remaster(?:ed)?|deluxe|bonus track|album version|radio edit|original(?:\s+version|\s+mix)?|official\s*(?:audio|video|mv|music\s+video)?|explicit|full\s*(?:version|ver\.?)|完整版|纯享版|正式版)[^\)\]）】]*[\)\]）】]"#,
+            #"\s*-\s*(?:remaster(?:ed)?|single version|album version|original version).*$"#
         ]
         for pattern in patterns {
             s = s.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])

@@ -21,11 +21,17 @@ final class YouTubeWebExtractor: NSObject {
     private static let mobileSafariUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
+    enum Priority: Int, Sendable {
+        case prewarm = 0
+        case playback = 1
+    }
+
     private var activeWebView: WKWebView?
     private var activeWebViewDisableMSE: Bool?
     private var activeWebViewSkipInitialFmt: Bool?
     private var activeHandler: MessageBridge?
     private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
+    private var activePriority: Priority = .prewarm
     private var activeVideoID: String = ""
     private var timeoutTask: Task<Void, Never>?
     private var embedFallbackTask: Task<Void, Never>?
@@ -126,17 +132,23 @@ final class YouTubeWebExtractor: NSObject {
 
     func extractAudio(
         videoID: String,
-        timeoutSeconds: TimeInterval = 15.0,
+        timeoutSeconds: TimeInterval = 11.5,
         preferPureAudio: Bool = true,
-        skipInitialFmt: Bool = false
+        skipInitialFmt: Bool = false,
+        priority: Priority = .playback
     ) async -> ResolvedAudio? {
         guard !videoID.isEmpty else { return nil }
-        // Cancel any previous in-flight extraction cleanly
+        // Never allow a background prewarm to abort an active foreground playback extraction (prevents webkit=0.0s).
+        if activeContinuation != nil && priority.rawValue < activePriority.rawValue {
+            return nil
+        }
+        // Cancel any previous in-flight extraction of equal or lower priority cleanly
         finish(with: nil)
 
         let tryPureAudio = preferPureAudio && Date() >= pureAudioCooldownUntil
         return await withCheckedContinuation { continuation in
             self.activeContinuation = continuation
+            self.activePriority = priority
             self.activeVideoID = videoID
             self.startedAt = Date()
             self.totalTimeoutSeconds = timeoutSeconds
@@ -293,8 +305,8 @@ final class YouTubeWebExtractor: NSObject {
         } else {
             // Stage 2 fallback: if mobile watch page hasn't yielded a stream (and didn't report OK playability),
             // switch to the lightweight embed player. If watchPlayability is already OK, let m.youtube.com finish loading.
-            let remaining = max(4.0, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
-            let fallbackDelay = max(5.5, remaining * 0.55)
+            let remaining = max(3.5, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
+            let fallbackDelay = min(max(3.8, remaining * 0.45), 5.2)
             embedFallbackTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
                 await MainActor.run {

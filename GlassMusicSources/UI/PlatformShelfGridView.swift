@@ -23,11 +23,10 @@ struct PlatformShelfGridView: View {
                         )
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            ArtworkView(url: card.artworkURL, size: 160, cornerRadius: 12)
-                                .frame(maxWidth: .infinity)
+                            FlexibleArtworkView(url: card.artworkURL, cornerRadius: 12)
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
-                            Text(card.title)
+                            Text(TextDisplayConverter.display(card.title))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)

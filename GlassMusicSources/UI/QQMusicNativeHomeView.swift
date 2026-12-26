@@ -144,37 +144,19 @@ struct QQMusicNativeHomeView: View {
                 )
             } label: {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(url: feed.dailyTracks.first?.artworkURL, size: 170, cornerRadius: 16)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 152)
-                        .clipped()
+                    FlexibleArtworkView(url: feed.dailyTracks.first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
                         colors: [brandGreen.opacity(0.45), Color.black.opacity(0.86)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(todayBadge)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(brandGreen, in: Capsule())
-                            Spacer()
-                            Button {
-                                if let first = feed.dailyTracks.first {
-                                    Task { await player.play(track: first, in: feed.dailyTracks) }
-                                }
-                            } label: {
-                                Image(systemName: "play.fill")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.black)
-                                    .frame(width: 30, height: 30)
-                                    .background(Color.white, in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        Text(todayBadge)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(brandGreen, in: Capsule())
                         Spacer()
                         Text("每日30首")
                             .font(.headline.bold())
@@ -189,6 +171,23 @@ struct QQMusicNativeHomeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(ScalePressButtonStyle())
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    if let first = feed.dailyTracks.first {
+                        Task { await player.play(track: first, in: feed.dailyTracks) }
+                    }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.black)
+                        .frame(width: 32, height: 32)
+                        .background(Color.white, in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                }
+                .buttonStyle(ScalePressButtonStyle(scale: 0.90))
+                .padding(12)
+                .accessibilityLabel("播放每日30首")
+            }
 
             Button {
                 let pool = feed.secondaryTracks.isEmpty ? feed.dailyTracks : feed.secondaryTracks
@@ -197,10 +196,7 @@ struct QQMusicNativeHomeView: View {
                 }
             } label: {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, size: 170, cornerRadius: 16)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 152)
-                        .clipped()
+                    FlexibleArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
                         colors: [Color(red: 0.08, green: 0.42, blue: 0.34).opacity(0.65), Color.black.opacity(0.88)],
                         startPoint: .top,
@@ -297,15 +293,16 @@ struct QQMusicNativeHomeView: View {
                                         addSheetTrack = track
                                     } label: {
                                         Image(systemName: "ellipsis")
-                                            .font(.caption)
+                                            .font(.subheadline)
                                             .foregroundStyle(.secondary)
-                                            .frame(width: 28, height: 28)
+                                            .frame(width: 40, height: 40)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .frame(width: 292)
+                        .frame(width: 316)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -433,18 +430,19 @@ struct QQMusicNativeHomeView: View {
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                ArtworkView(url: card.artworkURL, size: 132, cornerRadius: 12)
+                                ArtworkView(url: card.artworkURL, size: 142, cornerRadius: 12)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                                 Text(TextDisplayConverter.display(card.title))
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                                 Text(card.subtitle)
-                                    .font(.caption2)
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .frame(width: 132, alignment: .leading)
+                            .frame(width: 142, alignment: .leading)
                         }
                         .buttonStyle(ScalePressButtonStyle())
                     }

@@ -185,10 +185,18 @@ final class MusicHapticsEngine: ObservableObject {
         }
     }
 
-    /// Kept as a no-op hook for playback state callers; native iOS Music Haptics tracks NowPlaying automatically.
+    /// Keeps system active flag fresh when playback state toggles; native iOS Music Haptics tracks NowPlaying automatically.
     func setPlaying(_ playing: Bool) {
+        isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
         if !playing {
             isSystemHapticsStreaming = false
+        } else if let code = activeISRC, !systemTrackHasAppleHaptics {
+            MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] (available: Bool) in
+                Task { @MainActor [weak self] in
+                    guard let self, self.activeISRC == code else { return }
+                    self.systemTrackHasAppleHaptics = available
+                }
+            }
         }
     }
 }

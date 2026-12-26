@@ -1387,25 +1387,26 @@ final class SpotifyService: ObservableObject {
         let likedTracks = fetchedLiked.isEmpty ? (prev?.liked ?? cachedLikedTracks) : fetchedLiked
         let savedAlbums = fetchedSavedAlbums.isEmpty ? (prev?.savedAlbums ?? []) : fetchedSavedAlbums
 
-        // Phase 2: Optional Web API extras (only when Web API is NOT cooling down and cache is stale)
+        // Phase 2: Optional Web API extras — rate-limit friendly (30m TTL) so switching sources or
+        // foreground resumes never hammer `/me/player/recently-played` into HTTP 429 cooldown loops.
         var recentTracks = prev?.recent ?? []
         var topArtists = prev?.topArtists ?? []
         var topTracks = prev?.topTracks ?? []
         var newReleases = prev?.newReleases ?? []
 
-        let extrasStale = prev == nil || Date().timeIntervalSince(prev!.fetchedAt) >= 600
-        if !isWebAPIRateLimited && (forceRefresh || extrasStale) {
+        let extrasStale = prev == nil || Date().timeIntervalSince(prev!.fetchedAt) >= 1800
+        if !isWebAPIRateLimited && (forceRefresh || (extrasStale && recentTracks.isEmpty)) {
             let fetchedRecent = await fetchRecentlyPlayed()
             if !fetchedRecent.isEmpty { recentTracks = fetchedRecent }
-            if !isWebAPIRateLimited {
+            if !isWebAPIRateLimited && topArtists.isEmpty {
                 let fetchedTopArtists = await fetchTopArtists()
                 if !fetchedTopArtists.isEmpty { topArtists = fetchedTopArtists }
             }
-            if !isWebAPIRateLimited {
+            if !isWebAPIRateLimited && topTracks.isEmpty {
                 let fetchedTopTracks = await fetchTopTracks()
                 if !fetchedTopTracks.isEmpty { topTracks = fetchedTopTracks }
             }
-            if !isWebAPIRateLimited && savedAlbums.isEmpty {
+            if !isWebAPIRateLimited && savedAlbums.isEmpty && newReleases.isEmpty {
                 let fetchedNewReleases = await fetchNewReleases()
                 if !fetchedNewReleases.isEmpty { newReleases = fetchedNewReleases }
             }
@@ -1509,7 +1510,7 @@ final class SpotifyService: ObservableObject {
         // Pure PKCE users without sp_dc skip the hidden WKWebView wait and render personal shelves immediately.
         if pathfinderSections.isEmpty, let cookieHeader, !cookieHeader.isEmpty {
             let hasUsefulShelves = !shelves.playlists.isEmpty || !shelves.liked.isEmpty || !shelves.recent.isEmpty
-            let bridgeTimeout: TimeInterval = hasUsefulShelves ? 8.0 : 14.0
+            let bridgeTimeout: TimeInterval = hasUsefulShelves ? 6.0 : 10.0
             let homeCapture = await SpotifyWebTokenBridge.shared.fetchNativeHomeCapture(
                 usingCookieHeader: cookieHeader,
                 timeoutSeconds: bridgeTimeout,

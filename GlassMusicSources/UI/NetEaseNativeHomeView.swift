@@ -219,7 +219,7 @@ struct NetEaseNativeHomeView: View {
 
     private var heroFeatureRow: some View {
         HStack(spacing: 12) {
-            // 每日推荐（带大日历数字 + 点击进入完整日推歌单）
+            // 每日推荐（带大日历数字 + 点击进入完整日推歌单；外层叠加独立快播按钮避免与 NavigationLink 冲突）
             NavigationLink {
                 AppleMusicPlaylistDetailView(
                     playlistID: nil,
@@ -231,34 +231,16 @@ struct NetEaseNativeHomeView: View {
                 )
             } label: {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(url: feed.dailyTracks.first?.artworkURL, size: 170, cornerRadius: 16)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 152)
-                        .clipped()
+                    FlexibleArtworkView(url: feed.dailyTracks.first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
                         colors: [brandRed.opacity(0.45), Color.black.opacity(0.86)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(dayNumber)
-                                .font(.system(size: 28, weight: .heavy, design: .rounded))
-                                .foregroundStyle(.white)
-                            Spacer()
-                            Button {
-                                if let first = feed.dailyTracks.first {
-                                    Task { await player.play(track: first, in: feed.dailyTracks) }
-                                }
-                            } label: {
-                                Image(systemName: "play.fill")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.black)
-                                    .frame(width: 30, height: 30)
-                                    .background(Color.white, in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        Text(dayNumber)
+                            .font(.system(size: 28, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
                         Spacer()
                         Text("每日推荐")
                             .font(.headline.bold())
@@ -274,6 +256,23 @@ struct NetEaseNativeHomeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(ScalePressButtonStyle())
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    if let first = feed.dailyTracks.first {
+                        Task { await player.play(track: first, in: feed.dailyTracks) }
+                    }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.black)
+                        .frame(width: 32, height: 32)
+                        .background(Color.white, in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                }
+                .buttonStyle(ScalePressButtonStyle(scale: 0.90))
+                .padding(12)
+                .accessibilityLabel("播放每日推荐")
+            }
 
             // 私人漫游（私人FM）
             Button {
@@ -285,10 +284,7 @@ struct NetEaseNativeHomeView: View {
                 }
             } label: {
                 ZStack(alignment: .bottomLeading) {
-                    ArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, size: 170, cornerRadius: 16)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 152)
-                        .clipped()
+                    FlexibleArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
                         colors: [Color(red: 0.14, green: 0.24, blue: 0.44).opacity(0.65), Color.black.opacity(0.88)],
                         startPoint: .top,
@@ -362,7 +358,7 @@ struct NetEaseNativeHomeView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack(alignment: .topTrailing) {
-                                    ArtworkView(url: card.artworkURL, size: 128, cornerRadius: 12)
+                                    ArtworkView(url: card.artworkURL, size: 142, cornerRadius: 12)
                                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                                     if showPlayCountBadge {
                                         HStack(spacing: 3) {
@@ -380,12 +376,12 @@ struct NetEaseNativeHomeView: View {
                                     }
                                 }
                                 Text(TextDisplayConverter.display(card.title))
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
-                            .frame(width: 128, alignment: .leading)
+                            .frame(width: 142, alignment: .leading)
                         }
                         .buttonStyle(ScalePressButtonStyle())
                     }
@@ -459,15 +455,16 @@ struct NetEaseNativeHomeView: View {
                                         addSheetTrack = track
                                     } label: {
                                         Image(systemName: "ellipsis")
-                                            .font(.caption)
+                                            .font(.subheadline)
                                             .foregroundStyle(.secondary)
-                                            .frame(width: 28, height: 28)
+                                            .frame(width: 40, height: 40)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .frame(width: 292)
+                        .frame(width: 316)
                     }
                 }
                 .padding(.horizontal, 20)

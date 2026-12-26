@@ -45,6 +45,19 @@ struct ArtworkView: View {
     }
 }
 
+/// Container-filling artwork for hero banners and responsive grid cells so wide screens never show black side bars.
+struct FlexibleArtworkView: View {
+    let url: URL?
+    var cornerRadius: CGFloat = 12
+
+    var body: some View {
+        CachedArtworkImage(url: url)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
 extension TimeInterval {
     var mmss: String {
         guard isFinite, self >= 0 else { return "–:––" }
@@ -91,6 +104,7 @@ struct HomeView: View {
     @State private var platformTracks: [Track] = []
     @State private var platformSecondaryTracks: [Track] = []
     @State private var isLoading = false
+    @State private var loadingSource: HomeRecommendationSource?
     @State private var shelfChip = "全部"
     @State private var networkWarning: String?
     @State private var openedLocalPlaylist: LocalPlaylist?
@@ -197,7 +211,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(.top, 8)
-                .padding(.bottom, 110)
+                .padding(.bottom, player.currentTrack == nil ? 36 : 116)
             }
             .navigationTitle(visibleHomeSources.isEmpty ? "GlassMusic" : activeSource.shortLabel)
             .appGlobalNavigationDestinations(tabIndex: 0)
@@ -428,6 +442,10 @@ struct HomeView: View {
     }
 
     private func scheduleLoad(forceRefresh: Bool, trigger: String = "manual") {
+        // Avoid cancelling an already in-flight fetch for the same platform (e.g. switch_source followed by appear).
+        if !forceRefresh && isLoading && loadingSource == activeSource {
+            return
+        }
         loadTask?.cancel()
         loadTask = Task {
             await performLoad(forceRefresh: forceRefresh, trigger: trigger)
@@ -2420,10 +2438,12 @@ struct HomeView: View {
         loadGeneration += 1
         let myGen = loadGeneration
         isLoading = true
+        loadingSource = targetSource
         networkWarning = nil
         defer {
             if myGen == loadGeneration {
                 isLoading = false
+                loadingSource = nil
             }
         }
 

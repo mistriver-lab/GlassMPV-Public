@@ -189,6 +189,9 @@ final class AudioPlayerManager: ObservableObject {
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var nowPlayingAnimatedArtwork: Any?
     private var nowPlayingArtworkTrackID: String?
+    private var lastNowPlayingTrackID: String?
+    private var lastNowPlayingISRC: String?
+    private var lastNowPlayingLogKey: String?
 
     init() {
         activateAudioSession()
@@ -768,7 +771,8 @@ final class AudioPlayerManager: ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         pendingResumeAt = resumeAt
         stallDetector.resetForNewTrack(gracePeriod: 4.0)
-        if allowAutoFallback && autoStallFallbackEnabled && resolved.source != .local && resolved.source != .demo {
+        let enableStallFallback = allowAutoFallback && autoStallFallbackEnabled && resolved.source != .local && resolved.source != .demo
+        if enableStallFallback {
             stalledObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemPlaybackStalled,
                 object: item,
@@ -784,18 +788,26 @@ final class AudioPlayerManager: ObservableObject {
                     )
                 }
             }
-            timeControlStatusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
-                let status = observedPlayer.timeControlStatus
-                Task { @MainActor [weak self] in
-                    guard let self, self.loadGeneration == generation,
-                          self.player.currentItem === item else { return }
-                    if status == .waitingToPlayAtSpecifiedRate && self.isPlaying && self.currentTime() >= 0.5 {
+        }
+        // Always observe timeControlStatus so NowPlaying playbackRate & elapsed time align
+        // on the exact millisecond AVPlayer begins audible rendering (required by Apple Music Haptics).
+        timeControlStatusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+            let status = observedPlayer.timeControlStatus
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == generation,
+                      self.player.currentItem === item else { return }
+                if status == .waitingToPlayAtSpecifiedRate {
+                    self.updateNowPlaying()
+                    if enableStallFallback && self.isPlaying && self.currentTime() >= 0.5 {
                         await self.handleMidStreamStallSignal(
                             generation: generation,
                             source: resolved.source,
                             allowAutoFallback: allowAutoFallback
                         )
-                    } else if status == .playing {
+                    }
+                } else if status == .playing {
+                    self.updateNowPlaying()
+                    if enableStallFallback {
                         self.midStreamStallTask?.cancel()
                         self.midStreamStallTask = nil
                         self.stallDetector.notePlayingTick()
@@ -817,10 +829,18 @@ final class AudioPlayerManager: ObservableObject {
         }
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .readyToPlay {
+                // Disable video tracks on muxed progressive MP4 streams (e.g. YouTube itag=18 / Bilibili)
+                // so iOS routes pure audio playback without video decode overhead or Music Haptics interference.
+                for playerTrack in observedItem.tracks {
+                    if playerTrack.assetTrack?.mediaType == .video {
+                        playerTrack.isEnabled = false
+                    }
+                }
                 Task { @MainActor [weak self] in
                     guard let self, self.loadGeneration == generation else { return }
                     self.consecutiveFailedTracks = 0
                     self.rollbackSnapshot = nil
+                    self.updateNowPlaying()
                     // 当前曲目起播就绪后，自动在后台静默提前解析并预缓冲下一首
                     self.scheduleNextTrackPrewarm()
                     if resolved.source == .youtube {
@@ -1469,8 +1489,9 @@ final class AudioPlayerManager: ObservableObject {
 
         // Fast path: if the next track was already pre-resolved & pre-buffered in the background,
         // swap directly into AVPlayer for near-0ms instant playback!
-        // For YouTube CDN streams, idle pre-warmed sockets older than 60s frequently drop with -1005
-        // on track switch; keep the resolved URL (0ms resolve) but rebuild a fresh AVPlayerItem.
+        // For YouTube CDN streams older than 60s, the signed googlevideo URL/socket frequently resets
+        // with -1005 on track switch — keep the matched videoID (0ms search) and immediately refresh
+        // a fresh CDN stream URL instead of hitting a guaranteed -1005 failure first.
         if excludingSources.isEmpty,
            let prewarmed = prewarmedNext,
            prewarmed.trackID == track.id,
@@ -1478,21 +1499,49 @@ final class AudioPlayerManager: ObservableObject {
             prewarmedNext = nil
             let age = Date().timeIntervalSince(prewarmed.createdAt)
             let reuseItem = Self.shouldReusePrewarmedPlayerItem(source: prewarmed.resolved.source, age: age)
-            await AppLogger.shared.log(
-                .player,
-                reuseItem
-                    ? "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))"
-                    : "Instant pre-resolved hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label), age=\(Int(age))s -> fresh connection)"
-            )
-            attachAndPlay(
-                resolved: prewarmed.resolved,
-                generation: generation,
-                resumeAt: resumeAt,
-                allowAutoFallback: true,
-                prewarmedItem: reuseItem ? prewarmed.item : nil,
-                prewarmedLoader: reuseItem ? prewarmed.loader : nil
-            )
-            return
+            if reuseItem {
+                await AppLogger.shared.log(
+                    .player,
+                    "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))"
+                )
+                attachAndPlay(
+                    resolved: prewarmed.resolved,
+                    generation: generation,
+                    resumeAt: resumeAt,
+                    allowAutoFallback: true,
+                    prewarmedItem: prewarmed.item,
+                    prewarmedLoader: prewarmed.loader
+                )
+                return
+            } else if prewarmed.resolved.source == .youtube {
+                await AppLogger.shared.log(
+                    .player,
+                    "Pre-warmed YouTube URL stale for '\(track.displayTitle)' (age=\(Int(age))s) — refreshing stream with matched videoID"
+                )
+                if let refreshed = await AudioService.refreshYouTubeStream(for: prewarmed.resolved) {
+                    guard generation == loadGeneration, !Task.isCancelled else { return }
+                    attachAndPlay(
+                        resolved: refreshed,
+                        generation: generation,
+                        resumeAt: resumeAt,
+                        allowAutoFallback: true
+                    )
+                    return
+                }
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+            } else {
+                await AppLogger.shared.log(
+                    .player,
+                    "Instant pre-resolved hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label), age=\(Int(age))s -> fresh connection)"
+                )
+                attachAndPlay(
+                    resolved: prewarmed.resolved,
+                    generation: generation,
+                    resumeAt: resumeAt,
+                    allowAutoFallback: true
+                )
+                return
+            }
         }
 
         let resolved: ResolvedAudio?
@@ -1621,7 +1670,7 @@ final class AudioPlayerManager: ObservableObject {
             if let local = DownloadManager.localFileURL(for: targetTrack) {
                 resolved = ResolvedAudio(url: local, source: .local, format: .aacMP4, providerDetail: "local-cache", headers: [:])
             } else {
-                resolved = await AudioService.resolve(targetTrack)
+                resolved = await AudioService.resolve(targetTrack, isPrewarm: true)
             }
             guard !Task.isCancelled, let resolved else { return }
 
@@ -1898,9 +1947,19 @@ final class AudioPlayerManager: ObservableObject {
         return MPMediaItemArtwork(boundsSize: size) { _ in image }
     }
 
+    /// Stable non-zero 64-bit FNV-1a hash for `MPMediaItemPropertyPersistentID`.
+    nonisolated static func stablePersistentID(for trackID: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in trackID.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return hash == 0 ? 1 : hash
+    }
+
     /// Builds a clean `MPNowPlayingInfoCenter` payload conforming to Apple's MediaRemote & Music Haptics specs.
-    /// Keeps `MPNowPlayingInfoPropertyExternalContentIdentifier` bound to the stable track ID rather than ISRC,
-    /// sets `MPNowPlayingInfoPropertyDefaultPlaybackRate = 1.0`, and omits zero/non-finite durations.
+    /// Sets `MPNowPlayingInfoPropertyIsLiveStream = false`, stable `MPMediaItemPropertyPersistentID`,
+    /// `MPNowPlayingInfoPropertyDefaultPlaybackRate = 1.0`, and omits zero/non-finite durations.
     nonisolated static func buildNowPlayingMetadata(
         track: Track,
         duration: TimeInterval,
@@ -1908,14 +1967,18 @@ final class AudioPlayerManager: ObservableObject {
         isPlaying: Bool,
         queueIndex: Int,
         queueCount: Int,
-        resolvedISRC: String?
+        resolvedISRC: String?,
+        effectivePlaybackRate: Double? = nil
     ) -> [String: Any] {
+        let rate = effectivePlaybackRate ?? (isPlaying ? 1.0 : 0.0)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.displayTitle,
             MPMediaItemPropertyArtist: track.displayArtist,
             MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyPersistentID: NSNumber(value: stablePersistentID(for: track.id)),
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+            MPNowPlayingInfoPropertyIsLiveStream: false,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: queueIndex,
             MPNowPlayingInfoPropertyPlaybackQueueCount: queueCount,
@@ -1935,7 +1998,11 @@ final class AudioPlayerManager: ObservableObject {
 
     func updateNowPlaying() {
         var info: [String: Any] = [:]
+        var resolvedISRC: String?
+        let isAudiblyPlaying = isPlaying && player.timeControlStatus == .playing
+        let effectiveRate: Double = isAudiblyPlaying ? 1.0 : 0.0
         if let track = currentTrack {
+            resolvedISRC = MusicHapticsEngine.normalizeISRC(track.isrc ?? resolvedISRCByTrackID[track.id])
             info = Self.buildNowPlayingMetadata(
                 track: track,
                 duration: duration,
@@ -1943,7 +2010,8 @@ final class AudioPlayerManager: ObservableObject {
                 isPlaying: isPlaying,
                 queueIndex: currentIndex,
                 queueCount: queue.count,
-                resolvedISRC: resolvedISRCByTrackID[track.id]
+                resolvedISRC: resolvedISRC,
+                effectivePlaybackRate: effectiveRate
             )
             if nowPlayingArtworkTrackID == track.id {
                 if let art = nowPlayingArtwork {
@@ -1955,13 +2023,41 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
         let center = MPNowPlayingInfoCenter.default()
+        // If ISRC arrived asynchronously for an already-published track, briefly clear nowPlayingInfo
+        // before publishing the ISRC-enriched dictionary so iOS MediaRemote re-evaluates Music Haptics matching.
+        let isrcJustBound = (currentTrack?.id != nil)
+            && (currentTrack?.id == lastNowPlayingTrackID)
+            && (lastNowPlayingISRC == nil)
+            && (resolvedISRC != nil)
+        if isrcJustBound {
+            center.nowPlayingInfo = nil
+        }
         center.nowPlayingInfo = info
         // Explicit playbackState is required by iOS MediaRemote / MAMusicHapticsManager to synchronize
         // Apple's official Music Haptics engine with the active AVPlayer playback timeline.
         if currentTrack == nil {
             center.playbackState = .stopped
+        } else if isAudiblyPlaying {
+            center.playbackState = .playing
         } else {
             center.playbackState = isPlaying ? .playing : .paused
+        }
+        lastNowPlayingTrackID = currentTrack?.id
+        lastNowPlayingISRC = resolvedISRC
+
+        if let track = currentTrack, let isrc = resolvedISRC, isAudiblyPlaying {
+            let logKey = "\(track.id)|\(isrc)|\(Int(duration))"
+            if logKey != lastNowPlayingLogKey {
+                lastNowPlayingLogKey = logKey
+                let elapsedSec = Int(currentTime())
+                let durSec = Int(duration)
+                Task {
+                    await AppLogger.shared.log(
+                        .player,
+                        "NowPlaying synced for Haptics: isrc=\(isrc) rate=1.0 state=playing elapsed=\(elapsedSec)s dur=\(durSec)s"
+                    )
+                }
+            }
         }
     }
 

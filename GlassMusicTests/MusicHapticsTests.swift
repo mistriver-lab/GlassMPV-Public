@@ -79,8 +79,23 @@ final class MusicHapticsTests: XCTestCase {
         XCTAssertEqual(info[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String, "spotify:track:test-1")
         XCTAssertEqual(info[MPNowPlayingInfoPropertyDefaultPlaybackRate] as? Double, 1.0)
         XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1.0)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, false)
+        XCTAssertNotNil(info[MPMediaItemPropertyPersistentID] as? NSNumber)
         XCTAssertEqual(info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval, 265)
         XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? TimeInterval, 42)
+
+        let bufferingInfo = AudioPlayerManager.buildNowPlayingMetadata(
+            track: track,
+            duration: 265,
+            elapsed: 0,
+            isPlaying: true,
+            queueIndex: 0,
+            queueCount: 5,
+            resolvedISRC: "TWK970801412",
+            effectivePlaybackRate: 0.0
+        )
+        XCTAssertEqual(bufferingInfo[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0.0)
+        XCTAssertEqual(bufferingInfo[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, false)
 
         let zeroDurationInfo = AudioPlayerManager.buildNowPlayingMetadata(
             track: track,
@@ -93,5 +108,21 @@ final class MusicHapticsTests: XCTestCase {
         )
         XCTAssertNil(zeroDurationInfo[MPMediaItemPropertyPlaybackDuration])
         XCTAssertNil(zeroDurationInfo[MPNowPlayingInfoPropertyInternationalStandardRecordingCode])
+    }
+
+    func testParentheticalSubtitleCleanAndCoreScoreMatch() {
+        XCTAssertEqual(ArtistNormalizer.cleanTitleForSearch("柳叶笺（Original Version）"), "柳叶笺")
+        XCTAssertEqual(ArtistNormalizer.cleanTitleForSearch("Song (Official Audio)"), "Song")
+
+        let score = RealAudioService.score(
+            candidateTitle: "坠落那夜 - 火晚晴",
+            uploader: "火晚晴",
+            duration: 210,
+            expectedTitle: "坠落那夜（Falling）",
+            expectedArtist: "火晚晴 / Hugo",
+            expectedAlbum: "",
+            expectedDuration: 212
+        )
+        XCTAssertGreaterThanOrEqual(score, 0.70)
     }
 }

@@ -111,10 +111,7 @@ struct QishuiNativeHomeView: View {
     private func immersiveDiscoveryRadioCard(track: Track) -> some View {
         let isLiked = library.isLiked(track)
         return ZStack(alignment: .bottomLeading) {
-            ArtworkView(url: track.artworkURL, size: 320, cornerRadius: 22)
-                .frame(maxWidth: .infinity)
-                .frame(height: 248)
-                .clipped()
+            FlexibleArtworkView(url: track.artworkURL, cornerRadius: 22)
             LinearGradient(
                 colors: [Color.black.opacity(0.18), Color.black.opacity(0.55), Color.black.opacity(0.92)],
                 startPoint: .top,
@@ -296,9 +293,10 @@ struct QishuiNativeHomeView: View {
                             addSheetTrack = track
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -342,18 +340,19 @@ struct QishuiNativeHomeView: View {
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                ArtworkView(url: card.artworkURL, size: 136, cornerRadius: 14)
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                                ArtworkView(url: card.artworkURL, size: 142, cornerRadius: 12)
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                                 Text(TextDisplayConverter.display(card.title))
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                                 Text(card.subtitle)
-                                    .font(.caption2)
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .frame(width: 136, alignment: .leading)
+                            .frame(width: 142, alignment: .leading)
                         }
                         .buttonStyle(ScalePressButtonStyle())
                     }

@@ -66,7 +66,8 @@ enum AudioService {
     static func resolve(
         _ track: Track,
         excludingSources: Set<ResolvedSource> = [],
-        excludingExtensionChannels: Set<String> = []
+        excludingExtensionChannels: Set<String> = [],
+        isPrewarm: Bool = false
     ) async -> ResolvedAudio? {
         if let direct = track.directAudioURL, !excludingSources.contains(.custom) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: "direct")
@@ -181,7 +182,8 @@ enum AudioService {
                             track: track,
                             query: query,
                             resolvedVideoID: resolvedVideoID,
-                            excludingExtensionChannels: excludingExtensionChannels
+                            excludingExtensionChannels: excludingExtensionChannels,
+                            isPrewarm: isPrewarm
                         )
                     case .jsExtension(let extID):
                         return await withTimeout(seconds: 18.0, operation: {
@@ -212,7 +214,8 @@ enum AudioService {
         track: Track,
         query: String,
         resolvedVideoID: String?,
-        excludingExtensionChannels: Set<String> = []
+        excludingExtensionChannels: Set<String> = [],
+        isPrewarm: Bool = false
     ) async -> ResolvedAudio? {
         switch source {
         case .audioExtension:
@@ -276,7 +279,8 @@ enum AudioService {
                     expectedTitle: track.title,
                     expectedArtist: track.artist,
                     expectedDuration: track.duration,
-                    knownVideoID: resolvedVideoID
+                    knownVideoID: resolvedVideoID,
+                    isPrewarm: isPrewarm
                 )
             }) ?? nil
 
@@ -1364,9 +1368,14 @@ enum AudioService {
             candidates[key] = CandidateEntry(candidate: candidate, storedAt: Date())
         }
 
-        func cachedStream(for videoID: String, maxAge: TimeInterval = 1500) -> ResolvedAudio? {
+        func cachedStream(for videoID: String, maxAge: TimeInterval = 600) -> ResolvedAudio? {
             guard let entry = streams[videoID] else { return nil }
-            if Date().timeIntervalSince(entry.storedAt) > maxAge {
+            // WebKit progressive googlevideo URLs expire/drop rapidly behind proxies (~60s);
+            // cap their cache lifetime to 45s so track switches never hit stale -1005 hot-links.
+            let effectiveMaxAge = entry.audio.providerDetail.hasPrefix("yt-webkit:")
+                ? min(maxAge, 45)
+                : maxAge
+            if Date().timeIntervalSince(entry.storedAt) > effectiveMaxAge {
                 streams.removeValue(forKey: videoID)
                 return nil
             }
@@ -1430,7 +1439,8 @@ enum AudioService {
         expectedTitle: String = "",
         expectedArtist: String = "",
         expectedDuration: TimeInterval? = nil,
-        knownVideoID: String? = nil
+        knownVideoID: String? = nil,
+        isPrewarm: Bool = false
     ) async -> ResolvedAudio? {
         let queryCacheKey = "\(expectedTitle.lowercased())|\(expectedArtist.lowercased())|\(query.lowercased())"
         if let knownVideoID, !knownVideoID.isEmpty {
@@ -1438,7 +1448,7 @@ enum AudioService {
                 await AppLogger.shared.log(.audio, "YouTube stream cache hit \(knownVideoID)")
                 return cached
             }
-            if let audio = await innerTubeAudio(videoID: knownVideoID) {
+            if let audio = await innerTubeAudio(videoID: knownVideoID, isPrewarm: isPrewarm) {
                 let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
                 if alreadyValidated {
                     await youtubeResolveCache.storeStream(audio, for: knownVideoID)
@@ -1458,7 +1468,7 @@ enum AudioService {
                 await AppLogger.shared.log(.audio, "YouTube instant cache hit \(cachedVID) for '\(expectedTitle)'")
                 return cachedStream.withCandidateMetadata(cachedCand)
             }
-            if let audio = await innerTubeAudio(videoID: cachedVID) {
+            if let audio = await innerTubeAudio(videoID: cachedVID, isPrewarm: isPrewarm) {
                 let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
                 let isValid: Bool
                 if alreadyValidated {
@@ -1483,6 +1493,13 @@ enum AudioService {
         var searchQueries = [query]
         if !expectedTitle.isEmpty {
             let primaryArtist = ArtistNormalizer.primaryArtist(from: expectedArtist)
+            let strippedTitle = BilibiliAudioResolver.stripParentheticalSubtitle(ArtistNormalizer.cleanTitleForSearch(expectedTitle))
+            if !strippedTitle.isEmpty, strippedTitle != expectedTitle {
+                let strippedQ = ArtistNormalizer.audioSearchQuery(title: strippedTitle, artist: primaryArtist)
+                if !strippedQ.isEmpty && !searchQueries.contains(strippedQ) {
+                    searchQueries.append(strippedQ)
+                }
+            }
             if !primaryArtist.isEmpty, primaryArtist.lowercased() != expectedArtist.lowercased() {
                 let primaryQ = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: primaryArtist)
                 if !primaryQ.isEmpty && !searchQueries.contains(primaryQ) {
@@ -1490,13 +1507,13 @@ enum AudioService {
                 }
             }
             if let latin = ArtistNormalizer.preferredLatinArtistAlias(for: expectedArtist) {
-                let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: latin)
+                let alt = ArtistNormalizer.audioSearchQuery(title: strippedTitle.isEmpty ? expectedTitle : strippedTitle, artist: latin)
                 if !alt.isEmpty && !searchQueries.contains(alt) {
                     searchQueries.append(alt)
                 }
             } else {
                 for alias in expectedArtists where alias.lowercased() != expectedArtist.lowercased() && alias.unicodeScalars.allSatisfy({ $0.isASCII }) {
-                    let alt = ArtistNormalizer.audioSearchQuery(title: expectedTitle, artist: alias)
+                    let alt = ArtistNormalizer.audioSearchQuery(title: strippedTitle.isEmpty ? expectedTitle : strippedTitle, artist: alias)
                     if !alt.isEmpty && !searchQueries.contains(alt) {
                         searchQueries.append(alt)
                         break
@@ -1504,10 +1521,11 @@ enum AudioService {
                 }
             }
         }
-        if searchQueries.count > 3 {
-            searchQueries = Array(searchQueries.prefix(3))
+        if searchQueries.count > 4 {
+            searchQueries = Array(searchQueries.prefix(4))
         }
 
+        let strippedExpectedCore = BilibiliAudioResolver.stripParentheticalSubtitle(ArtistNormalizer.cleanTitleForSearch(expectedTitle))
         func filterQualified(_ batch: [AudioCandidate], minConfidence: Double, maxDurationDiff: TimeInterval) -> [AudioCandidate] {
             var out: [AudioCandidate] = []
             for cand in batch {
@@ -1521,9 +1539,14 @@ enum AudioService {
                     uploader: cand.artist,
                     expectedArtists: expectedArtists
                 )
+                let normCandTitle = RealAudioService.normalised(cand.title)
+                let normExpected = RealAudioService.normalised(expectedTitle)
+                let normCore = RealAudioService.normalised(strippedExpectedCore)
+                let titleMatched = (!normExpected.isEmpty && normCandTitle.contains(normExpected))
+                    || (!normCore.isEmpty && normCore.count >= 2 && normCandTitle.contains(normCore))
                 let strongTitleDurationMatch: Bool = {
                     guard let exp = expectedDuration, exp >= 40, let dur = cand.duration else { return false }
-                    return abs(dur - exp) <= 6 && RealAudioService.normalised(cand.title).contains(RealAudioService.normalised(expectedTitle))
+                    return abs(dur - exp) <= 8 && titleMatched
                 }()
                 guard artistOK || strongTitleDurationMatch else { continue }
                 out.append(cand)
@@ -1533,10 +1556,15 @@ enum AudioService {
 
         var scored: [AudioCandidate] = []
         var seenVideoIDs = Set<String>()
+        var rawYTMCount = 0
+        var rawYTCount = 0
+        var rawPool: [AudioCandidate] = []
 
         // Phase 1: Official YouTube Music Songs (WEB_REMIX) — clean Art Tracks with exact duration & metadata.
         for q in searchQueries {
             let batch = await searchYouTubeMusicCandidates(track: targetTrack, query: q)
+            rawYTMCount += batch.count
+            rawPool.append(contentsOf: batch)
             let qualified = filterQualified(batch, minConfidence: 0.45, maxDurationDiff: 25)
             for cand in qualified {
                 guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
@@ -1551,6 +1579,8 @@ enum AudioService {
         if scored.isEmpty && allowVideoFallback {
             for q in searchQueries {
                 let batch = await searchInnerTubeCandidates(track: targetTrack, query: q)
+                rawYTCount += batch.count
+                rawPool.append(contentsOf: batch)
                 let qualified = filterQualified(batch, minConfidence: 0.40, maxDurationDiff: 28)
                 for cand in qualified {
                     guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
@@ -1560,6 +1590,16 @@ enum AudioService {
             }
         } else if scored.isEmpty {
             await AppLogger.shared.log(.audio, "YouTube Music strict-song mode: no [YTM-Songs] match for '\(expectedTitle)', skipping [YT-Video] fallback")
+        }
+
+        // Phase 3: Relaxed rescue pass on already-fetched candidates for niche/indie tracks whose YouTube
+        // uploads carry slightly different duration/subtitle formatting (still blocks covers & instrumentals).
+        if scored.isEmpty && allowVideoFallback && !rawPool.isEmpty {
+            let relaxed = filterQualified(rawPool, minConfidence: 0.30, maxDurationDiff: 45)
+            for cand in relaxed {
+                guard let vid = cand.videoID, seenVideoIDs.insert(vid).inserted else { continue }
+                scored.append(cand)
+            }
         }
 
         scored.sort {
@@ -1580,6 +1620,10 @@ enum AudioService {
             let reason = allowVideoFallback
                 ? "未找到严格匹配的原唱音轨/视频"
                 : "未找到严格匹配的 YouTube Music 官方单曲（已关闭普通视频回退）"
+            await AppLogger.shared.log(
+                .audio,
+                "YouTube search 0 matched for '\(expectedTitle.isEmpty ? query : expectedTitle)' (queries=\(searchQueries.joined(separator: " | ")), rawYTM=\(rawYTMCount), rawYT=\(rawYTCount), videoFallback=\(allowVideoFallback))"
+            )
             await AudioDiagnosticsStore.shared.recordFailure(provider: "YouTube", reason: reason)
             if allowVideoFallback {
                 await MainActor.run {
@@ -1592,7 +1636,7 @@ enum AudioService {
             let matchedCandidate = idx < orderedCandidates.count ? orderedCandidates[idx] : nil
             let isYTM = matchedCandidate?.isYouTubeMusicSong ?? false
             let tag = isYTM ? "[YTM-Songs]" : "[YT-Video]"
-            if let audio = await innerTubeAudio(videoID: vid) {
+            if let audio = await innerTubeAudio(videoID: vid, isPrewarm: isPrewarm) {
                 // Skip redundant second HTTP probe for streams already validated/exempted by directPureAudioFastPath or YouTubeWebExtractor.
                 let alreadyValidated = audio.providerDetail.hasPrefix("yt-pure:") || audio.providerDetail.hasPrefix("yt-webkit:")
                 let isValid: Bool
@@ -1909,15 +1953,21 @@ enum AudioService {
         return nil
     }
 
-    private static func innerTubeAudio(videoID: String) async -> ResolvedAudio? {
+    private static func innerTubeAudio(videoID: String, isPrewarm: Bool = false) async -> ResolvedAudio? {
         // Scheme 1: Try non-SABR native pure-audio clients (ANDROID_VR / IOS / IOS_MUSIC) first with auto-cooldown.
         if let pureAudio = await directPureAudioFastPath(videoID: videoID) {
             await AudioDiagnosticsStore.shared.recordSuccess(provider: pureAudio.providerDetail)
             return pureAudio
         }
         // Primary fallback: native iOS silent WKWebView extractor (runs real YouTube JS / BotGuard / PoToken).
+        let webPriority: YouTubeWebExtractor.Priority = isPrewarm ? .prewarm : .playback
         let webStart = Date()
-        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(videoID: videoID, timeoutSeconds: 15.0, preferPureAudio: true) {
+        if let webAudio = await YouTubeWebExtractor.shared.extractAudio(
+            videoID: videoID,
+            timeoutSeconds: 11.5,
+            preferPureAudio: true,
+            priority: webPriority
+        ) {
             if !shouldSkipStreamProbe(for: webAudio) {
                 let verdict = await probePlayable(webAudio, expectedDuration: nil)
                 if verdict.isValid {
@@ -1937,9 +1987,10 @@ enum AudioService {
                 }
                 if let fallbackAudio = await YouTubeWebExtractor.shared.extractAudio(
                     videoID: videoID,
-                    timeoutSeconds: 12.0,
+                    timeoutSeconds: 9.5,
                     preferPureAudio: false,
-                    skipInitialFmt: true
+                    skipInitialFmt: true,
+                    priority: webPriority
                 ) {
                     if shouldSkipStreamProbe(for: fallbackAudio) {
                         await AudioDiagnosticsStore.shared.recordSuccess(provider: fallbackAudio.providerDetail)

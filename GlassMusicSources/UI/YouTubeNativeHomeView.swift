@@ -236,9 +236,9 @@ struct YouTubeNativeHomeView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             ZStack(alignment: .bottomTrailing) {
-                                ArtworkView(url: track.artworkURL, size: 108, cornerRadius: 8)
-                                    .frame(maxWidth: .infinity)
+                                FlexibleArtworkView(url: track.artworkURL, cornerRadius: 10)
                                     .aspectRatio(1, contentMode: .fit)
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                                 Image(systemName: "play.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(.white.opacity(0.92))
@@ -329,15 +329,16 @@ struct YouTubeNativeHomeView: View {
                                         addSheetTrack = track
                                     } label: {
                                         Image(systemName: "ellipsis")
-                                            .font(.caption)
+                                            .font(.subheadline)
                                             .foregroundStyle(.secondary)
-                                            .frame(width: 28, height: 28)
+                                            .frame(width: 40, height: 40)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .frame(width: 296)
+                        .frame(width: 316)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -414,18 +415,19 @@ struct YouTubeNativeHomeView: View {
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                ArtworkView(url: card.artworkURL, size: 152, cornerRadius: 10)
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                                ArtworkView(url: card.artworkURL, size: 142, cornerRadius: 12)
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
                                 Text(TextDisplayConverter.display(card.title))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                                 Text(card.subtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .frame(width: 152, alignment: .leading)
+                            .frame(width: 142, alignment: .leading)
                         }
                         .buttonStyle(ScalePressButtonStyle())
                     }

@@ -77,6 +77,8 @@ enum RealAudioService {
         let title = normalised(candidateTitle)
         let cleanExpectedTitle = ArtistNormalizer.cleanTitleForSearch(expectedTitle)
         let wantedTitle = normalised(cleanExpectedTitle.isEmpty ? expectedTitle : cleanExpectedTitle)
+        let strippedCoreRaw = BilibiliAudioResolver.stripParentheticalSubtitle(cleanExpectedTitle.isEmpty ? expectedTitle : cleanExpectedTitle)
+        let wantedCoreTitle = normalised(strippedCoreRaw)
         let wantedArtists = ArtistNormalizer.artistMatchAliases(for: expectedArtist)
             .map { normalised($0) }
             .filter { !$0.isEmpty }
@@ -85,16 +87,20 @@ enum RealAudioService {
 
         guard !title.isEmpty, !wantedTitle.isEmpty else { return 0.0 }
 
-        // 1. Strict Title Match (max 0.40) — prevents reverse-contains on short garbage titles.
+        // 1. Strict Title Match (max 0.40) — prevents reverse-contains on short garbage titles,
+        // while allowing bilingual parenthetical titles like "坠落那夜（Falling）" to match "坠落那夜".
         var titleScore = 0.0
         if title == wantedTitle {
             titleScore = 0.40
         } else if title.contains(wantedTitle) {
             titleScore = 0.35
+        } else if !wantedCoreTitle.isEmpty && wantedCoreTitle != wantedTitle && wantedCoreTitle.count >= 2 && (title == wantedCoreTitle || title.contains(wantedCoreTitle)) {
+            titleScore = title == wantedCoreTitle ? 0.36 : 0.32
         } else if wantedTitle.count >= 4, title.count >= max(3, Int(Double(wantedTitle.count) * 0.72)), wantedTitle.contains(title) {
             titleScore = 0.25
         } else {
-            let overlap = characterOverlapRatio(source: wantedTitle, target: title)
+            let effectiveWanted = (!wantedCoreTitle.isEmpty && wantedCoreTitle.count >= 2) ? wantedCoreTitle : wantedTitle
+            let overlap = characterOverlapRatio(source: effectiveWanted, target: title)
             if overlap >= 0.75 {
                 titleScore = 0.22
             } else {

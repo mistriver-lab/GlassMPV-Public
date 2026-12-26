@@ -310,10 +310,11 @@ enum NetEaseSyncPlugin {
         return results
     }
 
-    static func fetchPlaylistTracks(playlistID: String, cookie: String = "") async -> (name: String, tracks: [Track])? {
+    static func fetchPlaylistTracks(playlistID: String, cookie: String = "", maxTracks: Int? = nil) async -> (name: String, tracks: [Track])? {
         let trimmedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limitParam = maxTracks.map { min(max($0, 20), 1000) } ?? 1000
         let endpoints = [
-            "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=1000",
+            "https://music.163.com/api/v6/playlist/detail?id=\(playlistID)&n=\(limitParam)",
             "https://music.163.com/api/playlist/detail?id=\(playlistID)",
         ]
         for endpoint in endpoints {
@@ -343,7 +344,15 @@ enum NetEaseSyncPlugin {
 
                 // NetEase server frequently truncates `playlist.tracks` (e.g. 10/20/200 songs) while
                 // `playlist.trackIds` always holds the complete ordered song ID list.
-                let orderedIDs = (playlistObj.trackIds ?? []).compactMap(\.id)
+                // When `maxTracks` is supplied (e.g. home shelf cards), cap hydration to avoid fetching
+                // 1,300+ tracks on every home load.
+                let allOrderedIDs = (playlistObj.trackIds ?? []).compactMap(\.id)
+                let orderedIDs: [Int] = {
+                    if let maxTracks, allOrderedIDs.count > maxTracks {
+                        return Array(allOrderedIDs.prefix(maxTracks))
+                    }
+                    return allOrderedIDs
+                }()
                 let finalTracks: [Track]
                 if !orderedIDs.isEmpty {
                     let missingIDs = orderedIDs.filter { trackByID[$0] == nil }
@@ -362,7 +371,11 @@ enum NetEaseSyncPlugin {
                         )
                     }
                 } else {
-                    finalTracks = fallbackOrdered
+                    if let maxTracks, fallbackOrdered.count > maxTracks {
+                        finalTracks = Array(fallbackOrdered.prefix(maxTracks))
+                    } else {
+                        finalTracks = fallbackOrdered
+                    }
                 }
 
                 guard !finalTracks.isEmpty else { continue }
@@ -567,7 +580,7 @@ enum NetEaseSyncPlugin {
             return await withTaskGroup(of: (Int, NativeHomePlaylistCard?).self) { group in
                 for (idx, item) in list.prefix(5).enumerated() {
                     group.addTask {
-                        let detail = await fetchPlaylistTracks(playlistID: item.id, cookie: cookie)
+                        let detail = await fetchPlaylistTracks(playlistID: item.id, cookie: cookie, maxTracks: 50)
                         let tracks = Array((detail?.tracks ?? []).prefix(50))
                         guard !tracks.isEmpty else { return (idx, nil) }
                         let card = NativeHomePlaylistCard(
@@ -595,38 +608,70 @@ enum NetEaseSyncPlugin {
         return await (radarCards, ownedCards)
     }
 
-    /// Fetches NetEase homepage recommended playlists (`/api/personalized?limit=12`).
+    /// Fetches NetEase homepage recommended playlists (`/api/personalized`, with `/api/playlist/list` fallback).
     private static func fetchPersonalizedPlaylists(cookie: String, limit: Int = 10) async -> [NativeHomePlaylistCard] {
-        guard let url = URL(string: "https://music.163.com/api/personalized?limit=\(limit)") else { return [] }
-        var req = AudioService.request(url: url, timeout: 10)
-        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-        if !cookie.isEmpty {
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["result"] as? [[String: Any]] else {
-            return []
+        var summaries: [(id: String, name: String, subtitle: String, cover: URL?)] = []
+
+        if let url = URL(string: "https://music.163.com/api/personalized?limit=\(limit)") {
+            var req = AudioService.request(url: url, timeout: 8)
+            req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            if !cookie.isEmpty {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let list = root["result"] as? [[String: Any]] {
+                summaries = list.prefix(8).compactMap { item in
+                    guard let pid = item["id"].map({ "\($0)" }),
+                          let name = item["name"] as? String, !name.isEmpty else { return nil }
+                    let playCount = (item["playCount"] as? Double) ?? 0
+                    let countText: String = {
+                        if playCount >= 100_000_000 { return String(format: "%.1f亿播放", playCount / 100_000_000) }
+                        if playCount >= 10_000 { return "\(Int(playCount / 10_000))万播放" }
+                        return (item["copywriter"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "编辑推荐歌单"
+                    }()
+                    let cover = (item["picUrl"] as? String)?.replacingOccurrences(of: "http://", with: "https://")
+                    return (pid, name, countText, cover.flatMap(URL.init(string:)))
+                }
+            }
         }
 
-        let summaries: [(id: String, name: String, subtitle: String, cover: URL?)] = list.prefix(8).compactMap { item in
-            guard let pid = item["id"].map({ "\($0)" }),
-                  let name = item["name"] as? String, !name.isEmpty else { return nil }
-            let playCount = (item["playCount"] as? Double) ?? 0
-            let countText: String = {
-                if playCount >= 100_000_000 { return String(format: "%.1f亿播放", playCount / 100_000_000) }
-                if playCount >= 10_000 { return "\(Int(playCount / 10_000))万播放" }
-                return (item["copywriter"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "编辑推荐歌单"
-            }()
-            let cover = (item["picUrl"] as? String)?.replacingOccurrences(of: "http://", with: "https://")
-            return (pid, name, countText, cover.flatMap(URL.init(string:)))
+        // Fallback to hot playlist plaza when `/api/personalized` is empty/rate-limited overseas
+        if summaries.isEmpty,
+           let url = URL(string: "https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order=hot&limit=\(limit)&offset=0") {
+            var req = AudioService.request(url: url, timeout: 8)
+            req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            if !cookie.isEmpty {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let list = root["playlists"] as? [[String: Any]] {
+                summaries = list.prefix(8).compactMap { item in
+                    guard let pid = item["id"].map({ "\($0)" }),
+                          let name = item["name"] as? String, !name.isEmpty else { return nil }
+                    let playCount = (item["playCount"] as? Double) ?? 0
+                    let countText: String = {
+                        if playCount >= 100_000_000 { return String(format: "%.1f亿播放", playCount / 100_000_000) }
+                        if playCount >= 10_000 { return "\(Int(playCount / 10_000))万播放" }
+                        return "热门精选歌单"
+                    }()
+                    let cover = (item["coverImgUrl"] as? String)?.replacingOccurrences(of: "http://", with: "https://")
+                    return (pid, name, countText, cover.flatMap(URL.init(string:)))
+                }
+            }
         }
+
+        guard !summaries.isEmpty else { return [] }
 
         return await withTaskGroup(of: (Int, NativeHomePlaylistCard?).self) { group in
             for (idx, item) in summaries.enumerated() {
                 group.addTask {
-                    let detail = await fetchPlaylistTracks(playlistID: item.id, cookie: cookie)
+                    let detail = await fetchPlaylistTracks(playlistID: item.id, cookie: cookie, maxTracks: 40)
                     let tracks = Array((detail?.tracks ?? []).prefix(40))
                     guard !tracks.isEmpty else { return (idx, nil) }
                     return (idx, NativeHomePlaylistCard(
@@ -693,14 +738,14 @@ enum NetEaseSyncPlugin {
         async let personalFMTask: [Track] = isSignedIn ? fetchPersonalFM(cookie: cookie) : []
         async let accountCardsTask: (radar: [NativeHomePlaylistCard], owned: [NativeHomePlaylistCard]) = isSignedIn ? fetchAccountHomeCards(cookie: cookie) : ([], [])
         async let personalizedTask = fetchPersonalizedPlaylists(cookie: cookie, limit: 10)
-        async let hotTask = fetchPlaylistTracks(playlistID: "3778678", cookie: cookie)
-        async let newTask = fetchPlaylistTracks(playlistID: "3779629", cookie: cookie)
-        async let surgeTask = fetchPlaylistTracks(playlistID: "19723756", cookie: cookie)
-        async let origTask = fetchPlaylistTracks(playlistID: "2884035", cookie: cookie)
-        async let rapTask = fetchPlaylistTracks(playlistID: "991319590", cookie: cookie)
-        async let edmTask = fetchPlaylistTracks(playlistID: "1978921795", cookie: cookie)
-        async let westernTask = fetchPlaylistTracks(playlistID: "2809513713", cookie: cookie)
-        async let acgTask = fetchPlaylistTracks(playlistID: "71385702", cookie: cookie)
+        async let hotTask = fetchPlaylistTracks(playlistID: "3778678", cookie: cookie, maxTracks: 60)
+        async let newTask = fetchPlaylistTracks(playlistID: "3779629", cookie: cookie, maxTracks: 60)
+        async let surgeTask = fetchPlaylistTracks(playlistID: "19723756", cookie: cookie, maxTracks: 60)
+        async let origTask = fetchPlaylistTracks(playlistID: "2884035", cookie: cookie, maxTracks: 60)
+        async let rapTask = fetchPlaylistTracks(playlistID: "991319590", cookie: cookie, maxTracks: 50)
+        async let edmTask = fetchPlaylistTracks(playlistID: "1978921795", cookie: cookie, maxTracks: 50)
+        async let westernTask = fetchPlaylistTracks(playlistID: "2809513713", cookie: cookie, maxTracks: 50)
+        async let acgTask = fetchPlaylistTracks(playlistID: "71385702", cookie: cookie, maxTracks: 50)
 
         let (dailyRec, personalFM, accountResult, personalizedCards) = await (dailyRecTask, personalFMTask, accountCardsTask, personalizedTask)
         let radarCards = accountResult.radar
@@ -1437,17 +1482,20 @@ enum QishuiSyncPlugin {
         async let personalTask: [(id: String, name: String, tracks: [Track])] = isSignedIn
             ? fetchPersonalPlaylists(cookie: cookie)
             : []
-        // Use live daily-updated charts instead of static iTunes keyword searches so content updates in real time.
-        async let douyinTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2250011882")
-        async let surgeTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "19723756")
-        async let newTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3779629")
-        async let netHotTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "6723173524")
-        async let hotTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3778678")
-        async let origTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2884035")
+        // Use live daily-updated charts with capped track hydration so Qishui loads fast and stays rich.
+        async let douyinTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2250011882", maxTracks: 35)
+        async let surgeTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "19723756", maxTracks: 30)
+        async let newTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3779629", maxTracks: 30)
+        async let netHotTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "6723173524", maxTracks: 30)
+        async let hotTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "3778678", maxTracks: 30)
+        async let origTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "2884035", maxTracks: 30)
+        async let edmTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "1978921795", maxTracks: 30)
+        async let rapTask = NetEaseSyncPlugin.fetchPlaylistTracks(playlistID: "991319590", maxTracks: 30)
 
         let personalPlaylists = await personalTask
         let (douyin, surge, newPl) = await (douyinTask, surgeTask, newTask)
         let (netHot, hot, orig) = await (netHotTask, hotTask, origTask)
+        let (edm, rap) = await (edmTask, rapTask)
 
         let accountCards: [NativeHomePlaylistCard] = personalPlaylists.prefix(6).compactMap { pl in
             guard !pl.tracks.isEmpty else { return nil }
@@ -1469,6 +1517,8 @@ enum QishuiSyncPlugin {
         let netHotTracks = Array((netHot?.tracks ?? []).prefix(25))
         let hotTracks = Array((hot?.tracks ?? []).prefix(25))
         let origTracks = Array((orig?.tracks ?? []).prefix(25))
+        let edmTracks = Array((edm?.tracks ?? []).prefix(25))
+        let rapTracks = Array((rap?.tracks ?? []).prefix(25))
 
         var cards: [NativeHomePlaylistCard] = []
         if !douyinTracks.isEmpty {
@@ -1540,6 +1590,41 @@ enum QishuiSyncPlugin {
             ))
         }
 
+        var radioCards: [NativeHomePlaylistCard] = []
+        if !edmTracks.isEmpty {
+            radioCards.append(NativeHomePlaylistCard(
+                id: "qishui:edm",
+                title: "节拍电音漫游",
+                subtitle: "律动与氛围电子精选",
+                artworkURL: edmTracks.first?.artworkURL,
+                tracks: edmTracks,
+                remoteSource: "netease",
+                remoteID: "1978921795"
+            ))
+        }
+        if !rapTracks.isEmpty {
+            radioCards.append(NativeHomePlaylistCard(
+                id: "qishui:rap",
+                title: "中文说唱潮流",
+                subtitle: "热门 Hip-Hop 单曲",
+                artworkURL: rapTracks.first?.artworkURL,
+                tracks: rapTracks,
+                remoteSource: "netease",
+                remoteID: "991319590"
+            ))
+        }
+        if !origTracks.isEmpty {
+            radioCards.append(NativeHomePlaylistCard(
+                id: "qishui:indie",
+                title: "深夜独立原声",
+                subtitle: "宝藏音乐人新声电台",
+                artworkURL: origTracks.dropFirst().first?.artworkURL ?? origTracks.first?.artworkURL,
+                tracks: origTracks,
+                remoteSource: "netease",
+                remoteID: "2884035"
+            ))
+        }
+
         let accountTracks = accountCards.flatMap(\.tracks)
         let primary = !accountTracks.isEmpty
             ? Array((accountTracks.prefix(18) + douyinTracks.prefix(10)))
@@ -1563,6 +1648,9 @@ enum QishuiSyncPlugin {
         }
         if !sceneCards.isEmpty {
             shelves.append(NativeHomeShelf(id: "qishui:scenes", title: "实时分类榜单", cards: sceneCards))
+        }
+        if !radioCards.isEmpty {
+            shelves.append(NativeHomeShelf(id: "qishui:radios", title: "风格电台推荐", cards: radioCards))
         }
         let shortcuts = accountCards.isEmpty ? Array((cards + sceneCards).prefix(4)) : Array((accountCards + cards).prefix(6))
         await AppLogger.shared.log(.home, "Qishui fetchNativeHomeFeed done: accountCards=\(accountCards.count) shelves=\(shelves.count) daily=\(primary.count)")
@@ -1934,6 +2022,29 @@ enum YouTubeSyncPlugin {
                         ))
                     }
                 }
+            } else if let twoRow = dict["musicTwoRowItemRenderer"] as? [String: Any] {
+                let nav = twoRow["navigationEndpoint"] as? [String: Any]
+                let vid = (nav?["watchEndpoint"] as? [String: Any])?["videoId"] as? String
+                    ?? (((twoRow["thumbnailOverlay"] as? [String: Any])?["musicItemThumbnailOverlayRenderer"] as? [String: Any])?["content"] as? [String: Any])
+                        .flatMap { ($0["musicPlayButtonRenderer"] as? [String: Any])?["playNavigationEndpoint"] as? [String: Any] }
+                        .flatMap { ($0["watchEndpoint"] as? [String: Any])?["videoId"] as? String }
+                if let vid, !vid.isEmpty, seen.insert(vid).inserted {
+                    let titleRuns = (twoRow["title"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+                    let title = titleRuns.compactMap { $0["text"] as? String }.joined()
+                    let subRuns = (twoRow["subtitle"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+                    let artist = subRuns.compactMap { $0["text"] as? String }.joined()
+                    let thumb = (((twoRow["thumbnailRenderer"] as? [String: Any])?["musicThumbnailRenderer"] as? [String: Any])?["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
+                    let artStr = (thumb?.last?["url"] as? String) ?? "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg"
+                    if !title.isEmpty {
+                        tracks.append(Track(
+                            id: "yt:\(vid)",
+                            title: title,
+                            artist: artist.isEmpty ? "YouTube Music" : artist,
+                            album: "YouTube Music",
+                            artworkURL: URL(string: artStr)
+                        ))
+                    }
+                }
             }
             for (_, v) in dict {
                 collectMusicHomeItems(in: v, into: &tracks, seen: &seen, limit: limit)
@@ -2000,10 +2111,14 @@ enum YouTubeSyncPlugin {
         let personal = await personalTask
         let personalTracks = personal.quickPicks.isEmpty ? personal.listenAgain : personal.quickPicks
         var (mv, cpop, global, jk) = await (mvTask, cpopTask, globalTask, jkTask)
-        if mv.isEmpty { mv = await fetchMusicSearchTracks(query: "Official Music Video 热门 MV", limit: 20) }
-        if cpop.isEmpty { cpop = await fetchMusicSearchTracks(query: "华语流行 官方MV Official Audio", limit: 18) }
-        if global.isEmpty { global = await fetchMusicSearchTracks(query: "Billboard Hot Official Audio", limit: 18) }
-        if jk.isEmpty { jk = await fetchMusicSearchTracks(query: "J-POP K-POP Official MV", limit: 18) }
+        // Run fallback queries concurrently instead of sequentially (saves up to 8-10s on cold loads).
+        if mv.isEmpty || cpop.isEmpty || global.isEmpty || jk.isEmpty {
+            async let mvFB: [Track] = mv.isEmpty ? fetchMusicSearchTracks(query: "Official Music Video 热门 MV", limit: 20) : mv
+            async let cpopFB: [Track] = cpop.isEmpty ? fetchMusicSearchTracks(query: "华语流行 官方MV Official Audio", limit: 18) : cpop
+            async let globalFB: [Track] = global.isEmpty ? fetchMusicSearchTracks(query: "Billboard Hot Official Audio", limit: 18) : global
+            async let jkFB: [Track] = jk.isEmpty ? fetchMusicSearchTracks(query: "J-POP K-POP Official MV", limit: 18) : jk
+            (mv, cpop, global, jk) = await (mvFB, cpopFB, globalFB, jkFB)
+        }
         let entries: [(id: String, title: String, subtitle: String, tracks: [Track])] = [
             ("yt:mv", "热门官方 MV", "全球热播音乐视频", mv),
             ("yt:cpop", "华语流行精选", "华语歌手官方音源", cpop),
