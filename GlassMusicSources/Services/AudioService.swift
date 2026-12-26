@@ -405,10 +405,17 @@ enum AudioService {
         return false
     }
 
-    /// Returns a score adjustment: negative penalty for covers/instrumentals, small positive bonus for official/lossless tags.
+    /// Returns a score adjustment: negative penalty for covers/instrumentals/version mismatches, small positive bonus for official/lossless tags.
     static func originalityAdjustment(candidateTitle: String, expectedTitle: String) -> Double {
         if isLikelyNonOriginal(candidateTitle: candidateTitle, expectedTitle: expectedTitle) {
             return -0.45
+        }
+        let parsedCand = RecordingTitle.parse(candidateTitle)
+        let parsedExp = RecordingTitle.parse(expectedTitle)
+        let unexpectedDeriv = parsedCand.qualifiers.filter(\.isDerivativeVersion)
+            .subtracting(parsedExp.qualifiers.filter(\.isDerivativeVersion))
+        if !unexpectedDeriv.isEmpty {
+            return -0.42
         }
         let cand = candidateTitle.lowercased()
         for kw in originalBonusKeywords where cand.contains(kw) {

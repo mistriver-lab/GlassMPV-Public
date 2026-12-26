@@ -1622,65 +1622,87 @@ private struct AlternativeSourcesSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            List {
+                Section("当前音源与播放策略") {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(player.resolvedSource != nil ? Color.white : Color.secondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(player.resolvedSource?.label ?? (player.isResolving ? "正在自动匹配最优音源…" : "尚未解析"))
+                                .font(.subheadline.bold())
+                            if let title = player.currentSourceTitle, !title.isEmpty {
+                                Text("\(title)\(player.currentSourceArtist.map { " · \($0)" } ?? "")")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .lineLimit(2)
+                            }
+                            Text(player.resolvedProviderDetail ?? "按已启用扩展优先级自动解析，异常时无缝回退")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if PinnedSourceStore.pinned(for: track) != nil {
+                            Button {
+                                PinnedSourceStore.unpin(for: track)
+                                Task { await player.retryCurrentTrack(preservingPosition: true) }
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "pin.slash.fill")
+                                    Text("取消锁定")
+                                }
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white, in: Capsule())
+                                .foregroundStyle(Color.black)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                Task { await player.retryCurrentTrack(preservingPosition: true) }
+                                dismiss()
+                            } label: {
+                                Text("重连当前进度")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.white.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Toggle(isOn: $player.autoStallFallbackEnabled) {
+                            Label("播中卡顿自动换源", systemImage: "bolt.horizontal.circle")
+                                .font(.caption.weight(.medium))
+                        }
+                        .tint(Color(red: 0.96, green: 0.24, blue: 0.44))
+                    }
+                }
+
                 if isLoading && candidates.isEmpty {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在并发搜索 Bilibili / 网易云 / YouTube 候选音源…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    Section("候选音源") {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在并发搜索 Bilibili / 网易云 / YouTube 候选音源…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
                     }
                 } else if candidates.isEmpty {
-                    Text("未找到可用的替代音源，请检查网络或代理设置。")
-                        .foregroundStyle(.secondary)
-                        .padding()
+                    Section("候选音源") {
+                        Text("未找到可用的替代音源，请检查网络或扩展设置。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
-                    List {
-                        Section("当前正在播放的音源") {
-                            HStack(spacing: 12) {
-                                Image(systemName: "waveform.circle.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(player.resolvedSource != nil ? Color.white : Color.secondary)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(player.resolvedSource?.label ?? (player.isResolving ? "正在自动匹配最优音源…" : "尚未解析"))
-                                        .font(.subheadline.bold())
-                                    if let title = player.currentSourceTitle, !title.isEmpty {
-                                        Text("\(title)\(player.currentSourceArtist.map { " · \($0)" } ?? "")")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.white.opacity(0.9))
-                                            .lineLimit(2)
-                                    }
-                                    Text(player.resolvedProviderDetail ?? "默认优先 YouTube Music，失败时自动切换 Bilibili / 网易云")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if PinnedSourceStore.pinned(for: track) != nil {
-                                    Button {
-                                        PinnedSourceStore.unpin(for: track)
-                                        Task { await player.retryCurrentTrack() }
-                                        dismiss()
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "pin.slash.fill")
-                                            Text("取消锁定")
-                                        }
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.white, in: Capsule())
-                                        .foregroundStyle(Color.black)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(12)
-                            .liquidGlassCard(cornerRadius: 16)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                        }
+                    Section("候选音源（点击立即切换并锁定）") {
                         if isLoading {
                             HStack(spacing: 10) {
                                 ProgressView()
@@ -1766,13 +1788,13 @@ private struct AlternativeSourcesSheet: View {
                             .listRowBackground(Color.clear)
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.clear)
-            .navigationTitle("切换音源")
+            .navigationTitle("音源与播放控制")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {

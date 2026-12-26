@@ -12,8 +12,8 @@ struct PluginsCenterView: View {
         var navigationTitle: String {
             switch self {
             case .accounts: return "账号与喜欢同步"
-            case .extensions: return "音源与扩展中心"
-            case .cloud: return "云同步与缓存"
+            case .extensions: return "播放音源与扩展"
+            case .cloud: return "云同步与缓存维护"
             }
         }
     }
@@ -31,6 +31,7 @@ struct PluginsCenterView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @StateObject private var accounts = AccountSyncManager.shared
     @StateObject private var extensions = GlassExtensionManager.shared
+    @StateObject private var storageBudget = StorageBudgetManager.shared
     @Environment(\.openURL) private var openURL
 
     @State private var selectedTab: CenterTab = .accounts
@@ -39,21 +40,23 @@ struct PluginsCenterView: View {
     @State private var repoURLInput: String = ""
     @State private var pinnedCount: Int = PinnedSourceStore.allPinned().count
     @State private var statusBanner: String?
+    @State private var navigateToExtensions = false
+    @State private var navigateToAccounts = false
+
+    private var activeStatusMessage: String? {
+        switch selectedTab {
+        case .accounts:
+            return statusBanner ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage
+        case .extensions:
+            return statusBanner ?? extensions.statusMessage
+        case .cloud:
+            return statusBanner
+        }
+    }
 
     var body: some View {
         List {
-            Section {
-                Picker("管理视图", selection: $selectedTab) {
-                    ForEach(CenterTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                .listRowBackground(Color.clear)
-            }
-
-            if let msg = statusBanner ?? extensions.statusMessage ?? accounts.syncStatusMessage ?? plugins.syncStatusMessage {
+            if let msg = activeStatusMessage {
                 Section {
                     HStack(spacing: 10) {
                         if plugins.isSyncing || accounts.isSyncing || extensions.isWorking {
@@ -78,6 +81,12 @@ struct PluginsCenterView: View {
             }
         }
         .navigationTitle(selectedTab.navigationTitle)
+        .navigationDestination(isPresented: $navigateToExtensions) {
+            PluginsCenterView(initialTab: .extensions)
+        }
+        .navigationDestination(isPresented: $navigateToAccounts) {
+            PluginsCenterView(initialTab: .accounts)
+        }
         .sheet(item: $loginPlatform) { platform in
             WebLoginSheet(
                 platform: platform,
@@ -136,6 +145,9 @@ struct PluginsCenterView: View {
         .onAppear {
             accounts.refreshAuthStates()
             pinnedCount = PinnedSourceStore.allPinned().count
+            if selectedTab == .cloud {
+                Task { _ = await storageBudget.refreshUsage() }
+            }
             if !didSelectInitialTab {
                 didSelectInitialTab = true
                 if let explicit = initialTab {
@@ -192,13 +204,13 @@ struct PluginsCenterView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("尚未安装平台扩展")
                                 .font(.subheadline.weight(.semibold))
-                            Text("纯空壳模式下，请先在「扩展」标签安装对应平台扩展（网易云、QQ音乐、汽水音乐、Spotify、YouTube、Bilibili），再在此登录管理账号。")
+                            Text("纯空壳模式下，请先前往「播放音源与扩展」安装对应平台扩展（网易云、QQ音乐、汽水音乐、Spotify、YouTube、Bilibili），再在此登录管理账号。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     Button {
-                        selectedTab = .extensions
+                        navigateToExtensions = true
                     } label: {
                         Label("前往扩展中心安装平台扩展", systemImage: "arrow.right.circle.fill")
                             .font(.caption.weight(.semibold))
@@ -218,7 +230,7 @@ struct PluginsCenterView: View {
                 Text("已启用平台账号（\(extensions.enabledLoginPlatforms.count)）")
                 Spacer()
                 Button("管理平台扩展") {
-                    selectedTab = .extensions
+                    navigateToExtensions = true
                 }
                 .font(.caption.weight(.semibold))
                 .textCase(nil)
@@ -649,7 +661,7 @@ struct PluginsCenterView: View {
                            ext.isCatalogEnabled {
                             Button(isSignedIn(platform) ? "已登录" : "去登录") {
                                 if isSignedIn(platform) {
-                                    selectedTab = .accounts
+                                    navigateToAccounts = true
                                 } else {
                                     loginPlatform = platform
                                 }
@@ -878,7 +890,42 @@ struct PluginsCenterView: View {
             Text("专为无签自签 IPA 打造，无需 iCloud 付费容器即可跨设备双向同步所有歌单、红心收藏与黑名单。")
         }
 
-        Section("音源缓存维护") {
+        Section {
+            storageCapacitySummaryRow
+
+            Picker("自动缓存上限", selection: $storageBudget.cacheBudgetMB) {
+                ForEach(StorageBudgetManager.budgetOptionsMB, id: \.self) { mb in
+                    Text(mb == 0 ? "不限制" : (mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"))
+                        .tag(mb)
+                }
+            }
+            .onChange(of: storageBudget.cacheBudgetMB) { _, _ in
+                Task {
+                    let reclaimed = await storageBudget.enforceBudgetIfNeeded()
+                    if reclaimed > 0 {
+                        statusBanner = "已按新预算自动清理 \(StorageLimitPlanner.formatBytes(reclaimed))"
+                    }
+                }
+            }
+
+            Button(role: .destructive) {
+                Task {
+                    let reclaimed = await storageBudget.clearEvictableCaches()
+                    statusBanner = reclaimed > 0
+                        ? "已清理封面、网络与日志缓存，释放 \(StorageLimitPlanner.formatBytes(reclaimed))"
+                        : "当前无需清理（可清理缓存为 0）"
+                }
+            } label: {
+                HStack {
+                    Label("一键清理可回收缓存（保留离线下载）", systemImage: "trash")
+                    Spacer()
+                    Text(StorageLimitPlanner.formatBytes(storageBudget.snapshot.evictableBytes))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(storageBudget.isBusy || storageBudget.snapshot.evictableBytes == 0)
+
             if pinnedCount > 0 {
                 Button(role: .destructive) {
                     PinnedSourceStore.clearAll()
@@ -895,6 +942,66 @@ struct PluginsCenterView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("存储预算与缓存维护")
+        } footer: {
+            Text("超出缓存上限时会自动按最久未用（LRU）淘汰封面与网络缓存；手动下载的离线歌曲永久受保护，不会被自动清理。")
+        }
+    }
+
+    @ViewBuilder
+    private var storageCapacitySummaryRow: some View {
+        let snap = storageBudget.snapshot
+        let denom = max(Double(snap.totalBytes), Double(max(storageBudget.limitBytes, 1)))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("本地空间占用")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(StorageLimitPlanner.formatBytes(snap.totalBytes))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let artW = CGFloat(Double(snap.artworkBytes) / denom) * w
+                let netW = CGFloat(Double(snap.urlCacheBytes + snap.logBytes) / denom) * w
+                let dlW = CGFloat(Double(snap.downloadBytes) / denom) * w
+                HStack(spacing: 2) {
+                    if artW > 0 {
+                        Rectangle().fill(Color.pink).frame(width: max(4, artW))
+                    }
+                    if netW > 0 {
+                        Rectangle().fill(Color.blue).frame(width: max(4, netW))
+                    }
+                    if dlW > 0 {
+                        Rectangle().fill(Color.green).frame(width: max(4, dlW))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.08))
+                .clipShape(Capsule())
+            }
+            .frame(height: 8)
+
+            HStack(spacing: 12) {
+                storageLegendDot(color: .pink, title: "封面", bytes: snap.artworkBytes)
+                storageLegendDot(color: .blue, title: "网络/日志", bytes: snap.urlCacheBytes + snap.logBytes)
+                storageLegendDot(color: .green, title: "下载", bytes: snap.downloadBytes)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func storageLegendDot(color: Color, title: String, bytes: Int64) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text("\(title) \(StorageLimitPlanner.formatBytes(bytes))")
+                .monospacedDigit()
         }
     }
 

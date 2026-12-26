@@ -131,16 +131,25 @@ final class AudioPlayerManager: ObservableObject {
 
     /// Lyrics sync offset in seconds, adjustable in +/-0.5s steps from the UI.
     @AppStorage("GlassMusic.lyricsOffset") var lyricsOffset: Double = 0
+    /// Smooth track-transition fade duration in seconds (0 = default crisp 0.18s anti-pop ramp).
+    @AppStorage("GlassMusic.crossfadeDuration") var crossfadeDuration: Double = 0
+    /// Automatically switch to the next fallback source (preserving position) on repeated/sustained mid-stream stalls.
+    @AppStorage("GlassMusic.autoStallFallback") var autoStallFallbackEnabled: Bool = true
 
     private let player = AVPlayer()
     private var finishObserver: NSObjectProtocol?
     private var failToEndObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
+    private var timeControlStatusObservation: NSKeyValueObservation?
     private var activeAssetLoader: BilibiliDashAssetLoader?
     private var volumeFadeTask: Task<Void, Never>?
+    private let stallDetector = PlaybackStallDetector()
+    private var midStreamStallTask: Task<Void, Never>?
+    private var stablePlaybackResetTask: Task<Void, Never>?
     private let sessionStorageKey = "GlassMusic.playbackSession.v1"
 
     private struct PlaybackSessionSnapshot: Codable {
@@ -242,11 +251,21 @@ final class AudioPlayerManager: ObservableObject {
         durationTask = nil
         playbackWatchdogTask?.cancel()
         playbackWatchdogTask = nil
+        midStreamStallTask?.cancel()
+        midStreamStallTask = nil
+        stablePlaybackResetTask?.cancel()
+        stablePlaybackResetTask = nil
     }
 
     private func detachCurrentPlayerItem() {
         statusObservation?.invalidate()
         statusObservation = nil
+        timeControlStatusObservation?.invalidate()
+        timeControlStatusObservation = nil
+        midStreamStallTask?.cancel()
+        midStreamStallTask = nil
+        stablePlaybackResetTask?.cancel()
+        stablePlaybackResetTask = nil
         if let observer = finishObserver {
             NotificationCenter.default.removeObserver(observer)
             finishObserver = nil
@@ -254,6 +273,10 @@ final class AudioPlayerManager: ObservableObject {
         if let observer = failToEndObserver {
             NotificationCenter.default.removeObserver(observer)
             failToEndObserver = nil
+        }
+        if let observer = stalledObserver {
+            NotificationCenter.default.removeObserver(observer)
+            stalledObserver = nil
         }
         player.pause()
         player.currentItem?.asset.cancelLoading()
@@ -744,6 +767,54 @@ final class AudioPlayerManager: ObservableObject {
         item.preferredForwardBufferDuration = 8.0
         player.automaticallyWaitsToMinimizeStalling = true
         pendingResumeAt = resumeAt
+        stallDetector.resetForNewTrack(gracePeriod: 4.0)
+        if allowAutoFallback && autoStallFallbackEnabled && resolved.source != .local && resolved.source != .demo {
+            stalledObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemPlaybackStalled,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == generation,
+                          self.player.currentItem === item, self.isPlaying else { return }
+                    await self.handleMidStreamStallSignal(
+                        generation: generation,
+                        source: resolved.source,
+                        allowAutoFallback: allowAutoFallback
+                    )
+                }
+            }
+            timeControlStatusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+                let status = observedPlayer.timeControlStatus
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == generation,
+                          self.player.currentItem === item else { return }
+                    if status == .waitingToPlayAtSpecifiedRate && self.isPlaying && self.currentTime() >= 0.5 {
+                        await self.handleMidStreamStallSignal(
+                            generation: generation,
+                            source: resolved.source,
+                            allowAutoFallback: allowAutoFallback
+                        )
+                    } else if status == .playing {
+                        self.midStreamStallTask?.cancel()
+                        self.midStreamStallTask = nil
+                        self.stallDetector.notePlayingTick()
+                        self.stablePlaybackResetTask?.cancel()
+                        let resetSeconds = self.stallDetector.configuration.stableResetDuration
+                        self.stablePlaybackResetTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: UInt64(resetSeconds * 1_000_000_000))
+                            guard !Task.isCancelled, let self,
+                                  self.loadGeneration == generation,
+                                  self.player.timeControlStatus == .playing else { return }
+                            let cleared = self.stallDetector.notePlayingTick()
+                            if cleared > 0 {
+                                await AppLogger.shared.log(.player, "连续流畅播放 \(Int(resetSeconds))s，已清零卡顿计数（\(cleared)）")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .readyToPlay {
                 Task { @MainActor [weak self] in
@@ -870,7 +941,9 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
-        fadePlayerVolume(from: 0.15, to: 1.0, duration: 0.18)
+        let fadeDuration = crossfadeDuration > 0 ? min(crossfadeDuration, 5.0) : 0.18
+        let targetVol = targetVolume(for: resolved.source)
+        fadePlayerVolume(from: crossfadeDuration > 0 ? 0.02 : min(0.15, targetVol), to: targetVol, duration: fadeDuration)
         player.play()
         isPlaying = true
         isResolving = false
@@ -948,6 +1021,9 @@ final class AudioPlayerManager: ObservableObject {
         let nominalVolume = targetVolume(for: resolvedSource)
         if isPlaying {
             isPlaying = false
+            stallDetector.notePaused()
+            midStreamStallTask?.cancel()
+            midStreamStallTask = nil
             fadePlayerVolume(from: player.volume, to: 0.0, duration: 0.09) { [weak self] in
                 guard let self, !self.isPlaying else { return }
                 self.player.pause()
@@ -956,6 +1032,7 @@ final class AudioPlayerManager: ObservableObject {
             savePlaybackSession()
         } else if player.currentItem != nil {
             activateAudioSession()
+            stallDetector.noteResumed()
             fadePlayerVolume(from: min(0.15, nominalVolume), to: nominalVolume, duration: 0.14)
             player.play()
             isPlaying = true
@@ -1178,6 +1255,9 @@ final class AudioPlayerManager: ObservableObject {
         if duration > 30, clamped > duration * 0.8 {
             userDidSeekNearEnd = true
         }
+        stallDetector.noteSeek()
+        midStreamStallTask?.cancel()
+        midStreamStallTask = nil
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: time)
         updateNowPlaying()
@@ -1501,14 +1581,64 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func handleMidStreamStallSignal(
+        generation: Int,
+        source: AudioService.ResolvedSource,
+        allowAutoFallback: Bool
+    ) async {
+        guard generation == loadGeneration, allowAutoFallback else { return }
+        stablePlaybackResetTask?.cancel()
+        let outcome = stallDetector.recordStallEvent()
+        switch outcome {
+        case .ignoredInGracePeriod:
+            return
+        case .recorded(let count, let threshold):
+            await AppLogger.shared.log(.player, "播中缓冲卡顿（\(source.label)）：\(count)/\(threshold)")
+            midStreamStallTask?.cancel()
+            let timeout = stallDetector.configuration.singleStallTimeout
+            midStreamStallTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      self.loadGeneration == generation,
+                      self.isPlaying,
+                      self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                if case .shouldFallback(let reason) = self.stallDetector.recordSustainedStallTimeout() {
+                    let resumePos = self.currentTime() > 1 ? self.currentTime() : nil
+                    await self.handleItemFailed(
+                        generation: generation,
+                        source: source,
+                        reason: reason,
+                        allowAutoFallback: allowAutoFallback,
+                        resumeAt: resumePos
+                    )
+                }
+            }
+        case .shouldFallback(let reason):
+            midStreamStallTask?.cancel()
+            midStreamStallTask = nil
+            let resumePos = currentTime() > 1 ? currentTime() : nil
+            await handleItemFailed(
+                generation: generation,
+                source: source,
+                reason: reason,
+                allowAutoFallback: allowAutoFallback,
+                resumeAt: resumePos
+            )
+        }
+    }
+
     private func handleItemFailed(
         generation: Int,
         source: AudioService.ResolvedSource,
         reason: String,
-        allowAutoFallback: Bool = true
+        allowAutoFallback: Bool = true,
+        resumeAt: TimeInterval? = nil
     ) async {
         guard generation == loadGeneration else { return }
         playbackWatchdogTask?.cancel()
+        midStreamStallTask?.cancel()
+        midStreamStallTask = nil
+        stablePlaybackResetTask?.cancel()
         if rollbackSnapshot != nil {
             rollbackToPreviousSource(reason: "新音源无法播放（\(source.label)）：\(reason)", generation: generation)
             return
@@ -1530,7 +1660,7 @@ final class AudioPlayerManager: ObservableObject {
                 await AppLogger.shared.log(.player, "Local cache failed for '\(track.displayTitle)', falling back to online resolver")
             }
             failedSourcesForTrack.insert(.local)
-            await startLoadCurrent(excludingSources: failedSourcesForTrack)
+            await startLoadCurrent(excludingSources: failedSourcesForTrack, resumeAt: resumeAt)
             return
         }
         if allowAutoFallback && source == .audioExtension {
@@ -1545,6 +1675,7 @@ final class AudioPlayerManager: ObservableObject {
                 await AppLogger.shared.log(.audio, "聚合音源内部通道 \(ch) 播放失败，自动切换下一个内部通道")
                 await startLoadCurrent(
                     excludingSources: failedSourcesForTrack,
+                    resumeAt: resumeAt,
                     preserveExcludedExtensionChannels: true
                 )
                 return
@@ -1552,7 +1683,7 @@ final class AudioPlayerManager: ObservableObject {
         }
         if allowAutoFallback && source != .demo && !failedSourcesForTrack.contains(source) {
             failedSourcesForTrack.insert(source)
-            await startLoadCurrent(excludingSources: failedSourcesForTrack)
+            await startLoadCurrent(excludingSources: failedSourcesForTrack, resumeAt: resumeAt)
             return
         }
         isPlaying = false

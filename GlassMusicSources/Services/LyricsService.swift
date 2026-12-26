@@ -346,10 +346,21 @@ enum LyricsService {
             return 0 // Reject unrelated titles immediately
         }
 
-        // 2. Artist match (heavily penalize mismatch so same-title songs by different artists never collide)
+        // 2. Artist match (supports multi-artist order-independent intersection via RecordingMatcher)
         if !eArtist.isEmpty {
-            if cArtist == eArtist || cArtist.contains(eArtist) || (cArtist.count >= 2 && eArtist.contains(cArtist)) {
+            let matchEval = RecordingMatcher.score(
+                targetTitle: expectedTitle,
+                targetArtist: expectedArtist,
+                targetDuration: expectedDuration,
+                candidateTitle: candidateTitle,
+                candidateArtist: candidateArtist,
+                candidateDuration: candidateDuration,
+                policy: .lyrics
+            )
+            if cArtist == eArtist || cArtist.contains(eArtist) || (cArtist.count >= 2 && eArtist.contains(cArtist)) || matchEval.artistOverlap >= 0.5 {
                 score += 0.30
+            } else if matchEval.artistOverlap > 0 {
+                score += 0.12
             } else {
                 score -= 0.45
             }

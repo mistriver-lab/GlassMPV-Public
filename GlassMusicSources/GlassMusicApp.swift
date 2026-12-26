@@ -200,6 +200,7 @@ struct ContentView: View {
             }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
+            _ = await StorageBudgetManager.shared.enforceBudgetIfNeeded()
         }
         .alert("检测到卸载前的账号登录态", isPresented: $showKeychainResidualAlert) {
             Button("保留登录态", role: .cancel) {}
@@ -275,7 +276,7 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            // 1. 顶部个人账号概览卡片
+            // 1. 顶部账号与喜欢同步入口（唯一账号入口，避免与下方列表重复）
             Section {
                 NavigationLink {
                     PluginsCenterView(initialTab: .accounts)
@@ -285,7 +286,7 @@ struct SettingsView: View {
                             Circle()
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color.appleMusicPink, Color.purple.opacity(0.85)],
+                                        colors: [Color(red: 0.96, green: 0.24, blue: 0.44), Color.purple.opacity(0.88)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
@@ -297,17 +298,27 @@ struct SettingsView: View {
                                     .font(.title3.weight(.bold))
                                     .foregroundStyle(.white)
                             } else {
-                                Image(systemName: "person.fill")
+                                Image(systemName: "person.2.fill")
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.white)
                             }
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(spotify.userProfile?.displayName ?? (connectedPlatformNames.isEmpty ? "登录与账号管理" : "已连接 \(connectedPlatformNames.count) 个平台"))
-                                .font(.headline)
+                            HStack(spacing: 6) {
+                                Text(spotify.userProfile?.displayName ?? "账号与喜欢同步")
+                                    .font(.headline)
+                                if !connectedPlatformNames.isEmpty {
+                                    Text("已连 \(connectedPlatformNames.count) 平台")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                }
+                            }
                             Text(connectedPlatformNames.isEmpty
-                                 ? "连接 Spotify / 网易云 / QQ / 汽水 / YouTube"
+                                 ? "连接 Spotify / 网易云 / QQ / 汽水 / YouTube · 同步歌单与红心"
                                  : "\(connectedPlatformNames.joined(separator: " · ")) · \(library.likedTracks.count) 首喜欢")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -318,25 +329,14 @@ struct SettingsView: View {
                 }
             }
 
-            // 2. 核心管理（账号同步 · 音源扩展 · 云备份）
-            Section("核心管理") {
-                NavigationLink {
-                    PluginsCenterView(initialTab: .accounts)
-                } label: {
-                    settingsRow(
-                        icon: "person.2.fill",
-                        tint: .orange,
-                        title: "账号与歌单同步",
-                        subtitle: connectedPlatformNames.isEmpty ? "未登录平台账号" : "已连 \(connectedPlatformNames.count) 个平台 · \(library.likedTracks.count) 首红心"
-                    )
-                }
-
+            // 2. 扩展与数据（各独立二级页，不再嵌套分段切换）
+            Section("扩展与数据") {
                 NavigationLink {
                     PluginsCenterView(initialTab: .extensions)
                 } label: {
                     settingsRow(
                         icon: "waveform.badge.magnifyingglass",
-                        tint: Color.appleMusicPink,
+                        tint: Color(red: 0.96, green: 0.24, blue: 0.44),
                         title: "播放音源与扩展",
                         subtitle: activeAudioSummary
                     )
@@ -501,6 +501,15 @@ private struct PlaybackPreferencesView: View {
                 }
 
                 Toggle("播完后自动续播相似推荐", isOn: $player.autoPlayEnabled)
+
+                Toggle("播中卡顿自动换源续播", isOn: $player.autoStallFallbackEnabled)
+
+                Picker("切歌平滑淡入", selection: $player.crossfadeDuration) {
+                    Text("关闭（标准防爆音）").tag(0.0)
+                    Text("1.5 秒").tag(1.5)
+                    Text("3 秒").tag(3.0)
+                    Text("5 秒").tag(5.0)
+                }
 
                 HStack {
                     Text("当前曲目歌词偏移")
