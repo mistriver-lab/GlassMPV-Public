@@ -466,7 +466,9 @@ struct AppleMusicLyricsContent: View {
 
                     ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
                         let isCurrent = player.lyricsSynced && (line.index == activeLineIndex)
-                        let distance = activeLineIndex.map { abs(line.index - $0) } ?? 0
+                        let signedDelta = activeLineIndex.map { line.index - $0 } ?? 0
+                        let distance = abs(signedDelta)
+                        let isPast = player.lyricsSynced && (signedDelta < 0)
                         let nextTime = (idx + 1 < lines.count) ? lines[idx + 1].time : max(player.duration, line.time + 5)
 
                         AppleMusicLyricRow(
@@ -475,6 +477,7 @@ struct AppleMusicLyricsContent: View {
                             isCurrent: isCurrent,
                             isSynced: player.lyricsSynced,
                             distance: distance,
+                            isPast: isPast,
                             isUserScrolling: isUserScrolling,
                             showTranslation: showTranslation,
                             enableWordGlow: enableWordGlow,
@@ -731,6 +734,7 @@ struct AppleMusicLyricRow: View, Equatable {
     let isCurrent: Bool
     let isSynced: Bool
     let distance: Int
+    var isPast: Bool = false
     let isUserScrolling: Bool
     let showTranslation: Bool
     let enableWordGlow: Bool
@@ -740,7 +744,8 @@ struct AppleMusicLyricRow: View, Equatable {
         lhs.line.id == rhs.line.id
             && lhs.isCurrent == rhs.isCurrent
             && lhs.isSynced == rhs.isSynced
-            && min(lhs.distance, 3) == min(rhs.distance, 3)
+            && min(lhs.distance, 4) == min(rhs.distance, 4)
+            && lhs.isPast == rhs.isPast
             && lhs.isUserScrolling == rhs.isUserScrolling
             && lhs.showTranslation == rhs.showTranslation
             && lhs.enableWordGlow == rhs.enableWordGlow
@@ -766,19 +771,28 @@ struct AppleMusicLyricRow: View, Equatable {
         }
     }
 
-    /// Apple Music depth-of-field Gaussian blur curve:
-    /// active line & user-scrolling state stay razor sharp (0pt), distant lines soften progressively.
+    /// Apple Music asymmetric depth-of-field Gaussian blur curve:
+    /// active line & user-scrolling stay razor sharp (0pt); upcoming lines stay gently legible for look-ahead,
+    /// while already-sung past lines recede more noticeably into soft depth blur.
     nonisolated static func blurRadius(
         isSynced: Bool,
         isCurrent: Bool,
         isUserScrolling: Bool,
-        distance: Int
+        distance: Int,
+        isPast: Bool = false
     ) -> CGFloat {
-        guard isSynced, !isCurrent, !isUserScrolling else { return 0 }
+        guard isSynced, !isCurrent, !isUserScrolling, distance > 0 else { return 0 }
+        if isPast {
+            switch distance {
+            case 1: return 2.4
+            case 2: return 3.8
+            default: return 5.0
+            }
+        }
         switch distance {
-        case ...0: return 0
-        case 1: return 1.4
-        case 2: return 2.8
+        case 1: return 0.8
+        case 2: return 2.0
+        case 3: return 3.2
         default: return 4.2
         }
     }
@@ -788,7 +802,8 @@ struct AppleMusicLyricRow: View, Equatable {
             isSynced: isSynced,
             isCurrent: isCurrent,
             isUserScrolling: isUserScrolling,
-            distance: distance
+            distance: distance,
+            isPast: isPast
         )
     }
 
@@ -825,10 +840,10 @@ struct AppleMusicLyricRow: View, Equatable {
         // Frame BEFORE scaleEffect so short lines stay strictly pinned to the leading edge when scaling up.
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
-        .opacity(targetOpacity)
+        .opacity(isPast && isSynced && !isUserScrolling ? targetOpacity * 0.78 : targetOpacity)
         .blur(radius: targetBlurRadius)
         .contentShape(Rectangle())
-        .animation(.easeOut(duration: 0.24), value: isCurrent)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCurrent)
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)
     }
 
@@ -1040,7 +1055,7 @@ private struct LyricsSearchSheet: View {
                 if isSearching {
                     ProgressView("正在搜索歌词…")
                 } else if options.isEmpty {
-                    Text("输入歌名或艺人搜索替代歌词（LRCLIB + 网易云双语）")
+                    Text("输入歌名或艺人搜索替代歌词（网易云 / QQ 音乐 / LRCLIB）")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(options) { item in

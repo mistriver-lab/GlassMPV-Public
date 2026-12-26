@@ -150,7 +150,9 @@ final class YouTubeWebExtractor: NSObject {
             self.lastStreamingSummary = nil
             self.lastNavError = nil
             self.lastLoadedURL = "https://m.youtube.com/watch?v=\(videoID)"
-            self.injectedCookieCount = 0
+            if Date().timeIntervalSince(self.cookiesInjectedAt) > 600 {
+                self.injectedCookieCount = 0
+            }
 
             self.startWebViewLoad(
                 videoID: videoID,

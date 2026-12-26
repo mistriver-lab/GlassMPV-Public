@@ -127,10 +127,15 @@ struct MiniPlayerView: View {
                             cornerRadius: isInline ? 6 : 8
                         )
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(track.displayTitle)
-                                .font(.system(size: isInline ? 14 : 15, weight: .semibold))
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(1)
+                            MarqueeText(
+                                text: track.displayTitle,
+                                font: .system(size: isInline ? 14 : 15, weight: .semibold),
+                                color: Color.primary,
+                                speed: 28,
+                                spacing: 36,
+                                startDelay: 1.8,
+                                fadeWidth: 10
+                            )
                             if !isInline {
                                 Text(track.displayArtist)
                                     .font(.system(size: 13))
@@ -318,6 +323,8 @@ private struct FullPlayerContentView: View {
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var showCreditsSheet = false
+    @State private var showCommentsSheet = false
+    @State private var showLyricPosterSheet = false
 
     private func setShowLyrics(_ next: Bool) {
         guard showLyrics != next else { return }
@@ -440,6 +447,22 @@ private struct FullPlayerContentView: View {
                 .presentationCornerRadius(28)
                 .liquidGlassSheetPresentation()
             }
+            .sheet(isPresented: $showCommentsSheet) {
+                if let track = player.currentTrack {
+                    SongCommentsSheet(track: track)
+                        .presentationDetents([.medium, .large])
+                        .presentationCornerRadius(28)
+                        .liquidGlassSheetPresentation()
+                }
+            }
+            .sheet(isPresented: $showLyricPosterSheet) {
+                if let track = player.currentTrack {
+                    LyricPosterSheet(track: track, lines: player.lyrics)
+                        .presentationDetents([.large])
+                        .presentationCornerRadius(28)
+                        .liquidGlassSheetPresentation()
+                }
+            }
         }
     }
 
@@ -473,6 +496,19 @@ private struct FullPlayerContentView: View {
             onNext: { player.next() },
             onPrevious: { player.previous() }
         )
+        .overlay {
+            if let track = player.currentTrack {
+                MotionCoverOverlayView(
+                    trackID: track.id,
+                    title: track.displayTitle,
+                    artist: track.displayArtist,
+                    album: track.album,
+                    isPlaying: player.isPlaying,
+                    cornerRadius: 16
+                )
+            }
+        }
+        .coverRippleTransition(triggerID: player.currentTrack?.id ?? "", cornerRadius: 16)
     }
 
     // MARK: Title / artist — 左对齐，右侧喜欢 + "…" 菜单
@@ -480,10 +516,15 @@ private struct FullPlayerContentView: View {
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(player.currentTrack?.displayTitle ?? "")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
+                MarqueeText(
+                    text: player.currentTrack?.displayTitle ?? "",
+                    font: .system(size: 20, weight: .bold),
+                    color: Color.white,
+                    speed: 32,
+                    spacing: 44,
+                    startDelay: 1.6,
+                    fadeWidth: 14
+                )
                 if let track = player.currentTrack {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -518,6 +559,16 @@ private struct FullPlayerContentView: View {
                         showSourcesSheet = true
                     } label: {
                         Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button {
+                        showCommentsSheet = true
+                    } label: {
+                        Label("查看歌曲热评", systemImage: "text.bubble")
+                    }
+                    Button {
+                        showLyricPosterSheet = true
+                    } label: {
+                        Label("生成歌词海报", systemImage: "photo.on.rectangle.angled")
                     }
                     TrackMenuButtons(track: track) {
                         showAddSheet = true

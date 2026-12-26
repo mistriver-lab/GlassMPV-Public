@@ -853,7 +853,14 @@ final class AudioPlayerManager: ObservableObject {
                     if isTransient && resolved.source != .local && resolved.source != .demo && self.currentItemTransientRetryCount < 1 {
                         self.currentItemTransientRetryCount += 1
                         let resumePos = self.pendingResumeAt ?? (self.currentTime() > 1 ? self.currentTime() : nil)
-                        await AppLogger.shared.log(.player, "Transient playback error (\(resolved.source.label)): \(errMsg) — retrying once")
+                        let retryAction = Self.transientRetryAction(
+                            source: resolved.source,
+                            wasPrewarmed: prewarmedItem != nil
+                        )
+                        await AppLogger.shared.log(
+                            .player,
+                            "Transient playback error (\(resolved.source.label)): \(errMsg) — retrying once (\(retryAction.logLabel))"
+                        )
                         // Pre-warmed items can hit stale idle CDN sockets (-1005) on track switch;
                         // do not penalize the circuit breaker until a fresh connection retry also fails.
                         if resolved.source == .youtube && prewarmedItem == nil {
@@ -861,8 +868,24 @@ final class AudioPlayerManager: ObservableObject {
                         }
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         guard self.loadGeneration == generation else { return }
+                        var retryResolved = resolved
+                        if retryAction == .reResolveFreshStream {
+                            if let fresh = await AudioService.refreshYouTubeStream(for: resolved) {
+                                guard self.loadGeneration == generation else { return }
+                                retryResolved = fresh
+                            } else {
+                                guard self.loadGeneration == generation else { return }
+                                await self.handleItemFailed(
+                                    generation: generation,
+                                    source: resolved.source,
+                                    reason: errMsg,
+                                    allowAutoFallback: allowAutoFallback
+                                )
+                                return
+                            }
+                        }
                         self.attachAndPlay(
-                            resolved: resolved,
+                            resolved: retryResolved,
                             generation: generation,
                             resumeAt: resumePos,
                             allowAutoFallback: allowAutoFallback,
@@ -1510,6 +1533,31 @@ final class AudioPlayerManager: ObservableObject {
             resumeAt: resumeAt,
             allowAutoFallback: true
         )
+    }
+
+    enum TransientRetryAction: Equatable {
+        case reuseURLFreshConnection
+        case reResolveFreshStream
+
+        var logLabel: String {
+            switch self {
+            case .reuseURLFreshConnection: return "fresh-conn"
+            case .reResolveFreshStream: return "re-resolve"
+            }
+        }
+    }
+
+    /// Pure decision helper: determines how to retry a transient playback failure (`-1005`, etc.).
+    /// Pre-warmed items only need a fresh connection on the same URL, whereas a brand-new YouTube
+    /// hot link failing immediately indicates a dead/reset CDN edge host and should re-resolve a new URL.
+    nonisolated static func transientRetryAction(
+        source: AudioService.ResolvedSource,
+        wasPrewarmed: Bool
+    ) -> TransientRetryAction {
+        if source == .youtube && !wasPrewarmed {
+            return .reResolveFreshStream
+        }
+        return .reuseURLFreshConnection
     }
 
     /// Pure decision helper: whether an already-created pre-warmed `AVPlayerItem` should be reused directly.

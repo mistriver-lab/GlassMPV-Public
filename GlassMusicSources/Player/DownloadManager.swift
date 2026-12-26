@@ -19,6 +19,7 @@ struct DownloadedTrack: Identifiable, Codable {
 final class DownloadManager: ObservableObject {
     @Published private(set) var downloads: [DownloadedTrack] = []
     @Published private(set) var downloadingIDs: Set<String> = []
+    @Published private(set) var downloadProgress: [String: Double] = [:]
     @Published private(set) var downloadError: String?
     @Published private(set) var downloadNotice: String?
 
@@ -124,11 +125,34 @@ final class DownloadManager: ObservableObject {
             return
         }
         downloadingIDs.insert(track.id)
-        defer { downloadingIDs.remove(track.id) }
+        downloadProgress[track.id] = 0.02
+        defer {
+            downloadingIDs.remove(track.id)
+            downloadProgress.removeValue(forKey: track.id)
+        }
         do {
             var req = AudioService.request(url: sourceURL, timeout: 60)
             for (k, v) in effectiveHeaders { req.setValue(v, forHTTPHeaderField: k) }
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
+            let expectedLength = max(response.expectedContentLength, 0)
+            var data = Data()
+            if expectedLength > 0, expectedLength < 200_000_000 {
+                data.reserveCapacity(Int(expectedLength))
+            }
+            var received: Int64 = 0
+            var lastReportedProgress: Double = 0
+            for try await byte in asyncBytes {
+                data.append(byte)
+                received += 1
+                if expectedLength > 0, received % 32_768 == 0 {
+                    let fraction = min(0.99, Double(received) / Double(expectedLength))
+                    if fraction - lastReportedProgress >= 0.03 {
+                        lastReportedProgress = fraction
+                        downloadProgress[track.id] = fraction
+                    }
+                }
+            }
+            downloadProgress[track.id] = 1.0
             guard let dir = Self.downloadsDirectory() else {
                 downloadError = "无法创建下载文件夹。"
                 return
@@ -179,9 +203,28 @@ final class DownloadManager: ObservableObject {
             try FileManager.default.copyItem(at: url, to: dest)
             let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
             let sizeBytes = (attrs?[.size] as? Int64) ?? 0
-            let seconds = try? await AVURLAsset(url: dest).load(.duration).seconds
+            let asset = AVURLAsset(url: dest)
+            let seconds = try? await asset.load(.duration).seconds
             let duration = (seconds?.isFinite == true && (seconds ?? 0) > 0) ? seconds : nil
-            let track = Track(id: trackID, title: title.isEmpty ? "本地音频" : title, artist: "本地导入", album: "本地文件", duration: duration, directAudioURL: dest)
+            let metadata = (try? await asset.load(.commonMetadata)) ?? []
+            var metaTitle: String?
+            var metaArtist: String?
+            var metaAlbum: String?
+            for item in metadata {
+                guard let key = item.commonKey else { continue }
+                if let str = try? await item.load(.stringValue), !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    switch key {
+                    case .commonKeyTitle: metaTitle = str
+                    case .commonKeyArtist: metaArtist = str
+                    case .commonKeyAlbumName: metaAlbum = str
+                    default: break
+                    }
+                }
+            }
+            let finalTitle = metaTitle ?? (title.isEmpty ? "本地音频" : title)
+            let finalArtist = metaArtist ?? "本地导入"
+            let finalAlbum = metaAlbum ?? "本地文件"
+            let track = Track(id: trackID, title: finalTitle, artist: finalArtist, album: finalAlbum, duration: duration, directAudioURL: dest)
             let entry = DownloadedTrack(id: track.id, track: track, fileName: fileName, sizeBytes: sizeBytes, downloadedAt: Date())
             downloads.insert(entry, at: 0)
             save()

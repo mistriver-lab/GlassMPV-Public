@@ -1385,6 +1385,46 @@ enum AudioService {
 
     private static let youtubeResolveCache = YouTubeResolveCache()
 
+    /// Extracts the 11-character YouTube video ID from `providerDetail`
+    /// (e.g. `yt-webkit:video-src(aacMP4):mpZwx5YJY-M`, `yt-pure:ios:mpZwx5YJY-M`).
+    nonisolated static func extractYouTubeVideoID(from providerDetail: String) -> String? {
+        guard let lastSegment = providerDetail.split(separator: ":").last else { return nil }
+        let candidate = String(lastSegment).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard candidate.count == 11 else { return nil }
+        let valid = candidate.unicodeScalars.allSatisfy { scalar in
+            (scalar >= "a" && scalar <= "z")
+                || (scalar >= "A" && scalar <= "Z")
+                || (scalar >= "0" && scalar <= "9")
+                || scalar == "-" || scalar == "_"
+        }
+        return valid ? candidate : nil
+    }
+
+    /// Invalidates the cached stream URL for a YouTube video and extracts a fresh CDN URL
+    /// (used when a brand-new connection immediately drops with `-1005` on a bad edge host).
+    static func refreshYouTubeStream(for resolved: ResolvedAudio) async -> ResolvedAudio? {
+        guard resolved.source == .youtube,
+              let videoID = extractYouTubeVideoID(from: resolved.providerDetail) else {
+            return nil
+        }
+        await youtubeResolveCache.invalidateStream(for: videoID)
+        await AppLogger.shared.log(.audio, "YouTube refreshing stream for \(videoID) after hot-link failure")
+        guard let fresh = await innerTubeAudio(videoID: videoID) else {
+            return nil
+        }
+        await youtubeResolveCache.storeStream(fresh, for: videoID)
+        return ResolvedAudio(
+            url: fresh.url,
+            source: fresh.source,
+            format: fresh.format,
+            providerDetail: fresh.providerDetail,
+            headers: fresh.headers,
+            candidateID: resolved.candidateID ?? fresh.candidateID,
+            sourceTitle: resolved.sourceTitle ?? fresh.sourceTitle,
+            sourceArtist: resolved.sourceArtist ?? fresh.sourceArtist
+        )
+    }
+
     static func resolveViaInnerTube(
         query: String,
         expectedTitle: String = "",

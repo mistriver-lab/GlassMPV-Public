@@ -170,11 +170,16 @@ enum LyricsService {
         let allowOverseas = NetworkRegionDetector.canUseOverseas
 
         if isCJK || !allowOverseas {
-            // Chinese / domestic-only mode: NetEase FIRST (accurate timing, YRC word-by-word, bilingual)
+            // Chinese / domestic-only mode: NetEase FIRST, then QQ Music, then LRCLIB
             if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
                !netease.lines.isEmpty {
                 await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
                 return convertForDisplay(netease)
+            }
+            if let qq = await fetchBestFromQQMusic(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
+               !qq.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "QQMusic hit for '\(cleanTitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
+                return convertForDisplay(qq)
             }
             if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
                !lrc.lines.isEmpty {
@@ -197,6 +202,11 @@ enum LyricsService {
                 await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
                 return convertForDisplay(netease)
             }
+            if let qq = await fetchBestFromQQMusic(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
+               !qq.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "QQMusic hit for '\(cleanTitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
+                return convertForDisplay(qq)
+            }
             if let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
                !lrc.lines.isEmpty {
                 return convertForDisplay(lrc)
@@ -210,6 +220,11 @@ enum LyricsService {
                !netease.lines.isEmpty {
                 await AppLogger.shared.log(.lyrics, "NetEase hit (stripped) for '\(strippedSubtitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
                 return convertForDisplay(netease)
+            }
+            if let qq = await fetchBestFromQQMusic(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration),
+               !qq.lines.isEmpty {
+                await AppLogger.shared.log(.lyrics, "QQMusic hit (stripped) for '\(strippedSubtitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
+                return convertForDisplay(qq)
             }
             if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: strippedSubtitle, cleanArtist: primaryArtist),
                !lrc.lines.isEmpty {
@@ -235,20 +250,68 @@ enum LyricsService {
         return s
     }
 
-    /// Manual search for user-triggered lyrics switching (Spotube-style).
+    /// Manual search for user-triggered lyrics switching (NetEase + QQ Music + LRCLIB, ranked by title relevance).
     static func searchOptions(query: String) async -> [LyricsSearchOption] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let allowOverseas = NetworkRegionDetector.canUseOverseas
         if allowOverseas {
             async let neOptions = searchNetEaseOptions(query: trimmed)
+            async let qqOptions = searchQQMusicOptions(query: trimmed)
             async let lrcOptions = searchLRCLIB(query: trimmed)
-            let (ne, lrc) = await (neOptions, lrcOptions)
-            return (ne + lrc).map(convertOptionForDisplay)
+            let (ne, qq, lrc) = await (neOptions, qqOptions, lrcOptions)
+            return rankSearchOptions(ne + qq + lrc, query: trimmed).map(convertOptionForDisplay)
         } else {
-            let ne = await searchNetEaseOptions(query: trimmed)
-            return ne.map(convertOptionForDisplay)
+            async let neOptions = searchNetEaseOptions(query: trimmed)
+            async let qqOptions = searchQQMusicOptions(query: trimmed)
+            let (ne, qq) = await (neOptions, qqOptions)
+            return rankSearchOptions(ne + qq, query: trimmed).map(convertOptionForDisplay)
         }
+    }
+
+    /// Ranks manual lyrics search candidates so exact/partial title hits surface above unrelated same-artist songs.
+    nonisolated static func rankSearchOptions(_ options: [LyricsSearchOption], query: String) -> [LyricsSearchOption] {
+        let normalizedQuery = ArtistNormalizer.toSimplifiedChinese(query)
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedQuery.isEmpty else { return options }
+        let tokens = normalizedQuery
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        let primaryToken = tokens.first ?? normalizedQuery
+
+        func relevanceScore(_ option: LyricsSearchOption) -> Int {
+            let normTitle = ArtistNormalizer.toSimplifiedChinese(option.title).lowercased()
+            let normArtist = ArtistNormalizer.toSimplifiedChinese(option.artist).lowercased()
+            var score = 0
+            if normTitle == normalizedQuery || normTitle == primaryToken {
+                score += 100
+            } else if normTitle.contains(primaryToken) || primaryToken.contains(normTitle) && normTitle.count >= 2 {
+                score += 60
+            } else if tokens.count > 1, tokens.dropFirst().contains(where: { normTitle.contains($0) }) {
+                score += 30
+            } else {
+                // Penalize unrelated songs by the same artist (e.g. searching "里斯本 火晚晴" returning other songs by 火晚晴).
+                score -= 40
+            }
+            if tokens.count > 1 {
+                let artistTokensMatched = tokens.dropFirst().filter { normArtist.contains($0) }.count
+                score += artistTokensMatched * 18
+            } else if normArtist.contains(normalizedQuery) {
+                score += 10
+            }
+            if option.isSynced { score += 12 }
+            if option.hasTranslation { score += 4 }
+            return score
+        }
+
+        return options.enumerated().sorted { lhs, rhs in
+            let sl = relevanceScore(lhs.element)
+            let sr = relevanceScore(rhs.element)
+            if sl != sr { return sl > sr }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     // MARK: - Candidate Matching Score & Version Tags
@@ -883,6 +946,186 @@ enum LyricsService {
             }
             return copy
         }
+    }
+
+    // MARK: - QQ Music Lyrics Source
+
+    private struct QQMusicLyricsSong: Sendable {
+        let mid: String
+        let title: String
+        let artist: String
+        let duration: TimeInterval?
+    }
+
+    private static func fetchBestFromQQMusic(
+        title: String,
+        artist: String,
+        expectedDuration: TimeInterval?
+    ) async -> Result? {
+        let query = artist.isEmpty ? title : "\(title) \(artist)"
+        let candidates = await searchQQMusicSongs(query: query, limit: 6)
+        guard !candidates.isEmpty else { return nil }
+
+        let scored: [(song: QQMusicLyricsSong, score: Int)] = candidates.map { song in
+            let score = candidateMatchScore(
+                expectedTitle: title,
+                expectedArtist: artist,
+                expectedDuration: expectedDuration,
+                candidateTitle: song.title,
+                candidateArtist: song.artist,
+                candidateDuration: song.duration
+            )
+            return (song, score)
+        }
+        .filter { $0.score >= 40 }
+        .sorted { $0.score > $1.score }
+
+        for entry in scored.prefix(3) {
+            if let option = await fetchQQMusicSongLyric(
+                mid: entry.song.mid,
+                title: entry.song.title,
+                artist: entry.song.artist,
+                duration: entry.song.duration
+            ), !option.lines.isEmpty {
+                return Result(
+                    lines: option.lines,
+                    isSynced: option.isSynced,
+                    sourceName: option.sourceName,
+                    hasTranslation: option.hasTranslation,
+                    sourceDuration: entry.song.duration
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func searchQQMusicOptions(query: String, limit: Int = 5) async -> [LyricsSearchOption] {
+        let songs = await searchQQMusicSongs(query: query, limit: limit)
+        var results: [LyricsSearchOption] = []
+        for song in songs.prefix(limit) {
+            if let option = await fetchQQMusicSongLyric(
+                mid: song.mid,
+                title: song.title,
+                artist: song.artist,
+                duration: song.duration
+            ) {
+                results.append(option)
+            }
+        }
+        return results
+    }
+
+    private static func searchQQMusicSongs(query: String, limit: Int) async -> [QQMusicLyricsSong] {
+        // Primary: QQ Music desktop search CGI (musicu.fcg)
+        if let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") {
+            let payload: [String: Any] = [
+                "comm": ["ct": "19", "cv": "1859", "uin": "0"],
+                "req": [
+                    "method": "DoSearchForQQMusicDesktop",
+                    "module": "music.search.SearchCgiService",
+                    "param": [
+                        "grp": 1,
+                        "num_per_page": limit,
+                        "page_num": 1,
+                        "query": query,
+                        "search_type": 0,
+                    ],
+                ],
+            ]
+            if let body = try? JSONSerialization.data(withJSONObject: payload) {
+                var req = AudioService.request(url: url, timeout: 6)
+                req.httpMethod = "POST"
+                req.httpBody = body
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+                if let (data, _) = try? await URLSession.shared.data(for: req),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let reqObj = json["req"] as? [String: Any],
+                   let dataObj = reqObj["data"] as? [String: Any],
+                   let bodyObj = dataObj["body"] as? [String: Any],
+                   let songObj = bodyObj["song"] as? [String: Any],
+                   let list = songObj["list"] as? [[String: Any]] {
+                    let parsed = list.compactMap { item -> QQMusicLyricsSong? in
+                        guard let mid = item["mid"] as? String, !mid.isEmpty else { return nil }
+                        let title = QQMusicSyncPlugin.decodeHTMLEntities((item["name"] as? String) ?? (item["title"] as? String) ?? "")
+                        let singers = (item["singer"] as? [[String: Any]] ?? [])
+                            .compactMap { $0["name"] as? String }
+                            .joined(separator: " / ")
+                        let interval = (item["interval"] as? NSNumber)?.doubleValue
+                        return QQMusicLyricsSong(
+                            mid: mid,
+                            title: title,
+                            artist: QQMusicSyncPlugin.decodeHTMLEntities(singers),
+                            duration: (interval ?? 0) > 0 ? interval : nil
+                        )
+                    }
+                    if !parsed.isEmpty { return parsed }
+                }
+            }
+        }
+        return []
+    }
+
+    private static func fetchQQMusicSongLyric(
+        mid: String,
+        title: String,
+        artist: String,
+        duration: TimeInterval?
+    ) async -> LyricsSearchOption? {
+        guard let encodedMid = mid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(encodedMid)&format=json&nobase64=1") else {
+            return nil
+        }
+        var req = AudioService.request(url: url, timeout: 7)
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let rawLyric = decodeQQMusicLyricField(json["lyric"] as? String)
+            let rawTrans = decodeQQMusicLyricField(json["trans"] as? String)
+            guard !rawLyric.isEmpty else { return nil }
+
+            let orig = LyricParser.parse(rawLyric)
+            let trans = rawTrans.isEmpty ? [] : LyricParser.parse(rawTrans)
+            if !orig.isEmpty, LyricSyncDetector.isValidSyncedLines(orig, expectedDuration: duration) {
+                let merged = trans.isEmpty ? orig : mergeTranslations(into: orig, from: trans)
+                let hasTrans = merged.contains { $0.translation != nil }
+                return LyricsSearchOption(
+                    id: "qq:\(mid)",
+                    title: title,
+                    artist: artist,
+                    sourceName: hasTrans ? "QQ音乐 双语同步" : "QQ音乐 同步",
+                    lines: merged,
+                    isSynced: true,
+                    hasTranslation: hasTrans,
+                    duration: duration
+                )
+            }
+            let plain = LyricParser.parsePlain(rawLyric)
+            guard !plain.isEmpty else { return nil }
+            return LyricsSearchOption(
+                id: "qq:\(mid)",
+                title: title,
+                artist: artist,
+                sourceName: "QQ音乐 纯文本",
+                lines: plain,
+                isSynced: false,
+                hasTranslation: false,
+                duration: duration
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated static func decodeQQMusicLyricField(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        var text = raw
+        if !text.contains("["), let decodedData = Data(base64Encoded: text, options: .ignoreUnknownCharacters),
+           let decodedStr = String(data: decodedData, encoding: .utf8), !decodedStr.isEmpty {
+            text = decodedStr
+        }
+        return QQMusicSyncPlugin.decodeHTMLEntities(text)
     }
 }
 

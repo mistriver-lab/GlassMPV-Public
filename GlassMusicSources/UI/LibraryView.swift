@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 1:1 Apple Music Clean Library View + Sync Capsule & Recently Added Grid
 
@@ -14,6 +15,7 @@ struct LibraryView: View {
     @State private var newPlaylistName = ""
     @State private var showLinkImportSheet = false
     @State private var importLinkInput = ""
+    @State private var showLocalFileImporter = false
     @State private var addSheetTrack: Track?
     @State private var syncBanner: String?
 
@@ -46,6 +48,11 @@ struct LibraryView: View {
                             showLinkImportSheet = true
                         } label: {
                             Label("粘贴链接导入歌单（网易云 / QQ / 汽水 / Spotify）", systemImage: "link.badge.plus")
+                        }
+                        Button {
+                            showLocalFileImporter = true
+                        } label: {
+                            Label("导入本地音乐文件", systemImage: "folder.badge.plus")
                         }
                         Divider()
                         if accounts.isSpotifySignedIn || spotify.isLoggedIn {
@@ -120,6 +127,25 @@ struct LibraryView: View {
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
+            }
+            .fileImporter(
+                isPresented: $showLocalFileImporter,
+                allowedContentTypes: [.audio],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result, !urls.isEmpty {
+                    Task {
+                        var importedCount = 0
+                        for url in urls {
+                            if await downloads.importLocalFile(from: url) != nil {
+                                importedCount += 1
+                            }
+                        }
+                        if importedCount > 0 {
+                            syncBanner = "已导入 \(importedCount) 首本地音乐，可在「已下载」中离线播放"
+                        }
+                    }
+                }
             }
         }
     }

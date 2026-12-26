@@ -1860,13 +1860,20 @@ final class GlassMusicTests: XCTestCase {
     }
 
     func testLyricsDepthOfFieldBlurRadiusMatchesAppleMusicCurve() {
+        // Active line stays razor sharp
         XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: true, isUserScrolling: false, distance: 0), 0)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1), 1.4, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2), 2.8, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 5), 4.2, accuracy: 0.01)
+        // Upcoming lines stay gently legible for look-ahead
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1, isPast: false), 0.8, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: false), 2.0, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 3, isPast: false), 3.2, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 5, isPast: false), 4.2, accuracy: 0.01)
+        // Already-sung past lines recede more noticeably into soft depth blur
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1, isPast: true), 2.4, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: true), 3.8, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 4, isPast: true), 5.0, accuracy: 0.01)
         // Scrolling or unsynced lyrics must immediately clear all blur
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: true, distance: 3), 0)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: false, isCurrent: false, isUserScrolling: false, distance: 3), 0)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: true, distance: 3, isPast: true), 0)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: false, isCurrent: false, isUserScrolling: false, distance: 3, isPast: false), 0)
     }
 
     func testMusicHapticsNormalizeISRC() {
@@ -1876,5 +1883,72 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertNil(MusicHapticsEngine.normalizeISRC(""))
         XCTAssertNil(MusicHapticsEngine.normalizeISRC("INVALID"))
         XCTAssertNil(MusicHapticsEngine.normalizeISRC("123456789012"))
+    }
+
+    func testExtractYouTubeVideoIDFromProviderDetail() {
+        XCTAssertEqual(
+            AudioService.extractYouTubeVideoID(from: "yt-webkit:video-src(aacMP4):mpZwx5YJY-M"),
+            "mpZwx5YJY-M"
+        )
+        XCTAssertEqual(
+            AudioService.extractYouTubeVideoID(from: "yt-pure:ios_music:IVZxj28GPIY"),
+            "IVZxj28GPIY"
+        )
+        XCTAssertNil(AudioService.extractYouTubeVideoID(from: "bili:BV13epxzvEAf"))
+        XCTAssertNil(AudioService.extractYouTubeVideoID(from: "yt-webkit:invalid"))
+        XCTAssertNil(AudioService.extractYouTubeVideoID(from: ""))
+    }
+
+    func testTransientRetryActionReResolvesHotYouTubeStreamsOnly() {
+        XCTAssertEqual(
+            AudioPlayerManager.transientRetryAction(source: .youtube, wasPrewarmed: false),
+            .reResolveFreshStream
+        )
+        XCTAssertEqual(
+            AudioPlayerManager.transientRetryAction(source: .youtube, wasPrewarmed: true),
+            .reuseURLFreshConnection
+        )
+        XCTAssertEqual(
+            AudioPlayerManager.transientRetryAction(source: .bilibili, wasPrewarmed: false),
+            .reuseURLFreshConnection
+        )
+    }
+
+    func testLyricsManualSearchRankingSurfacesTitleMatchesAboveSameArtistMismatches() {
+        let dummyLine = [LyricLine(index: 0, time: 1.0, text: "test")]
+        let wrongSameArtist = LyricsSearchOption(
+            id: "ne:1", title: "长岛的海", artist: "火晚晴",
+            sourceName: "网易云 同步", lines: dummyLine, isSynced: true, hasTranslation: false, duration: 200
+        )
+        let exactQQHit = LyricsSearchOption(
+            id: "qq:2", title: "里斯本", artist: "火晚晴",
+            sourceName: "QQ音乐 同步", lines: dummyLine, isSynced: true, hasTranslation: false, duration: 200
+        )
+        let ranked = LyricsService.rankSearchOptions([wrongSameArtist, exactQQHit], query: "里斯本 火晚晴")
+        XCTAssertEqual(ranked.first?.id, "qq:2")
+    }
+
+    func testDecodeQQMusicLyricFieldHandlesBase64AndHTMLEntities() {
+        let plain = "[00:01.00]Hello &amp; World"
+        XCTAssertEqual(LyricsService.decodeQQMusicLyricField(plain), "[00:01.00]Hello & World")
+        let b64 = Data("[00:02.00]里斯本的夜".utf8).base64EncodedString()
+        XCTAssertEqual(LyricsService.decodeQQMusicLyricField(b64), "[00:02.00]里斯本的夜")
+    }
+
+    func testMarqueeTextScrollDecision() {
+        XCTAssertFalse(MarqueeText.shouldScroll(textWidth: 120, containerWidth: 200))
+        XCTAssertFalse(MarqueeText.shouldScroll(textWidth: 201, containerWidth: 200))
+        XCTAssertTrue(MarqueeText.shouldScroll(textWidth: 240, containerWidth: 200))
+        XCTAssertFalse(MarqueeText.shouldScroll(textWidth: 0, containerWidth: 200))
+    }
+
+    func testMotionCoverExtractVideoURLFromAppleMusicHTML() {
+        let html = #"<script>{"url":"https://mvod.itunes.apple.com/itunes-assets/HLSVideo221/v4/aa/bb/cc/P123456_default.m3u8"}</script>"#
+        let extracted = MotionCoverService.extractMotionVideoURL(from: html)
+        XCTAssertEqual(
+            extracted?.absoluteString,
+            "https://mvod.itunes.apple.com/itunes-assets/HLSVideo221/v4/aa/bb/cc/P123456_default.m3u8"
+        )
+        XCTAssertNil(MotionCoverService.extractMotionVideoURL(from: "<html><body>no video</body></html>"))
     }
 }
