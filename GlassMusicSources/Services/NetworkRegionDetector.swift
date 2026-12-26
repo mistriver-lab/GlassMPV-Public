@@ -64,13 +64,23 @@ enum NetworkRegionDetector {
     }
 
     /// Pure decision helper: determines whether an overseas audio failure should trigger an automatic region re-probe.
+    /// Excludes business-level "no candidates / not found" results where the network itself succeeded.
     nonisolated static func shouldTriggerFailureRecheck(
         mode: RegionOverrideMode,
         detectedOverseas: Bool,
         elapsedSinceLastRecheck: TimeInterval,
-        minInterval: TimeInterval = 20
+        minInterval: TimeInterval = 20,
+        reason: String = ""
     ) -> Bool {
         guard mode == .auto, detectedOverseas else { return false }
+        let lower = reason.lowercased()
+        if lower.contains("无可用候选")
+            || lower.contains("无候选")
+            || lower.contains("未找到")
+            || lower.contains("no candidate")
+            || lower.contains("no result") {
+            return false
+        }
         return elapsedSinceLastRecheck >= minInterval
     }
 
@@ -242,7 +252,8 @@ final class NetworkRegionStore: ObservableObject {
         guard NetworkRegionDetector.shouldTriggerFailureRecheck(
             mode: overrideMode,
             detectedOverseas: detectedOverseas,
-            elapsedSinceLastRecheck: elapsed
+            elapsedSinceLastRecheck: elapsed,
+            reason: reason
         ), !isChecking else { return }
         lastFailureRecheckTime = Date()
         Task { [weak self] in

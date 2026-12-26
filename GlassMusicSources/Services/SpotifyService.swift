@@ -431,18 +431,29 @@ final class SpotifyService: ObservableObject {
         return false
     }
 
+    /// Computes Web API HTTP 429 cooldown with exponential streak backoff even when Spotify returns
+    /// a short `Retry-After` header (e.g. 20-50s), preventing repeated 429 hammers every 60s.
+    nonisolated static func webAPIRateLimitBackoffSeconds(
+        headerSeconds: TimeInterval?,
+        consecutiveStreak: Int
+    ) -> TimeInterval {
+        let shift = min(max(0, consecutiveStreak), 4)
+        let streakFloor = min(900.0, 60.0 * TimeInterval(1 << shift))
+        if let headerSeconds, headerSeconds > 0 {
+            return min(max(headerSeconds, streakFloor), 900.0)
+        }
+        return streakFloor
+    }
+
     private func recordWebAPIRateLimit(response: HTTPURLResponse, path: String, isRetry: Bool = false) async {
         let now = Date()
         let alreadyCooling = isWebAPIRateLimited
         let headerSeconds = response.value(forHTTPHeaderField: "Retry-After")
             .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        let backoffSeconds: TimeInterval
-        if let headerSeconds, headerSeconds > 0 {
-            backoffSeconds = min(max(headerSeconds, 60), 900)
-        } else {
-            let shift = min(webAPIConsecutive429Count, 3)
-            backoffSeconds = min(600, 60 * TimeInterval(1 << shift))
-        }
+        let backoffSeconds = Self.webAPIRateLimitBackoffSeconds(
+            headerSeconds: headerSeconds,
+            consecutiveStreak: webAPIConsecutive429Count
+        )
         let proposedUntil = now.addingTimeInterval(backoffSeconds)
         if !alreadyCooling {
             webAPIConsecutive429Count += 1

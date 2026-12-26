@@ -95,36 +95,30 @@ enum BilibiliAudioResolver {
         }
         var candidates = await fetchSearchBatch(track: track, query: effectiveQuery, pageSize: 12)
 
-        // If first pass returned no clean original candidates, try stripping parenthetical subtitles
-        // (e.g. "リセット (重启)" -> "リセット"), then retry with explicit "原唱" hint / original title.
+        // If first pass returned no clean original candidates, try progressive fallback queries:
+        // strip parenthetical aliases in both title and artist, split CJK/Latin mixed artist names,
+        // and extract core song title after artist-prefixed dashes (e.g. "A/B-病变Remix (X)" -> "病变Remix").
         let hasOriginal = candidates.contains { !$0.isLikelyNonOriginal && $0.confidence >= 0.50 }
         if !hasOriginal {
             var seen = Set(candidates.map(\.id))
-            let rawPrimary = ArtistNormalizer.primaryArtist(from: track.artist)
-            let strippedTitle = stripParentheticalSubtitle(ArtistNormalizer.cleanTitleForSearch(track.title))
-            if !strippedTitle.isEmpty {
-                let strippedQuery = rawPrimary.isEmpty || rawPrimary == "未知艺人"
-                    ? strippedTitle
-                    : "\(strippedTitle) \(rawPrimary)"
-                if strippedQuery.lowercased() != effectiveQuery.lowercased() {
-                    let strippedExtra = await fetchSearchBatch(track: track, query: strippedQuery, pageSize: 12)
-                    for item in strippedExtra where seen.insert(item.id).inserted {
-                        candidates.append(item)
-                    }
+            let fallbackQueries = Self.fallbackSearchQueries(
+                title: track.title,
+                artist: track.artist,
+                primaryQuery: effectiveQuery
+            )
+            for q in fallbackQueries {
+                if candidates.contains(where: { !$0.isLikelyNonOriginal && $0.confidence >= 0.50 }) {
+                    break
+                }
+                let extra = await fetchSearchBatch(track: track, query: q, pageSize: 12)
+                for item in extra where seen.insert(item.id).inserted {
+                    candidates.append(item)
                 }
             }
             if !candidates.contains(where: { !$0.isLikelyNonOriginal && $0.confidence >= 0.50 }) {
                 let fallbackQuery = "\(effectiveQuery) 原唱"
                 let extra = await fetchSearchBatch(track: track, query: fallbackQuery, pageSize: 10)
                 for item in extra where seen.insert(item.id).inserted {
-                    candidates.append(item)
-                }
-            }
-            let rawCleanTitle = ArtistNormalizer.cleanTitleForSearch(track.title)
-            let rawQuery = rawPrimary.isEmpty ? rawCleanTitle : "\(rawCleanTitle) \(rawPrimary)"
-            if !rawQuery.isEmpty && rawQuery != effectiveQuery && !candidates.contains(where: { !$0.isLikelyNonOriginal && $0.confidence >= 0.50 }) {
-                let rawExtra = await fetchSearchBatch(track: track, query: rawQuery, pageSize: 10)
-                for item in rawExtra where seen.insert(item.id).inserted {
                     candidates.append(item)
                 }
             }
@@ -145,13 +139,85 @@ enum BilibiliAudioResolver {
 
     /// Strips parenthetical subtitle/translation annotations such as "リセット (重启)" -> "リセット"
     /// for fallback search when the full title yields no clean original hits on Bilibili.
-    private static func stripParentheticalSubtitle(_ title: String) -> String {
+    nonisolated static func stripParentheticalSubtitle(_ title: String) -> String {
         let stripped = title.replacingOccurrences(
             of: #"\s*[\(\[（【][^\)\]）】]{1,40}[\)\]）】]"#,
             with: "",
             options: .regularExpression
         )
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Cleans noisy artist aliases for fallback search:
+    /// - "EGOIST (エゴイスト)" -> "EGOIST"
+    /// - "Nicholas Teo张栋梁" -> "张栋梁" (prefer trailing CJK stage name for Bilibili)
+    nonisolated static func cleanArtistForFallbackSearch(_ artist: String) -> String {
+        let primary = stripParentheticalSubtitle(ArtistNormalizer.primaryArtist(from: artist))
+        guard !primary.isEmpty, primary != "未知艺人" else { return "" }
+        // If mixed Latin + CJK (e.g. "Nicholas Teo张栋梁"), extract the CJK portion for Bilibili search.
+        let cjkParts = primary.unicodeScalars.filter {
+            (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
+        }
+        let latinParts = primary.unicodeScalars.filter {
+            ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A)
+        }
+        if cjkParts.count >= 2 && !latinParts.isEmpty {
+            return String(String.UnicodeScalarView(cjkParts))
+        }
+        return primary
+    }
+
+    /// Generates deduplicated progressive fallback search queries when the first exact query returns 0 hits.
+    nonisolated static func fallbackSearchQueries(
+        title: String,
+        artist: String,
+        primaryQuery: String
+    ) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>([primaryQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()])
+        func appendIfNew(_ q: String) {
+            let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { return }
+            result.append(trimmed)
+        }
+
+        let cleanTitle = ArtistNormalizer.cleanTitleForSearch(title)
+        let strippedTitle = stripParentheticalSubtitle(cleanTitle)
+        let cleanArtist = cleanArtistForFallbackSearch(artist)
+        let rawPrimary = ArtistNormalizer.primaryArtist(from: artist)
+
+        // 1. Stripped title + cleaned artist (e.g. "永远 EGOIST", "当你孤单你会想起谁 张栋梁")
+        if !strippedTitle.isEmpty {
+            if !cleanArtist.isEmpty {
+                appendIfNew("\(strippedTitle) \(cleanArtist)")
+            }
+            if !rawPrimary.isEmpty && rawPrimary != "未知艺人" {
+                appendIfNew("\(strippedTitle) \(rawPrimary)")
+            }
+        }
+
+        // 2. If title has embedded artist prefix separated by '-' (e.g. "Cubi/Fi9江澈/Younglife-病变Remix"),
+        // extract the song segment after the last '-'.
+        if let dashRange = strippedTitle.range(of: "-", options: .backwards) {
+            let tail = String(strippedTitle[dashRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if tail.count >= 2 {
+                if !cleanArtist.isEmpty {
+                    appendIfNew("\(tail) \(cleanArtist)")
+                }
+                appendIfNew(tail)
+            }
+        }
+
+        // 3. Raw clean title + raw primary artist
+        if !cleanTitle.isEmpty && !rawPrimary.isEmpty && rawPrimary != "未知艺人" {
+            appendIfNew("\(cleanTitle) \(rawPrimary)")
+        }
+
+        // 4. Title-only last resort (for obscure artist aliases like "Fleeting Girl ミセカイ")
+        if strippedTitle.count >= 2 {
+            appendIfNew(strippedTitle)
+        }
+        return Array(result.prefix(4))
     }
 
     private static func fetchSearchBatch(track: Track, query: String, pageSize: Int, allowRetry: Bool = true) async -> [AudioService.AudioCandidate] {

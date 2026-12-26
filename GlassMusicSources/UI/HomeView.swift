@@ -287,8 +287,10 @@ struct HomeView: View {
                 accountSync.refreshAuthStates()
                 guard !isLoading else { return }
                 let last = lastLoadedAt[activeSource]
-                if last == nil || Date().timeIntervalSince(last!) >= 300 {
-                    scheduleLoad(forceRefresh: true, trigger: "foreground")
+                // Avoid duplicate foreground + appear storms on cold launch / quick app switch:
+                // only refresh after 300s of staleness, and reuse in-flight single-flight cache.
+                if let last, Date().timeIntervalSince(last) >= 300 {
+                    scheduleLoad(forceRefresh: false, trigger: "foreground")
                 }
             }
             .refreshable {

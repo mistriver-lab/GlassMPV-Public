@@ -16,8 +16,31 @@ final class MusicHapticsEngine: ObservableObject {
 
     @Published private(set) var isSystemMusicHapticsActive: Bool = false
     @Published private(set) var systemTrackHasAppleHaptics: Bool = false
+    @Published private(set) var activeISRC: String?
 
-    private var currentISRC: String?
+    /// Normalizes raw ISRC strings (strips hyphens/spaces, uppercases) and validates standard 12-char format.
+    /// Apple MediaAccessibility (`MAMusicHapticsManager`) requires clean 12-char alphanumeric ISRC codes.
+    nonisolated static func normalizeISRC(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw
+            .uppercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count == 12 else { return nil }
+        let scalars = Array(cleaned.unicodeScalars)
+        // CC (2 letters) + XXX (3 alphanumeric) + YY (2 digits) + NNNNN (5 digits)
+        let isLetter: (UnicodeScalar) -> Bool = { $0.value >= 65 && $0.value <= 90 }
+        let isDigit: (UnicodeScalar) -> Bool = { $0.value >= 48 && $0.value <= 57 }
+        guard isLetter(scalars[0]), isLetter(scalars[1]),
+              (isLetter(scalars[2]) || isDigit(scalars[2])),
+              (isLetter(scalars[3]) || isDigit(scalars[3])),
+              (isLetter(scalars[4]) || isDigit(scalars[4])),
+              scalars[5..<12].allSatisfy(isDigit) else {
+            return nil
+        }
+        return cleaned
+    }
 
     private init() {
         self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
@@ -44,17 +67,24 @@ final class MusicHapticsEngine: ObservableObject {
     }
 
     func updateTrack(isrc: String?) {
-        let cleaned = isrc?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = (cleaned?.isEmpty == false) ? cleaned : nil
-        guard normalized != currentISRC else { return }
-        currentISRC = normalized
+        let normalized = Self.normalizeISRC(isrc)
+        guard normalized != activeISRC else { return }
+        activeISRC = normalized
         systemTrackHasAppleHaptics = false
+        isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
 
         guard let code = normalized else { return }
         MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] (available: Bool) in
             Task { @MainActor [weak self] in
-                guard let self, self.currentISRC == code else { return }
+                guard let self, self.activeISRC == code else { return }
                 self.systemTrackHasAppleHaptics = available
+                let active = self.isSystemMusicHapticsActive
+                Task {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Apple Music Haptics ISRC=\(code) available=\(available) systemActive=\(active)"
+                    )
+                }
             }
         }
     }

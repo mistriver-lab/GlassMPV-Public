@@ -47,9 +47,28 @@ final class YouTubeWebExtractor: NSObject {
     private var cookiesInjectedAt: Date = .distantPast
     /// Cooldown when YouTube enforces SABR or rejects probed pure-audio URLs for the current session.
     private var pureAudioCooldownUntil: Date = .distantPast
+    private var consecutivePureAudioFailures = 0
 
-    func notePureAudioFailure(cooldownSeconds: TimeInterval = 600) {
-        pureAudioCooldownUntil = Date().addingTimeInterval(cooldownSeconds)
+    /// Exponential backoff for WebKit Stage-1 pure-audio probe failures (SABR / 1.8s timeout):
+    /// 10m -> 30m -> 60m -> 120m so repeated SABR sessions go straight to Stage-2 progressive extraction.
+    nonisolated static func pureAudioStageCooldownSeconds(consecutiveFailures: Int) -> TimeInterval {
+        switch max(1, consecutiveFailures) {
+        case 1: return 600
+        case 2: return 1800
+        case 3: return 3600
+        default: return 7200
+        }
+    }
+
+    func notePureAudioFailure(cooldownSeconds: TimeInterval? = nil) {
+        consecutivePureAudioFailures += 1
+        let duration = cooldownSeconds ?? Self.pureAudioStageCooldownSeconds(consecutiveFailures: consecutivePureAudioFailures)
+        pureAudioCooldownUntil = Date().addingTimeInterval(duration)
+    }
+
+    func resetPureAudioCooldown() {
+        consecutivePureAudioFailures = 0
+        pureAudioCooldownUntil = .distantPast
     }
 
     /// Strips per-chunk query parameters (`range`, `rn`, `rbuf`) from intercepted `googlevideo.com` URLs
@@ -265,6 +284,7 @@ final class YouTubeWebExtractor: NSObject {
                 try? await Task.sleep(nanoseconds: 1_800_000_000)
                 await MainActor.run {
                     guard let self, self.activeContinuation != nil, self.isPureAudioStage else { return }
+                    self.notePureAudioFailure()
                     self.switchToProgressiveStage(reason: "pure-audio timeout (1.8s)")
                 }
             }

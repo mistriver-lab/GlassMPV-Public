@@ -854,7 +854,11 @@ final class AudioPlayerManager: ObservableObject {
                         self.currentItemTransientRetryCount += 1
                         let resumePos = self.pendingResumeAt ?? (self.currentTime() > 1 ? self.currentTime() : nil)
                         await AppLogger.shared.log(.player, "Transient playback error (\(resolved.source.label)): \(errMsg) — retrying once")
-                        if resolved.source == .youtube { YouTubeStreamCircuitBreaker.shared.recordFailure() }
+                        // Pre-warmed items can hit stale idle CDN sockets (-1005) on track switch;
+                        // do not penalize the circuit breaker until a fresh connection retry also fails.
+                        if resolved.source == .youtube && prewarmedItem == nil {
+                            YouTubeStreamCircuitBreaker.shared.recordFailure()
+                        }
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         guard self.loadGeneration == generation else { return }
                         self.attachAndPlay(
@@ -1442,19 +1446,28 @@ final class AudioPlayerManager: ObservableObject {
 
         // Fast path: if the next track was already pre-resolved & pre-buffered in the background,
         // swap directly into AVPlayer for near-0ms instant playback!
+        // For YouTube CDN streams, idle pre-warmed sockets older than 60s frequently drop with -1005
+        // on track switch; keep the resolved URL (0ms resolve) but rebuild a fresh AVPlayerItem.
         if excludingSources.isEmpty,
            let prewarmed = prewarmedNext,
            prewarmed.trackID == track.id,
            Date().timeIntervalSince(prewarmed.createdAt) < 15 * 60 {
             prewarmedNext = nil
-            await AppLogger.shared.log(.player, "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))")
+            let age = Date().timeIntervalSince(prewarmed.createdAt)
+            let reuseItem = Self.shouldReusePrewarmedPlayerItem(source: prewarmed.resolved.source, age: age)
+            await AppLogger.shared.log(
+                .player,
+                reuseItem
+                    ? "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))"
+                    : "Instant pre-resolved hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label), age=\(Int(age))s -> fresh connection)"
+            )
             attachAndPlay(
                 resolved: prewarmed.resolved,
                 generation: generation,
                 resumeAt: resumeAt,
                 allowAutoFallback: true,
-                prewarmedItem: prewarmed.item,
-                prewarmedLoader: prewarmed.loader
+                prewarmedItem: reuseItem ? prewarmed.item : nil,
+                prewarmedLoader: reuseItem ? prewarmed.loader : nil
             )
             return
         }
@@ -1497,6 +1510,20 @@ final class AudioPlayerManager: ObservableObject {
             resumeAt: resumeAt,
             allowAutoFallback: true
         )
+    }
+
+    /// Pure decision helper: whether an already-created pre-warmed `AVPlayerItem` should be reused directly.
+    /// YouTube `googlevideo.com` CDN sockets routinely close after ~60-90s of idle pre-buffering (causing `-1005`),
+    /// so stale YouTube pre-warmed items should keep their resolved URL (zero re-resolve latency) while opening a fresh socket.
+    nonisolated static func shouldReusePrewarmedPlayerItem(
+        source: AudioService.ResolvedSource,
+        age: TimeInterval
+    ) -> Bool {
+        guard age >= 0, age < 15 * 60 else { return false }
+        if source == .youtube {
+            return age < 60
+        }
+        return true
     }
 
     private func upcomingNextTrack() -> Track? {
@@ -1835,9 +1862,10 @@ final class AudioPlayerManager: ObservableObject {
             info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = currentIndex
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
-            let activeISRC = track.isrc ?? resolvedISRCByTrackID[track.id]
-            if let isrc = activeISRC, !isrc.isEmpty {
+            let activeISRC = MusicHapticsEngine.normalizeISRC(track.isrc ?? resolvedISRCByTrackID[track.id])
+            if let isrc = activeISRC {
                 info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc
+                info[MPNowPlayingInfoPropertyExternalContentIdentifier] = isrc
             }
             if nowPlayingArtworkTrackID == track.id {
                 if let art = nowPlayingArtwork {
@@ -1848,7 +1876,15 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
+        // Explicit playbackState is required by iOS MediaRemote / MAMusicHapticsManager to synchronize
+        // Apple's official Music Haptics engine with the active AVPlayer playback timeline.
+        if currentTrack == nil {
+            center.playbackState = .stopped
+        } else {
+            center.playbackState = isPlaying ? .playing : .paused
+        }
     }
 
     private func handleTrackISRCUpdate(for track: Track?) {
@@ -1858,17 +1894,28 @@ final class AudioPlayerManager: ObservableObject {
             MusicHapticsEngine.shared.updateTrack(isrc: nil)
             return
         }
-        if let existing = track.isrc ?? resolvedISRCByTrackID[track.id], !existing.isEmpty {
+        if let existing = MusicHapticsEngine.normalizeISRC(track.isrc ?? resolvedISRCByTrackID[track.id]) {
+            resolvedISRCByTrackID[track.id] = existing
             MusicHapticsEngine.shared.updateTrack(isrc: existing)
             updateNowPlaying()
             return
         }
         MusicHapticsEngine.shared.updateTrack(isrc: nil)
         let trackID = track.id
-        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return }
+        let cleanTitle = BilibiliAudioResolver.stripParentheticalSubtitle(ArtistNormalizer.cleanTitleForSearch(track.title))
+        let cleanArtist = BilibiliAudioResolver.cleanArtistForFallbackSearch(track.artist)
+        let primaryQuery = "\(cleanTitle.isEmpty ? track.title : cleanTitle) \(cleanArtist.isEmpty ? track.artist : cleanArtist)"
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !primaryQuery.isEmpty else { return }
         isrcLookupTask = Task { [weak self] in
-            guard let isrc = await Self.fetchISRCFromDeezer(query: query), !Task.isCancelled else { return }
+            var resolved = await Self.fetchISRCFromDeezer(query: primaryQuery)
+            if resolved == nil && !Task.isCancelled {
+                resolved = await Self.fetchISRCFromMusicBrainz(
+                    title: cleanTitle.isEmpty ? track.title : cleanTitle,
+                    artist: cleanArtist.isEmpty ? track.artist : cleanArtist
+                )
+            }
+            guard let isrc = MusicHapticsEngine.normalizeISRC(resolved), !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.resolvedISRCByTrackID[trackID] = isrc
@@ -1885,7 +1932,7 @@ final class AudioPlayerManager: ObservableObject {
               let url = URL(string: "https://api.deezer.com/search?q=\(encoded)&limit=3") else {
             return nil
         }
-        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        var req = URLRequest(url: url, timeoutInterval: 4.5)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
@@ -1894,8 +1941,42 @@ final class AudioPlayerManager: ObservableObject {
             return nil
         }
         for item in list {
-            if let isrc = item["isrc"] as? String, !isrc.isEmpty {
+            if let isrc = MusicHapticsEngine.normalizeISRC(item["isrc"] as? String) {
                 return isrc
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func fetchISRCFromMusicBrainz(title: String, artist: String) async -> String? {
+        let escapedTitle = title.replacingOccurrences(of: "\"", with: "")
+        let escapedArtist = artist.replacingOccurrences(of: "\"", with: "")
+        let lucene = escapedArtist.isEmpty
+            ? "recording:\"\(escapedTitle)\""
+            : "recording:\"\(escapedTitle)\" AND artist:\"\(escapedArtist)\""
+        var comps = URLComponents(string: "https://musicbrainz.org/ws/2/recording/")
+        comps?.queryItems = [
+            URLQueryItem(name: "query", value: lucene),
+            URLQueryItem(name: "fmt", value: "json"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = comps?.url else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("GlassMusic/0.5 (iOS)", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let recordings = root["recordings"] as? [[String: Any]] else {
+            return nil
+        }
+        for rec in recordings {
+            if let isrcs = rec["isrcs"] as? [String] {
+                for code in isrcs {
+                    if let valid = MusicHapticsEngine.normalizeISRC(code) {
+                        return valid
+                    }
+                }
             }
         }
         return nil

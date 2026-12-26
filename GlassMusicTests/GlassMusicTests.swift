@@ -1766,4 +1766,115 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertFalse(header!.contains("EXPIRED="))
         XCTAssertFalse(header!.contains("OTHER="))
     }
+
+    func testYouTubePrewarmReuseAvoidsStaleSocketsAfter60Seconds() {
+        XCTAssertTrue(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .youtube, age: 15))
+        XCTAssertTrue(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .youtube, age: 59))
+        XCTAssertFalse(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .youtube, age: 60))
+        XCTAssertFalse(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .youtube, age: 240))
+        XCTAssertTrue(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .bilibili, age: 240))
+        XCTAssertFalse(AudioPlayerManager.shouldReusePrewarmedPlayerItem(source: .bilibili, age: 16 * 60))
+    }
+
+    func testYouTubePureAudioExponentialBackoff() {
+        XCTAssertEqual(AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: 1), 600)
+        XCTAssertEqual(AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: 2), 1800)
+        XCTAssertEqual(AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: 3), 3600)
+        XCTAssertEqual(AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: 4), 7200)
+
+        XCTAssertEqual(YouTubeWebExtractor.pureAudioStageCooldownSeconds(consecutiveFailures: 1), 600)
+        XCTAssertEqual(YouTubeWebExtractor.pureAudioStageCooldownSeconds(consecutiveFailures: 2), 1800)
+        XCTAssertEqual(YouTubeWebExtractor.pureAudioStageCooldownSeconds(consecutiveFailures: 3), 3600)
+        XCTAssertEqual(YouTubeWebExtractor.pureAudioStageCooldownSeconds(consecutiveFailures: 5), 7200)
+    }
+
+    func testNetworkRegionRecheckIgnoresBusinessNoCandidateFailures() {
+        XCTAssertFalse(
+            NetworkRegionDetector.shouldTriggerFailureRecheck(
+                mode: .auto,
+                detectedOverseas: true,
+                elapsedSinceLastRecheck: 120,
+                reason: "YouTube 搜索无可用候选"
+            )
+        )
+        XCTAssertTrue(
+            NetworkRegionDetector.shouldTriggerFailureRecheck(
+                mode: .auto,
+                detectedOverseas: true,
+                elapsedSinceLastRecheck: 120,
+                reason: "网络连接已中断。 [NSURLErrorDomain:-1005]"
+            )
+        )
+    }
+
+    func testBilibiliFallbackSearchQueriesCleanParenthesesMixedScriptsAndDashes() {
+        XCTAssertEqual(BilibiliAudioResolver.cleanArtistForFallbackSearch("EGOIST (エゴイスト)"), "EGOIST")
+        XCTAssertEqual(BilibiliAudioResolver.cleanArtistForFallbackSearch("Nicholas Teo张栋梁"), "张栋梁")
+
+        let egoistQueries = BilibiliAudioResolver.fallbackSearchQueries(
+            title: "永远",
+            artist: "EGOIST (エゴイスト)",
+            primaryQuery: "永远 EGOIST (エゴイスト)"
+        )
+        XCTAssertTrue(egoistQueries.contains("永远 EGOIST"))
+
+        let teoQueries = BilibiliAudioResolver.fallbackSearchQueries(
+            title: "当你孤单你会想起谁",
+            artist: "Nicholas Teo张栋梁",
+            primaryQuery: "当你孤单你会想起谁 Nicholas Teo张栋梁"
+        )
+        XCTAssertTrue(teoQueries.contains("当你孤单你会想起谁 张栋梁"))
+
+        let remixQueries = BilibiliAudioResolver.fallbackSearchQueries(
+            title: "Cubi/Fi9江澈/Younglife-病变Remix (阮豆/Cy Remix)",
+            artist: "阮豆",
+            primaryQuery: "Cubi/Fi9江澈/Younglife-病变Remix (阮豆/Cy Remix) 阮豆"
+        )
+        XCTAssertTrue(remixQueries.contains("病变Remix 阮豆"))
+    }
+
+    func testSpotifyWebAPI429BackoffAppliesStreakFloorEvenWithShortRetryAfter() {
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 30, consecutiveStreak: 0), 60)
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 30, consecutiveStreak: 1), 120)
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 33, consecutiveStreak: 2), 240)
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 39, consecutiveStreak: 3), 480)
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 21, consecutiveStreak: 4), 900)
+        XCTAssertEqual(SpotifyService.webAPIRateLimitBackoffSeconds(headerSeconds: 700, consecutiveStreak: 1), 700)
+    }
+
+    func testFullPlayerResolvedCanvasSizePreventsZoomClumpCollapse() {
+        let fallback = CGSize(width: 402, height: 874)
+        // Simulated shrunken zoom-transition first frame (mini-player clump)
+        let collapsed = FullPlayerView.resolvedCanvasSize(
+            geometrySize: CGSize(width: 180, height: 64),
+            fallbackBounds: fallback
+        )
+        XCTAssertEqual(collapsed, fallback)
+
+        // Normal full-screen geometry passes through unchanged
+        let full = CGSize(width: 430, height: 932)
+        XCTAssertEqual(
+            FullPlayerView.resolvedCanvasSize(geometrySize: full, fallbackBounds: fallback),
+            full
+        )
+    }
+
+    func testLyricsDepthOfFieldBlurRadiusMatchesAppleMusicCurve() {
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: true, isUserScrolling: false, distance: 0), 0)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1), 1.4, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2), 2.8, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 5), 4.2, accuracy: 0.01)
+        // Scrolling or unsynced lyrics must immediately clear all blur
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: true, distance: 3), 0)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: false, isCurrent: false, isUserScrolling: false, distance: 3), 0)
+    }
+
+    func testMusicHapticsNormalizeISRC() {
+        XCTAssertEqual(MusicHapticsEngine.normalizeISRC("us-ug1-19-01472"), "USUG11901472")
+        XCTAssertEqual(MusicHapticsEngine.normalizeISRC("  CNZ122300123 "), "CNZ122300123")
+        XCTAssertNil(MusicHapticsEngine.normalizeISRC(nil))
+        XCTAssertNil(MusicHapticsEngine.normalizeISRC(""))
+        XCTAssertNil(MusicHapticsEngine.normalizeISRC("INVALID"))
+        XCTAssertNil(MusicHapticsEngine.normalizeISRC("123456789012"))
+    }
 }

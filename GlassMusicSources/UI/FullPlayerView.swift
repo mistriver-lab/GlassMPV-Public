@@ -217,15 +217,50 @@ struct FullPlayerView: View {
     @State private var showLyrics = false
     @State private var isDismissing = false
 
+    /// Pure layout helper: during iOS 18+/26 `.navigationTransition(.zoom(...))` first frame,
+    /// `GeometryReader` can transiently report the mini-player's shrunken bounds, crushing the
+    /// full player into a tiny clump at the bottom center if used directly. Fall back to the
+    /// active window/screen bounds whenever `geometrySize` is collapsed.
+    nonisolated static func resolvedCanvasSize(
+        geometrySize: CGSize,
+        fallbackBounds: CGSize
+    ) -> CGSize {
+        let minValidWidth: CGFloat = 280
+        let minValidHeight: CGFloat = 440
+        if geometrySize.width >= minValidWidth && geometrySize.height >= minValidHeight {
+            return geometrySize
+        }
+        if fallbackBounds.width >= minValidWidth && fallbackBounds.height >= minValidHeight {
+            return fallbackBounds
+        }
+        return CGSize(
+            width: max(geometrySize.width, fallbackBounds.width, 390),
+            height: max(geometrySize.height, fallbackBounds.height, 844)
+        )
+    }
+
+    private static var activeWindowBoundsSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let window = scenes.flatMap(\.windows).first(where: { $0.isKeyWindow })
+            ?? scenes.flatMap(\.windows).first {
+            return window.bounds.size
+        }
+        return UIScreen.main.bounds.size
+    }
+
     var body: some View {
         // Coda-aligned iOS 18+/26 native zoom presentation:
         // The system `.navigationTransition(.zoom(...))` owns interactive drag-to-dismiss,
         // corner radius morphing, and velocity-matched spring return to the mini player.
         // Do NOT overlay custom vertical DragGesture / .offset(y:) / opaque material backdrops.
         GeometryReader { geo in
+            let canvasSize = Self.resolvedCanvasSize(
+                geometrySize: geo.size,
+                fallbackBounds: Self.activeWindowBoundsSize
+            )
             FullPlayerContentView(
                 namespace: namespace,
-                screenSize: geo.size,
+                screenSize: canvasSize,
                 safeAreaInsets: geo.safeAreaInsets,
                 showLyrics: $showLyrics,
                 onCollapseSmoothly: {
@@ -237,7 +272,8 @@ struct FullPlayerView: View {
                     collapseAndNavigate(navigate)
                 }
             )
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
         }
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -282,8 +318,17 @@ private struct FullPlayerContentView: View {
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var showCreditsSheet = false
-    @State private var lyricsFocusReady = false
-    @State private var lyricsReadyTask: Task<Void, Never>?
+
+    private func setShowLyrics(_ next: Bool) {
+        guard showLyrics != next else { return }
+        if reduceMotion {
+            showLyrics = next
+        } else {
+            withAnimation(.smooth(duration: 0.26)) {
+                showLyrics = next
+            }
+        }
+    }
 
     var body: some View {
         let windowInsets = Self.hardwareSafeAreaInsets
@@ -298,14 +343,37 @@ private struct FullPlayerContentView: View {
             )
             .ignoresSafeArea()
 
+            // Keep the main player permanently mounted so rapid repeated lyrics <-> player toggles
+            // can never interrupt a SwiftUI removal transition and leave the view stuck at opacity 0 (black screen).
+            VStack(spacing: 12) {
+                Spacer(minLength: 6)
+                artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
+                Spacer(minLength: 2)
+                titleRow
+                PlayerProgressTimelineSection(
+                    qualityBadgeText: qualityBadgeText,
+                    onBadgeTap: { showSourcesSheet = true }
+                )
+                statusSection
+                controlsRow
+                volumeRow
+                bottomRow
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, safeTop + 4)
+            .padding(.bottom, max(safeBottom, 16) + 4)
+            .frame(width: screenSize.width, height: screenSize.height)
+            .scaleEffect(showLyrics ? 0.96 : 1.0)
+            .offset(y: showLyrics ? -18 : 0)
+            .opacity(showLyrics ? 0.0 : 1.0)
+            .allowsHitTesting(!showLyrics)
+            .accessibilityHidden(showLyrics)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showLyrics)
+
             if showLyrics {
                 AppleMusicLyricsContent(
                     onCloseLyrics: {
-                        lyricsReadyTask?.cancel()
-                        lyricsFocusReady = false
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
-                            showLyrics = false
-                        }
+                        setShowLyrics(false)
                     },
                     onShowQueue: { showQueue = true },
                     showsQueueButton: true,
@@ -320,61 +388,9 @@ private struct FullPlayerContentView: View {
                 )
                 .padding(.top, safeTop + 6)
                 .padding(.bottom, max(safeBottom, 12))
-                .scaleEffect(lyricsFocusReady || reduceMotion ? 1.0 : 0.90)
-                .opacity(lyricsFocusReady || reduceMotion ? 1.0 : 0.0)
-                .animation(
-                    reduceMotion ? nil : .interpolatingSpring(mass: 1.0, stiffness: 350, damping: 40, initialVelocity: 0),
-                    value: lyricsFocusReady
-                )
-                .animation(
-                    reduceMotion ? nil : .timingCurve(0.42, 0.0, 0.58, 1.0, duration: 0.18),
-                    value: lyricsFocusReady
-                )
-                .onAppear {
-                    lyricsReadyTask?.cancel()
-                    if reduceMotion {
-                        lyricsFocusReady = true
-                    } else {
-                        lyricsFocusReady = false
-                        // 0.07s focus readiness gate lets ScrollViewReader jump to active line before revealing
-                        lyricsReadyTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 70_000_000)
-                            guard !Task.isCancelled else { return }
-                            lyricsFocusReady = true
-                        }
-                    }
-                }
-                .onDisappear {
-                    lyricsReadyTask?.cancel()
-                    lyricsFocusReady = false
-                }
-                .transition(.asymmetric(
-                    insertion: .opacity,
-                    removal: .opacity.combined(with: .scale(scale: 0.92))
-                ))
-            } else {
-                VStack(spacing: 12) {
-                    Spacer(minLength: 6)
-                    artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
-                    Spacer(minLength: 2)
-                    titleRow
-                    PlayerProgressTimelineSection(
-                        qualityBadgeText: qualityBadgeText,
-                        onBadgeTap: { showSourcesSheet = true }
-                    )
-                    statusSection
-                    controlsRow
-                    volumeRow
-                    bottomRow
-                }
-                .padding(.horizontal, 26)
-                .padding(.top, safeTop + 4)
-                .padding(.bottom, max(safeBottom, 16) + 4)
                 .frame(width: screenSize.width, height: screenSize.height)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: 28)),
-                    removal: .opacity.combined(with: .offset(y: -36))
-                ))
+                .transition(.opacity)
+                .zIndex(1)
             }
         }
         .sheet(isPresented: $showQueue) {
@@ -734,9 +750,7 @@ private struct FullPlayerContentView: View {
         HStack(spacing: 28) {
             Button {
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
-                    showLyrics = true
-                }
+                setShowLyrics(true)
             } label: {
                 Image(systemName: "quote.bubble")
                     .font(.title3)
@@ -915,9 +929,11 @@ private struct HiddenSystemVolumeBridge: UIViewRepresentable {
 }
 
 struct AppleMusicVolumeSlider: View {
+    @MainActor private static var hasWarmedSystemVolumeBridge = false
     @StateObject private var controller = SystemVolumeController()
     @State private var isDragging = false
     @State private var hitBoundary: Int = 0 // -1 min, 1 max, 0 middle
+    @State private var mountVolumeBridge = AppleMusicVolumeSlider.hasWarmedSystemVolumeBridge
 
     private var fraction: CGFloat {
         CGFloat(min(max(controller.volume, 0), 1))
@@ -946,6 +962,10 @@ struct AppleMusicVolumeSlider: View {
                 .overlay {
                     HorizontalSliderGestureOverlay(
                         onChanged: { pct in
+                            if !mountVolumeBridge {
+                                Self.hasWarmedSystemVolumeBridge = true
+                                mountVolumeBridge = true
+                            }
                             if !isDragging {
                                 isDragging = true
                                 controller.isUserDragging = true
@@ -981,9 +1001,19 @@ struct AppleMusicVolumeSlider: View {
                 .scaleEffect(isDragging && controller.volume >= 0.98 ? 1.22 : 1.0)
         }
         .background {
-            HiddenSystemVolumeBridge(controller: controller)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
+            if mountVolumeBridge {
+                HiddenSystemVolumeBridge(controller: controller)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task {
+            guard !mountVolumeBridge else { return }
+            // Defer first-ever MPVolumeView XPC init until after the 120Hz zoom transition completes.
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            guard !Task.isCancelled else { return }
+            Self.hasWarmedSystemVolumeBridge = true
+            mountVolumeBridge = true
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
     }
@@ -991,7 +1021,7 @@ struct AppleMusicVolumeSlider: View {
 
 // MARK: - AirPlay button (AVRoutePickerView)
 
-struct AirPlayButtonView: UIViewRepresentable {
+private struct AirPlayRoutePickerBridge: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.activeTintColor = .white
@@ -1000,6 +1030,31 @@ struct AirPlayButtonView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+struct AirPlayButtonView: View {
+    @MainActor private static var hasWarmedRoutePicker = false
+    @State private var mountPicker = AirPlayButtonView.hasWarmedRoutePicker
+
+    var body: some View {
+        Group {
+            if mountPicker {
+                AirPlayRoutePickerBridge()
+            } else {
+                Image(systemName: "airplayaudio")
+                    .font(.title3)
+                    .foregroundStyle(Color.white.opacity(0.9))
+            }
+        }
+        .task {
+            guard !mountPicker else { return }
+            // Defer first-ever AVRoutePickerView XPC init so opening FullPlayerView never stalls zoom.
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            guard !Task.isCancelled else { return }
+            Self.hasWarmedRoutePicker = true
+            mountPicker = true
+        }
+    }
 }
 
 // MARK: - Apple Music iOS 18/26 Playing Next Queue Sheet (Liquid Glass + Shuffle / Repeat / ∞ Autoplay + History)

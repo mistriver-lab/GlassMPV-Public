@@ -168,9 +168,7 @@ struct PluginsCenterView: View {
     private var accountsTabSections: some View {
         Section {
             HStack(spacing: 12) {
-                Image(systemName: "heart.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(Color.appleMusicPink)
+                ProfileIconBadge(systemName: "heart.fill", tint: Color.appleMusicPink)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("跨平台聚合喜欢同步")
                         .font(.subheadline.weight(.semibold))

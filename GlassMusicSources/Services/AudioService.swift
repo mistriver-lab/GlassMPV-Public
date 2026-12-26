@@ -1706,18 +1706,39 @@ enum AudioService {
             Date() < cooldownUntil
         }
 
+        private var consecutiveTrips = 0
+
         func recordSuccess() {
             consecutiveFailures = 0
+            consecutiveTrips = 0
             cooldownUntil = .distantPast
         }
 
-        func recordFailure() -> Bool {
+        func recordFailure() -> TimeInterval? {
             consecutiveFailures += 1
             if consecutiveFailures >= 2 {
-                cooldownUntil = Date().addingTimeInterval(600)
-                return true
+                consecutiveTrips += 1
+                let seconds = AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: consecutiveTrips)
+                cooldownUntil = Date().addingTimeInterval(seconds)
+                return seconds
             }
-            return false
+            return nil
+        }
+
+        func reset() {
+            consecutiveFailures = 0
+            consecutiveTrips = 0
+            cooldownUntil = .distantPast
+        }
+    }
+
+    /// Exponential backoff for YouTube pure-audio fast-path trips: 10m -> 30m -> 60m -> 120m.
+    nonisolated static func pureAudioFastPathCooldownSeconds(consecutiveTrips: Int) -> TimeInterval {
+        switch max(1, consecutiveTrips) {
+        case 1: return 600
+        case 2: return 1800
+        case 3: return 3600
+        default: return 7200
         }
     }
 
@@ -1837,12 +1858,14 @@ enum AudioService {
                 await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path hit \(videoID) via \(audio.providerDetail) [\(meta)]")
                 return audio
             }
-            let tripped = await pureAudioFastPathCooldown.recordFailure()
-            await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path probe failed \(videoID): \(verdict.reason)\(tripped ? " (cooling down 10m)" : "")")
+            let cooldownSec = await pureAudioFastPathCooldown.recordFailure()
+            let coolTag = cooldownSec.map { " (cooling down \(Int($0 / 60))m)" } ?? ""
+            await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path probe failed \(videoID): \(verdict.reason)\(coolTag)")
             return nil
         }
-        let tripped = await pureAudioFastPathCooldown.recordFailure()
-        await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path miss \(videoID): \(outcome.reason)\(tripped ? " (cooling down 10m)" : "")")
+        let cooldownSec = await pureAudioFastPathCooldown.recordFailure()
+        let coolTag = cooldownSec.map { " (cooling down \(Int($0 / 60))m)" } ?? ""
+        await AppLogger.shared.log(.audio, "YouTube pure-audio fast-path miss \(videoID): \(outcome.reason)\(coolTag)")
         return nil
     }
 

@@ -725,7 +725,7 @@ struct AppleMusicLyricsContent: View {
 
 // MARK: - Single Apple Music Lyric Line (Equatable Zero-Jitter + Scoped Active-Line Timeline)
 
-private struct AppleMusicLyricRow: View, Equatable {
+struct AppleMusicLyricRow: View, Equatable {
     let line: LyricLine
     let nextLineTime: TimeInterval
     let isCurrent: Bool
@@ -766,6 +766,32 @@ private struct AppleMusicLyricRow: View, Equatable {
         }
     }
 
+    /// Apple Music depth-of-field Gaussian blur curve:
+    /// active line & user-scrolling state stay razor sharp (0pt), distant lines soften progressively.
+    nonisolated static func blurRadius(
+        isSynced: Bool,
+        isCurrent: Bool,
+        isUserScrolling: Bool,
+        distance: Int
+    ) -> CGFloat {
+        guard isSynced, !isCurrent, !isUserScrolling else { return 0 }
+        switch distance {
+        case ...0: return 0
+        case 1: return 1.4
+        case 2: return 2.8
+        default: return 4.2
+        }
+    }
+
+    private var targetBlurRadius: CGFloat {
+        Self.blurRadius(
+            isSynced: isSynced,
+            isCurrent: isCurrent,
+            isUserScrolling: isUserScrolling,
+            distance: distance
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
@@ -800,6 +826,7 @@ private struct AppleMusicLyricRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
         .opacity(targetOpacity)
+        .blur(radius: targetBlurRadius)
         .contentShape(Rectangle())
         .animation(.easeOut(duration: 0.24), value: isCurrent)
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)

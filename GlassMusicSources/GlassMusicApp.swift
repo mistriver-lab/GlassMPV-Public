@@ -236,6 +236,7 @@ struct SettingsView: View {
     @ObservedObject private var accounts = AccountSyncManager.shared
     @ObservedObject private var extensions = GlassExtensionManager.shared
     @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
+    @ObservedObject private var regionStore = NetworkRegionStore.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
@@ -274,165 +275,158 @@ struct SettingsView: View {
         return active.map(\.manifest.displayName).joined(separator: " → ")
     }
 
+    private var activeAudioShortMetric: String {
+        let activeCount = extensions.audioSourceExtensions.filter(\.isAudioEnabled).count
+        if activeCount == 0 { return "未安装" }
+        if let src = player.resolvedSource?.label { return src }
+        return "\(activeCount) 个已启用"
+    }
+
+    private var regionBadgeText: String {
+        switch regionStore.overrideMode {
+        case .mainlandOnly:
+            return "仅国内"
+        case .overseasEnabled:
+            return "强制海外"
+        case .auto:
+            if let code = regionStore.detectedCountryCode, !code.isEmpty {
+                return regionStore.isOverseasAvailable ? "\(code) · 海外" : "\(code) · 国内"
+            }
+            return regionStore.isOverseasAvailable ? "海外可用" : "国内直连"
+        }
+    }
+
     var body: some View {
-        List {
-            // 1. 顶部账号与喜欢同步入口（唯一账号入口，避免与下方列表重复）
-            Section {
-                NavigationLink {
-                    PluginsCenterView(initialTab: .accounts)
-                } label: {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color(red: 0.96, green: 0.24, blue: 0.44), Color.purple.opacity(0.88)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 50, height: 50)
-                            let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
-                            if let initial, !initial.isEmpty {
-                                Text(initial)
-                                    .font(.title3.weight(.bold))
-                                    .foregroundStyle(.white)
-                            } else {
-                                Image(systemName: "person.2.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                // 1. 顶部 iOS 26 Liquid Glass 个人档案与状态总览 Hero 卡
+                profileHeroCard
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(spotify.userProfile?.displayName ?? "账号与喜欢同步")
-                                    .font(.headline)
-                                if !connectedPlatformNames.isEmpty {
-                                    Text("已连 \(connectedPlatformNames.count) 平台")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.green)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.green.opacity(0.16), in: Capsule())
-                                }
-                            }
-                            Text(connectedPlatformNames.isEmpty
-                                 ? "连接 Spotify / 网易云 / QQ / 汽水 / YouTube · 同步歌单与红心"
-                                 : "\(connectedPlatformNames.joined(separator: " · ")) · \(library.likedTracks.count) 首喜欢")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
+                // 2. 扩展与数据
+                ProfileModuleSection(title: "扩展与数据") {
+                    NavigationLink {
+                        PluginsCenterView(initialTab: .extensions)
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "waveform.badge.magnifyingglass",
+                            tint: Color.appleMusicPink,
+                            title: "播放音源与扩展",
+                            subtitle: activeAudioSummary,
+                            badgeText: extensions.audioSourceExtensions.filter(\.isAudioEnabled).isEmpty ? "待安装" : nil,
+                            badgeTint: .orange
+                        )
                     }
-                    .padding(.vertical, 4)
-                }
-            }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
 
-            // 2. 扩展与数据（各独立二级页，不再嵌套分段切换）
-            Section("扩展与数据") {
-                NavigationLink {
-                    PluginsCenterView(initialTab: .extensions)
-                } label: {
-                    settingsRow(
-                        icon: "waveform.badge.magnifyingglass",
-                        tint: Color(red: 0.96, green: 0.24, blue: 0.44),
-                        title: "播放音源与扩展",
-                        subtitle: activeAudioSummary
-                    )
+                    ProfileRowDivider()
+
+                    NavigationLink {
+                        PluginsCenterView(initialTab: .cloud)
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "icloud.fill",
+                            tint: .blue,
+                            title: "云同步与缓存维护",
+                            subtitle: accounts.isWebDAVConfigured ? "WebDAV 已配置 · 换源记忆管理" : "配置 WebDAV 同步与清理换源缓存",
+                            badgeText: accounts.isWebDAVConfigured ? "已启用" : nil,
+                            badgeTint: .blue
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
-                NavigationLink {
-                    PluginsCenterView(initialTab: .cloud)
-                } label: {
-                    settingsRow(
-                        icon: "icloud.fill",
-                        tint: .blue,
-                        title: "云同步与缓存维护",
-                        subtitle: accounts.isWebDAVConfigured ? "WebDAV 已配置 · 换源记忆管理" : "配置 WebDAV 同步与清理换源缓存"
-                    )
-                }
-            }
-
-            // 3. 偏好与体验（首页布局 + 独立播放偏好二级页）
-            Section("偏好与体验") {
-                Button {
-                    showHomeCustomize = true
-                } label: {
-                    HStack {
-                        settingsRow(
+                // 3. 偏好与体验（首页布局 + 播放偏好统一卡片交互）
+                ProfileModuleSection(title: "偏好与体验") {
+                    Button {
+                        showHomeCustomize = true
+                    } label: {
+                        ProfileModuleRow(
                             icon: "rectangle.grid.1x2.fill",
                             tint: .indigo,
                             title: "首页模块与排序",
-                            subtitle: "推荐源：\(homeLayout.recommendationSource.shortLabel)"
+                            subtitle: "推荐源：\(homeLayout.recommendationSource.shortLabel)",
+                            badgeText: homeLayout.recommendationSource.shortLabel,
+                            badgeTint: .indigo
                         )
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(.tertiary)
                     }
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
 
-                NavigationLink {
-                    PlaybackPreferencesView()
-                } label: {
-                    let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
-                    settingsRow(
-                        icon: "slider.horizontal.3",
-                        tint: .purple,
-                        title: "播放与显示设置",
-                        subtitle: "随机算法 · 续播 · 繁简转换 · 歌词偏移\(blacklistTotal > 0 ? " · 黑名单 \(blacklistTotal)" : "")"
-                    )
-                }
-            }
+                    ProfileRowDivider()
 
-            // 4. 网络与诊断（独立二级页，保持首页极简清爽）
-            Section("网络与诊断") {
-                NavigationLink {
-                    RegionSettingsPage()
-                } label: {
-                    settingsRow(
-                        icon: "globe.asia.australia.fill",
-                        tint: .teal,
-                        title: "网络地区与代理适配",
-                        subtitle: "自动检测或手动指定海内外音源路由"
-                    )
+                    NavigationLink {
+                        PlaybackPreferencesView()
+                    } label: {
+                        let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
+                        ProfileModuleRow(
+                            icon: "slider.horizontal.3",
+                            tint: .purple,
+                            title: "播放与显示设置",
+                            subtitle: "随机算法 · 续播 · 繁简转换 · 歌词偏移",
+                            badgeText: blacklistTotal > 0 ? "屏蔽 \(blacklistTotal)" : nil,
+                            badgeTint: .purple
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
-                NavigationLink {
-                    AdvancedDiagnosticsView(
-                        customResolverURL: $customResolverURL,
-                        customResolverToken: $customResolverToken,
-                        diagnostics: diagnostics,
-                        logEntries: logEntries,
-                        copiedLogs: $copiedLogs,
-                        showLogSheet: $showLogSheet,
-                        onRefreshLogs: { await refreshLogs() }
-                    )
-                } label: {
-                    settingsRow(
-                        icon: "stethoscope",
-                        tint: .gray,
-                        title: "诊断日志与高级设置",
-                        subtitle: logEntries.isEmpty ? "查看实时日志与自建解析器" : "\(logEntries.count) 条运行日志 · 分享 / 复制 / 自建源"
-                    )
-                }
-            }
+                // 4. 网络与诊断
+                ProfileModuleSection(title: "网络与诊断") {
+                    NavigationLink {
+                        RegionSettingsPage()
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "globe.asia.australia.fill",
+                            tint: .teal,
+                            title: "网络地区与代理适配",
+                            subtitle: regionStore.statusDescription,
+                            badgeText: regionBadgeText,
+                            badgeTint: regionStore.isOverseasAvailable ? .teal : .secondary
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
 
-            // 5. 关于
-            Section {
-                HStack {
+                    ProfileRowDivider()
+
+                    NavigationLink {
+                        AdvancedDiagnosticsView(
+                            customResolverURL: $customResolverURL,
+                            customResolverToken: $customResolverToken,
+                            diagnostics: diagnostics,
+                            logEntries: logEntries,
+                            copiedLogs: $copiedLogs,
+                            showLogSheet: $showLogSheet,
+                            onRefreshLogs: { await refreshLogs() }
+                        )
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "stethoscope",
+                            tint: .secondary,
+                            title: "诊断日志与高级设置",
+                            subtitle: logEntries.isEmpty ? "查看实时日志与自建解析器" : "分享 / 复制实时日志 · 自建解析源",
+                            badgeText: logEntries.isEmpty ? nil : "\(logEntries.count) 条",
+                            badgeTint: .secondary
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
+                }
+
+                // 5. 底部极简版本栏
+                HStack(spacing: 10) {
+                    ProfileIconBadge(systemName: "sparkles", tint: Color.appleMusicPink, size: 28)
                     Text("GlassMusic")
-                        .font(.subheadline.weight(.medium))
+                        .font(.footnote.weight(.semibold))
                     Spacer()
-                    Text("v0.5.0 · 侧载原生版")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    ProfileStatusPill(text: "v0.5.0 · 侧载原生版", tint: .secondary)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .liquidGlassCard(cornerRadius: 18)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 110)
         }
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("个人中心")
         .appGlobalNavigationDestinations(tabIndex: 3)
         .task {
@@ -460,23 +454,85 @@ struct SettingsView: View {
         }
     }
 
-    private func settingsRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private var profileHeroCard: some View {
+        NavigationLink {
+            PluginsCenterView(initialTab: .accounts)
+        } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.appleMusicPink, Color.purple.opacity(0.88)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 54, height: 54)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                            )
+                        let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
+                        if let initial, !initial.isEmpty {
+                            Text(initial)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "person.2.fill")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(spotify.userProfile?.displayName ?? "账号与喜欢同步")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if !connectedPlatformNames.isEmpty {
+                                ProfileStatusPill(text: "已连 \(connectedPlatformNames.count) 平台", tint: .green)
+                            }
+                        }
+                        Text(connectedPlatformNames.isEmpty
+                             ? "连接 Spotify / 网易云 / QQ / 汽水 / YouTube · 同步歌单与红心"
+                             : connectedPlatformNames.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                }
+
+                HStack(spacing: 8) {
+                    ProfileMetricChip(
+                        label: "收藏喜欢",
+                        value: "\(library.likedTracks.count) 首",
+                        tint: Color.appleMusicPink
+                    )
+                    ProfileMetricChip(
+                        label: "当前音源",
+                        value: activeAudioShortMetric,
+                        tint: .indigo
+                    )
+                    ProfileMetricChip(
+                        label: "网络路由",
+                        value: regionBadgeText,
+                        tint: .teal
+                    )
+                }
             }
+            .padding(16)
+            .liquidGlassCard(cornerRadius: 24)
         }
+        .buttonStyle(ScalePressButtonStyle(scale: 0.985))
     }
 
     private func refreshLogs() async {
@@ -537,11 +593,27 @@ private struct PlaybackPreferencesView: View {
                 }
 
                 HStack {
-                    Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                        if let isrc = musicHaptics.activeISRC {
+                            Text("当前曲目 ISRC：\(isrc)\(musicHaptics.systemTrackHasAppleHaptics ? " · 已匹配 Apple 触感轨" : " · Apple 暂无该曲目触感轨")")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("需在 iOS 设置 → 辅助功能 → 音乐触感反馈 中开启")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
-                    Text(musicHaptics.isSystemMusicHapticsActive ? "系统已开启" : "已注册支持")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(musicHaptics.isSystemMusicHapticsActive ? Color.green : Color.secondary)
+                    ProfileStatusPill(
+                        text: musicHaptics.isSystemMusicHapticsActive
+                            ? (musicHaptics.systemTrackHasAppleHaptics ? "触感生效中" : "系统已开启")
+                            : "未开启",
+                        tint: musicHaptics.isSystemMusicHapticsActive
+                            ? (musicHaptics.systemTrackHasAppleHaptics ? .green : .teal)
+                            : .secondary
+                    )
                 }
             }
 
