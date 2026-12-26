@@ -356,7 +356,7 @@ public struct FanqieFilterState: Equatable, Sendable {
     }
 }
 
-public struct ParagraphBlock: Identifiable, Equatable, Sendable {
+public struct ParagraphBlock: Identifiable, Codable, Equatable, Sendable {
     public let id: Int
     public let text: String
     public let commentCount: Int
@@ -381,7 +381,7 @@ public struct ParagraphBlock: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct ChapterContentPayload: Equatable, Sendable {
+public struct ChapterContentPayload: Codable, Equatable, Sendable {
     public let bookId: String
     public let itemId: String
     public let title: String
