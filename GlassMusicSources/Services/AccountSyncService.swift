@@ -637,12 +637,57 @@ final class AccountSyncManager: ObservableObject {
             }
         }
 
+        // 5. YouTube Music（「喜欢的音乐」FEmusic_liked_videos）
+        if isYouTubeSignedIn && YouTubeAuthHelper.hasSAPISID() {
+            let ytLiked = await YouTubeSyncPlugin.fetchLikedSongs(limit: 50)
+            if !ytLiked.isEmpty {
+                let added = library.mergeLikedFromRemote(ytLiked)
+                totalAdded += added
+                parts.append("YouTube +\(added)/\(ytLiked.count)")
+            }
+        }
+
         let summary = parts.isEmpty
             ? "未检测到已登录平台，请先在账号管理中登录"
             : "聚合喜欢同步完成（新增 \(totalAdded) 首）：\(parts.joined(separator: " · "))"
         syncStatusMessage = summary
         await AppLogger.shared.log(.account, summary)
         return summary
+    }
+
+    // MARK: - Sync YouTube Music Personal Liked Songs & Playlists
+
+    func syncYouTubeLibrary(into library: LibraryStore) async -> String {
+        guard isYouTubeSignedIn, YouTubeAuthHelper.hasSAPISID() else {
+            return "请先登录 YouTube Music 账号"
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        async let likedTask = YouTubeSyncPlugin.fetchLikedSongs(limit: 60)
+        async let playlistsTask = YouTubeSyncPlugin.fetchAccountPlaylists(limit: 8)
+        let (liked, playlists) = await (likedTask, playlistsTask)
+
+        var syncedPlaylists = 0
+        var totalTracks = 0
+        if !liked.isEmpty {
+            _ = library.mergeLikedFromRemote(liked)
+            library.upsertSyncedPlaylist(id: "plugin:youtube:liked", name: "YouTube · 喜欢的音乐", tracks: liked)
+            syncedPlaylists += 1
+            totalTracks += liked.count
+        }
+        for pl in playlists {
+            library.upsertSyncedPlaylist(id: "plugin:youtube:\(pl.id)", name: "YouTube · \(pl.name)", tracks: pl.tracks)
+            syncedPlaylists += 1
+            totalTracks += pl.tracks.count
+        }
+
+        let msg = syncedPlaylists > 0
+            ? "已同步 \(syncedPlaylists) 个 YouTube Music 歌单（共 \(totalTracks) 首）"
+            : "未拉取到 YouTube Music 个人歌单，请检查登录态或代理后重试"
+        syncStatusMessage = msg
+        await AppLogger.shared.log(.account, msg)
+        return msg
     }
 
     // MARK: - Sync Qishui Music Personal & Hot Feed

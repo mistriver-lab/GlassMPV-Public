@@ -1951,4 +1951,88 @@ final class GlassMusicTests: XCTestCase {
         )
         XCTAssertNil(MotionCoverService.extractMotionVideoURL(from: "<html><body>no video</body></html>"))
     }
+
+    func testSearchEngineRouterSplitsOverseasSpotifyAndMainlandAppleMusicCN() {
+        XCTAssertEqual(SearchEngineRouter.preferredEngine(isOverseas: true), .spotify)
+        XCTAssertEqual(SearchEngineRouter.preferredEngine(isOverseas: false), .appleMusicCN)
+
+        XCTAssertEqual(SearchEngineRouter.effectiveEngine(isOverseas: true, isSpotifySignedIn: true), .spotify)
+        XCTAssertEqual(SearchEngineRouter.effectiveEngine(isOverseas: true, isSpotifySignedIn: false), .appleMusicCN)
+        XCTAssertEqual(SearchEngineRouter.effectiveEngine(isOverseas: false, isSpotifySignedIn: true), .appleMusicCN)
+        XCTAssertEqual(SearchEngineRouter.effectiveEngine(isOverseas: false, isSpotifySignedIn: false), .appleMusicCN)
+    }
+
+    func testYouTubeMusicHomeShelvesParserExtractsListenAgainQuickPicksAndCustomShelves() {
+        let sample: [String: Any] = [
+            "contents": [
+                [
+                    "musicCarouselShelfRenderer": [
+                        "header": [
+                            "musicCarouselShelfBasicHeaderRenderer": [
+                                "title": ["runs": [["text": "再次聆听"]]]
+                            ]
+                        ],
+                        "contents": [
+                            [
+                                "musicResponsiveListItemRenderer": [
+                                    "playlistItemData": ["videoId": "vid_listen_1"],
+                                    "flexColumns": [
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "稻香"]]]]],
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "周杰伦"]]]]]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "musicCarouselShelfRenderer": [
+                        "header": [
+                            "musicCarouselShelfBasicHeaderRenderer": [
+                                "title": ["runs": [["text": "Quick picks"]]]
+                            ]
+                        ],
+                        "contents": [
+                            [
+                                "musicResponsiveListItemRenderer": [
+                                    "playlistItemData": ["videoId": "vid_pick_1"],
+                                    "flexColumns": [
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "晴天"]]]]],
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "周杰伦"]]]]]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    "musicCarouselShelfRenderer": [
+                        "header": [
+                            "musicCarouselShelfBasicHeaderRenderer": [
+                                "title": ["runs": [["text": "为你打造的合辑"]]]
+                            ]
+                        ],
+                        "contents": [
+                            [
+                                "musicResponsiveListItemRenderer": [
+                                    "playlistItemData": ["videoId": "vid_mix_1"],
+                                    "flexColumns": [
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "七里香"]]]]],
+                                        ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "周杰伦"]]]]]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let parsed = YouTubeSyncPlugin.parseMusicHomeShelves(from: sample)
+        XCTAssertEqual(parsed.listenAgain.map(\.id), ["yt:vid_listen_1"])
+        XCTAssertEqual(parsed.quickPicks.map(\.id), ["yt:vid_pick_1"])
+        XCTAssertEqual(parsed.shelves.count, 1)
+        XCTAssertEqual(parsed.shelves.first?.title, "为你打造的合辑")
+        XCTAssertEqual(parsed.shelves.first?.cards.first?.tracks.map(\.id), ["yt:vid_mix_1"])
+    }
 }

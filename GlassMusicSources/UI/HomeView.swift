@@ -97,6 +97,7 @@ struct HomeView: View {
     @State private var addSheetTrack: Track?
     @State private var showCustomizeSheet = false
     @State private var showSpotifyLogin = false
+    @State private var activeLoginPlatform: LoginPlatform?
     @State private var loadTask: Task<Void, Never>?
     @State private var extensionChangeDebounceTask: Task<Void, Never>?
     @State private var loadGeneration: Int = 0
@@ -164,8 +165,8 @@ struct HomeView: View {
                             } else if isLoading && platformHome.isEmpty && platformTracks.isEmpty {
                                 HomeSkeletonView()
                                     .padding(.top, 8)
-                            } else if !platformHome.shelves.isEmpty {
-                                nativePlatformHomeBody
+                            } else if !platformHome.isEmpty {
+                                dedicatedNativePlatformHomeBody
                             } else if effectiveSections.isEmpty {
                                 VStack(spacing: 14) {
                                     Image(systemName: "slider.horizontal.3")
@@ -338,10 +339,92 @@ struct HomeView: View {
                     initialTracks: playlist.tracks
                 )
             }
+            .sheet(item: $activeLoginPlatform) { platform in
+                WebLoginSheet(platform: platform) { result in
+                    if !result.cookieHeader.isEmpty {
+                        accountSync.saveCookie(result.cookieHeader, for: platform)
+                    }
+                    Task {
+                        await syncAccountForHomePlatform(platform)
+                        scheduleLoad(forceRefresh: true, trigger: "platform_login_\(platform.rawValue)")
+                    }
+                }
+            }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
             }
         }
+    }
+
+    @ViewBuilder
+    private var dedicatedNativePlatformHomeBody: some View {
+        switch activeSource {
+        case .netease:
+            NetEaseNativeHomeView(
+                feed: platformHome,
+                isSignedIn: accountSync.isNetEaseSignedIn,
+                accountName: accountSync.neteaseAccountName,
+                onRequestLogin: { activeLoginPlatform = .netease },
+                onSyncAccount: {
+                    Task { await syncAccountForHomePlatform(.netease) }
+                }
+            )
+        case .youtube:
+            YouTubeNativeHomeView(
+                feed: platformHome,
+                isSignedIn: accountSync.isYouTubeSignedIn,
+                isSessionIncomplete: accountSync.isYouTubeSessionIncomplete,
+                onRequestLogin: { activeLoginPlatform = .youtube },
+                onSyncAccount: {
+                    Task { await syncAccountForHomePlatform(.youtube) }
+                }
+            )
+        case .qqMusic:
+            QQMusicNativeHomeView(
+                feed: platformHome,
+                isSignedIn: accountSync.isQQMusicSignedIn,
+                accountName: accountSync.qqAccountName,
+                onRequestLogin: { activeLoginPlatform = .qqMusic },
+                onSyncAccount: {
+                    Task { await syncAccountForHomePlatform(.qqMusic) }
+                }
+            )
+        case .qishui:
+            QishuiNativeHomeView(
+                feed: platformHome,
+                isSignedIn: accountSync.isQishuiSignedIn,
+                accountName: accountSync.qishuiAccountName,
+                onRequestLogin: { activeLoginPlatform = .qishui },
+                onSyncAccount: {
+                    Task { await syncAccountForHomePlatform(.qishui) }
+                }
+            )
+        case .spotify:
+            spotifyNativeHomeBody
+        }
+    }
+
+    private func syncAccountForHomePlatform(_ platform: LoginPlatform) async {
+        let msg: String
+        switch platform {
+        case .netease:
+            msg = await accountSync.syncNetEasePersonalPlaylists(into: library)
+        case .youtube:
+            msg = await accountSync.syncYouTubeLibrary(into: library)
+        case .qqMusic:
+            msg = await accountSync.syncQQMusicPersonalPlaylists(into: library)
+        case .qishui:
+            msg = await accountSync.syncQishuiPlaylists(into: library)
+        case .spotify:
+            msg = await spotify.syncLikesBothWays(library: library)
+        case .bilibili:
+            msg = await accountSync.syncBilibiliFavorites(into: library)
+        }
+        GlassToastCenter.shared.show(
+            icon: "arrow.triangle.2.circlepath.circle.fill",
+            title: msg,
+            tint: activeSource.brandAccentColor
+        )
     }
 
     private func scheduleLoad(forceRefresh: Bool, trigger: String = "manual") {
@@ -513,8 +596,32 @@ struct HomeView: View {
 
     @ViewBuilder
     private var spotifyNativeHomeBody: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            // Spotify-style top filter bar: Avatar + 全部 / 音乐 / 播客
+        let spotifyGreen = HomeRecommendationSource.spotify.brandAccentColor
+        let topArtworkURL = spotifyHome.sections.first(where: \.isShortcut)?.items.first?.artworkURL
+            ?? spotifyHome.madeForYou.first?.artworkURL
+            ?? spotifyHome.playlists.first?.artworkURL
+        return ZStack(alignment: .top) {
+            // 原版 Spotify 顶部随首卡封面染色的柔和渐变氛围光晕
+            ZStack {
+                if let topArtworkURL {
+                    CachedArtworkImage(url: topArtworkURL)
+                        .frame(height: 220)
+                        .frame(maxWidth: .infinity)
+                        .blur(radius: 56)
+                        .opacity(0.28)
+                        .clipped()
+                }
+                LinearGradient(
+                    colors: [spotifyGreen.opacity(0.18), Color.clear],
+                    startPoint: .topLeading,
+                    endPoint: .bottom
+                )
+            }
+            .frame(height: 220)
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 22) {
+            // Spotify 原版顶部栏：头像 + 全部 / 音乐 / 播客（Spotify 绿选中态）+ 账号同步微徽章
             HStack(spacing: 8) {
                 NavigationLink {
                     SettingsView()
@@ -522,9 +629,9 @@ struct HomeView: View {
                     let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
                     Text(initial ?? "S")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .frame(width: 32, height: 32)
-                        .liquidGlassCapsule()
+                        .background(spotify.isLoggedIn ? spotifyGreen : Color.white.opacity(0.22), in: Circle())
                 }
                 .buttonStyle(.plain)
 
@@ -541,11 +648,35 @@ struct HomeView: View {
                             .foregroundStyle(isSel ? Color.black : Color.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .liquidGlassCapsule(selected: isSel)
+                            .background(
+                                isSel ? spotifyGreen : Color.white.opacity(0.11),
+                                in: Capsule()
+                            )
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.94))
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if spotify.isLoggedIn && !spotify.needsReauthentication {
+                    Button {
+                        Task {
+                            let msg = await spotify.syncLikesBothWays(library: library)
+                            GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: msg, tint: spotifyGreen)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: spotify.isSyncingPlaylists ? "arrow.triangle.2.circlepath" : "checkmark.seal.fill")
+                                .font(.caption2)
+                            Text("已同步")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(spotifyGreen)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(spotifyGreen.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(spotify.isSyncingPlaylists)
+                }
             }
             .padding(.horizontal, 20)
 
@@ -652,38 +783,43 @@ struct HomeView: View {
                     .padding(.top, 24)
                 }
             }
+            }
         }
     }
 
     @ViewBuilder
     private var spotifyNativeQuickGrid: some View {
-        let shortcutPlaylists: [SpotifyPlaylist] = {
-            var list: [SpotifyPlaylist] = []
+        let shortcutItems: [SpotifyNativeHomeItem] = {
+            var list: [SpotifyNativeHomeItem] = []
             var seen = Set<String>()
-            // 1) Prioritize real Spotify Pathfinder HomeShortsSectionData (up to 8 shortcuts)
+            // 1) 原版 Spotify 2×4 快捷网格完整承接 Pathfinder HomeShortsSectionData（歌单 / 专辑 / 艺人）
             for sec in spotifyHome.sections where sec.isShortcut {
-                for item in sec.items where item.kind == .playlist {
-                    if seen.insert(item.spotifyID).inserted {
-                        list.append(SpotifyPlaylist(
-                            id: item.spotifyID,
-                            name: item.title,
-                            description: item.subtitle.isEmpty ? nil : item.subtitle,
-                            images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
-                        ))
+                for item in sec.items {
+                    let key = "\(item.kind.rawValue):\(item.spotifyID)"
+                    if seen.insert(key).inserted {
+                        list.append(item)
                     }
                 }
             }
-            // 2) Fill remaining slots from Made For You + User Playlists
+            // 2) 不足 8 项时由 Made For You + 个人歌单补齐
             for pl in spotifyHome.madeForYou + spotifyHome.playlists {
-                if seen.insert(pl.id).inserted {
-                    list.append(pl)
+                let key = "playlist:\(pl.id)"
+                if seen.insert(key).inserted {
+                    list.append(SpotifyNativeHomeItem(
+                        id: "shortcut:\(pl.id)",
+                        spotifyID: pl.id,
+                        kind: .playlist,
+                        title: pl.name,
+                        subtitle: pl.description ?? "",
+                        artworkURL: pl.artworkURL
+                    ))
                 }
             }
             return Array(list.prefix(8))
         }()
 
         let showLikedCard = !spotifyHome.likedTracks.isEmpty || !library.likedTracks.isEmpty
-        if showLikedCard || !shortcutPlaylists.isEmpty {
+        if showLikedCard || !shortcutItems.isEmpty {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 if showLikedCard {
                     let likedPool = spotifyHome.likedTracks.isEmpty ? library.likedTracks : spotifyHome.likedTracks
@@ -717,33 +853,92 @@ struct HomeView: View {
                             Spacer(minLength: 4)
                         }
                         .padding(.trailing, 8)
-                        .liquidGlassCard(cornerRadius: 10)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .liquidGlassCard(cornerRadius: 8)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(ScalePressButtonStyle())
                 }
 
-                ForEach(shortcutPlaylists.prefix(showLikedCard ? 7 : 8)) { pl in
-                    NavigationLink {
-                        SpotifyPlaylistDetailView(playlist: pl)
-                    } label: {
-                        HStack(spacing: 10) {
-                            ArtworkView(url: pl.artworkURL, size: 56, cornerRadius: 0)
-                            Text(pl.name)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
-                        }
-                        .padding(.trailing, 8)
-                        .liquidGlassCard(cornerRadius: 10)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(ScalePressButtonStyle())
+                ForEach(shortcutItems.prefix(showLikedCard ? 7 : 8)) { item in
+                    spotifyShortcutTile(item)
                 }
             }
             .padding(.horizontal, 20)
+        }
+    }
+
+    @ViewBuilder
+    private func spotifyShortcutTile(_ item: SpotifyNativeHomeItem) -> some View {
+        let isPlayingThis: Bool = {
+            guard player.isPlaying, let current = player.currentTrack else { return false }
+            return current.displayTitle.localizedCaseInsensitiveContains(item.title)
+                || current.displayArtist.localizedCaseInsensitiveContains(item.title)
+                || current.album.localizedCaseInsensitiveContains(item.title)
+        }()
+
+        let tileLabel = HStack(spacing: 10) {
+            if item.kind == .artist {
+                ArtworkView(url: item.artworkURL, size: 56, cornerRadius: 28)
+                    .clipShape(Circle())
+            } else {
+                ArtworkView(url: item.artworkURL, size: 56, cornerRadius: 0)
+            }
+            Text(TextDisplayConverter.display(item.title))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            if isPlayingThis {
+                Image(systemName: "waveform")
+                    .font(.caption2.bold())
+                    .foregroundStyle(HomeRecommendationSource.spotify.brandAccentColor)
+            }
+        }
+        .padding(.trailing, 8)
+        .liquidGlassCard(cornerRadius: 8)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        switch item.kind {
+        case .artist:
+            NavigationLink {
+                ArtistDetailView(artistName: item.title)
+            } label: {
+                tileLabel
+            }
+            .buttonStyle(ScalePressButtonStyle())
+
+        case .album:
+            NavigationLink {
+                AppleMusicAlbumDetailView(album: PublicAlbum(
+                    id: abs(item.spotifyID.hashValue),
+                    title: item.title,
+                    artist: item.subtitle,
+                    artworkURL: item.artworkURL,
+                    trackCount: 0,
+                    releaseYear: nil,
+                    spotifyAlbumID: item.spotifyID
+                ))
+            } label: {
+                tileLabel
+            }
+            .buttonStyle(ScalePressButtonStyle())
+
+        case .playlist, .track:
+            NavigationLink {
+                SpotifyPlaylistDetailView(
+                    playlist: SpotifyPlaylist(
+                        id: item.spotifyID,
+                        name: item.title,
+                        description: item.subtitle.isEmpty ? nil : item.subtitle,
+                        images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                    ),
+                    subtitleHint: item.subtitle
+                )
+            } label: {
+                tileLabel
+            }
+            .buttonStyle(ScalePressButtonStyle())
         }
     }
 
@@ -2246,6 +2441,9 @@ struct HomeView: View {
                 if !feed.likedTracks.isEmpty {
                     _ = library.mergeLikedFromRemote(feed.likedTracks)
                     library.upsertSyncedPlaylist(id: "plugin:spotify:liked", name: "已点赞的歌曲", tracks: feed.likedTracks)
+                }
+                if let displayName = spotify.userProfile?.displayName, !displayName.isEmpty {
+                    accountSync.spotifyAccountName = displayName
                 }
                 withAnimation(.easeInOut(duration: 0.22)) {
                     spotifyHome = feed

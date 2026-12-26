@@ -137,6 +137,139 @@ enum PublicMetadataService {
         return primary
     }
 
+    /// 严格面向中国大陆的 Apple Music 国区搜索（强制 `country=cn&lang=zh_cn`，不回退美区），
+    /// 支持分页 `offset` 并在首页并发检索歌曲、专辑与真实艺人（自动用匹配歌曲/专辑封面补全艺人头像）。
+    static func searchAppleMusicCN(
+        query: String,
+        limit: Int = 25,
+        offset: Int = 0
+    ) async -> (tracks: [Track], albums: [PublicAlbum], artists: [AggregatedArtist]) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], [], []) }
+
+        async let tracksTask = performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "cn", offset: offset)
+        async let albumsTask: [PublicAlbum] = offset == 0
+            ? performStrictCountryAlbumSearch(trimmed: trimmed, limit: 20, country: "cn")
+            : []
+        async let artistsTask: [ITunesItem] = offset == 0
+            ? performStrictCountryArtistSearch(trimmed: trimmed, limit: 15, country: "cn")
+            : []
+
+        let (tracks, albums, rawArtists) = await (tracksTask, albumsTask, artistsTask)
+        guard offset == 0 else { return (tracks, [], []) }
+
+        // 建立艺人名 -> 高清封面的快速索引，补全 iTunes musicArtist 接口默认无头像的短板
+        var artworkByArtist: [String: URL] = [:]
+        for track in tracks {
+            guard let art = track.artworkURL else { continue }
+            for part in track.artistList {
+                let key = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.normalizeSingle(part)).lowercased()
+                if !key.isEmpty, artworkByArtist[key] == nil {
+                    artworkByArtist[key] = art
+                }
+            }
+        }
+        for album in albums {
+            guard let art = album.artworkURL else { continue }
+            let key = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.normalizeSingle(album.artist)).lowercased()
+            if !key.isEmpty, artworkByArtist[key] == nil {
+                artworkByArtist[key] = art
+            }
+        }
+
+        var artists: [AggregatedArtist] = []
+        var seen = Set<String>()
+        for item in rawArtists {
+            guard let rawName = item.artistName, !rawName.isEmpty else { continue }
+            let norm = ArtistNormalizer.normalizeSingle(rawName)
+            let key = ArtistNormalizer.toSimplifiedChinese(norm).lowercased()
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            let aid = item.artistId.map { "itunes:cn:artist:\($0)" } ?? "itunes:cn:artist:\(key)"
+            artists.append(
+                AggregatedArtist(
+                    id: aid,
+                    name: TextDisplayConverter.display(norm),
+                    artworkURL: artworkByArtist[key],
+                    albumCount: nil,
+                    trackCount: nil,
+                    sourceLabel: "Apple Music 国区"
+                )
+            )
+            if artists.count >= 12 { break }
+        }
+
+        // 若 musicArtist 接口返回较少，用歌曲里的主艺人补齐
+        if artists.count < 4 {
+            for track in tracks {
+                for artistName in track.artistList {
+                    let norm = ArtistNormalizer.normalizeSingle(artistName)
+                    let key = ArtistNormalizer.toSimplifiedChinese(norm).lowercased()
+                    guard !key.isEmpty, seen.insert(key).inserted else { continue }
+                    artists.append(
+                        AggregatedArtist(
+                            id: "itunes:cn:artist:\(key)",
+                            name: TextDisplayConverter.display(norm),
+                            artworkURL: track.artworkURL,
+                            albumCount: nil,
+                            trackCount: nil,
+                            sourceLabel: "Apple Music 国区"
+                        )
+                    )
+                    if artists.count >= 12 { break }
+                }
+                if artists.count >= 12 { break }
+            }
+        }
+
+        return (tracks, albums, artists)
+    }
+
+    private static func performStrictCountryAlbumSearch(trimmed: String, limit: Int, country: String) async -> [PublicAlbum] {
+        guard await ITunesRateLimiter.shared.acquire() else { return [] }
+        defer { Task { await ITunesRateLimiter.shared.release() } }
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: trimmed),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "album"),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "lang", value: "zh_cn"),
+        ]
+        guard let url = components?.url else { return [] }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return [] }
+            let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+            return (decoded.results ?? []).compactMap { $0.asAlbum() }
+        } catch {
+            return []
+        }
+    }
+
+    private static func performStrictCountryArtistSearch(trimmed: String, limit: Int, country: String) async -> [ITunesItem] {
+        guard await ITunesRateLimiter.shared.acquire() else { return [] }
+        defer { Task { await ITunesRateLimiter.shared.release() } }
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: trimmed),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "musicArtist"),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "lang", value: "zh_cn"),
+        ]
+        guard let url = components?.url else { return [] }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return [] }
+            let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+            return decoded.results ?? []
+        } catch {
+            return []
+        }
+    }
+
     private static func explicitCountryOrBest(explicit: String?, preferCJK: Bool) -> String {
         if let explicit, !explicit.isEmpty { return explicit }
         // For Chinese queries, prefer "hk"/"cn" first so Apple/iTunes returns Chinese album & artist names
@@ -227,8 +360,8 @@ enum PublicMetadataService {
         return nil
     }
 
-    private static func performSearchTracksRequest(trimmed: String, limit: Int, country: String) async -> [Track] {
-        let cacheKey = "\(country)|\(limit)|\(trimmed.lowercased())"
+    private static func performSearchTracksRequest(trimmed: String, limit: Int, country: String, offset: Int = 0) async -> [Track] {
+        let cacheKey = "\(country)|\(limit)|\(offset)|\(trimmed.lowercased())"
         if let cached = await ITunesQueryCache.shared.cachedSearch(key: cacheKey) {
             return cached
         }
@@ -236,7 +369,7 @@ enum PublicMetadataService {
         defer { Task { await ITunesRateLimiter.shared.release() } }
 
         var components = URLComponents(string: "https://itunes.apple.com/search")
-        components?.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "term", value: trimmed),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: "song"),
@@ -244,6 +377,10 @@ enum PublicMetadataService {
             URLQueryItem(name: "country", value: country),
             URLQueryItem(name: "lang", value: "zh_cn"),
         ]
+        if offset > 0 {
+            queryItems.append(URLQueryItem(name: "offset", value: String(offset)))
+        }
+        components?.queryItems = queryItems
         guard let url = components?.url else { return [] }
         do {
             let (data, response) = try await URLSession.shared.data(for: AudioService.request(url: url, timeout: 10))
@@ -638,10 +775,12 @@ private struct ITunesSearchResponse: Decodable {
 private struct ITunesItem: Decodable {
     var wrapperType: String?
     var trackId: Int?
+    var artistId: Int?
     var collectionId: Int?
     var trackName: String?
     var collectionName: String?
     var artistName: String?
+    var primaryGenreName: String?
     var artworkUrl100: String?
     var trackTimeMillis: Double?
     var previewUrl: String?

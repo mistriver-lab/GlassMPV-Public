@@ -1,11 +1,46 @@
 import SwiftUI
 
-// MARK: - 1:1 Apple Music Search View (Multi-Source Aggregated + Visual Category Grid)
+// MARK: - Search Engine Router (Overseas -> Spotify, Mainland China -> Apple Music CN)
+
+enum ActiveSearchEngine: String, Equatable, Sendable {
+    case spotify
+    case appleMusicCN
+
+    var displayName: String {
+        switch self {
+        case .spotify: return "Spotify"
+        case .appleMusicCN: return "Apple Music 国区"
+        }
+    }
+
+    var badgeColor: Color {
+        switch self {
+        case .spotify: return Color(red: 0.11, green: 0.76, blue: 0.35)
+        case .appleMusicCN: return Color.appleMusicPink
+        }
+    }
+}
+
+enum SearchEngineRouter {
+    /// 国外网络优先使用 Spotify；中国大陆直连严格使用 Apple Music 国区（`cn`）。
+    nonisolated static func preferredEngine(isOverseas: Bool) -> ActiveSearchEngine {
+        isOverseas ? .spotify : .appleMusicCN
+    }
+
+    /// 实际执行引擎：海外且已登录 Spotify 走 Spotify；其余统一走 Apple Music 国区（绝不切美区、绝不混排）。
+    nonisolated static func effectiveEngine(isOverseas: Bool, isSpotifySignedIn: Bool) -> ActiveSearchEngine {
+        (isOverseas && isSpotifySignedIn) ? .spotify : .appleMusicCN
+    }
+}
+
+// MARK: - Search View (Overseas Spotify / Mainland Apple Music CN + Visual Category Grid)
 
 struct SearchView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
+    @ObservedObject private var region = NetworkRegionStore.shared
+    @ObservedObject private var accountSync = AccountSyncManager.shared
 
     enum Scope: String, CaseIterable, Identifiable {
         case tracks = "歌曲"
@@ -22,10 +57,24 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var isLoadingMore = false
     @State private var currentOffset = 0
+    @State private var hasMoreAppleMusicResults = true
     @State private var searched = false
     @State private var addSheetTrack: Track?
+    @State private var showSpotifyLogin = false
     @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "GlassMusic.recentSearches") ?? []
     @FocusState private var isSearchFocused: Bool
+
+    private var isSpotifyReady: Bool {
+        spotify.isLoggedIn || accountSync.isSpotifySignedIn
+    }
+
+    private var activeEngine: ActiveSearchEngine {
+        SearchEngineRouter.effectiveEngine(isOverseas: region.isOverseasAvailable, isSpotifySignedIn: isSpotifyReady)
+    }
+
+    private var needsOverseasSpotifyLoginHint: Bool {
+        region.isOverseasAvailable && !isSpotifyReady
+    }
 
     private let hotSearches = ["周杰伦", "孙燕姿", "陈奕迅", "林俊杰", "邓紫棋", "屋顶", "告五人", "Taylor Swift"]
     private let categoryColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
@@ -64,6 +113,29 @@ struct SearchView: View {
             }
             .sheet(item: $addSheetTrack) { track in
                 AddToPlaylistSheet(track: track)
+            }
+            .sheet(isPresented: $showSpotifyLogin) {
+                WebLoginSheet(
+                    platform: .spotify,
+                    customStartURL: spotify.inAppPKCEAuthorizationURL(),
+                    finishURLPrefixes: [SpotifyConfig.loopbackRedirectURI]
+                ) { result in
+                    Task {
+                        if let code = result.spotifyAuthCode, !code.isEmpty {
+                            _ = await spotify.handleInAppPKCECallback(
+                                code: code,
+                                state: result.spotifyAuthState,
+                                capturedCookie: result.cookieHeader
+                            )
+                        } else if !result.cookieHeader.isEmpty {
+                            accountSync.saveCookie(result.cookieHeader, for: .spotify)
+                        }
+                        accountSync.refreshAuthStates()
+                        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            await performSearch(reset: true)
+                        }
+                    }
+                }
             }
         }
     }
@@ -254,10 +326,11 @@ struct SearchView: View {
 
     private var searchResultsBody: some View {
         VStack(spacing: 0) {
+            searchEngineStatusBar
             scopeBar
 
             if isSearching {
-                ProgressView("正在全网聚合检索…")
+                ProgressView("正在 \(activeEngine.displayName) 检索…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isCurrentScopeEmpty {
                 ContentUnavailableView(
@@ -269,6 +342,35 @@ struct SearchView: View {
                 resultsList
             }
         }
+    }
+
+    private var searchEngineStatusBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(activeEngine.badgeColor)
+                    .frame(width: 7, height: 7)
+                Text("当前引擎：\(activeEngine.displayName)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if needsOverseasSpotifyLoginHint {
+                Button {
+                    showSpotifyLogin = true
+                } label: {
+                    Text("绑定 Spotify 切海外引擎")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.11, green: 0.76, blue: 0.35))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color(red: 0.11, green: 0.76, blue: 0.35).opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
     }
 
     private var scopeBar: some View {
@@ -532,9 +634,10 @@ struct SearchView: View {
             isLoadingMore = false
         }
 
-        // 单一最全搜索源：优先纯 Spotify（歌曲 / 艺人 / 专辑 / 歌单全量返回，绝不与其他平台混排）；
-        // 仅在未登录 Spotify 或 Spotify 无结果时，单源降级为纯 Apple Music（同样不混排）。
-        if spotify.isLoggedIn && NetworkRegionDetector.canUseOverseas {
+        // 严格区域引擎分流：
+        // - 海外（且已登录 Spotify）：纯 Spotify 搜索（歌曲 / 艺人 / 专辑 / 歌单全量返回，不混排）
+        // - 国内（或海外尚未绑定 Spotify 时兜底）：纯 Apple Music 国区（强制 country=cn，支持分页加载）
+        if activeEngine == .spotify {
             let sp = await spotify.searchAll(trimmed, offset: currentOffset, limit: 25)
             let hasAnySpotifyResult = !sp.tracks.isEmpty || !sp.albums.isEmpty || !sp.artists.isEmpty || !sp.playlists.isEmpty
             if hasAnySpotifyResult || !reset {
@@ -581,45 +684,32 @@ struct SearchView: View {
             }
         }
 
-        // 单源降级：纯 Apple Music（仅在未登录 Spotify 或 Spotify 限流无结果时触发，绝不混排）
-        guard reset else {
+        // 国内引擎（或海外未登录 Spotify 兜底）：严格纯 Apple Music 国区 (country=cn)，支持真实 offset 分页
+        if reset {
+            hasMoreAppleMusicResults = true
+        } else if !hasMoreAppleMusicResults {
             searched = true
             return
         }
-        let preferredCountry = NetworkRegionDetector.canUseOverseas ? "us" : "cn"
-        async let itTracksTask = PublicMetadataService.searchTracks(query: trimmed, limit: 30, country: preferredCountry)
-        async let itAlbumsTask = PublicMetadataService.searchAlbums(query: trimmed, limit: 20, country: preferredCountry)
-        let (itTracks, itAlbums) = await (itTracksTask, itAlbumsTask)
-
-        var derivedArtists: [AggregatedArtist] = []
-        var seenArtists = Set<String>()
-        for track in itTracks {
-            for artistName in track.artistList {
-                let norm = ArtistNormalizer.normalizeSingle(artistName)
-                let key = norm.lowercased()
-                guard !key.isEmpty, seenArtists.insert(key).inserted else { continue }
-                derivedArtists.append(
-                    AggregatedArtist(
-                        id: "itunes:artist:\(key)",
-                        name: norm,
-                        artworkURL: track.artworkURL,
-                        albumCount: nil,
-                        trackCount: nil,
-                        sourceLabel: "Apple Music"
-                    )
-                )
-                if derivedArtists.count >= 12 { break }
+        let cn = await PublicMetadataService.searchAppleMusicCN(query: trimmed, limit: 25, offset: currentOffset)
+        if reset {
+            result = AggregatedSearchResult(
+                tracks: cn.tracks,
+                albums: cn.albums,
+                artists: cn.artists,
+                playlists: []
+            )
+            spotifyPlaylists = []
+            hasMoreAppleMusicResults = cn.tracks.count >= 15
+        } else {
+            var seen = Set(result.tracks.map(\.id))
+            var added = 0
+            for t in cn.tracks where seen.insert(t.id).inserted {
+                result.tracks.append(t)
+                added += 1
             }
-            if derivedArtists.count >= 12 { break }
+            hasMoreAppleMusicResults = added > 0
         }
-
-        result = AggregatedSearchResult(
-            tracks: itTracks,
-            albums: itAlbums,
-            artists: derivedArtists,
-            playlists: []
-        )
-        spotifyPlaylists = []
         searched = true
     }
 
@@ -631,7 +721,7 @@ struct SearchView: View {
         case "Bilibili": return Color(red: 0.98, green: 0.45, blue: 0.60)
         case "YouTube": return Color(red: 1.00, green: 0.28, blue: 0.28)
         case "汽水": return Color(red: 0.20, green: 0.85, blue: 0.80)
-        case "Apple Music": return Color(red: 0.98, green: 0.30, blue: 0.42)
+        case "Apple Music", "Apple Music 国区": return Color(red: 0.98, green: 0.30, blue: 0.42)
         default: return Color.white.opacity(0.85)
         }
     }
