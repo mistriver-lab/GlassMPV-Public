@@ -24,7 +24,7 @@ public actor FanqieSyncService {
     }
 
     public func verifySession(sessionId: String, host: String) async -> FanqieUserProfile {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         guard !cleaned.isEmpty else {
             return FanqieUserProfile(name: "", isValid: false)
         }
@@ -43,12 +43,8 @@ public actor FanqieSyncService {
         }
         // 2. Fallback via Dahuilang /fquser
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        if let dict = try? await client.requestJSON(
-            urlString: "\(normalized)/fquser?ssionid=\(cleaned)",
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        ),
+        if let rawData = try? await client.fetchRawData(urlString: "\(normalized)/fquser?ssionid=\(cleaned)"),
+           let dict = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
            let dataObj = dict["data"] as? [String: Any],
            let name = dataObj["name"] as? String,
            !name.isEmpty,
@@ -59,26 +55,22 @@ public actor FanqieSyncService {
     }
 
     public func fetchBookshelf(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let dict = try await client.requestJSON(
-            urlString: "\(normalized)/bookshelf?page=\(page)&ssionid=\(cleaned)",
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        )
-        return await client.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        let rawData = try await client.fetchRawData(urlString: "\(normalized)/bookshelf?page=\(page)&ssionid=\(cleaned)")
+        guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            throw DahuilangError.invalidJSON
+        }
+        return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
     public func fetchGroups(sessionId: String, host: String) async throws -> [BookshelfGroup] {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let dict = try await client.requestJSON(
-            urlString: "\(normalized)/group_name?ssionid=\(cleaned)",
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        )
+        let rawData = try await client.fetchRawData(urlString: "\(normalized)/group_name?ssionid=\(cleaned)")
+        guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            throw DahuilangError.invalidJSON
+        }
         var groups: [BookshelfGroup] = []
         if let arr = dict["data"] as? [[String: Any]] {
             for entry in arr {
@@ -86,7 +78,7 @@ public actor FanqieSyncService {
                     if let ids = value as? [String], !ids.isEmpty {
                         groups.append(BookshelfGroup(name: key, bookIds: ids))
                     } else if let nums = value as? [NSNumber], !nums.isEmpty {
-                        groups.append(BookshelfGroup(name: key, bookIds: nums.map(\.stringValue)))
+                        groups.append(BookshelfGroup(name: key, bookIds: nums.map { $0.stringValue }))
                     }
                 }
             }
@@ -95,27 +87,23 @@ public actor FanqieSyncService {
     }
 
     public func fetchHistory(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let dict = try await client.requestJSON(
-            urlString: "\(normalized)/fqhistory?page=\(page)&ssionid=\(cleaned)",
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        )
-        return await client.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        let rawData = try await client.fetchRawData(urlString: "\(normalized)/fqhistory?page=\(page)&ssionid=\(cleaned)")
+        guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            throw DahuilangError.invalidJSON
+        }
+        return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
     public func fetchRecommendations(sessionId: String, page: Int = 1, host: String) async throws -> [BookItem] {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let dict = try await client.requestJSON(
-            urlString: "\(normalized)/fqrecommend?page=\(page)&ssionid=\(cleaned)",
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        )
-        return await client.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        let rawData = try await client.fetchRawData(urlString: "\(normalized)/fqrecommend?page=\(page)&ssionid=\(cleaned)")
+        guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            throw DahuilangError.invalidJSON
+        }
+        return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
     /// 实验性直连回写番茄网页端阅读进度；遇风控或接口拒绝时自动降级，绝不阻塞阅读。
@@ -124,7 +112,7 @@ public actor FanqieSyncService {
         itemId: String,
         sessionId: String
     ) async -> FanqieWriteBackResult {
-        let cleaned = sanitizeSessionId(sessionId)
+        let cleaned = Self.sanitizeSessionId(sessionId)
         guard !cleaned.isEmpty, !bookId.isEmpty, !itemId.isEmpty else {
             return FanqieWriteBackResult(succeeded: false, statusSummary: "未登录番茄或缺少章节 ID")
         }

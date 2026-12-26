@@ -126,7 +126,7 @@ public actor DahuilangClient {
             jsonBody: nil,
             cookie: cookie
         )
-        let list = parseBookArray(dict["data"], defaultSource: source, defaultTab: tab)
+        let list = Self.parseBookArray(dict["data"], defaultSource: source, defaultTab: tab)
         return (list, usedHost)
     }
 
@@ -182,7 +182,7 @@ public actor DahuilangClient {
             resolved = "\(normalize(host))/\(resolved)"
         }
         let dict = try await requestJSON(urlString: resolved, method: "GET", jsonBody: nil, cookie: nil)
-        return parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        return Self.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
     public func fetchBookDetail(
@@ -206,7 +206,7 @@ public actor DahuilangClient {
         guard let dataDict = dict["data"] as? [String: Any] else {
             throw DahuilangError.serverMessage(stringValue(dict["msg"]) ?? "获取书籍详情失败")
         }
-        return (parseBook(dataDict, defaultSource: source, defaultTab: tab), usedHost)
+        return (Self.parseBook(dataDict, defaultSource: source, defaultTab: tab), usedHost)
     }
 
     public func fetchCatalog(
@@ -382,12 +382,12 @@ public actor DahuilangClient {
         throw lastError
     }
 
-    public func requestJSON(
+    public func fetchRawData(
         urlString: String,
-        method: String,
-        jsonBody: [String: Any]?,
-        cookie: String?
-    ) async throws -> [String: Any] {
+        method: String = "GET",
+        jsonBodyData: Data? = nil,
+        cookie: String? = nil
+    ) async throws -> Data {
         guard let url = URL(string: urlString) else {
             throw DahuilangError.invalidURL
         }
@@ -397,42 +397,59 @@ public actor DahuilangClient {
         if let cookie, !cookie.isEmpty {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
-        if let jsonBody {
+        if let jsonBodyData {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
+            request.httpBody = jsonBodyData
         }
         let (data, _) = try await session.data(for: request)
+        return data
+    }
+
+    private func requestJSON(
+        urlString: String,
+        method: String,
+        jsonBody: [String: Any]?,
+        cookie: String?
+    ) async throws -> [String: Any] {
+        let bodyData = try jsonBody.map { try JSONSerialization.data(withJSONObject: $0) }
+        let data = try await fetchRawData(urlString: urlString, method: method, jsonBodyData: bodyData, cookie: cookie)
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DahuilangError.invalidJSON
         }
         return obj
     }
 
-    public func parseBookArray(_ raw: Any?, defaultSource: String, defaultTab: String) -> [BookItem] {
+    public nonisolated static func parseBookArray(_ raw: Any?, defaultSource: String, defaultTab: String) -> [BookItem] {
         guard let arr = raw as? [[String: Any]] else { return [] }
         return arr.map { parseBook($0, defaultSource: defaultSource, defaultTab: defaultTab) }
     }
 
-    public func parseBook(_ dict: [String: Any], defaultSource: String, defaultTab: String) -> BookItem {
+    public nonisolated static func parseBook(_ dict: [String: Any], defaultSource: String, defaultTab: String) -> BookItem {
         BookItem(
-            bookId: stringValue(dict["book_id"]) ?? UUID().uuidString,
-            name: stringValue(dict["book_name"]) ?? "未命名书籍",
-            author: stringValue(dict["author"]) ?? "佚名",
-            coverUrl: stringValue(dict["thumb_url"]) ?? "",
-            abstract: stringValue(dict["abstract"]) ?? "",
-            category: stringValue(dict["category"]) ?? "",
-            score: stringValue(dict["score"]) ?? "",
-            status: stringValue(dict["status"]) ?? "",
-            wordCount: stringValue(dict["word_number"]) ?? "",
-            tags: stringValue(dict["tags"]) ?? "",
-            source: stringValue(dict["source"]) ?? defaultSource,
-            tab: stringValue(dict["tab"]) ?? defaultTab,
-            tocUrl: stringValue(dict["toc_url"]) ?? "",
-            lastChapterTitle: stringValue(dict["last_chapter_title"]) ?? "",
-            lastUpdateTime: stringValue(dict["last_chapter_update_time"]) ?? stringValue(dict["last_update_time"]) ?? "",
-            role: stringValue(dict["role"]) ?? "",
-            copyrightInfo: stringValue(dict["copyright_info"]) ?? ""
+            bookId: staticStringValue(dict["book_id"]) ?? UUID().uuidString,
+            name: staticStringValue(dict["book_name"]) ?? "未命名书籍",
+            author: staticStringValue(dict["author"]) ?? "佚名",
+            coverUrl: staticStringValue(dict["thumb_url"]) ?? "",
+            abstract: staticStringValue(dict["abstract"]) ?? "",
+            category: staticStringValue(dict["category"]) ?? "",
+            score: staticStringValue(dict["score"]) ?? "",
+            status: staticStringValue(dict["status"]) ?? "",
+            wordCount: staticStringValue(dict["word_number"]) ?? "",
+            tags: staticStringValue(dict["tags"]) ?? "",
+            source: staticStringValue(dict["source"]) ?? defaultSource,
+            tab: staticStringValue(dict["tab"]) ?? defaultTab,
+            tocUrl: staticStringValue(dict["toc_url"]) ?? "",
+            lastChapterTitle: staticStringValue(dict["last_chapter_title"]) ?? "",
+            lastUpdateTime: staticStringValue(dict["last_chapter_update_time"]) ?? staticStringValue(dict["last_update_time"]) ?? "",
+            role: staticStringValue(dict["role"]) ?? "",
+            copyrightInfo: staticStringValue(dict["copyright_info"]) ?? ""
         )
+    }
+
+    private nonisolated static func staticStringValue(_ raw: Any?) -> String? {
+        if let s = raw as? String { return s }
+        if let n = raw as? NSNumber { return n.stringValue }
+        return nil
     }
 
     private func makeQtCookie(token: String, deviceId: String) -> String? {
