@@ -447,21 +447,21 @@ private struct FullPlayerContentView: View {
                 .presentationCornerRadius(28)
                 .liquidGlassSheetPresentation()
             }
-            .sheet(isPresented: $showCommentsSheet) {
-                if let track = player.currentTrack {
-                    SongCommentsSheet(track: track)
-                        .presentationDetents([.medium, .large])
-                        .presentationCornerRadius(28)
-                        .liquidGlassSheetPresentation()
-                }
+        }
+        .sheet(isPresented: $showCommentsSheet) {
+            if let track = player.currentTrack {
+                SongCommentsSheet(track: track)
+                    .presentationDetents([.medium, .large])
+                    .presentationCornerRadius(28)
+                    .liquidGlassSheetPresentation()
             }
-            .sheet(isPresented: $showLyricPosterSheet) {
-                if let track = player.currentTrack {
-                    LyricPosterSheet(track: track, lines: player.lyrics)
-                        .presentationDetents([.large])
-                        .presentationCornerRadius(28)
-                        .liquidGlassSheetPresentation()
-                }
+        }
+        .sheet(isPresented: $showLyricPosterSheet) {
+            if let track = player.currentTrack {
+                LyricPosterSheet(track: track, lines: player.lyricLines)
+                    .presentationDetents([.large])
+                    .presentationCornerRadius(28)
+                    .liquidGlassSheetPresentation()
             }
         }
     }
