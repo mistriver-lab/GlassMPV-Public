@@ -21,7 +21,7 @@ jobs:
   build-and-test-glassmusic:
     name: Test & Build Unsigned GlassMusic IPA (iOS 26+)
     if: github.repository == 'mistriver-lab/GlassMPV-Public' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
