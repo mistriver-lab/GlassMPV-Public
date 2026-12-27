@@ -960,19 +960,143 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
     private func spotifyPathfinderSectionView(_ section: SpotifyNativeHomeSection) -> some View {
+        if section.items.count == 1, let singleItem = section.items.first {
+            spotifySpotlightSectionView(title: section.title, item: singleItem)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(TextDisplayConverter.display(section.title))
+                    .font(.title3.bold())
+                    .padding(.horizontal, 20)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(section.items) { item in
+                            spotifyNativeCard(item)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+        }
+    }
+
+    /// Official Spotify mobile "Picked for you" full-width horizontal Spotlight card for true 1-item sections,
+    /// eliminating lonely left-aligned square cards with dead black space on the right.
+    @ViewBuilder
+    private func spotifySpotlightSectionView(title: String, item: SpotifyNativeHomeItem) -> some View {
+        let spotifyGreen = HomeRecommendationSource.spotify.brandAccentColor
+        let kindLabel: String = {
+            switch item.kind {
+            case .playlist: return "歌单"
+            case .album: return "专辑"
+            case .artist: return "艺人"
+            case .track: return "单曲"
+            }
+        }()
+
+        let cardBody = HStack(alignment: .center, spacing: 14) {
+            if item.kind == .artist {
+                ArtworkView(url: item.artworkURL, size: 112, cornerRadius: 56)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+            } else {
+                ArtworkView(url: item.artworkURL, size: 112, cornerRadius: 8)
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(kindLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Text(TextDisplayConverter.display(item.title))
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if !item.subtitle.isEmpty {
+                    Text(TextDisplayConverter.display(item.subtitle))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 32, height: 32)
+                        .background(spotifyGreen, in: Circle())
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [spotifyGreen.opacity(0.08), Color.clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .liquidGlassCard(cornerRadius: 12)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 20)
+
         VStack(alignment: .leading, spacing: 12) {
-            Text(TextDisplayConverter.display(section.title))
+            Text(TextDisplayConverter.display(title))
                 .font(.title3.bold())
                 .padding(.horizontal, 20)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(section.items) { item in
-                        spotifyNativeCard(item)
-                    }
+            switch item.kind {
+            case .artist:
+                NavigationLink {
+                    ArtistDetailView(artistName: item.title)
+                } label: {
+                    cardBody
                 }
-                .padding(.horizontal, 20)
+                .buttonStyle(ScalePressButtonStyle())
+
+            case .album:
+                NavigationLink {
+                    AppleMusicAlbumDetailView(album: PublicAlbum(
+                        id: abs(item.spotifyID.hashValue),
+                        title: item.title,
+                        artist: item.subtitle,
+                        artworkURL: item.artworkURL,
+                        trackCount: 0,
+                        releaseYear: nil,
+                        spotifyAlbumID: item.spotifyID
+                    ))
+                } label: {
+                    cardBody
+                }
+                .buttonStyle(ScalePressButtonStyle())
+
+            case .playlist, .track:
+                NavigationLink {
+                    SpotifyPlaylistDetailView(
+                        playlist: SpotifyPlaylist(
+                            id: item.spotifyID,
+                            name: item.title,
+                            description: item.subtitle.isEmpty ? nil : item.subtitle,
+                            images: item.artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                        ),
+                        subtitleHint: item.subtitle
+                    )
+                } label: {
+                    cardBody
+                }
+                .buttonStyle(ScalePressButtonStyle())
             }
         }
     }
@@ -1010,8 +1134,8 @@ struct HomeView: View {
                 ))
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 8)
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
                     Text(TextDisplayConverter.display(item.title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -1040,8 +1164,8 @@ struct HomeView: View {
                 )
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 10)
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                    ArtworkView(url: item.artworkURL, size: 152, cornerRadius: 8)
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
                     Text(TextDisplayConverter.display(item.title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)

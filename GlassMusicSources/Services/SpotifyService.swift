@@ -2138,6 +2138,156 @@ struct SpotifyNativeHomeSection: Identifiable, Sendable, Codable {
     let title: String
     let items: [SpotifyNativeHomeItem]
     var isShortcut: Bool = false
+
+    /// Normalizes raw Pathfinder / WebView / cached sections to match official Spotify Home layout:
+    /// 1) Coalesces all `isShortcut` sections into one deduplicated shortcut bucket.
+    /// 2) Merges repeated same-title sections (e.g. multiple 1-card "根据你最近的收听习惯推荐" feed cards)
+    ///    into a single horizontal shelf at the first occurrence's position.
+    /// 3) Deduplicates singleton sections already covered by multi-card shelves, keeping at most 1–2
+    ///    standalone Spotlight cards and folding excess loose singletons into a multi-card "为你精选" shelf.
+    nonisolated static func normalize(_ sections: [SpotifyNativeHomeSection]) -> [SpotifyNativeHomeSection] {
+        guard !sections.isEmpty else { return [] }
+
+        var shortcutItems: [SpotifyNativeHomeItem] = []
+        var shortcutSeen = Set<String>()
+        var shortcutID: String?
+        var shortcutTitle = "快捷入口"
+
+        struct Bucket {
+            var id: String
+            var title: String
+            var items: [SpotifyNativeHomeItem]
+            var seenKeys: Set<String>
+        }
+
+        var buckets: [Bucket] = []
+        var titleToIndex: [String: Int] = [:]
+
+        func itemKey(_ item: SpotifyNativeHomeItem) -> String {
+            "\(item.kind.rawValue):\(item.spotifyID)"
+        }
+
+        func canonicalTitle(_ raw: String) -> (display: String, key: String) {
+            let trimmed = TextDisplayConverter.display(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "Spotify 推荐" || trimmed == "为你推荐" {
+                return ("为你推荐", "为你推荐")
+            }
+            return (trimmed, trimmed.lowercased())
+        }
+
+        for sec in sections {
+            if sec.isShortcut {
+                if shortcutID == nil {
+                    shortcutID = sec.id
+                    let t = TextDisplayConverter.display(sec.title).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { shortcutTitle = t }
+                }
+                for item in sec.items {
+                    if shortcutSeen.insert(itemKey(item)).inserted {
+                        shortcutItems.append(item)
+                    }
+                }
+                continue
+            }
+
+            let (displayTitle, key) = canonicalTitle(sec.title)
+            if let existingIdx = titleToIndex[key] {
+                for item in sec.items {
+                    if buckets[existingIdx].seenKeys.insert(itemKey(item)).inserted {
+                        buckets[existingIdx].items.append(item)
+                    }
+                }
+            } else {
+                var deduped: [SpotifyNativeHomeItem] = []
+                var seen = Set<String>()
+                for item in sec.items {
+                    if seen.insert(itemKey(item)).inserted {
+                        deduped.append(item)
+                    }
+                }
+                guard !deduped.isEmpty else { continue }
+                titleToIndex[key] = buckets.count
+                buckets.append(Bucket(id: sec.id, title: displayTitle, items: deduped, seenKeys: seen))
+            }
+        }
+
+        // Collect all items already present in multi-card shelves so redundant singletons are dropped.
+        var multiCardKeys = Set<String>()
+        for bucket in buckets where bucket.items.count >= 2 {
+            for item in bucket.items {
+                multiCardKeys.insert(itemKey(item))
+            }
+        }
+
+        var filteredBuckets: [Bucket] = []
+        for bucket in buckets {
+            if bucket.items.count == 1, let only = bucket.items.first, multiCardKeys.contains(itemKey(only)) {
+                continue
+            }
+            filteredBuckets.append(bucket)
+        }
+
+        // If 3+ distinct singleton sections remain, keep the first as an official full-width Spotlight card
+        // and fold the remaining singletons (>= 2 cards) into a single horizontal shelf ("为你精选").
+        let singletonIndices = filteredBuckets.indices.filter { filteredBuckets[$0].items.count == 1 }
+        var finalSections: [SpotifyNativeHomeSection] = []
+
+        if !shortcutItems.isEmpty {
+            finalSections.append(SpotifyNativeHomeSection(
+                id: shortcutID ?? "spotify-shortcuts",
+                title: shortcutTitle,
+                items: shortcutItems,
+                isShortcut: true
+            ))
+        }
+
+        if singletonIndices.count >= 3 {
+            let keepSpotlightIndex = singletonIndices[0]
+            let foldInsertIndex = singletonIndices[1]
+            let foldSet = Set(singletonIndices.dropFirst())
+            var foldedItems: [SpotifyNativeHomeItem] = []
+            var foldedSeen = Set<String>()
+            for idx in singletonIndices.dropFirst() {
+                if let only = filteredBuckets[idx].items.first, foldedSeen.insert(itemKey(only)).inserted {
+                    foldedItems.append(only)
+                }
+            }
+
+            for (idx, bucket) in filteredBuckets.enumerated() {
+                if idx == foldInsertIndex && !foldedItems.isEmpty {
+                    finalSections.append(SpotifyNativeHomeSection(
+                        id: "spotify-curated-picks",
+                        title: "为你精选",
+                        items: foldedItems,
+                        isShortcut: false
+                    ))
+                    continue
+                }
+                if foldSet.contains(idx) {
+                    continue
+                }
+                if idx == keepSpotlightIndex || bucket.items.count >= 2 {
+                    finalSections.append(SpotifyNativeHomeSection(
+                        id: bucket.id,
+                        title: bucket.title,
+                        items: bucket.items,
+                        isShortcut: false
+                    ))
+                }
+            }
+        } else {
+            for bucket in filteredBuckets {
+                finalSections.append(SpotifyNativeHomeSection(
+                    id: bucket.id,
+                    title: bucket.title,
+                    items: bucket.items,
+                    isShortcut: false
+                ))
+            }
+        }
+
+        return finalSections
+    }
 }
 
 struct SpotifyNativeHomeCacheSnapshot: Codable {
@@ -2171,7 +2321,7 @@ struct SpotifyNativeHomeCacheSnapshot: Codable {
     let newReleases: [CachedAlbum]
 
     init(feed: SpotifyNativeHomeFeed) {
-        self.sections = feed.sections
+        self.sections = SpotifyNativeHomeSection.normalize(feed.sections)
         self.madeForYou = feed.madeForYou.map {
             CachedPlaylist(id: $0.id, name: $0.name, description: $0.description, artworkURL: $0.artworkURL?.absoluteString, trackCount: $0.trackCount)
         }
@@ -2194,7 +2344,7 @@ struct SpotifyNativeHomeCacheSnapshot: Codable {
 
     func asFeed() -> SpotifyNativeHomeFeed {
         SpotifyNativeHomeFeed(
-            sections: sections,
+            sections: SpotifyNativeHomeSection.normalize(sections),
             madeForYou: madeForYou.map {
                 SpotifyPlaylist(id: $0.id, name: $0.name, description: $0.description, images: $0.artworkURL.map { [SpotifyImage(url: $0)] }, trackCount: $0.trackCount)
             },
@@ -2539,7 +2689,7 @@ enum SpotifyPathfinder {
                 ))
             }
         }
-        return result
+        return SpotifyNativeHomeSection.normalize(result)
     }
 
     static func parseLibraryTracksJSON(_ root: [String: Any]) -> (tracks: [Track], rawItemCount: Int, totalCount: Int?) {
@@ -3436,7 +3586,7 @@ final class SpotifyWebTokenBridge: NSObject {
                 ))
             }
         }
-        return result
+        return SpotifyNativeHomeSection.normalize(result)
     }
 
     func fetchNativeHomeCapture(usingCookieHeader cookieHeader: String?, timeoutSeconds: TimeInterval = 12.0, forceRefresh: Bool = false) async -> WebHomeCapture {
@@ -3921,7 +4071,7 @@ final class SpotifyWebTokenBridge: NSObject {
                 ))
             }
         }
-        return result
+        return SpotifyNativeHomeSection.normalize(result)
     }
 
     /// Attaches a full-size (1280x800) transparent WKWebView behind the active UIWindow's content

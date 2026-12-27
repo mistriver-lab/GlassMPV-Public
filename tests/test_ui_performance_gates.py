@@ -232,5 +232,21 @@ def test_glassmusic_youtube_auto_match_original_artist_and_score_contracts():
     assert "requireArtistMatch: true" in audio_src
 
 
+def test_glassmusic_spotify_home_normalization_and_spotlight_contracts():
+    spotify_src = (ROOT / "GlassMusicSources" / "Services" / "SpotifyService.swift").read_text(encoding="utf-8")
+    home_src = (ROOT / "GlassMusicSources" / "UI" / "HomeView.swift").read_text(encoding="utf-8")
+
+    # Data layer must normalize repeated same-title sections & excess loose singletons across all 4 entry paths
+    assert "nonisolated static func normalize(_ sections: [SpotifyNativeHomeSection]) -> [SpotifyNativeHomeSection]" in spotify_src
+    assert spotify_src.count("SpotifyNativeHomeSection.normalize(") >= 5, (
+        "normalize() must be wired into cache init/asFeed and all 3 Pathfinder/WebView parsers"
+    )
+
+    # UI layer must render true 1-item sections as full-width official Spotlight cards, not lonely square cards
+    assert "if section.items.count == 1, let singleItem = section.items.first" in home_src
+    assert "private func spotifySpotlightSectionView(title: String, item: SpotifyNativeHomeItem)" in home_src
+
+
+
 
 
