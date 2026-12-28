@@ -324,7 +324,7 @@ def test_glassmusic_concurrency_and_swiftui_perf_contracts():
     assert "willResignActiveNotification" in metal_src
 
     fp_src = (gm / "UI" / "FullPlayerView.swift").read_text(encoding="utf-8")
-    assert "TimelineView(.periodic(from: .now, by: 0.25), paused: isPaused)" in fp_src
+    assert "TimelineView(.animation(minimumInterval: 0.25, paused: isPaused))" in fp_src
 
 
 

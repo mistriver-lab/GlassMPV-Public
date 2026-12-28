@@ -847,7 +847,7 @@ private struct PlayerProgressTimelineSection: View {
     @State private var dragProgress: TimeInterval = 0
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25), paused: isPaused) { _ in
+        TimelineView(.animation(minimumInterval: 0.25, paused: isPaused)) { _ in
             let current = isDraggingProgress ? dragProgress : player.currentTime()
             AppleMusicScrubber(
                 currentTime: current,
