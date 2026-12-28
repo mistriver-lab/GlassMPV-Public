@@ -39,7 +39,7 @@ final class DownloadManager: ObservableObject {
         return dir.appendingPathComponent("Downloads", isDirectory: true)
     }
 
-    static func safeBaseName(for track: Track) -> String {
+    nonisolated static func safeBaseName(for track: Track) -> String {
         let sanitized = track.id
             .replacingOccurrences(of: ":", with: "_")
             .replacingOccurrences(of: "/", with: "_")
