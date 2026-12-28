@@ -742,6 +742,10 @@ struct AppleMusicLyricRow: View, Equatable {
 
     nonisolated static func == (lhs: AppleMusicLyricRow, rhs: AppleMusicLyricRow) -> Bool {
         lhs.line.id == rhs.line.id
+            && lhs.line.text == rhs.line.text
+            && lhs.line.translation == rhs.line.translation
+            && lhs.line.words == rhs.line.words
+            && abs(lhs.nextLineTime - rhs.nextLineTime) < 0.01
             && lhs.isCurrent == rhs.isCurrent
             && lhs.isSynced == rhs.isSynced
             && min(lhs.distance, 4) == min(rhs.distance, 4)
@@ -841,7 +845,7 @@ struct AppleMusicLyricRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
         .opacity(isPast && isSynced && !isUserScrolling ? targetOpacity * 0.78 : targetOpacity)
-        .blur(radius: targetBlurRadius)
+        .blur(radius: distance <= 2 ? targetBlurRadius : 0)
         .contentShape(Rectangle())
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCurrent)
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)

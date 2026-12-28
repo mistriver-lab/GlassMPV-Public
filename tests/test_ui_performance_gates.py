@@ -247,6 +247,87 @@ def test_glassmusic_spotify_home_normalization_and_spotlight_contracts():
     assert "private func spotifySpotlightSectionView(title: String, item: SpotifyNativeHomeItem)" in home_src
 
 
+def test_glassmusic_p0_deadlock_download_and_autorecommend_contracts():
+    gm = ROOT / "GlassMusicSources"
+
+    # P0-1: ITunesRateLimiter must release transferred slot if cooldown triggers after resume
+    pub_src = (gm / "Services" / "PublicMetadataService.swift").read_text(encoding="utf-8")
+    assert "if !granted || Date() < cooldownUntil { return false }" not in pub_src
+    assert "if Date() < cooldownUntil {\n                // Slot ownership was transferred" in pub_src
+
+    # P0-5: DownloadManager must stream via URLSession.download off-main and validate HTTP 2xx
+    dl_src = (gm / "Player" / "DownloadManager.swift").read_text(encoding="utf-8")
+    assert "for try await byte in asyncBytes" not in dl_src
+    assert "URLSession.shared.download(for:" in dl_src
+    assert "(200..<300).contains(http.statusCode)" in dl_src
+    assert "guard !downloadingIDs.contains(track.id)" in dl_src
+
+    # P1: AutoRecommendEngine must read Spotify token from KeychainStore (not deleted UserDefaults key)
+    rec_src = (gm / "Player" / "AutoRecommendEngine.swift").read_text(encoding="utf-8")
+    assert 'UserDefaults.standard.string(forKey: "GlassMusic.spotify.accessToken")' not in rec_src
+    assert 'KeychainStore.readOrMigrate(\n            keychainKey: "GlassMusic.spotify.accessToken"' in rec_src
+
+
+def test_glassmusic_extension_sandbox_and_security_contracts():
+    gm = ROOT / "GlassMusicSources"
+    rt_src = (gm / "Services" / "GlassExtensionRuntime.swift").read_text(encoding="utf-8")
+
+    # P0-2/P0-3/P0-4: Isolated ephemeral URLSession, SSRF private host guard, manifest hosts/permissions, no self retain in exceptionHandler
+    assert "self.manifest.id)] JS 异常" not in rt_src
+    assert "URLSessionConfiguration.ephemeral" in rt_src
+    assert "Self.isBlockedPrivateHost(host)" in rt_src
+    assert "self.manifest.hasPermission(\"net\")" in rt_src
+    assert "self.manifest.isHostAllowed(host)" in rt_src
+    assert 'rawName.contains("\\\\")' in rt_src
+
+    # P1: Spotify PKCE state must not bypass when nil/empty; signOut cancels refresh task; WebDAV enforces HTTPS
+    sp_src = (gm / "Services" / "SpotifyService.swift").read_text(encoding="utf-8")
+    assert "guard let state, !state.isEmpty, state == expectedState else" in sp_src
+    assert "activeTokenRefreshTask?.cancel()" in sp_src
+
+    acc_src = (gm / "Services" / "AccountSyncService.swift").read_text(encoding="utf-8")
+    assert 'scheme == "https"' in acc_src
+
+
+def test_glassmusic_concurrency_and_swiftui_perf_contracts():
+    gm = ROOT / "GlassMusicSources"
+
+    # No blocking Thread.sleep or DispatchSemaphore inside LockScreenArtworkEngine
+    lock_src = (gm / "Services" / "LockScreenArtworkEngine.swift").read_text(encoding="utf-8")
+    assert "Thread.sleep(" not in lock_src
+    assert "DispatchSemaphore" not in lock_src
+    assert "await writer.finishWriting()" in lock_src
+
+    # AudioSpectrumEngine uses OSAllocatedUnfairLock instead of UB &os_unfair_lock_s
+    spec_src = (gm / "Player" / "AudioSpectrumEngine.swift").read_text(encoding="utf-8")
+    assert "OSAllocatedUnfairLock" in spec_src
+    assert "os_unfair_lock_s()" not in spec_src
+
+    # YouTubeWebExtractor guards fallback tasks with loadGeneration + !Task.isCancelled and no components.url!
+    yt_src = (gm / "Services" / "YouTubeWebExtractor.swift").read_text(encoding="utf-8")
+    assert "components.url!" not in yt_src
+    assert "self.loadGeneration == generation" in yt_src
+
+    # No @StateObject wrapping .shared singletons anywhere in GlassMusicSources/UI
+    for path in sorted((gm / "UI").glob("*.swift")):
+        src = path.read_text(encoding="utf-8")
+        assert not re.search(r"@StateObject\s+(?:private\s+)?var\s+\w+\s*=\s*\w+\.shared", src), (
+            f"@StateObject wrapping .shared singleton in {path.name}"
+        )
+
+    # Lyrics Equatable checks content & timing; Metal backdrop observes willResignActive; FullPlayer pauses hidden TimelineView
+    lyr_src = (gm / "UI" / "LyricsView.swift").read_text(encoding="utf-8")
+    assert "lhs.line.text == rhs.line.text" in lyr_src
+    assert "lhs.line.translation == rhs.line.translation" in lyr_src
+
+    metal_src = (gm / "UI" / "FluidMetalBackdropView.swift").read_text(encoding="utf-8")
+    assert "willResignActiveNotification" in metal_src
+
+    fp_src = (gm / "UI" / "FullPlayerView.swift").read_text(encoding="utf-8")
+    assert "TimelineView(.periodic(from: .now, by: 0.25), paused: isPaused)" in fp_src
+
+
+
 
 
 

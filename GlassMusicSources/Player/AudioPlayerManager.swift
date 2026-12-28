@@ -137,15 +137,15 @@ final class AudioPlayerManager: ObservableObject {
     @AppStorage("GlassMusic.autoStallFallback") var autoStallFallbackEnabled: Bool = true
 
     private let player = AVPlayer()
-    private var finishObserver: NSObjectProtocol?
-    private var failToEndObserver: NSObjectProtocol?
-    private var stalledObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
-    private var backgroundObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var finishObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var failToEndObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var stalledObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var interruptionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var routeChangeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlStatusObservation: NSKeyValueObservation?
-    private var activeAssetLoader: BilibiliDashAssetLoader?
+    private nonisolated(unsafe) var activeAssetLoader: BilibiliDashAssetLoader?
     private var volumeFadeTask: Task<Void, Never>?
     private let stallDetector = PlaybackStallDetector()
     private var midStreamStallTask: Task<Void, Never>?
@@ -201,11 +201,32 @@ final class AudioPlayerManager: ObservableObject {
         restorePlaybackSession()
     }
 
+    deinit {
+        for obs in [finishObserver, failToEndObserver, stalledObserver, interruptionObserver, routeChangeObserver, backgroundObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        activeAssetLoader?.cancelAll()
+    }
+
     func savePlaybackSession() {
         guard !queue.isEmpty, queue.indices.contains(currentIndex) else { return }
+        let maxSaved = 100
+        let savedQueue: [Track]
+        let savedIndex: Int
+        if queue.count <= maxSaved {
+            savedQueue = queue
+            savedIndex = currentIndex
+        } else {
+            // Keep a window centered around currentIndex so track >= 100 restores accurately with its own position.
+            let half = maxSaved / 2
+            let start = max(0, min(currentIndex - half, queue.count - maxSaved))
+            let end = min(queue.count, start + maxSaved)
+            savedQueue = Array(queue[start..<end])
+            savedIndex = currentIndex - start
+        }
         let snapshot = PlaybackSessionSnapshot(
-            queue: Array(queue.prefix(100)),
-            currentIndex: min(currentIndex, min(queue.count, 100) - 1),
+            queue: savedQueue,
+            currentIndex: savedIndex,
             position: currentTime(),
             repeatModeRaw: repeatMode.rawValue,
             shuffleEnabled: shuffleEnabled
@@ -941,8 +962,24 @@ final class AudioPlayerManager: ObservableObject {
                     if resolved.source == .youtube { YouTubeStreamCircuitBreaker.shared.recordFailure() }
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard self.loadGeneration == generation else { return }
+                    var retryResolved = resolved
+                    if resolved.source == .youtube {
+                        if let fresh = await AudioService.refreshYouTubeStream(for: resolved) {
+                            guard self.loadGeneration == generation else { return }
+                            retryResolved = fresh
+                        } else {
+                            guard self.loadGeneration == generation else { return }
+                            await self.handleItemFailed(
+                                generation: generation,
+                                source: resolved.source,
+                                reason: errMsg,
+                                allowAutoFallback: allowAutoFallback
+                            )
+                            return
+                        }
+                    }
                     self.attachAndPlay(
-                        resolved: resolved,
+                        resolved: retryResolved,
                         generation: generation,
                         resumeAt: resumePos,
                         allowAutoFallback: allowAutoFallback,
@@ -1214,6 +1251,12 @@ final class AudioPlayerManager: ObservableObject {
     /// 从播放队列里删歌（队列页左滑删除）。删的是正在播的那首就播下一首。
     func removeFromQueue(at offsets: IndexSet) {
         guard !queue.isEmpty else { return }
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        prewarmedNext?.loader?.cancelAll()
+        prewarmedNext = nil
+        let removedIDs = Set(offsets.compactMap { queue.indices.contains($0) ? queue[$0].id : nil })
+        autoPlayAddedIDs.subtract(removedIDs)
         let removedCurrent = offsets.contains(currentIndex)
         let removedBefore = offsets.filter { $0 < currentIndex }.count
         queue.remove(atOffsets: offsets)
@@ -1831,12 +1874,18 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if type == .began {
+                    self.volumeFadeTask?.cancel()
+                    self.volumeFadeTask = nil
+                    self.midStreamStallTask?.cancel()
+                    self.midStreamStallTask = nil
                     self.player.pause()
                     self.isPlaying = false
                     self.updateNowPlaying()
                 } else if type == .ended,
                           AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume),
                           self.player.currentItem != nil {
+                    self.activateAudioSession()
+                    self.stallDetector.noteSeek()
                     self.player.play()
                     self.isPlaying = true
                     self.updateNowPlaying()
@@ -1852,6 +1901,10 @@ final class AudioPlayerManager: ObservableObject {
                   AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying else { return }
+                self.volumeFadeTask?.cancel()
+                self.volumeFadeTask = nil
+                self.midStreamStallTask?.cancel()
+                self.midStreamStallTask = nil
                 self.player.pause()
                 self.isPlaying = false
                 self.savePlaybackSession()

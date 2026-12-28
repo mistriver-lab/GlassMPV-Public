@@ -82,6 +82,7 @@ final class SpotifyService: ObservableObject {
     private var codeVerifier: String?
     private var pendingOAuthState: String?
     private var pendingRedirectURI: String?
+    private var signOutEpoch: Int = 0
 
     private let tokenKey = "GlassMusic.spotify.accessToken"
     private let clientTokenKey = "GlassMusic.spotify.clientToken"
@@ -163,12 +164,11 @@ final class SpotifyService: ObservableObject {
     /// Completes in-app WKWebView PKCE login after intercepting `http://127.0.0.1:5588/login?code=...`.
     /// Also persists any co-captured `sp_dc`/`sp_t` cookie so Pathfinder personalized feeds work immediately.
     func handleInAppPKCECallback(code: String, state: String?, capturedCookie: String? = nil) async -> Bool {
-        if let rawCookie = capturedCookie?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCookie.isEmpty {
-            KeychainStore.save(rawCookie, forKey: LoginPlatform.spotify.keychainKey)
-        }
-        if let expectedState = pendingOAuthState, !expectedState.isEmpty, let state, !state.isEmpty, state != expectedState {
-            await AppLogger.shared.log(.spotify, "In-app PKCE callback rejected: OAuth state mismatch")
-            return false
+        if let expectedState = pendingOAuthState, !expectedState.isEmpty {
+            guard let state, !state.isEmpty, state == expectedState else {
+                await AppLogger.shared.log(.spotify, "In-app PKCE callback rejected: missing or mismatched OAuth state")
+                return false
+            }
         }
         guard let verifier = codeVerifier, !verifier.isEmpty else {
             await AppLogger.shared.log(.spotify, "In-app PKCE callback missing verifier")
@@ -177,6 +177,9 @@ final class SpotifyService: ObservableObject {
         let redirect = pendingRedirectURI ?? SpotifyConfig.loopbackRedirectURI
         let ok = await exchangeCode(code, verifier: verifier, redirectURI: redirect)
         if ok {
+            if let rawCookie = capturedCookie?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCookie.isEmpty {
+                KeychainStore.save(rawCookie, forKey: LoginPlatform.spotify.keychainKey)
+            }
             codeVerifier = nil
             pendingOAuthState = nil
             pendingRedirectURI = nil
@@ -218,6 +221,9 @@ final class SpotifyService: ObservableObject {
     }
 
     func signOut() {
+        signOutEpoch &+= 1
+        activeTokenRefreshTask?.cancel()
+        activeTokenRefreshTask = nil
         accessToken = nil
         clientToken = nil
         refreshToken = nil
@@ -254,13 +260,17 @@ final class SpotifyService: ObservableObject {
     }
 
     private func validAccessToken() async -> String? {
-        if let token = accessToken, let expiry = tokenExpiry, Date() < expiry {
-            return token
+        if let token = accessToken, !token.isEmpty {
+            if let expiry = tokenExpiry {
+                if Date() < expiry { return token }
+            } else {
+                return token
+            }
         }
         if await refreshTokenSingleFlight() {
             return accessToken
         }
-        return accessToken
+        return nil
     }
 
     /// Applies a session captured directly from `WebLoginSheet` (real Bearer token + `sp_dc` cookie).
@@ -472,8 +482,10 @@ final class SpotifyService: ObservableObject {
         if let existing = activeTokenRefreshTask {
             return await existing.value
         }
+        let epoch = signOutEpoch
         let task = Task<Bool, Never> { @MainActor in
             let pkceOutcome = await self.refreshAccessTokenDetailed()
+            guard self.signOutEpoch == epoch, !Task.isCancelled else { return false }
             if pkceOutcome == .refreshed {
                 self.needsReauthentication = false
                 return true
@@ -484,6 +496,7 @@ final class SpotifyService: ObservableObject {
                 refreshed = await self.refreshFromWebCookieIfAvailable()
                 self.isRefreshingWebToken = false
             }
+            guard self.signOutEpoch == epoch, !Task.isCancelled else { return false }
             if refreshed {
                 self.needsReauthentication = false
             } else if pkceOutcome == .invalidGrant {
@@ -494,7 +507,9 @@ final class SpotifyService: ObservableObject {
         }
         activeTokenRefreshTask = task
         let result = await task.value
-        activeTokenRefreshTask = nil
+        if activeTokenRefreshTask == task {
+            activeTokenRefreshTask = nil
+        }
         return result
     }
 

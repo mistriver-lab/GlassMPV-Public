@@ -46,9 +46,13 @@ enum AutoRecommendEngine {
 
         // Fallback to multi-platform trending charts when seed-based pool is small.
         if filtered.count < targetLimit {
-            async let neHot = NetEaseSyncPlugin.fetchHotChartTracks(limit: 24)
-            async let qqHot = QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
-            let fallbackPool = (await neHot) + (await qqHot)
+            async let neHot: [Track]? = AudioService.withTimeout(seconds: 4.5) {
+                await NetEaseSyncPlugin.fetchHotChartTracks(limit: 24)
+            }
+            async let qqHot: [Track]? = AudioService.withTimeout(seconds: 4.5) {
+                await QQMusicSyncPlugin.fetchHotChartTracks(limit: 20)
+            }
+            let fallbackPool = ((await neHot) ?? []) + ((await qqHot) ?? [])
             let extra = deduplicate(
                 candidates: fallbackPool.shuffled(),
                 excludingIDs: excludingIDs.union(filtered.map(\.id)),
@@ -92,7 +96,7 @@ enum AutoRecommendEngine {
                 continue
             }
             let artistNorm = track.displayArtist.lowercased()
-            let maxPerArtist = (seedArtist != nil && artistNorm == seedArtist?.lowercased()) ? 2 : 2
+            let maxPerArtist = (seedArtist != nil && artistNorm == seedArtist?.lowercased()) ? 2 : 3
             let currentCount = artistCounts[artistNorm, default: 0]
             if currentCount >= maxPerArtist { continue }
             artistCounts[artistNorm] = currentCount + 1
@@ -106,8 +110,10 @@ enum AutoRecommendEngine {
     /// Fetches Spotify's own algorithmic Track Radio (`inspiredby-mix/v2/seed_to_playlist`)
     /// when a Spotify Bearer token is available, then loads its tracks via Spotify Embed.
     static func fetchSpotifyAlgorithmTracks(for seed: Track) async -> [Track] {
-        guard let token = UserDefaults.standard.string(forKey: "GlassMusic.spotify.accessToken")?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let token = KeychainStore.readOrMigrate(
+            keychainKey: "GlassMusic.spotify.accessToken",
+            legacyDefaultsKey: "GlassMusic.spotify.accessToken"
+        )?.trimmingCharacters(in: .whitespacesAndNewlines),
               !token.isEmpty else {
             return []
         }
@@ -164,7 +170,9 @@ enum AutoRecommendEngine {
     /// Calls Spotify's `spclient` Seed-to-Playlist Radio endpoint to get the authentic
     /// Spotify algorithmic Track Radio playlist ID (`37i9dQZF1E8...`) for a given track.
     static func resolveSpotifyRadioPlaylistID(trackID: String, token: String) async -> String? {
-        guard let url = URL(string: "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/spotify:track:\(trackID)?response-format=json") else {
+        guard let encodedID = trackID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              !encodedID.isEmpty,
+              let url = URL(string: "https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/spotify:track:\(encodedID)?response-format=json") else {
             return nil
         }
         var req = URLRequest(url: url, timeoutInterval: 3.5)

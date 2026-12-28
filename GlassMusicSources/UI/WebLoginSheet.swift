@@ -261,7 +261,7 @@ private struct LoginWebViewContainer: UIViewRepresentable {
 
         if platform == .spotify {
             let ucc = WKUserContentController()
-            ucc.add(context.coordinator, name: "spAuth")
+            ucc.add(WeakScriptMessageHandler(target: context.coordinator), name: "spAuth")
             ucc.addUserScript(WKUserScript(
                 source: SpotifyWebTokenBridge.tokenHookScript,
                 injectionTime: .atDocumentStart,
@@ -294,10 +294,20 @@ private struct LoginWebViewContainer: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "spAuth")
+        if coordinator.platform == .spotify {
+            uiView.configuration.userContentController.removeScriptMessageHandler(forName: "spAuth")
+        }
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
         coordinator.cancelPendingFallback()
+    }
+
+    private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+        weak var target: WKScriptMessageHandler?
+        init(target: WKScriptMessageHandler) { self.target = target }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            target?.userContentController(userContentController, didReceive: message)
+        }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {

@@ -2278,8 +2278,14 @@ enum AudioService {
 
     private actor ArtistAliasCache {
         private var cache: [String: [String]] = [:]
+        private let maxEntries = 256
         func get(_ key: String) -> [String]? { cache[key] }
-        func set(_ key: String, aliases: [String]) { cache[key] = aliases }
+        func set(_ key: String, aliases: [String]) {
+            if cache.count >= maxEntries {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = aliases
+        }
     }
 
     private static let artistAliasCache = ArtistAliasCache()

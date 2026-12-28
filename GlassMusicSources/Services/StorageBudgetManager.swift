@@ -192,6 +192,11 @@ final class StorageBudgetManager: ObservableObject {
             .appendingPathComponent("GlassMusicArtwork", isDirectory: true)
     }
 
+    nonisolated private static func lockScreenPostersDirectory() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("LockScreenPosters", isDirectory: true)
+    }
+
     nonisolated private static func logFileURL() -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("GlassMusic-diag.log")
@@ -221,7 +226,7 @@ final class StorageBudgetManager: ObservableObject {
     }
 
     nonisolated private static func measureDiskUsageSync() -> StorageUsageSnapshot {
-        let artwork = directorySize(artworkDirectory())
+        let artwork = directorySize(artworkDirectory()) + directorySize(lockScreenPostersDirectory())
         let urlCache = Int64(URLCache.shared.currentDiskUsage)
         let logSize: Int64 = {
             guard let url = logFileURL(),
@@ -247,7 +252,9 @@ final class StorageBudgetManager: ObservableObject {
                 URLCache.shared.removeAllCachedResponses()
                 totalReclaimed += max(0, before - Int64(URLCache.shared.currentDiskUsage))
             case .artworkCache:
-                totalReclaimed += evictDirectoryLRU(artworkDirectory(), targetBytes: step.targetReclaimBytes)
+                let reclaimedPosters = evictDirectoryLRU(lockScreenPostersDirectory(), targetBytes: step.targetReclaimBytes)
+                let remaining = max(0, step.targetReclaimBytes - reclaimedPosters)
+                totalReclaimed += reclaimedPosters + evictDirectoryLRU(artworkDirectory(), targetBytes: remaining)
             case .logs:
                 if let url = logFileURL(),
                    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),

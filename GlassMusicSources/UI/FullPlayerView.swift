@@ -359,6 +359,7 @@ private struct FullPlayerContentView: View {
                 titleRow
                 PlayerProgressTimelineSection(
                     qualityBadgeText: qualityBadgeText,
+                    isPaused: showLyrics,
                     onBadgeTap: { showSourcesSheet = true }
                 )
                 statusSection
@@ -839,13 +840,14 @@ private struct FullPlayerContentView: View {
 private struct PlayerProgressTimelineSection: View {
     @EnvironmentObject private var player: AudioPlayerManager
     let qualityBadgeText: String?
+    var isPaused: Bool = false
     let onBadgeTap: () -> Void
 
     @State private var isDraggingProgress = false
     @State private var dragProgress: TimeInterval = 0
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+        TimelineView(.periodic(from: .now, by: 0.25), paused: isPaused) { _ in
             let current = isDraggingProgress ? dragProgress : player.currentTime()
             AppleMusicScrubber(
                 currentTime: current,

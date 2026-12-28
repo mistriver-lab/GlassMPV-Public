@@ -109,6 +109,41 @@ final class GlassExtensionRuntimeTests: XCTestCase {
     func testZipArchiveRejectsPathTraversal() {
         let zip = makeZip(entries: [("../evil.js", Data("alert(1)".utf8), false)])
         XCTAssertThrowsError(try GlassZipArchive.extractEntries(from: zip))
+        let winZip = makeZip(entries: [("..\\evil.js", Data("alert(1)".utf8), false)])
+        XCTAssertThrowsError(try GlassZipArchive.extractEntries(from: winZip))
+    }
+
+    func testExtensionSandboxBlocksPrivateHostsAndEnforcesManifestPermissions() throws {
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("localhost"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("127.0.0.1"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("10.0.0.1"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("192.168.1.5"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("172.16.0.9"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("169.254.169.254"))
+        XCTAssertTrue(GlassExtensionInstance.isBlockedPrivateHost("::1"))
+        XCTAssertFalse(GlassExtensionInstance.isBlockedPrivateHost("api.spotify.com"))
+
+        let json = """
+        {
+          "id": "sandbox-policy-ext",
+          "name": "Policy Test",
+          "version": "1.0.0",
+          "permissions": ["net"],
+          "hosts": ["api.example.com", "*.cdn.example.com"]
+        }
+        """
+        let manifest = try JSONDecoder().decode(GlassExtensionManifest.self, from: Data(json.utf8))
+        XCTAssertTrue(manifest.hasPermission("net"))
+        XCTAssertFalse(manifest.hasPermission("storage"))
+        XCTAssertTrue(manifest.isHostAllowed("api.example.com"))
+        XCTAssertTrue(manifest.isHostAllowed("edge.cdn.example.com"))
+        XCTAssertFalse(manifest.isHostAllowed("evil.other.com"))
+
+        let badTrack = Track(id: "../a\\b:c?d", title: "T", artist: "A")
+        let safe = DownloadManager.safeBaseName(for: badTrack)
+        XCTAssertFalse(safe.contains(".."))
+        XCTAssertFalse(safe.contains("\\"))
+        XCTAssertFalse(safe.contains("/"))
     }
 
     func testManifestDualTrackClassification() throws {

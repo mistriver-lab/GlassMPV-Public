@@ -188,24 +188,47 @@ enum PlatformQRLoginService {
 
     private static func followQQRedirectCollectCookies(url: URL, seedCookies: [String: String]) async -> [String: String] {
         var collected = seedCookies
+        var cookieDomains: [String: String] = [:]
+        if let initialHost = url.host?.lowercased() {
+            for key in seedCookies.keys {
+                cookieDomains[key] = initialHost
+            }
+        }
         var currentURL: URL? = url
         let session = makeIsolatedQQSession()
         defer { session.invalidateAndCancel() }
 
         for _ in 0..<6 {
-            guard let target = currentURL else { break }
+            guard let target = currentURL,
+                  let targetScheme = target.scheme?.lowercased(),
+                  targetScheme == "https" || targetScheme == "http",
+                  let targetHost = target.host?.lowercased() else { break }
             var req = URLRequest(url: target)
             req.timeoutInterval = 10
             req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
-            if !collected.isEmpty {
-                req.setValue(collected.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+            let scopedPairs = collected.filter { key, _ in
+                guard let domain = cookieDomains[key] else { return false }
+                let cleanDomain = domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                return targetHost == cleanDomain || targetHost.hasSuffix("." + cleanDomain)
+            }
+            if !scopedPairs.isEmpty {
+                req.setValue(scopedPairs.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
             }
             guard let (_, resp) = try? await session.data(for: req),
                   let http = resp as? HTTPURLResponse else {
                 break
             }
+            if let fields = http.allHeaderFields as? [String: String] {
+                for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: target) {
+                    collected[cookie.name] = cookie.value
+                    cookieDomains[cookie.name] = cookie.domain.isEmpty ? targetHost : cookie.domain.lowercased()
+                }
+            }
             for (k, v) in extractCookiePairs(from: http, url: target) {
                 collected[k] = v
+                if cookieDomains[k] == nil {
+                    cookieDomains[k] = targetHost
+                }
             }
             if (300..<400).contains(http.statusCode),
                let loc = http.value(forHTTPHeaderField: "Location"),
@@ -245,7 +268,9 @@ enum PlatformQRLoginService {
 
     private static func pollNetEase(unikey: String) async -> QRLoginPollState {
         let ts = Int(Date().timeIntervalSince1970 * 1000)
-        guard let url = URL(string: "https://music.163.com/api/login/qrcode/client/login?key=\(unikey)&type=1&t=\(ts)") else {
+        guard let encodedKey = unikey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              !encodedKey.isEmpty,
+              let url = URL(string: "https://music.163.com/api/login/qrcode/client/login?key=\(encodedKey)&type=1&t=\(ts)") else {
             return .failed(message: "轮询地址无效")
         }
         var req = URLRequest(url: url)

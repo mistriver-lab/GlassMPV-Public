@@ -56,7 +56,7 @@ actor LockScreenArtworkEngine {
 
         let task = Task.detached(priority: .utility) { () -> PosterAssets? in
             do {
-                try Self.renderLoopingPoster(
+                try await Self.renderLoopingPoster(
                     source: cgImage,
                     width: targetWidth,
                     height: targetHeight,
@@ -112,7 +112,7 @@ actor LockScreenArtworkEngine {
         totalFrames: Int,
         previewURL: URL,
         videoURL: URL
-    ) throws {
+    ) async throws {
         let tmpURL = videoURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
@@ -151,11 +151,20 @@ actor LockScreenArtworkEngine {
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         var savedPreview = false
 
+        let encodeDeadline = Date().addingTimeInterval(20)
         for frameIndex in 0..<totalFrames {
             while !input.isReadyForMoreMediaData {
-                Thread.sleep(forTimeInterval: 0.002)
+                if Task.isCancelled || writer.status != .writing || Date() > encodeDeadline {
+                    writer.cancelWriting()
+                    throw writer.error ?? NSError(
+                        domain: "LockScreenArtworkEngine",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "Poster encoding aborted or timed out"]
+                    )
+                }
+                try await Task.sleep(nanoseconds: 2_000_000)
             }
-            guard let pool = adaptor.pixelBufferPool else { break }
+            guard writer.status == .writing, let pool = adaptor.pixelBufferPool else { break }
             var pixelBuffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
                   let pb = pixelBuffer else { continue }
@@ -188,9 +197,7 @@ actor LockScreenArtworkEngine {
         }
 
         input.markAsFinished()
-        let sem = DispatchSemaphore(value: 0)
-        writer.finishWriting { sem.signal() }
-        sem.wait()
+        await writer.finishWriting()
 
         guard writer.status == .completed else {
             throw writer.error ?? NSError(domain: "LockScreenArtworkEngine", code: 2)

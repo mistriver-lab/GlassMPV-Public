@@ -485,6 +485,10 @@ private final class FluidBackdropUIView: UIView {
             name: UIApplication.didEnterBackgroundNotification, object: nil
         )
         NotificationCenter.default.addObserver(
+            self, selector: #selector(handleDidEnterBackground),
+            name: UIApplication.willResignActiveNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
             self, selector: #selector(handleDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil
         )
@@ -637,7 +641,7 @@ private final class FluidBackdropUIView: UIView {
         guard window != nil,
               metalLayer != nil,
               currentTexture != nil,
-              UIApplication.shared.applicationState != .background else { return false }
+              UIApplication.shared.applicationState == .active else { return false }
         if needsRetryFrame || previousTexture != nil { return true }
         return isPlaying && !isPausedForGesture && !UIAccessibility.isReduceMotionEnabled
     }
@@ -684,7 +688,7 @@ private final class FluidBackdropUIView: UIView {
     }
 
     private func renderOnce(spectrum: AudioSpectrumSnapshot? = nil) {
-        guard UIApplication.shared.applicationState != .background,
+        guard UIApplication.shared.applicationState == .active,
               window != nil,
               let pipeline,
               let ml = metalLayer,

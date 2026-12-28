@@ -15,11 +15,19 @@ final class AppNavigationRouter: ObservableObject {
         let album: PublicAlbum
     }
 
-    var activeTab: Int = 0
+    var activeTab: Int = 0 {
+        didSet {
+            if activeTab != oldValue {
+                reopenPlayerTask?.cancel()
+                reopenPlayerTask = nil
+            }
+        }
+    }
     @Published var artistRoute: ArtistRoute?
     @Published var albumRoute: AlbumRoute?
     var returnToPlayerTab: Int?
     @Published var reopenPlayerTrigger: Int = 0
+    private var reopenPlayerTask: Task<Void, Never>?
 
     func openArtist(_ name: String, returnToPlayer: Bool = false) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,9 +50,11 @@ final class AppNavigationRouter: ObservableObject {
     func handleRootRoutePopped(for tabIndex: Int) {
         guard artistRoute == nil, albumRoute == nil, returnToPlayerTab == tabIndex else { return }
         returnToPlayerTab = nil
-        Task { @MainActor [weak self] in
+        reopenPlayerTask?.cancel()
+        reopenPlayerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
-            self?.reopenPlayerTrigger &+= 1
+            guard !Task.isCancelled, let self, self.activeTab == tabIndex else { return }
+            self.reopenPlayerTrigger &+= 1
         }
     }
 }

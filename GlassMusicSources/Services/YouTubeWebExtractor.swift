@@ -33,6 +33,7 @@ final class YouTubeWebExtractor: NSObject {
     private var activeContinuation: CheckedContinuation<ResolvedAudio?, Never>?
     private var activePriority: Priority = .prewarm
     private var activeVideoID: String = ""
+    private var loadGeneration: Int = 0
     private var timeoutTask: Task<Void, Never>?
     private var embedFallbackTask: Task<Void, Never>?
     private var pureAudioFallbackTask: Task<Void, Never>?
@@ -94,7 +95,8 @@ final class YouTubeWebExtractor: NSObject {
             || lower.contains("adformat=") || lower.contains("source=yt_ad") {
             return nil
         }
-        guard var comps = URLComponents(url: components.url!, resolvingAgainstBaseURL: false) else {
+        guard let parsedURL = components.url,
+              var comps = URLComponents(url: parsedURL, resolvingAgainstBaseURL: false) else {
             return components.url
         }
         if let items = comps.queryItems, !items.isEmpty {
@@ -206,6 +208,8 @@ final class YouTubeWebExtractor: NSObject {
     }
 
     private func startWebViewLoad(videoID: String, disableMSE: Bool, skipInitialFmt: Bool, injectCookies: Bool, timeoutSeconds: TimeInterval) {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isFinalizingCapture = false
         embedFallbackTask?.cancel()
         embedFallbackTask = nil
@@ -281,7 +285,8 @@ final class YouTubeWebExtractor: NSObject {
             // Inject them into this WKWebView's cookie store before loading so BotGuard sees the signed-in session.
             Self.injectStoredCookies(into: webView.configuration.websiteDataStore.httpCookieStore) { [weak self, weak webView] count in
                 Task { @MainActor in
-                    guard let self, self.activeContinuation != nil, let webView, self.activeWebView === webView else { return }
+                    guard let self, self.loadGeneration == generation,
+                          self.activeContinuation != nil, let webView, self.activeWebView === webView else { return }
                     self.injectedCookieCount = count
                     self.cookiesInjectedAt = Date()
                     webView.load(initialRequest)
@@ -295,9 +300,15 @@ final class YouTubeWebExtractor: NSObject {
             // Stage 1 (pure-audio MSE probe): give YouTube's player up to 1.8s to request audio/mp4 (itag 140/141).
             // If SABR is seen earlier or 1.8s elapses without pure audio, seamlessly switch to Stage 2 (progressive fallback).
             pureAudioFallbackTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: 1_800_000_000)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard let self, self.activeContinuation != nil, self.isPureAudioStage else { return }
+                    guard let self, self.loadGeneration == generation,
+                          self.activeContinuation != nil, self.isPureAudioStage else { return }
                     self.notePureAudioFailure()
                     self.switchToProgressiveStage(reason: "pure-audio timeout (1.8s)")
                 }
@@ -308,9 +319,15 @@ final class YouTubeWebExtractor: NSObject {
             let remaining = max(3.5, totalTimeoutSeconds - Date().timeIntervalSince(startedAt))
             let fallbackDelay = min(max(3.8, remaining * 0.45), 5.2)
             embedFallbackTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(fallbackDelay * 1_000_000_000))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard let self, self.activeContinuation != nil, let webView = self.activeWebView else { return }
+                    guard let self, self.loadGeneration == generation,
+                          self.activeContinuation != nil, let webView = self.activeWebView else { return }
                     if let wp = self.watchPlayability, wp.hasPrefix("OK") {
                         return
                     }

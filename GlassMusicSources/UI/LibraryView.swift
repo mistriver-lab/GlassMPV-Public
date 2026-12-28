@@ -9,7 +9,7 @@ struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var plugins: PluginManager
-    @StateObject private var accounts = AccountSyncManager.shared
+    @ObservedObject private var accounts = AccountSyncManager.shared
 
     @State private var showNewPlaylistAlert = false
     @State private var newPlaylistName = ""

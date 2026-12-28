@@ -29,9 +29,9 @@ struct PluginsCenterView: View {
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: AudioPlayerManager
-    @StateObject private var accounts = AccountSyncManager.shared
-    @StateObject private var extensions = GlassExtensionManager.shared
-    @StateObject private var storageBudget = StorageBudgetManager.shared
+    @ObservedObject private var accounts = AccountSyncManager.shared
+    @ObservedObject private var extensions = GlassExtensionManager.shared
+    @ObservedObject private var storageBudget = StorageBudgetManager.shared
     @Environment(\.openURL) private var openURL
 
     @State private var selectedTab: CenterTab = .accounts

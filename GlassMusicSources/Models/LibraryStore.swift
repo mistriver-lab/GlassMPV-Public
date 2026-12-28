@@ -33,7 +33,7 @@ enum PlaylistPlatform: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct LocalPlaylist: Identifiable, Codable, Hashable {
+struct LocalPlaylist: Identifiable, Codable, Hashable, Sendable {
     var id: String
     var name: String
     var tracks: [Track]
@@ -86,7 +86,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var blacklistedTrackIDs: [String] = []
     @Published private(set) var blacklistedArtists: [String] = []
 
-    private struct SavedData: Codable {
+    private struct SavedData: Codable, Sendable {
         var likedTracks: [Track] = []
         var playlists: [LocalPlaylist] = []
         var recentTracks: [Track] = []
@@ -116,6 +116,8 @@ final class LibraryStore: ObservableObject {
         blacklistedArtists = saved.blacklistedArtists
     }
 
+    private let persistenceQueue = DispatchQueue(label: "com.glassmusic.library-store.io", qos: .utility)
+
     private func save() {
         guard let url = fileURL else { return }
         let saved = SavedData(
@@ -125,8 +127,10 @@ final class LibraryStore: ObservableObject {
             blacklistedTrackIDs: blacklistedTrackIDs,
             blacklistedArtists: blacklistedArtists
         )
-        if let data = try? JSONEncoder().encode(saved) {
-            try? data.write(to: url, options: .atomic)
+        persistenceQueue.async {
+            if let data = try? JSONEncoder().encode(saved) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -184,6 +188,7 @@ final class LibraryStore: ObservableObject {
                 .joined()
         }
         let title = normalize(track.title)
+        guard !title.isEmpty else { return "id::\(track.id)" }
         let primaryArtist = track.artist
             .components(separatedBy: CharacterSet(charactersIn: "/,&、"))
             .first
@@ -219,10 +224,14 @@ final class LibraryStore: ObservableObject {
         if let idx = playlists.firstIndex(where: { $0.id == id }) {
             playlists[idx].name = safeName
             playlists[idx].tracks = tracks
+            playlists[idx].lastSyncedAt = Date()
+            if playlists[idx].artworkURL == nil {
+                playlists[idx].artworkURL = tracks.first?.artworkURL
+            }
             save()
             return playlists[idx]
         }
-        let playlist = LocalPlaylist(id: id, name: safeName, tracks: tracks)
+        let playlist = LocalPlaylist(id: id, name: safeName, tracks: tracks, lastSyncedAt: Date())
         playlists.insert(playlist, at: 0)
         save()
         return playlist
@@ -273,8 +282,9 @@ final class LibraryStore: ObservableObject {
     // MARK: - Blacklist (Spotube has this for tracks and artists)
 
     func isBlacklisted(_ track: Track) -> Bool {
-        blacklistedTrackIDs.contains(track.id)
-            || (!track.artist.isEmpty && blacklistedArtists.contains(track.artist))
+        if blacklistedTrackIDs.contains(track.id) { return true }
+        if !track.artist.isEmpty && blacklistedArtists.contains(track.artist) { return true }
+        return track.artistList.contains { blacklistedArtists.contains($0) }
     }
 
     func isTrackBlacklisted(_ track: Track) -> Bool {
@@ -394,7 +404,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func tracks(forArtist artist: String) -> [Track] {
-        allKnownTracks.filter { $0.artist == artist }
+        allKnownTracks.filter { $0.artist == artist || $0.artistList.contains(artist) }
     }
 
     func tracks(forAlbum album: String) -> [Track] {

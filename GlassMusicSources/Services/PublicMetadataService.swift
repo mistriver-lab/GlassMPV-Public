@@ -29,7 +29,13 @@ private actor ITunesRateLimiter {
                     waiters.append(cont)
                 }
             }
-            if !granted || Date() < cooldownUntil { return false }
+            if !granted { return false }
+            if Date() < cooldownUntil {
+                // Slot ownership was transferred by release() without decrementing activeCount;
+                // release it before exiting so activeCount never leaks permanently.
+                release()
+                return false
+            }
         } else {
             activeCount += 1
         }

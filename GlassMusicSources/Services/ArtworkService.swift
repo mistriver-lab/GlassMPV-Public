@@ -194,9 +194,15 @@ actor ArtworkImageCache {
         let result = await task.value
         inFlightBackfill[key] = nil
         if let result {
+            if backfillCache.count >= 512 {
+                backfillCache.removeAll(keepingCapacity: true)
+            }
             backfillCache[key] = result
             failedBackfillAt[key] = nil
         } else {
+            if failedBackfillAt.count >= 512 {
+                failedBackfillAt.removeAll(keepingCapacity: true)
+            }
             failedBackfillAt[key] = Date()
         }
         return result

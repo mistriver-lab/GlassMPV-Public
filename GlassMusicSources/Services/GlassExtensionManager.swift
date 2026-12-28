@@ -514,7 +514,7 @@ final class GlassExtensionManager: ObservableObject {
     @discardableResult
     func installOfficialAggregator() async throws -> GlassInstalledExtension {
         let repo = try await syncOfficialRepository()
-        guard let entry = repo.entries.first(where: { $0.id == Self.officialAggregatorExtensionID }) ?? repo.entries.first else {
+        guard let entry = repo.entries.first(where: { $0.id == Self.officialAggregatorExtensionID }) else {
             throw GlassExtensionManagerError.missingManifest
         }
         return try await install(entry: entry, from: repo.url)
@@ -801,6 +801,9 @@ final class GlassExtensionManager: ObservableObject {
         syncCatalogRegistry()
     }
 
+    private var audioSyncChain: Task<Void, Never>?
+    private var catalogSyncChain: Task<Void, Never>?
+
     private func syncAudioRegistry() {
         let active: [(id: String, priority: Int, instance: GlassExtensionInstance)] = audioSourceExtensions
             .filter(\.isAudioEnabled)
@@ -809,7 +812,9 @@ final class GlassExtensionManager: ObservableObject {
                 return (id: ext.id, priority: ext.audioPriority, instance: instance)
             }
         let activeChannels = aggregatorChannels.filter(\.isEnabled).map(\.id)
-        Task {
+        let prev = audioSyncChain
+        audioSyncChain = Task {
+            _ = await prev?.value
             await GlassExtensionAudioRegistry.shared.updateAggregatorChannelOrder(activeChannels)
             await GlassExtensionAudioRegistry.shared.updateAudioInstances(active)
         }
@@ -817,6 +822,8 @@ final class GlassExtensionManager: ObservableObject {
 
     /// Awaits synchronization of both Track A and Track B runtime registries (useful for deterministic verification).
     func flushRegistrySync() async {
+        _ = await audioSyncChain?.value
+        _ = await catalogSyncChain?.value
         let activeAudio: [(id: String, priority: Int, instance: GlassExtensionInstance)] = audioSourceExtensions
             .filter(\.isAudioEnabled)
             .compactMap { ext in
@@ -842,14 +849,17 @@ final class GlassExtensionManager: ObservableObject {
                 guard let instance = loadedInstances[ext.id] else { return nil }
                 return (id: ext.id, instance: instance)
             }
-        Task {
+        let prev = catalogSyncChain
+        catalogSyncChain = Task {
+            _ = await prev?.value
             await GlassExtensionCatalogRegistry.shared.updateCatalogInstances(active)
         }
     }
 
     private static func sanitizedFilename(_ raw: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
-        return String(cleaned)
+        let cleaned = String(raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+        let shortHash = GlassZipArchive.sha256Hex(of: Data(raw.utf8)).prefix(8)
+        return "\(cleaned)_\(shortHash)"
     }
 }

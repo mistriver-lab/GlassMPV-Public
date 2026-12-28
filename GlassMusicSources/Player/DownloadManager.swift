@@ -40,10 +40,14 @@ final class DownloadManager: ObservableObject {
     }
 
     static func safeBaseName(for track: Track) -> String {
-        track.id
+        let sanitized = track.id
             .replacingOccurrences(of: ":", with: "_")
             .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: "?", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+        return sanitized.isEmpty ? "track" : sanitized
     }
 
     /// Local file for a track, if one was downloaded (any known extension).
@@ -106,6 +110,17 @@ final class DownloadManager: ObservableObject {
             downloadNotice = "已经下载过了，可离线播放。"
             return
         }
+        guard !downloadingIDs.contains(track.id) else {
+            downloadNotice = "正在下载中，请稍候。"
+            return
+        }
+        downloadingIDs.insert(track.id)
+        downloadProgress[track.id] = 0.02
+        defer {
+            downloadingIDs.remove(track.id)
+            downloadProgress.removeValue(forKey: track.id)
+        }
+
         var url = resolvedURL ?? track.directAudioURL
         var effectiveHeaders = headers
         var resolvedFormat: AudioStreamFormat? = nil
@@ -120,54 +135,72 @@ final class DownloadManager: ObservableObject {
             downloadError = "这首歌暂不支持下载。"
             return
         }
-        if resolvedFormat == .hls || sourceURL.pathExtension.lowercased() == "m3u8" {
-            downloadError = "当前音源为流媒体分片（HLS），暂不支持离线下载。"
+        let lowerExt = sourceURL.pathExtension.lowercased()
+        if resolvedFormat == .hls || lowerExt == "m3u8" || lowerExt == "mpd" || lowerExt == "m4s" {
+            downloadError = "当前音源为流媒体分片（HLS/DASH），暂不支持离线下载。"
             return
         }
-        downloadingIDs.insert(track.id)
-        downloadProgress[track.id] = 0.02
-        defer {
-            downloadingIDs.remove(track.id)
-            downloadProgress.removeValue(forKey: track.id)
+        guard let dir = Self.downloadsDirectory() else {
+            downloadError = "无法创建下载文件夹。"
+            return
         }
         do {
-            var req = AudioService.request(url: sourceURL, timeout: 60)
+            var req = AudioService.request(url: sourceURL, timeout: 90)
             for (k, v) in effectiveHeaders { req.setValue(v, forHTTPHeaderField: k) }
-            let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
-            let expectedLength = max(response.expectedContentLength, 0)
-            var data = Data()
-            if expectedLength > 0, expectedLength < 200_000_000 {
-                data.reserveCapacity(Int(expectedLength))
-            }
-            var received: Int64 = 0
-            var lastReportedProgress: Double = 0
-            for try await byte in asyncBytes {
-                data.append(byte)
-                received += 1
-                if expectedLength > 0, received % 32_768 == 0 {
-                    let fraction = min(0.99, Double(received) / Double(expectedLength))
-                    if fraction - lastReportedProgress >= 0.03 {
-                        lastReportedProgress = fraction
-                        downloadProgress[track.id] = fraction
-                    }
-                }
-            }
-            downloadProgress[track.id] = 1.0
-            guard let dir = Self.downloadsDirectory() else {
-                downloadError = "无法创建下载文件夹。"
-                return
-            }
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let ext = Self.fileExtensions.contains(sourceURL.pathExtension.lowercased())
-                ? sourceURL.pathExtension.lowercased() : "m4a"
+            let downloadRequest = req
+            downloadProgress[track.id] = 0.15
+
+            let ext = Self.fileExtensions.contains(lowerExt) ? lowerExt : "m4a"
             let fileName = "\(Self.safeBaseName(for: track)).\(ext)"
             let dest = dir.appendingPathComponent(fileName)
-            try data.write(to: dest, options: .atomic)
+
+            // Stream directly to a temporary file off the MainActor to prevent UI stalls and RAM spikes.
+            let finalSize: Int64 = try await Task.detached(priority: .userInitiated) {
+                let (tempURL, response) = try await URLSession.shared.download(for: downloadRequest)
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+
+                if let http = response as? HTTPURLResponse {
+                    guard (200..<300).contains(http.statusCode) else {
+                        throw NSError(
+                            domain: "DownloadManager",
+                            code: http.statusCode,
+                            userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"]
+                        )
+                    }
+                    let mime = (http.mimeType ?? "").lowercased()
+                    if mime.contains("text/html") || mime.contains("application/json") || mime.contains("text/plain") {
+                        throw NSError(
+                            domain: "DownloadManager",
+                            code: -2,
+                            userInfo: [NSLocalizedDescriptionKey: "Invalid audio MIME: \(mime)"]
+                        )
+                    }
+                }
+
+                let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                guard size >= 4096 else {
+                    throw NSError(
+                        domain: "DownloadManager",
+                        code: -3,
+                        userInfo: [NSLocalizedDescriptionKey: "Downloaded file too small (\(size) bytes)"]
+                    )
+                }
+
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.moveItem(at: tempURL, to: dest)
+                return size
+            }.value
+
+            downloadProgress[track.id] = 1.0
             let entry = DownloadedTrack(
                 id: track.id,
                 track: track,
                 fileName: fileName,
-                sizeBytes: Int64(data.count),
+                sizeBytes: finalSize,
                 downloadedAt: Date()
             )
             downloads.removeAll { $0.id == track.id }
@@ -175,7 +208,7 @@ final class DownloadManager: ObservableObject {
             save()
             downloadNotice = "已下载，可离线播放。"
         } catch {
-            downloadError = "下载失败，请检查网络或代理后重试。"
+            downloadError = "下载失败（\(error.localizedDescription)），请检查网络或代理后重试。"
         }
     }
 

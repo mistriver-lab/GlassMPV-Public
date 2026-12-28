@@ -803,7 +803,12 @@ final class AccountSyncManager: ObservableObject {
         var raw = webdavURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
         if !raw.hasSuffix("/") { raw += "/" }
-        return URL(string: raw + "glassmusic-library-sync.json")
+        guard let url = URL(string: raw + "glassmusic-library-sync.json"),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" else {
+            return nil
+        }
+        return url
     }
 
     private func basicAuthHeader() -> String? {

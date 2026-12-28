@@ -262,30 +262,32 @@ final class KaraokeLineCanvasUIView: UIView {
             return
         }
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let quantized = tiles.map { tile -> Int16 in
-            let rev = Int16((tile.reveal(at: now) * 120).rounded())
-            if reduceMotion { return rev }
-            let glow = Int16((tile.glowIntensity(at: now) * 24).rounded())
-            return rev * 32 + glow
-        }
-        if lastQuantized.count != quantized.count {
-            lastQuantized = quantized
+        if lastQuantized.count != tiles.count {
+            lastQuantized = [Int16](repeating: -1, count: tiles.count)
+            for i in tiles.indices {
+                let rev = Int16((tiles[i].reveal(at: now) * 120).rounded())
+                lastQuantized[i] = reduceMotion ? rev : (rev * 32 + Int16((tiles[i].glowIntensity(at: now) * 24).rounded()))
+            }
             setNeedsDisplay()
             return
         }
         var dirty = CGRect.null
-        for i in quantized.indices where quantized[i] != lastQuantized[i] {
-            let ctRect = tiles[i].rect
-            // Convert CoreText bottom-up rect to UIKit top-down rect with glow/rise bleed margin.
-            let uiRect = CGRect(
-                x: ctRect.minX - 8,
-                y: bounds.height - ctRect.maxY - 10,
-                width: ctRect.width + 16,
-                height: ctRect.height + 18
-            )
-            dirty = dirty.union(uiRect)
+        for i in tiles.indices {
+            let rev = Int16((tiles[i].reveal(at: now) * 120).rounded())
+            let q = reduceMotion ? rev : (rev * 32 + Int16((tiles[i].glowIntensity(at: now) * 24).rounded()))
+            if q != lastQuantized[i] {
+                lastQuantized[i] = q
+                let ctRect = tiles[i].rect
+                // Convert CoreText bottom-up rect to UIKit top-down rect with glow/rise bleed margin.
+                let uiRect = CGRect(
+                    x: ctRect.minX - 8,
+                    y: bounds.height - ctRect.maxY - 10,
+                    width: ctRect.width + 16,
+                    height: ctRect.height + 18
+                )
+                dirty = dirty.union(uiRect)
+            }
         }
-        lastQuantized = quantized
         if !dirty.isNull {
             let visible = dirty.intersection(bounds)
             if !visible.isEmpty {

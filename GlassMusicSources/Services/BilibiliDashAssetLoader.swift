@@ -13,6 +13,35 @@ import UniformTypeIdentifiers
 //    (`public.mpeg-4-audio`), support HTTP Range streaming/seeking, and attach Bilibili's
 //    required `Referer` and `User-Agent` headers.
 
+private final class BilibiliWeakSessionProxy: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    weak var owner: BilibiliDashAssetLoader?
+
+    init(owner: BilibiliDashAssetLoader) {
+        self.owner = owner
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let owner else {
+            completionHandler(.cancel)
+            return
+        }
+        owner.urlSession(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        owner?.urlSession(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        owner?.urlSession(session, task: task, didCompleteWithError: error)
+    }
+}
+
 final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, @unchecked Sendable {
     static let customScheme = "gm-bili-m4a"
 
@@ -23,6 +52,7 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
     private var requestsByTaskID: [Int: AVAssetResourceLoadingRequest] = [:]
     private var tasksByRequestID: [ObjectIdentifier: URLSessionDataTask] = [:]
     private var cachedTotalLength: Int64?
+    private var isCancelled = false
 
     static func makeAsset(for url: URL, headers: [String: String]) -> (asset: AVURLAsset, loader: BilibiliDashAssetLoader)? {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
@@ -41,12 +71,17 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
         let delegateQueue = OperationQueue()
         delegateQueue.underlyingQueue = queue
         delegateQueue.maxConcurrentOperationCount = 1
-        self.session = URLSession(configuration: .default, delegate: self, delegateQueue: delegateQueue)
+        self.session = URLSession(configuration: .default, delegate: BilibiliWeakSessionProxy(owner: self), delegateQueue: delegateQueue)
+    }
+
+    deinit {
+        session?.invalidateAndCancel()
     }
 
     func cancelAll() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.isCancelled = true
             let pendingRequests = Array(self.requestsByTaskID.values)
             for (_, task) in self.tasksByRequestID {
                 task.cancel()
@@ -70,6 +105,7 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
         _ resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
+        guard !isCancelled else { return false }
         var req = URLRequest(url: originURL)
         req.timeoutInterval = 15
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -180,6 +216,9 @@ final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, UR
         if let error {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                if !loadingRequest.isFinished && !loadingRequest.isCancelled {
+                    loadingRequest.finishLoading(with: error)
+                }
                 return
             }
             loadingRequest.finishLoading(with: error)

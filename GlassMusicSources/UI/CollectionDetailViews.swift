@@ -479,7 +479,7 @@ struct AppleMusicPlaylistDetailView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var spotify: SpotifyService
-    @StateObject private var accounts = AccountSyncManager.shared
+    @ObservedObject private var accounts = AccountSyncManager.shared
 
     @State private var tracks: [Track] = []
     @State private var isLoading = false

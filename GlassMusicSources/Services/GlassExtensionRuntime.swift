@@ -39,6 +39,8 @@ enum GlassZipArchive {
     private static let centralDirSignature: UInt32 = 0x02014b50
     private static let localHeaderSignature: UInt32 = 0x04034b50
     private static let maxUncompressedEntryBytes: Int = 20 * 1024 * 1024
+    private static let maxArchiveEntryCount: Int = 512
+    private static let maxTotalUncompressedBytes: Int = 64 * 1024 * 1024
 
     static func sha256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
@@ -54,6 +56,9 @@ enum GlassZipArchive {
         let bytes = [UInt8](data)
         let eocdOffset = try findEOCDOffset(in: bytes)
         let entryCount = Int(readUInt16(bytes, at: eocdOffset + 10))
+        guard entryCount <= maxArchiveEntryCount else {
+            throw GlassZipError.invalidArchive("扩展包文件数超出上限（\(entryCount)）")
+        }
         let cdOffset = Int(readUInt32(bytes, at: eocdOffset + 16))
         guard cdOffset >= 0, cdOffset <= bytes.count else {
             throw GlassZipError.invalidArchive("中央目录偏移越界")
@@ -61,6 +66,7 @@ enum GlassZipArchive {
 
         var cursor = cdOffset
         var entries: [String: Data] = [:]
+        var totalExtractedBytes = 0
 
         for _ in 0..<entryCount {
             guard cursor + 46 <= bytes.count else {
@@ -90,10 +96,14 @@ enum GlassZipArchive {
             if rawName.isEmpty || rawName.hasSuffix("/") {
                 continue
             }
-            if rawName.hasPrefix("/") || rawName.contains("..") {
+            if rawName.hasPrefix("/") || rawName.contains("..") || rawName.contains("\\") || rawName.contains("\0") {
                 throw GlassZipError.unsafeEntryPath(rawName)
             }
-            guard uncompressedSize <= maxUncompressedEntryBytes else {
+            guard uncompressedSize >= 0, uncompressedSize <= maxUncompressedEntryBytes else {
+                throw GlassZipError.entryTooLarge(rawName)
+            }
+            totalExtractedBytes += uncompressedSize
+            guard totalExtractedBytes <= maxTotalUncompressedBytes else {
                 throw GlassZipError.entryTooLarge(rawName)
             }
 
@@ -237,7 +247,29 @@ struct GlassExtensionManifest: Codable, Hashable, Sendable, Identifiable {
     let description: GlassLocalizedText?
     let main: String?
     let permissions: [String]?
+    let hosts: [String]?
     let sources: [GlassExtensionSourceSpec]?
+
+    func hasPermission(_ name: String) -> Bool {
+        // Backward-compatible: if a manifest omits `permissions`, allow non-sensitive capabilities;
+        // if `permissions` is explicitly declared, enforce it strictly.
+        guard let permissions else { return true }
+        return permissions.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    func isHostAllowed(_ host: String) -> Bool {
+        guard let hosts, !hosts.isEmpty else { return true }
+        let target = host.lowercased()
+        return hosts.contains { pattern in
+            let p = pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if p == "*" { return true }
+            if p.hasPrefix("*.") {
+                let suffix = String(p.dropFirst(1))
+                return target.hasSuffix(suffix) || target == String(p.dropFirst(2))
+            }
+            return target == p || target.hasSuffix("." + p)
+        }
+    }
 
     var displayName: String {
         let text = name.resolvedChinese
@@ -397,12 +429,31 @@ final class GlassExtensionInstance: @unchecked Sendable {
     private var registeredSources: [String: JSValue] = [:]
     private var pendingFetchPromises: [UUID: (resolve: JSValue?, reject: JSValue?)] = [:]
     private var extensionCookies: [StoredCookie] = []
+    private var activeTimers: [Int: DispatchWorkItem] = [:]
+    private var nextTimerID: Int = 1
+    private let networkSession: URLSession
     private var isActivated = false
 
     init(manifest: GlassExtensionManifest, entries: [String: Data]) {
         self.manifest = manifest
         self.entries = entries
         self.queue = DispatchQueue(label: "com.glassmusic.extension.\(manifest.id)", qos: .userInitiated)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        self.networkSession = URLSession(configuration: config)
+    }
+
+    deinit {
+        for item in activeTimers.values {
+            item.cancel()
+        }
+        activeTimers.removeAll()
+        context?.exceptionHandler = nil
+        networkSession.invalidateAndCancel()
     }
 
     func activateIfNeeded() async throws {
@@ -876,10 +927,11 @@ final class GlassExtensionInstance: @unchecked Sendable {
         guard let ctx = JSContext() else {
             throw GlassExtensionRuntimeError.activationFailed("无法创建 JSContext")
         }
+        let extID = manifest.id
         ctx.exceptionHandler = { _, exception in
             let msg = exception?.toString() ?? "unknown JS error"
             Task {
-                await AppLogger.shared.log(.audio, "[Ext:\(self.manifest.id)] JS 异常: \(msg)")
+                await AppLogger.shared.log(.audio, "[Ext:\(extID)] JS 异常: \(msg)")
             }
         }
 
@@ -928,14 +980,26 @@ final class GlassExtensionInstance: @unchecked Sendable {
 
         let setTimeoutBlock: @convention(block) (JSValue, Double) -> Int = { [weak self] cb, delayMs in
             guard let self else { return 0 }
-            let ms = max(0, delayMs)
-            self.queue.asyncAfter(deadline: .now() + (ms / 1000.0)) {
+            guard self.activeTimers.count < 64 else { return 0 }
+            let ms = min(max(0, delayMs.isFinite ? delayMs : 0), 60_000)
+            let timerID = self.nextTimerID
+            self.nextTimerID &+= 1
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.activeTimers.removeValue(forKey: timerID)
                 _ = cb.call(withArguments: [])
             }
-            return 1
+            self.activeTimers[timerID] = work
+            self.queue.asyncAfter(deadline: .now() + (ms / 1000.0), execute: work)
+            return timerID
         }
         ctx.setObject(setTimeoutBlock, forKeyedSubscript: "setTimeout" as NSString)
-        let clearTimeoutBlock: @convention(block) (Int) -> Void = { _ in }
+        let clearTimeoutBlock: @convention(block) (Int) -> Void = { [weak self] timerID in
+            guard let self else { return }
+            if let work = self.activeTimers.removeValue(forKey: timerID) {
+                work.cancel()
+            }
+        }
         ctx.setObject(clearTimeoutBlock, forKeyedSubscript: "clearTimeout" as NSString)
 
         let btoaBlock: @convention(block) (String) -> String = { raw in
@@ -984,15 +1048,35 @@ final class GlassExtensionInstance: @unchecked Sendable {
             let useCookies = (opts["cookies"] as? Bool) ?? true
 
             return JSValue(newPromiseIn: currentCtx) { resolve, reject in
-                guard let url = URL(string: urlStr) else {
-                    reject?.call(withArguments: ["Invalid URL: \(urlStr)"])
+                guard self.manifest.hasPermission("net") else {
+                    reject?.call(withArguments: ["Permission denied: net"])
                     return
                 }
-                var req = URLRequest(url: url, timeoutInterval: max(3.0, timeoutMs / 1000.0))
+                guard let url = URL(string: urlStr),
+                      let scheme = url.scheme?.lowercased(),
+                      (scheme == "https" || scheme == "http"),
+                      let host = url.host?.lowercased(), !host.isEmpty else {
+                    reject?.call(withArguments: ["Invalid or disallowed URL: \(urlStr)"])
+                    return
+                }
+                if Self.isBlockedPrivateHost(host) {
+                    reject?.call(withArguments: ["Blocked private/loopback host: \(host)"])
+                    return
+                }
+                guard self.manifest.isHostAllowed(host) else {
+                    reject?.call(withArguments: ["Host not in manifest allowlist: \(host)"])
+                    return
+                }
+                let clampedTimeout = min(max(3.0, timeoutMs / 1000.0), 30.0)
+                var req = URLRequest(url: url, timeoutInterval: clampedTimeout)
                 req.httpMethod = method
+                req.httpShouldHandleCookies = false
                 var hasExplicitCookie = false
+                let blockedHeaders: Set<String> = ["host", "content-length", "connection", "transfer-encoding"]
                 for (k, v) in rawHeaders {
-                    if k.lowercased() == "cookie" { hasExplicitCookie = true }
+                    let lower = k.lowercased()
+                    if blockedHeaders.contains(lower) { continue }
+                    if lower == "cookie" { hasExplicitCookie = true }
                     req.setValue(String(describing: v), forHTTPHeaderField: k)
                 }
                 if useCookies, !hasExplicitCookie, let cookieHeader = self.matchingCookieHeader(for: url) {
@@ -1006,11 +1090,12 @@ final class GlassExtensionInstance: @unchecked Sendable {
                 self.pendingFetchPromises[promiseID] = (resolve, reject)
                 let request = req
                 let originalURLStr = urlStr
+                let session = self.networkSession
 
                 Task { [weak self] in
                     guard let self else { return }
                     do {
-                        let (data, response) = try await URLSession.shared.data(for: request)
+                        let (data, response) = try await session.data(for: request)
                         let http = response as? HTTPURLResponse
                         let status = http?.statusCode ?? 200
                         var mutableHeaders: [String: String] = [:]
@@ -1136,29 +1221,45 @@ final class GlassExtensionInstance: @unchecked Sendable {
         ctx.setObject(cookieClearBlock, forKeyedSubscript: "__glassCookieClear" as NSString)
 
         // 3. storage (scoped UserDefaults) & secrets (scoped KeychainStore)
-        let storagePrefix = "GlassMusic.ext.storage.\(extID)."
+        let scopedNamespace = GlassZipArchive.sha256Hex(of: Data(extID.utf8)).prefix(16)
+        let storagePrefix = "GlassMusic.ext.storage.\(scopedNamespace)."
+        let allowStorage = manifest.hasPermission("storage")
+        let allowSecrets = manifest.hasPermission("secrets") || manifest.hasPermission("storage")
         let storageGet: @convention(block) (String, JSValue) -> Any = { key, fallback in
-            if let val = UserDefaults.standard.string(forKey: storagePrefix + key) {
+            guard allowStorage else { return fallback.isUndefined ? "" : (fallback.toObject() ?? "") }
+            let safeKey = GlassZipArchive.sha256Hex(of: Data(key.utf8))
+            if let val = UserDefaults.standard.string(forKey: storagePrefix + safeKey)
+                ?? UserDefaults.standard.string(forKey: "GlassMusic.ext.storage.\(extID).\(key)") {
                 return val
             }
             return fallback.isUndefined ? "" : (fallback.toObject() ?? "")
         }
         let storageSet: @convention(block) (String, JSValue) -> Void = { key, val in
+            guard allowStorage else { return }
+            let safeKey = GlassZipArchive.sha256Hex(of: Data(key.utf8))
             if val.isUndefined || val.isNull {
-                UserDefaults.standard.removeObject(forKey: storagePrefix + key)
+                UserDefaults.standard.removeObject(forKey: storagePrefix + safeKey)
+                UserDefaults.standard.removeObject(forKey: "GlassMusic.ext.storage.\(extID).\(key)")
             } else {
-                UserDefaults.standard.set(val.toString() ?? "", forKey: storagePrefix + key)
+                UserDefaults.standard.set(val.toString() ?? "", forKey: storagePrefix + safeKey)
             }
         }
-        let secretsPrefix = "GlassMusic.ext.secret.\(extID)."
+        let secretsPrefix = "GlassMusic.ext.secret.\(scopedNamespace)."
         let secretsGet: @convention(block) (String) -> String = { key in
-            KeychainStore.read(forKey: secretsPrefix + key) ?? ""
+            guard allowSecrets else { return "" }
+            let safeKey = GlassZipArchive.sha256Hex(of: Data(key.utf8))
+            return KeychainStore.read(forKey: secretsPrefix + safeKey)
+                ?? KeychainStore.read(forKey: "GlassMusic.ext.secret.\(extID).\(key)")
+                ?? ""
         }
         let secretsSet: @convention(block) (String, String) -> Void = { key, val in
+            guard allowSecrets else { return }
+            let safeKey = GlassZipArchive.sha256Hex(of: Data(key.utf8))
             if val.isEmpty {
-                KeychainStore.delete(forKey: secretsPrefix + key)
+                KeychainStore.delete(forKey: secretsPrefix + safeKey)
+                KeychainStore.delete(forKey: "GlassMusic.ext.secret.\(extID).\(key)")
             } else {
-                KeychainStore.save(val, forKey: secretsPrefix + key)
+                KeychainStore.save(val, forKey: secretsPrefix + safeKey)
             }
         }
         ctx.setObject(storageGet, forKeyedSubscript: "__glassStorageGet" as NSString)
@@ -1423,7 +1524,26 @@ final class GlassExtensionInstance: @unchecked Sendable {
         return "\"\""
     }
 
-    // MARK: - Cookie Jar & Native Crypto/Codec Helpers (Coda PluginSDK Compatible)
+    // MARK: - SSRF Host Guard, Cookie Jar & Native Crypto/Codec Helpers (Coda PluginSDK Compatible)
+
+    /// Blocks loopback, link-local, and RFC1918 private network hosts from JS extension `net.fetch`.
+    static func isBlockedPrivateHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost")
+            || host == "::1" || host == "0.0.0.0" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+            return true
+        }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        if octets.count == 4 && octets.allSatisfy({ (0...255).contains($0) }) {
+            let a = octets[0], b = octets[1]
+            if a == 127 || a == 10 || a == 0 { return true }
+            if a == 169 && b == 254 { return true }
+            if a == 192 && b == 168 { return true }
+            if a == 172 && (16...31).contains(b) { return true }
+        }
+        return false
+    }
 
     private static func cookieDomainMatches(cookieDomain: String, host: String) -> Bool {
         let cd = cookieDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
