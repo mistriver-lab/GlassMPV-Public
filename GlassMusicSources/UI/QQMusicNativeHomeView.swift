@@ -14,7 +14,8 @@ struct QQMusicNativeHomeView: View {
     @State private var selectedRegionChip = "全部"
     @State private var addSheetTrack: Track?
 
-    private let brandGreen = HomeRecommendationSource.qqMusic.brandAccentColor
+    private var accent: Color { Color.appleMusicPink }
+    private var contrast: Color { Color.contrastOnAccent }
 
     private var plazaShelf: NativeHomeShelf? {
         feed.shelves.first { $0.id == "qq:plaza" }
@@ -54,17 +55,37 @@ struct QQMusicNativeHomeView: View {
         return "\(cal.component(.month, from: Date()))月\(cal.component(.day, from: Date()))日"
     }
 
+    /// 剔除已在「每日30首」展示过的曲目，避免下方单曲滑块与每日30首重复
+    private var uniqueTasteTracks: [Track] {
+        let dailyIDs = Set(feed.dailyTracks.map(\.id))
+        let secondaryUnique = feed.secondaryTracks.filter { !dailyIDs.contains($0.id) }
+        if !secondaryUnique.isEmpty {
+            return secondaryUnique
+        }
+        var seen = dailyIDs
+        var pool: [Track] = []
+        for card in (plazaShelf?.cards ?? []) + (chartShelf?.cards ?? []) {
+            for track in card.tracks where seen.insert(track.id).inserted {
+                pool.append(track)
+                if pool.count >= 18 { return pool }
+            }
+        }
+        return pool
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            // 1. 账号绑定与同步横幅
-            accountBanner
+            // 1. 仅未绑定时显示登录提示（已登录收起横幅，同步入口在右上角刷新长按菜单）
+            if !isSignedIn {
+                accountBanner
+            }
 
-            // 2. QQ音乐原版首屏核心双卡：每日30首 + 猜你喜欢电台
+            // 2. QQ音乐首屏核心双卡：每日30首 + 猜你喜欢电台
             heroCardsRow
 
-            // 3. 根据你的口味推荐（QQ音乐标志性3行横向单曲翻页）
-            if !feed.dailyTracks.isEmpty {
-                tasteRecommendationsPager
+            // 3. 差异化口味推荐（已剔除每日30首，避免上下重复）
+            if !uniqueTasteTracks.isEmpty {
+                tasteRecommendationsPager(tracks: uniqueTasteTracks)
             }
 
             // 4. 官方歌单广场（真实 musicu.fcg 推荐歌单，告别纯排行榜）
@@ -92,37 +113,33 @@ struct QQMusicNativeHomeView: View {
         }
     }
 
-    // MARK: - Account Banner
+    // MARK: - Account Banner (仅未登录态显示)
 
     private var accountBanner: some View {
         HStack(spacing: 12) {
-            Image(systemName: isSignedIn ? "checkmark.seal.fill" : "music.quarternote.3")
+            Image(systemName: "music.quarternote.3")
                 .font(.title3)
-                .foregroundStyle(isSignedIn ? brandGreen : .black)
+                .foregroundStyle(.primary)
                 .frame(width: 38, height: 38)
-                .background(brandGreen.opacity(isSignedIn ? 0.16 : 0.92), in: Circle())
+                .background(Color.primary.opacity(0.10), in: Circle())
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(isSignedIn ? "QQ音乐已绑定\(accountName.map { " · \($0)" } ?? "")" : "绑定 QQ 音乐账号")
+                Text("绑定 QQ 音乐账号")
                     .font(.subheadline.weight(.semibold))
-                Text(isSignedIn ? "已同步自建歌单、我喜欢曲库与每日30首" : "扫码或 QQ 号免密同步个人歌单、红心与专属推荐")
+                Text("扫码或 QQ 号免密同步个人歌单、红心与专属推荐")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button(isSignedIn ? "同步歌单" : "去绑定") {
-                if isSignedIn {
-                    onSyncAccount()
-                } else {
-                    onRequestLogin()
-                }
+            Button("去绑定") {
+                onRequestLogin()
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(isSignedIn ? brandGreen : .black)
+            .foregroundStyle(contrast)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(isSignedIn ? brandGreen.opacity(0.16) : brandGreen, in: Capsule())
+            .background(accent, in: Capsule())
         }
         .padding(12)
         .liquidGlassCard(cornerRadius: 16)
@@ -140,23 +157,23 @@ struct QQMusicNativeHomeView: View {
                     subtitle: "QQ音乐今日精选更新",
                     artworkURL: feed.dailyTracks.first?.artworkURL,
                     initialTracks: feed.dailyTracks,
-                    accentTint: brandGreen
+                    accentTint: accent
                 )
             } label: {
                 ZStack(alignment: .bottomLeading) {
                     FlexibleArtworkView(url: feed.dailyTracks.first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
-                        colors: [brandGreen.opacity(0.45), Color.black.opacity(0.86)],
+                        colors: [Color.black.opacity(0.24), Color.black.opacity(0.86)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     VStack(alignment: .leading, spacing: 4) {
                         Text(todayBadge)
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(brandGreen, in: Capsule())
+                            .background(Color.white.opacity(0.20), in: Capsule())
                         Spacer()
                         Text("每日30首")
                             .font(.headline.bold())
@@ -198,7 +215,7 @@ struct QQMusicNativeHomeView: View {
                 ZStack(alignment: .bottomLeading) {
                     FlexibleArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
-                        colors: [Color(red: 0.08, green: 0.42, blue: 0.34).opacity(0.65), Color.black.opacity(0.88)],
+                        colors: [Color.black.opacity(0.24), Color.black.opacity(0.88)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -206,7 +223,7 @@ struct QQMusicNativeHomeView: View {
                         HStack {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .font(.title3)
-                                .foregroundStyle(brandGreen)
+                                .foregroundStyle(.white.opacity(0.92))
                             Spacer()
                             Text("雷达")
                                 .font(.caption2.bold())
@@ -235,8 +252,7 @@ struct QQMusicNativeHomeView: View {
 
     // MARK: - 3-Row Taste Recommendations Pager
 
-    private var tasteRecommendationsPager: some View {
-        let tracks = feed.dailyTracks
+    private func tasteRecommendationsPager(tracks: [Track]) -> some View {
         let cols = stride(from: 0, to: min(tracks.count, 18), by: 3).map { idx in
             Array(tracks[idx..<min(idx + 3, tracks.count)])
         }
@@ -253,10 +269,10 @@ struct QQMusicNativeHomeView: View {
                 } label: {
                     Label("播放全部", systemImage: "play.fill")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(contrast)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(brandGreen, in: Capsule())
+                        .background(accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -276,7 +292,7 @@ struct QQMusicNativeHomeView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(track.displayTitle)
                                                     .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(player.currentTrack?.id == track.id ? brandGreen : .primary)
+                                                    .foregroundStyle(player.currentTrack?.id == track.id ? accent : .primary)
                                                     .lineLimit(1)
                                                 Text(track.displayArtist)
                                                     .font(.caption)
@@ -328,7 +344,7 @@ struct QQMusicNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandGreen
+                                accentTint: accent
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -342,7 +358,7 @@ struct QQMusicNativeHomeView: View {
                                         HStack(spacing: 5) {
                                             Text("\(idx + 1)")
                                                 .font(.caption2.bold())
-                                                .foregroundStyle(idx == 0 ? brandGreen : .secondary)
+                                                .foregroundStyle(idx == 0 ? accent : .secondary)
                                             Text("\(t.displayTitle) - \(t.displayArtist)")
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
@@ -383,10 +399,10 @@ struct QQMusicNativeHomeView: View {
                         } label: {
                             Text(chip)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(isSel ? .black : .white)
+                                .foregroundStyle(isSel ? contrast : .primary)
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 6)
-                                .background(isSel ? brandGreen : Color.white.opacity(0.11), in: Capsule())
+                                .background(isSel ? accent : Color.primary.opacity(0.08), in: Capsule())
                         }
                         .buttonStyle(ScalePressButtonStyle(scale: 0.94))
                     }
@@ -406,7 +422,7 @@ struct QQMusicNativeHomeView: View {
                         .font(.title3.bold())
                     Spacer()
                     NavigationLink {
-                        PlatformShelfGridView(title: title, cards: cards, accent: brandGreen)
+                        PlatformShelfGridView(title: title, cards: cards, accent: accent)
                     } label: {
                         Text("更多")
                             .font(.caption.weight(.semibold))
@@ -426,7 +442,7 @@ struct QQMusicNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandGreen
+                                accentTint: accent
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {

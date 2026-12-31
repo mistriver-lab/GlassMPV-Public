@@ -334,9 +334,13 @@ private struct FullPlayerContentView: View {
     @State private var showCreditsSheet = false
     @State private var showCommentsSheet = false
     @State private var showLyricPosterSheet = false
+    @State private var lyricsBottomControlsVisible = true
 
     private func setShowLyrics(_ next: Bool) {
         guard showLyrics != next else { return }
+        if !next {
+            lyricsBottomControlsVisible = true
+        }
         if reduceMotion {
             showLyrics = next
         } else {
@@ -350,8 +354,10 @@ private struct FullPlayerContentView: View {
         let windowInsets = Self.hardwareSafeAreaInsets
         let safeTop = max(safeAreaInsets.top, windowInsets.top)
         let safeBottom = max(safeAreaInsets.bottom, windowInsets.bottom)
+        let bottomInset = max(safeBottom, 16) + 4
+        let hideSharedBottomBar = showLyrics && !lyricsBottomControlsVisible
 
-        ZStack {
+        ZStack(alignment: .bottom) {
             AmbientArtworkBackground(
                 url: player.currentTrack?.artworkURL,
                 isPlaying: player.isPlaying,
@@ -374,11 +380,13 @@ private struct FullPlayerContentView: View {
                 statusSection
                 controlsRow
                 volumeRow
-                bottomRow
+                // Reserve exact height for the shared persistent bottom mode bar so layout spacing stays unchanged.
+                Color.clear
+                    .frame(height: 28)
             }
             .padding(.horizontal, 26)
             .padding(.top, safeTop + 4)
-            .padding(.bottom, max(safeBottom, 16) + 4)
+            .padding(.bottom, bottomInset)
             .frame(width: screenSize.width, height: screenSize.height)
             .scaleEffect(showLyrics ? 0.96 : 1.0)
             .offset(y: showLyrics ? -18 : 0)
@@ -394,6 +402,17 @@ private struct FullPlayerContentView: View {
                     },
                     onShowQueue: { showQueue = true },
                     showsQueueButton: true,
+                    showsBottomModeBar: false,
+                    onBottomControlsVisibilityChanged: { visible in
+                        guard lyricsBottomControlsVisible != visible else { return }
+                        if reduceMotion {
+                            lyricsBottomControlsVisible = visible
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.24)) {
+                                lyricsBottomControlsVisible = visible
+                            }
+                        }
+                    },
                     onCollapsePlayer: {
                         onCollapseSmoothly()
                     },
@@ -404,11 +423,23 @@ private struct FullPlayerContentView: View {
                     }
                 )
                 .padding(.top, safeTop + 6)
-                .padding(.bottom, max(safeBottom, 12))
+                .padding(.bottom, bottomInset)
                 .frame(width: screenSize.width, height: screenSize.height)
                 .transition(.opacity)
                 .zIndex(1)
             }
+
+            // Shared persistent 3-button bottom bar (Lyrics / AirPlay / Queue) anchored identically
+            // across cover and lyrics modes so toggling lyrics animates smoothly in place.
+            bottomRow
+                .padding(.horizontal, 42)
+                .padding(.bottom, bottomInset)
+                .offset(y: hideSharedBottomBar ? 28 : 0)
+                .opacity(hideSharedBottomBar ? 0.0 : 1.0)
+                .allowsHitTesting(!hideSharedBottomBar)
+                .accessibilityHidden(hideSharedBottomBar)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: hideSharedBottomBar)
+                .zIndex(2)
         }
         .sheet(isPresented: $showQueue) {
             QueueSheet()
@@ -612,13 +643,6 @@ private struct FullPlayerContentView: View {
         }
     }
 
-    private var sleepTimerLabel: String {
-        guard let endsAt = player.sleepEndsAt else { return "睡眠定时" }
-        let remaining = max(endsAt.timeIntervalSinceNow, 0)
-        let total = Int(remaining)
-        return "睡眠定时（还剩 \(total / 60):\(String(format: "%02d", total % 60))）"
-    }
-
     // MARK: Progress — 独立 TimelineView 隔离，彻底避免拖动手势触发整页重绘
 
     private var qualityBadgeText: String? {
@@ -818,42 +842,56 @@ private struct FullPlayerContentView: View {
         AppleMusicVolumeSlider()
     }
 
-    // MARK: Bottom row — 歌词 / AirPlay / 睡眠定时 / 播放列表
+    // MARK: Bottom row — 歌词 / AirPlay / 播放队列（封面页与歌词页共用同一常驻底栏，睡眠定时位于队列页）
 
     private var bottomRow: some View {
-        HStack(spacing: 28) {
+        HStack {
             Button {
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                setShowLyrics(true)
+                setShowLyrics(!showLyrics)
             } label: {
-                Image(systemName: "quote.bubble")
-                    .font(.title3)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
+                    .font(.system(size: 16, weight: showLyrics ? .semibold : .medium))
+                    .foregroundStyle(showLyrics ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 34, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(showLyrics ? Color.white.opacity(0.92) : Color.clear)
+                    )
             }
+            .buttonStyle(.plain)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showLyrics)
+            .accessibilityLabel(showLyrics ? "关闭歌词" : "显示歌词")
+
             Spacer()
+
             AirPlayButtonView()
                 .frame(width: 28, height: 28)
+
             Spacer()
-            Menu {
-                Button("关闭") { player.setSleepTimer(minutes: nil) }
-                ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                    Button("\(minutes) 分钟") { player.setSleepTimer(minutes: minutes) }
-                }
-            } label: {
-                Image(systemName: player.sleepEndsAt == nil ? "moon.zzz" : "moon.zzz.fill")
-                    .font(.title3)
-                    .foregroundStyle(player.sleepEndsAt == nil ? Color.white.opacity(0.9) : Color.appleMusicPink)
-            }
-            Spacer()
+
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 showQueue = true
             } label: {
-                Image(systemName: "list.bullet")
-                    .font(.title3)
-                    .foregroundStyle(Color.white.opacity(0.9))
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .frame(width: 34, height: 28)
+                    if player.sleepEndsAt != nil {
+                        Circle()
+                            .fill(Color.appleMusicPink)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -2, y: 2)
+                    }
+                }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(player.sleepEndsAt != nil ? "播放队列（睡眠定时已开启）" : "播放队列")
         }
-        .padding(.horizontal, 12)
+        .frame(height: 28)
     }
 }
 
@@ -1115,7 +1153,7 @@ private struct QueueSheet: View {
                     .environment(\.editMode, .constant(isEditingQueue ? .active : .inactive))
             }
 
-            // 4. Bottom Docked 3-Tile Liquid Glass Control Bar (Shuffle / Repeat / ∞ Autoplay)
+            // 4. Bottom Docked 3-Tile Liquid Glass Control Bar (Shuffle / Repeat / Sleep Timer)
             bottomGlassControlBar
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -1340,43 +1378,47 @@ private struct QueueSheet: View {
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
 
             // Tile 3: Sleep Timer (1:1 Spotify QueueSheet)
-            let remainingMins: Int? = player.sleepEndsAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
-            Menu {
-                ForEach([15, 30, 45, 60], id: \.self) { mins in
-                    Button {
-                        player.setSleepTimer(minutes: mins)
-                        GlassToastCenter.shared.show(icon: "timer", title: "已设置睡眠定时：\(mins) 分钟后暂停")
-                    } label: {
-                        Label("\(mins) 分钟", systemImage: "timer")
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                let remainingMins: Int? = player.sleepEndsAt.map {
+                    max(1, Int(ceil($0.timeIntervalSince(context.date) / 60)))
+                }
+                Menu {
+                    ForEach([15, 30, 45, 60], id: \.self) { mins in
+                        Button {
+                            player.setSleepTimer(minutes: mins)
+                            GlassToastCenter.shared.show(icon: "moon.zzz.fill", title: "已设置睡眠定时：\(mins) 分钟后暂停")
+                        } label: {
+                            Label("\(mins) 分钟", systemImage: "moon.zzz")
+                        }
                     }
-                }
-                if remainingMins != nil {
-                    Divider()
-                    Button(role: .destructive) {
-                        player.setSleepTimer(minutes: nil)
-                        GlassToastCenter.shared.show(icon: "timer.circle", title: "已关闭睡眠定时")
-                    } label: {
-                        Label("关闭定时器", systemImage: "xmark.circle")
+                    if remainingMins != nil {
+                        Divider()
+                        Button(role: .destructive) {
+                            player.setSleepTimer(minutes: nil)
+                            GlassToastCenter.shared.show(icon: "moon.zzz", title: "已关闭睡眠定时")
+                        } label: {
+                            Label("关闭定时器", systemImage: "xmark.circle")
+                        }
                     }
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: remainingMins != nil ? "moon.zzz.fill" : "moon.zzz")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(remainingMins.map { "\($0) 分钟" } ?? "睡眠定时")
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(remainingMins != nil ? Self.spotifyGreen : .white.opacity(0.92))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 58)
+                    .background(
+                        remainingMins != nil ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
                 }
-            } label: {
-                VStack(spacing: 6) {
-                    Image(systemName: remainingMins != nil ? "timer.circle.fill" : "timer")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text(remainingMins.map { "\($0) 分钟" } ?? "定时器")
-                        .font(.caption2.weight(.semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(remainingMins != nil ? Self.spotifyGreen : .white.opacity(0.92))
-                .frame(maxWidth: .infinity)
-                .frame(height: 58)
-                .background(
-                    remainingMins != nil ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
         }
     }
 

@@ -14,7 +14,8 @@ struct QishuiNativeHomeView: View {
     @State private var spotlightIndex = 0
     @State private var addSheetTrack: Track?
 
-    private let brandCyan = HomeRecommendationSource.qishui.brandAccentColor
+    private var accent: Color { Color.appleMusicPink }
+    private var contrast: Color { Color.contrastOnAccent }
 
     private var spotlightTrack: Track? {
         guard !feed.dailyTracks.isEmpty else { return nil }
@@ -35,8 +36,10 @@ struct QishuiNativeHomeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            // 1. 账号绑定与同步横幅
-            accountBanner
+            // 1. 仅未绑定时提示登录（已登录收起横幅，同步入口在右上角刷新长按菜单）
+            if !isSignedIn {
+                accountBanner
+            }
 
             // 2. 汽水音乐标志性沉浸式「发现单曲电台」大卡（支持直接切歌与红心）
             if let track = spotlightTrack {
@@ -69,37 +72,33 @@ struct QishuiNativeHomeView: View {
         }
     }
 
-    // MARK: - Account Banner
+    // MARK: - Account Banner (仅未登录态显示)
 
     private var accountBanner: some View {
         HStack(spacing: 12) {
-            Image(systemName: isSignedIn ? "checkmark.seal.fill" : "bubbles.and.sparkles.fill")
+            Image(systemName: "bubbles.and.sparkles.fill")
                 .font(.title3)
-                .foregroundStyle(isSignedIn ? brandCyan : .black)
+                .foregroundStyle(.primary)
                 .frame(width: 38, height: 38)
-                .background(brandCyan.opacity(isSignedIn ? 0.16 : 0.92), in: Circle())
+                .background(Color.primary.opacity(0.10), in: Circle())
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(isSignedIn ? "汽水音乐已绑定\(accountName.map { " · \($0)" } ?? "")" : "绑定汽水音乐账号")
+                Text("绑定汽水音乐账号")
                     .font(.subheadline.weight(.semibold))
-                Text(isSignedIn ? "已同步汽水我喜欢与抖音收藏歌单" : "登录后同步汽水/抖音收藏歌单与个性化电台")
+                Text("登录后同步汽水/抖音收藏歌单与个性化电台")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button(isSignedIn ? "同步歌单" : "去绑定") {
-                if isSignedIn {
-                    onSyncAccount()
-                } else {
-                    onRequestLogin()
-                }
+            Button("去绑定") {
+                onRequestLogin()
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(isSignedIn ? brandCyan : .black)
+            .foregroundStyle(contrast)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(isSignedIn ? brandCyan.opacity(0.16) : brandCyan, in: Capsule())
+            .background(accent, in: Capsule())
         }
         .padding(12)
         .liquidGlassCard(cornerRadius: 16)
@@ -122,10 +121,10 @@ struct QishuiNativeHomeView: View {
                 HStack {
                     Label("汽水推荐电台", systemImage: "waveform")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(brandCyan, in: Capsule())
+                        .background(Color.white.opacity(0.20), in: Capsule())
                     Spacer()
                     Button {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
@@ -175,7 +174,7 @@ struct QishuiNativeHomeView: View {
                             .font(.title3)
                             .foregroundStyle(.black)
                             .frame(width: 46, height: 46)
-                            .background(brandCyan, in: Circle())
+                            .background(Color.white, in: Circle())
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.92))
                 }
@@ -243,10 +242,12 @@ struct QishuiNativeHomeView: View {
         .padding(.horizontal, 20)
     }
 
-    // MARK: - Hot Feed Tracks
+    // MARK: - Hot Feed Tracks (剔除顶部电台当前展示曲目，避免上下首曲重叠)
 
     private var hotFeedTracksSection: some View {
-        let tracks = Array(feed.dailyTracks.prefix(12))
+        let spotlightID = spotlightTrack?.id
+        let filtered = feed.dailyTracks.filter { $0.id != spotlightID }
+        let tracks = Array((filtered.isEmpty ? feed.dailyTracks : filtered).prefix(12))
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("汽水热歌单曲流")
@@ -258,10 +259,10 @@ struct QishuiNativeHomeView: View {
                     }
                 }
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.black)
+                .foregroundStyle(contrast)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(brandCyan, in: Capsule())
+                .background(accent, in: Capsule())
             }
             .padding(.horizontal, 20)
 
@@ -276,7 +277,7 @@ struct QishuiNativeHomeView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(track.displayTitle)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(player.currentTrack?.id == track.id ? brandCyan : .primary)
+                                        .foregroundStyle(player.currentTrack?.id == track.id ? accent : .primary)
                                         .lineLimit(1)
                                     Text(track.displayArtist)
                                         .font(.caption)
@@ -316,7 +317,7 @@ struct QishuiNativeHomeView: View {
                 Spacer()
                 if cards.count > 2 {
                     NavigationLink {
-                        PlatformShelfGridView(title: title, cards: cards, accent: brandCyan)
+                        PlatformShelfGridView(title: title, cards: cards, accent: accent)
                     } label: {
                         Text("更多")
                             .font(.caption.weight(.semibold))
@@ -336,7 +337,7 @@ struct QishuiNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandCyan
+                                accentTint: accent
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {

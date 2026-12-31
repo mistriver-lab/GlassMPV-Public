@@ -18,6 +18,10 @@ struct LyricsView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
+
     var body: some View {
         AppleMusicLyricsContent(
             onCloseLyrics: { dismiss() },
@@ -37,6 +41,8 @@ struct AppleMusicLyricsContent: View {
     let onCloseLyrics: () -> Void
     let onShowQueue: () -> Void
     var showsQueueButton: Bool = true
+    var showsBottomModeBar: Bool = true
+    var onBottomControlsVisibilityChanged: ((Bool) -> Void)? = nil
     var onCollapsePlayer: (() -> Void)? = nil
     var onHeaderDragChanged: ((CGFloat) -> Void)? = nil
     var onHeaderDragEnded: ((CGFloat, CGFloat) -> Void)? = nil
@@ -65,6 +71,10 @@ struct AppleMusicLyricsContent: View {
     @State private var scrollVisibilityAccumulated: CGFloat = 0
     @State private var lastScrollOffsetY: CGFloat = 0
     @State private var transportAutoHideTask: Task<Void, Never>?
+
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -153,7 +163,7 @@ struct AppleMusicLyricsContent: View {
                                 }
                         )
                 }
-                if !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled) {
+                if showsBottomControls {
                     bottomTransportSection
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -201,6 +211,10 @@ struct AppleMusicLyricsContent: View {
             } else {
                 revealTransportControls(scheduleAutoHide: false)
             }
+            onBottomControlsVisibilityChanged?(showsBottomControls)
+        }
+        .onChange(of: showsBottomControls) { _, visible in
+            onBottomControlsVisibilityChanged?(visible)
         }
         .onDisappear {
             scrollResumeTask?.cancel()
@@ -706,41 +720,47 @@ struct AppleMusicLyricsContent: View {
                     }
                 }
 
-                HStack {
-                    Button(action: onCloseLyrics) {
-                        Image(systemName: "quote.bubble.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color.black.opacity(0.85))
-                            .frame(width: 34, height: 28)
-                            .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    Spacer()
-                    AirPlayButtonView()
-                        .frame(width: 28, height: 28)
-                    Spacer()
-                    if showsQueueButton {
-                        Button(action: onShowQueue) {
-                            Image(systemName: "list.bullet")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.8))
+                if showsBottomModeBar {
+                    HStack {
+                        Button(action: onCloseLyrics) {
+                            Image(systemName: "quote.bubble.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color.black.opacity(0.85))
                                 .frame(width: 34, height: 28)
+                                .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
-                    } else {
-                        Button {
-                            showSearchSheet = true
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.8))
-                                .frame(width: 34, height: 28)
+                        Spacer()
+                        AirPlayButtonView()
+                            .frame(width: 28, height: 28)
+                        Spacer()
+                        if showsQueueButton {
+                            Button(action: onShowQueue) {
+                                Image(systemName: "list.bullet")
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.8))
+                                    .frame(width: 34, height: 28)
+                            }
+                        } else {
+                            Button {
+                                showSearchSheet = true
+                            } label: {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.8))
+                                    .frame(width: 34, height: 28)
+                            }
                         }
                     }
+                    .padding(.horizontal, 18)
+                } else {
+                    // Reserve exact height for FullPlayerContentView's shared persistent bottom bar.
+                    Color.clear
+                        .frame(height: 28)
                 }
-                .padding(.horizontal, 18)
             }
             .padding(.horizontal, 24)
             .padding(.top, 8)
-            .padding(.bottom, 16)
+            .padding(.bottom, showsBottomModeBar ? 16 : 0)
         }
     }
 }
@@ -830,6 +850,10 @@ struct AppleMusicLyricRow: View, Equatable {
         )
     }
 
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
@@ -888,6 +912,10 @@ private struct ActiveLyricLineText: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
 
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
+
     var body: some View {
         KaraokeLineCanvasView(
             line: line,
@@ -909,6 +937,10 @@ private struct ScopedIntroInterludeView: View {
     let isPaused: Bool
     @EnvironmentObject private var player: AudioPlayerManager
 
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
             let now = player.currentTime() + player.lyricsOffset
@@ -927,6 +959,10 @@ private struct ScopedGapInterludeView: View {
     let nextLineTime: TimeInterval
     let isPaused: Bool
     @EnvironmentObject private var player: AudioPlayerManager
+
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
@@ -948,6 +984,10 @@ private struct ScopedGapInterludeView: View {
 private struct InterludeDotsView: View {
     let progress: Double
     let isActive: Bool
+
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -986,6 +1026,10 @@ struct AppleMusicScrubber: View {
     private var remainingText: String {
         guard duration > 0 else { return "-0:00" }
         return "-" + max(duration - currentTime, 0).mmss
+    }
+
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
     }
 
     var body: some View {
@@ -1071,6 +1115,10 @@ private struct LyricsSearchSheet: View {
     @State private var query = ""
     @State private var options: [LyricsSearchOption] = []
     @State private var isSearching = false
+
+    private var showsBottomControls: Bool {
+        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+    }
 
     var body: some View {
         NavigationStack {

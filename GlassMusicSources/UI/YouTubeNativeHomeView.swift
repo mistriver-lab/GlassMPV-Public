@@ -16,7 +16,8 @@ struct YouTubeNativeHomeView: View {
     @State private var isLoadingMood = false
     @State private var addSheetTrack: Track?
 
-    private let brandRed = HomeRecommendationSource.youtube.brandAccentColor
+    private var accent: Color { Color.appleMusicPink }
+    private var contrast: Color { Color.contrastOnAccent }
 
     enum MoodFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -45,7 +46,9 @@ struct YouTubeNativeHomeView: View {
         if selectedMood != .all, let remote = moodTracksCache[selectedMood], !remote.isEmpty {
             return remote
         }
-        let base = feed.dailyTracks
+        let listenAgainIDs = Set(listenAgainPool.map(\.id))
+        let dedupedBase = feed.dailyTracks.filter { !listenAgainIDs.contains($0.id) }
+        let base = dedupedBase.isEmpty ? feed.dailyTracks : dedupedBase
         switch selectedMood {
         case .all:
             return base
@@ -81,8 +84,10 @@ struct YouTubeNativeHomeView: View {
             // 1. 原版 YouTube Music 顶部情绪/活动胶囊栏（白底黑字高对比选中态）
             moodChipBar
 
-            // 2. 账号绑定与同步横幅
-            accountBanner
+            // 2. 仅未登录或会话不完整时提示绑定（已登录收起横幅，同步入口在右上角刷新长按菜单）
+            if !isSignedIn || isSessionIncomplete {
+                accountBanner
+            }
 
             // 3. 原版「再次聆听 / Listen again」3×2 紧凑封面网格
             if !listenAgainPool.isEmpty {
@@ -128,12 +133,12 @@ struct YouTubeNativeHomeView: View {
                     } label: {
                         Text(mood.rawValue)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSel ? Color.black : Color.white)
+                            .foregroundStyle(isSel ? contrast : .primary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(
-                                isSel ? Color.white : Color.white.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                isSel ? accent : Color.primary.opacity(0.08),
+                                in: Capsule()
                             )
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.94))
@@ -147,11 +152,11 @@ struct YouTubeNativeHomeView: View {
 
     private var accountBanner: some View {
         HStack(spacing: 12) {
-            Image(systemName: isSignedIn && !isSessionIncomplete ? "play.rectangle.fill" : "person.crop.circle.badge.exclamationmark")
+            Image(systemName: isSessionIncomplete ? "exclamationmark.triangle.fill" : "play.rectangle.fill")
                 .font(.title3)
-                .foregroundStyle(.white)
+                .foregroundStyle(isSessionIncomplete ? .orange : .primary)
                 .frame(width: 38, height: 38)
-                .background(brandRed.opacity(isSignedIn ? 0.85 : 0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 if isSignedIn && !isSessionIncomplete {
@@ -179,18 +184,14 @@ struct YouTubeNativeHomeView: View {
                 }
             }
             Spacer(minLength: 4)
-            Button(isSignedIn && !isSessionIncomplete ? "同步歌单" : "去登录") {
-                if isSignedIn && !isSessionIncomplete {
-                    onSyncAccount()
-                } else {
-                    onRequestLogin()
-                }
+            Button("去登录") {
+                onRequestLogin()
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(isSignedIn && !isSessionIncomplete ? brandRed : .white)
+            .foregroundStyle(contrast)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(isSignedIn && !isSessionIncomplete ? brandRed.opacity(0.16) : brandRed, in: Capsule())
+            .background(accent, in: Capsule())
         }
         .padding(12)
         .liquidGlassCard(cornerRadius: 16)
@@ -222,10 +223,10 @@ struct YouTubeNativeHomeView: View {
                     }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
             }
             .padding(.horizontal, 20)
 
@@ -247,7 +248,7 @@ struct YouTubeNativeHomeView: View {
                             }
                             Text(track.displayTitle)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(player.currentTrack?.id == track.id ? brandRed : .primary)
+                                .foregroundStyle(player.currentTrack?.id == track.id ? accent : .primary)
                                 .lineLimit(1)
                             Text(track.displayArtist)
                                 .font(.caption2)
@@ -291,10 +292,10 @@ struct YouTubeNativeHomeView: View {
                     }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
             }
             .padding(.horizontal, 20)
 
@@ -312,7 +313,7 @@ struct YouTubeNativeHomeView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(track.displayTitle)
                                                     .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(player.currentTrack?.id == track.id ? brandRed : .primary)
+                                                    .foregroundStyle(player.currentTrack?.id == track.id ? accent : .primary)
                                                     .lineLimit(1)
                                                 Text(track.displayArtist)
                                                     .font(.caption)
@@ -391,7 +392,7 @@ struct YouTubeNativeHomeView: View {
                 Spacer()
                 if cards.count > 2 {
                     NavigationLink {
-                        PlatformShelfGridView(title: title, cards: cards, accent: brandRed)
+                        PlatformShelfGridView(title: title, cards: cards, accent: accent)
                     } label: {
                         Text("更多")
                             .font(.caption.weight(.semibold))
@@ -411,7 +412,7 @@ struct YouTubeNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandRed
+                                accentTint: accent
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {

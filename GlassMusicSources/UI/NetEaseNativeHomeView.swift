@@ -13,7 +13,8 @@ struct NetEaseNativeHomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var addSheetTrack: Track?
 
-    private let brandRed = HomeRecommendationSource.netease.brandAccentColor
+    private var accent: Color { Color.appleMusicPink }
+    private var contrast: Color { Color.contrastOnAccent }
 
     private var dayNumber: String {
         "\(Calendar.current.component(.day, from: Date()))"
@@ -39,16 +40,37 @@ struct NetEaseNativeHomeView: View {
         feed.shelves.first { $0.id == "ne:genres" }
     }
 
+    /// 剔除已在「每日推荐」大卡展示过的曲目，避免首页下方单曲滑块与每日推荐重复
+    private var uniqueDiscoveryTracks: [Track] {
+        let dailyIDs = Set(feed.dailyTracks.map(\.id))
+        let secondaryUnique = feed.secondaryTracks.filter { !dailyIDs.contains($0.id) }
+        if !secondaryUnique.isEmpty {
+            return secondaryUnique
+        }
+        // Fallback: 从推荐歌单中抽取不与每日推荐重复的单曲，绝不重复平铺 dailyTracks
+        var seen = dailyIDs
+        var pool: [Track] = []
+        for card in (recommendShelf?.cards ?? []) + (radarShelf?.cards ?? []) {
+            for track in card.tracks where seen.insert(track.id).inserted {
+                pool.append(track)
+                if pool.count >= 18 { return pool }
+            }
+        }
+        return pool
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            // 1. 账号绑定 / 同步状态横幅
-            accountStatusBanner
+            // 1. 仅未绑定时提示登录（已登录态收起横幅，同步入口收口至右上角刷新长按菜单）
+            if !isSignedIn {
+                accountStatusBanner
+            }
 
-            // 2. 网易云原版顶部圆形「金刚区」图标入口栏
-            neteaseKingKongBar
-
-            // 3. 原版网易云首屏核心卡：每日推荐（大日历红卡） + 私人漫游（黑胶电台卡）
+            // 2. 首屏核心双卡：每日推荐（大日历卡） + 私人漫游（黑胶电台卡）
             heroFeatureRow
+
+            // 3. 精简快捷胶囊（去除与上方双卡重复的每日推荐/私人漫游，仅保留歌单/排行/雷达）
+            neteaseQuickPillsBar
 
             // 4. 原版推荐歌单横向卡（带播放量角标）
             if let shelf = recommendShelf, !shelf.cards.isEmpty {
@@ -60,12 +82,12 @@ struct NetEaseNativeHomeView: View {
                 playlistShelfSection(title: shelf.title, cards: shelf.cards, showPlayCountBadge: false)
             }
 
-            // 6. 网易云标志性「根据你常听的风格推荐」3行横向单曲滑块
-            if !feed.dailyTracks.isEmpty {
+            // 6. 差异化「风格发现」3行横向单曲滑块（已与每日推荐去重，不重复展示）
+            if !uniqueDiscoveryTracks.isEmpty {
                 threeRowSongPager(
-                    title: isSignedIn ? "每日推荐单曲" : "云村红心热门单曲",
-                    subtitle: isSignedIn ? "根据你的网易云听歌口味生成" : "绑定账号解锁专属日推",
-                    tracks: feed.dailyTracks
+                    title: isSignedIn ? "私人漫游 · 精选单曲" : "云村宝藏单曲",
+                    subtitle: "与每日推荐去重后的延伸发现",
+                    tracks: uniqueDiscoveryTracks
                 )
             }
 
@@ -89,130 +111,91 @@ struct NetEaseNativeHomeView: View {
         }
     }
 
-    // MARK: - Account Banner
+    // MARK: - Account Banner (仅未登录态显示)
 
     private var accountStatusBanner: some View {
         HStack(spacing: 12) {
-            Image(systemName: isSignedIn ? "checkmark.seal.fill" : "cloud.fill")
+            Image(systemName: "cloud.fill")
                 .font(.title3)
-                .foregroundStyle(isSignedIn ? brandRed : .white)
+                .foregroundStyle(.primary)
                 .frame(width: 38, height: 38)
-                .background(brandRed.opacity(isSignedIn ? 0.16 : 0.85), in: Circle())
+                .background(Color.primary.opacity(0.10), in: Circle())
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(isSignedIn ? "网易云已绑定\(accountName.map { " · \($0)" } ?? "")" : "绑定网易云音乐账号")
+                Text("绑定网易云音乐账号")
                     .font(.subheadline.weight(.semibold))
-                Text(isSignedIn ? "已接通真实每日推荐、私人漫游与红心歌单同步" : "扫码或网页登录，同步我的歌单、红心与专属每日推荐")
+                Text("扫码或网页登录，同步我的歌单、红心与专属每日推荐")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button(isSignedIn ? "同步歌单" : "去绑定") {
-                if isSignedIn {
-                    onSyncAccount()
-                } else {
-                    onRequestLogin()
-                }
+            Button("去绑定") {
+                onRequestLogin()
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(isSignedIn ? brandRed : .white)
+            .foregroundStyle(contrast)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(isSignedIn ? brandRed.opacity(0.16) : brandRed, in: Capsule())
+            .background(accent, in: Capsule())
         }
         .padding(12)
         .liquidGlassCard(cornerRadius: 16)
         .padding(.horizontal, 20)
     }
 
-    // MARK: - KingKong Quick Circle Bar (原版网易云顶部圆形金刚区)
+    // MARK: - Compact Quick Pills (仅保留不与双主卡重复的功能入口)
 
-    private var neteaseKingKongBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 20) {
-                NavigationLink {
-                    AppleMusicPlaylistDetailView(
-                        playlistID: nil,
-                        title: "每日推荐",
-                        subtitle: isSignedIn ? "网易云账号每日更新" : "云音乐热门每日精选",
-                        artworkURL: feed.dailyTracks.first?.artworkURL,
-                        initialTracks: feed.dailyTracks,
-                        accentTint: brandRed
-                    )
-                } label: {
-                    kingKongItem(icon: nil, customText: dayNumber, label: "每日推荐")
-                }
-                .buttonStyle(ScalePressButtonStyle())
-
-                Button {
-                    let pool = feed.secondaryTracks.isEmpty ? feed.dailyTracks : feed.secondaryTracks
-                    player.setShuffle(true)
-                    if let first = ShuffleEngine.spreadTracks(pool).first {
-                        Task { await player.play(track: first, in: pool) }
-                    }
-                } label: {
-                    kingKongItem(icon: "dot.radiowaves.left.and.right", customText: nil, label: "私人漫游")
-                }
-                .buttonStyle(ScalePressButtonStyle())
-
-                NavigationLink {
-                    PlatformShelfGridView(
-                        title: "网易云歌单广场",
-                        cards: (recommendShelf?.cards ?? []) + (genreShelf?.cards ?? []),
-                        accent: brandRed
-                    )
-                } label: {
-                    kingKongItem(icon: "music.note.list", customText: nil, label: "歌单")
-                }
-                .buttonStyle(ScalePressButtonStyle())
-
-                NavigationLink {
-                    PlatformShelfGridView(
-                        title: "云音乐排行榜",
-                        cards: chartShelf?.cards ?? [],
-                        accent: brandRed
-                    )
-                } label: {
-                    kingKongItem(icon: "chart.bar.fill", customText: nil, label: "排行榜")
-                }
-                .buttonStyle(ScalePressButtonStyle())
-
-                NavigationLink {
-                    PlatformShelfGridView(
-                        title: "云村雷达歌单",
-                        cards: (radarShelf?.cards ?? []).isEmpty ? (recommendShelf?.cards ?? []) : (radarShelf?.cards ?? []),
-                        accent: brandRed
-                    )
-                } label: {
-                    kingKongItem(icon: "sparkles", customText: nil, label: "雷达歌单")
-                }
-                .buttonStyle(ScalePressButtonStyle())
+    private var neteaseQuickPillsBar: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                PlatformShelfGridView(
+                    title: "网易云歌单广场",
+                    cards: (recommendShelf?.cards ?? []) + (genreShelf?.cards ?? []),
+                    accent: accent
+                )
+            } label: {
+                quickPillLabel(icon: "music.note.list", title: "歌单广场")
             }
-            .padding(.horizontal, 22)
+            .buttonStyle(ScalePressButtonStyle())
+
+            NavigationLink {
+                PlatformShelfGridView(
+                    title: "云音乐排行榜",
+                    cards: chartShelf?.cards ?? [],
+                    accent: accent
+                )
+            } label: {
+                quickPillLabel(icon: "chart.bar.fill", title: "排行榜")
+            }
+            .buttonStyle(ScalePressButtonStyle())
+
+            NavigationLink {
+                PlatformShelfGridView(
+                    title: "云村雷达歌单",
+                    cards: (radarShelf?.cards ?? []).isEmpty ? (recommendShelf?.cards ?? []) : (radarShelf?.cards ?? []),
+                    accent: accent
+                )
+            } label: {
+                quickPillLabel(icon: "sparkles", title: "雷达歌单")
+            }
+            .buttonStyle(ScalePressButtonStyle())
         }
+        .padding(.horizontal, 20)
     }
 
-    private func kingKongItem(icon: String?, customText: String?, label: String) -> some View {
-        VStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .fill(brandRed.opacity(0.18))
-                    .frame(width: 48, height: 48)
-                if let customText {
-                    Text(customText)
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
-                        .foregroundStyle(brandRed)
-                } else if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(brandRed)
-                }
-            }
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+    private func quickPillLabel(icon: String, title: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
         }
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .frame(height: 38)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     // MARK: - Hero Dual Cards (每日推荐 + 私人漫游)
@@ -227,13 +210,13 @@ struct NetEaseNativeHomeView: View {
                     subtitle: isSignedIn ? "网易云账号每日更新 · \(feed.dailyTracks.count) 首" : "云音乐热门每日精选",
                     artworkURL: feed.dailyTracks.first?.artworkURL,
                     initialTracks: feed.dailyTracks,
-                    accentTint: brandRed
+                    accentTint: accent
                 )
             } label: {
                 ZStack(alignment: .bottomLeading) {
                     FlexibleArtworkView(url: feed.dailyTracks.first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
-                        colors: [brandRed.opacity(0.45), Color.black.opacity(0.86)],
+                        colors: [Color.black.opacity(0.24), Color.black.opacity(0.86)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -286,7 +269,7 @@ struct NetEaseNativeHomeView: View {
                 ZStack(alignment: .bottomLeading) {
                     FlexibleArtworkView(url: feed.secondaryTracks.first?.artworkURL ?? feed.dailyTracks.dropFirst().first?.artworkURL, cornerRadius: 16)
                     LinearGradient(
-                        colors: [Color(red: 0.14, green: 0.24, blue: 0.44).opacity(0.65), Color.black.opacity(0.88)],
+                        colors: [Color.black.opacity(0.24), Color.black.opacity(0.88)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -331,7 +314,7 @@ struct NetEaseNativeHomeView: View {
                     .font(.title3.bold())
                 Spacer()
                 NavigationLink {
-                    PlatformShelfGridView(title: title, cards: cards, accent: brandRed)
+                    PlatformShelfGridView(title: title, cards: cards, accent: accent)
                 } label: {
                     HStack(spacing: 2) {
                         Text("更多")
@@ -353,7 +336,7 @@ struct NetEaseNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandRed
+                                accentTint: accent
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
@@ -415,10 +398,10 @@ struct NetEaseNativeHomeView: View {
                 } label: {
                     Label("播放", systemImage: "play.fill")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(contrast)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(brandRed.opacity(0.85), in: Capsule())
+                        .background(accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -438,7 +421,7 @@ struct NetEaseNativeHomeView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(track.displayTitle)
                                                     .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(player.currentTrack?.id == track.id ? brandRed : .primary)
+                                                    .foregroundStyle(player.currentTrack?.id == track.id ? accent : .primary)
                                                     .lineLimit(1)
                                                 Text(track.displayArtist)
                                                     .font(.caption)
@@ -490,7 +473,7 @@ struct NetEaseNativeHomeView: View {
                                 subtitle: card.subtitle,
                                 artworkURL: card.artworkURL,
                                 initialTracks: card.tracks,
-                                accentTint: brandRed
+                                accentTint: accent
                             )
                         } label: {
                             VStack(alignment: .leading, spacing: 10) {
@@ -508,7 +491,7 @@ struct NetEaseNativeHomeView: View {
                                         ArtworkView(url: t.artworkURL, size: 36, cornerRadius: 6)
                                         Text("\(idx + 1)")
                                             .font(.caption.bold())
-                                            .foregroundStyle(idx == 0 ? brandRed : .secondary)
+                                            .foregroundStyle(idx == 0 ? accent : .secondary)
                                             .frame(width: 14)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(t.displayTitle)
