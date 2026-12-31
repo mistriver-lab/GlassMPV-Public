@@ -2992,11 +2992,10 @@ enum SpotifyPathfinder {
                     title: name,
                     artist: joinedArtist,
                     album: albumName,
-                    artworkURL: artworkURL,
                     duration: durationSec,
+                    artworkURL: artworkURL,
                     spotifyID: id,
-                    spotifyAlbumID: albumID.isEmpty ? nil : albumID,
-                    sourcePlatformLabel: "Spotify"
+                    spotifyAlbumID: albumID.isEmpty ? nil : albumID
                 )
             )
 

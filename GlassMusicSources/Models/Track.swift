@@ -170,6 +170,20 @@ struct SpotifyArtist: Decodable, Sendable {
     var profile: SpotifyArtistProfile?
     var genres: [String]?
 
+    init(
+        id: String,
+        name: String,
+        images: [SpotifyImage]? = nil,
+        profile: SpotifyArtistProfile? = nil,
+        genres: [String]? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.images = images
+        self.profile = profile
+        self.genres = genres
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -209,6 +223,24 @@ struct SpotifyAlbum: Decodable, Sendable {
     var albumType: String?
     var releaseDate: String?
     var totalTracks: Int?
+
+    init(
+        id: String,
+        name: String,
+        images: [SpotifyImage]? = nil,
+        artists: [SpotifyArtist]? = nil,
+        albumType: String? = nil,
+        releaseDate: String? = nil,
+        totalTracks: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.images = images
+        self.artists = artists
+        self.albumType = albumType
+        self.releaseDate = releaseDate
+        self.totalTracks = totalTracks
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
