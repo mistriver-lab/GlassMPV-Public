@@ -417,6 +417,7 @@ final class GlassExtensionRuntimeTests: XCTestCase {
         CustomResolverConfig.baseURLString = ""
         defer { CustomResolverConfig.baseURLString = savedBaseURL }
 
+        await GlassExtensionManager.shared.flushRegistrySync()
         await GlassExtensionAudioRegistry.shared.updateAudioInstances([])
         let track = Track(id: "ut-shell-1", title: "晴天", artist: "周杰伦", album: "叶惠美", duration: 269)
         let resolved = await AudioService.resolve(track)
