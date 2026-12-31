@@ -535,9 +535,9 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             let translation = gesture.translation(in: view)
             let velocity = gesture.velocity(in: view)
             if translation.x < -36 || velocity.x < -320 {
-                stepPage(delta: 1)
+                turnPage(delta: 1)
             } else if translation.x > 36 || velocity.x > 320 {
-                stepPage(delta: -1)
+                turnPage(delta: -1)
             }
             return
         }
