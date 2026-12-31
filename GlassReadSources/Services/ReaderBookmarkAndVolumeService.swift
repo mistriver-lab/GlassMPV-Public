@@ -39,7 +39,7 @@ public final class ReaderBookmarkStore: ObservableObject {
     public static let shared = ReaderBookmarkStore()
 
     @Published public private(set) var bookmarks: [ReaderBookmark] = []
-    private let storageKey = "glassread.reader.bookmarks.v1"
+    private let storageKey: String
 
     public init(storageKey: String = "glassread.reader.bookmarks.v1") {
         self.storageKey = storageKey
