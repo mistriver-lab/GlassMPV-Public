@@ -263,6 +263,7 @@ struct LRCLIBResponse: Decodable {
     var plainLyrics: String?
     var trackName: String?
     var artistName: String?
+    var duration: Double?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -270,6 +271,7 @@ struct LRCLIBResponse: Decodable {
         plainLyrics = try c.decodeIfPresent(String.self, forKey: .plainLyrics)
         trackName = try c.decodeIfPresent(String.self, forKey: .trackName)
         artistName = try c.decodeIfPresent(String.self, forKey: .artistName)
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -277,6 +279,7 @@ struct LRCLIBResponse: Decodable {
         case plainLyrics = "plainLyrics"
         case trackName = "trackName"
         case artistName = "artistName"
+        case duration = "duration"
     }
 }
 

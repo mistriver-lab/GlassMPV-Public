@@ -624,27 +624,33 @@ private struct PlaybackPreferencesView: View {
                     }
                 }
 
-                HStack {
-                    let hapticsStatus = musicHaptics.statusDisplay
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
-                        Text(hapticsStatus.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                Button {
+                    player.forceResyncNowPlayingForHaptics()
+                } label: {
+                    HStack {
+                        let hapticsStatus = musicHaptics.statusDisplay
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
+                                .foregroundStyle(.primary)
+                            Text(hapticsStatus.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        ProfileStatusPill(
+                            text: hapticsStatus.pillText,
+                            tint: {
+                                switch hapticsStatus.tone {
+                                case .streaming: return .green
+                                case .matchedWaiting: return .orange
+                                case .activeIdle: return .teal
+                                case .inactive: return .secondary
+                                }
+                            }()
+                        )
                     }
-                    Spacer()
-                    ProfileStatusPill(
-                        text: hapticsStatus.pillText,
-                        tint: {
-                            switch hapticsStatus.tone {
-                            case .streaming: return .green
-                            case .matchedWaiting: return .orange
-                            case .activeIdle: return .teal
-                            case .inactive: return .secondary
-                            }
-                        }()
-                    )
                 }
+                .buttonStyle(.plain)
             }
 
             Section("屏蔽管理") {

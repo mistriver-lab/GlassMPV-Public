@@ -78,6 +78,7 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyricsSourceName: String = ""
     @Published private(set) var lyricsHasTranslation = false
     @Published private(set) var lyricsSyncReport: LyricSyncReport = .ok
+    private var lyricsSourceDuration: TimeInterval?
     @Published var shuffleEnabled = false {
         didSet {
             if shuffleEnabled {
@@ -198,6 +199,9 @@ final class AudioPlayerManager: ObservableObject {
         UIApplication.shared.beginReceivingRemoteControlEvents()
         setupRemoteCommands()
         setupAudioSessionObservers()
+        MusicHapticsEngine.shared.onSystemActiveNeedsResync = { [weak self] in
+            self?.forceResyncNowPlayingForHaptics()
+        }
         restorePlaybackSession()
     }
 
@@ -257,7 +261,7 @@ final class AudioPlayerManager: ObservableObject {
     private func activateAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
             try session.setActive(true)
         } catch {
             // Audio session setup is best-effort on launch/resume.
@@ -696,6 +700,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsSynced = lyrics.isSynced
                     self.lyricsSourceName = lyrics.sourceName
                     self.lyricsHasTranslation = lyrics.hasTranslation
+                    self.lyricsSourceDuration = lyrics.sourceDuration
                     self.lyricsSyncReport = LyricSyncDetector.analyze(
                         lines: lyrics.lines,
                         audioDuration: self.duration > 0 ? self.duration : candidate.duration ?? track.duration,
@@ -1003,7 +1008,13 @@ final class AudioPlayerManager: ObservableObject {
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
                     self.assetDuration = assetSeconds
-                    self.autoAlignLyricsIfNeeded(assetSeconds: assetSeconds, source: resolved.source)
+                    if !self.lyricLines.isEmpty {
+                        self.lyricsSyncReport = LyricSyncDetector.analyze(
+                            lines: self.lyricLines,
+                            audioDuration: assetSeconds,
+                            lyricSourceDuration: self.lyricsSourceDuration
+                        )
+                    }
                     self.updateNowPlaying()
                     // Reject 30s/45s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
                     if allowAutoFallback,
@@ -1031,9 +1042,8 @@ final class AudioPlayerManager: ObservableObject {
         player.play()
         isPlaying = true
         isResolving = false
-        if let track = currentTrack,
-           let perSourceOffset = storedLyricsOffset(for: track, candidateID: resolved.candidateID) {
-            lyricsOffset = perSourceOffset
+        if let track = currentTrack {
+            lyricsOffset = storedLyricsOffset(for: track, candidateID: resolved.candidateID) ?? 0
         }
         updateNowPlaying()
 
@@ -1414,14 +1424,9 @@ final class AudioPlayerManager: ObservableObject {
         UserDefaults.standard.set(dict, forKey: Self.lyricsOffsetStoreKey)
     }
 
-    /// 音频比歌词所属版本多出 2~8 秒（常见于 B 站/YouTube 视频前奏）时自动延后歌词；用户手动微调过则不覆盖。
-    private func autoAlignLyricsIfNeeded(assetSeconds: TimeInterval, source: AudioService.ResolvedSource) {
-        guard let track = currentTrack, let expected = track.duration, expected > 30, source != .local, source != .demo else { return }
-        guard storedLyricsOffset(for: track, candidateID: currentSourceCandidateID) == nil else { return }
-        let diff = assetSeconds - expected
-        guard diff >= 2, diff <= 8 else { return }
-        lyricsOffset = -diff.rounded(toPlaces: 1)
-    }
+    /// 历史版本曾根据 `assetSeconds - expected`（2~8s）自动将歌词前移，但 YouTube/B 站音源多出的 2~8s
+    /// 绝大多数位于片尾静音/淡出而非前奏，会导致整首歌词系统性慢 2~8 秒；现已改为严守原始时间戳，
+    /// 仅在用户显式手动微调后按单音源持久化偏移。
 
     /// 一键屏蔽当前魔改/错歌候选（如升调/加速/翻唱 BV 号）并立即重解析切换至下一个干净音源。
     func reportBadCandidateAndSwitch() async {
@@ -1456,6 +1461,7 @@ final class AudioPlayerManager: ObservableObject {
         lyricsSynced = option.isSynced
         lyricsSourceName = option.sourceName
         lyricsHasTranslation = option.hasTranslation
+        lyricsSourceDuration = option.duration
         lyricsSyncReport = LyricSyncDetector.analyze(
             lines: option.lines,
             audioDuration: duration > 0 ? duration : currentTrack?.duration,
@@ -1485,6 +1491,7 @@ final class AudioPlayerManager: ObservableObject {
             lyricsSynced = false
             lyricsSourceName = ""
             lyricsHasTranslation = false
+            lyricsSourceDuration = nil
             lyricsSyncReport = .ok
             lyricsOffset = storedLyricsOffset(for: track) ?? 0
             onTrackStarted?(track)
@@ -1508,6 +1515,7 @@ final class AudioPlayerManager: ObservableObject {
                     self.lyricsSynced = lyrics.isSynced
                     self.lyricsSourceName = lyrics.sourceName
                     self.lyricsHasTranslation = lyrics.hasTranslation
+                    self.lyricsSourceDuration = lyrics.sourceDuration
                     self.lyricsSyncReport = LyricSyncDetector.analyze(
                         lines: lyrics.lines,
                         audioDuration: self.duration > 0 ? self.duration : track.duration,
@@ -2090,7 +2098,16 @@ final class AudioPlayerManager: ObservableObject {
         return info
     }
 
-    func updateNowPlaying() {
+    /// Flushes and republishes `MPNowPlayingInfoCenter` so iOS `mediaremoted` / `MAMusicHapticsManager`
+    /// immediately re-evaluates the playing ISRC and timeline after Music Haptics is toggled ON mid-song.
+    func forceResyncNowPlayingForHaptics() {
+        guard currentTrack != nil else { return }
+        activateAudioSession()
+        lastNowPlayingLogKey = ""
+        updateNowPlaying(forceFlush: true)
+    }
+
+    func updateNowPlaying(forceFlush: Bool = false) {
         var info: [String: Any] = [:]
         var resolvedISRC: String?
         let isAudiblyPlaying = isPlaying && player.timeControlStatus == .playing
@@ -2123,7 +2140,7 @@ final class AudioPlayerManager: ObservableObject {
             && (currentTrack?.id == lastNowPlayingTrackID)
             && (lastNowPlayingISRC == nil)
             && (resolvedISRC != nil)
-        if isrcJustBound {
+        if isrcJustBound || forceFlush {
             center.nowPlayingInfo = nil
         }
         center.nowPlayingInfo = info

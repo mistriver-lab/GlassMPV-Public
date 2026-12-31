@@ -32,6 +32,10 @@ final class MusicHapticsEngine: ObservableObject {
     @Published private(set) var systemHapticsStreamCode: String?
     @Published private(set) var activeISRC: String?
 
+    /// Invoked on the main actor when iOS Music Haptics becomes active (or foregrounds while active & not yet streaming)
+    /// so `AudioPlayerManager` can flush and republish `MPNowPlayingInfoCenter` to trigger `hapticd`.
+    var onSystemActiveNeedsResync: (() -> Void)?
+
     private var statusObserverToken: (any NSCopying)?
 
     /// Normalizes raw ISRC strings (strips hyphens/spaces, uppercases) and validates standard 12-char format.
@@ -86,7 +90,7 @@ final class MusicHapticsEngine: ObservableObject {
             if hasAppleHaptics {
                 return StatusDisplay(
                     pillText: "已匹配·待下发",
-                    subtitle: "当前曲目 ISRC：\(code) · 已匹配 Apple 触感轨，等待系统下发",
+                    subtitle: "当前曲目 ISRC：\(code) · 已匹配 Apple 触感轨，等待系统下发（轻点重同步；请确认系统触感已开且未开低电量）",
                     tone: .matchedWaiting
                 )
             }
@@ -138,10 +142,22 @@ final class MusicHapticsEngine: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
-                if !self.isSystemMusicHapticsActive {
+                let wasActive = self.isSystemMusicHapticsActive
+                let nowActive = MAMusicHapticsManager.shared.isActive
+                self.isSystemMusicHapticsActive = nowActive
+                let code = self.activeISRC
+                Task {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Apple Music Haptics systemActive changed: \(wasActive) -> \(nowActive) (isrc=\(code ?? "none"))"
+                    )
+                }
+                if !nowActive {
                     self.isSystemHapticsStreaming = false
                     self.systemHapticsStreamCode = nil
+                } else if !wasActive || !self.isSystemHapticsStreaming {
+                    self.recheckAvailabilityIfNeeded()
+                    self.onSystemActiveNeedsResync?()
                 }
             }
         }
@@ -152,7 +168,32 @@ final class MusicHapticsEngine: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isSystemMusicHapticsActive = MAMusicHapticsManager.shared.isActive
+                guard let self else { return }
+                let wasActive = self.isSystemMusicHapticsActive
+                let nowActive = MAMusicHapticsManager.shared.isActive
+                self.isSystemMusicHapticsActive = nowActive
+                if nowActive && (!wasActive || (self.systemTrackHasAppleHaptics && !self.isSystemHapticsStreaming)) {
+                    self.recheckAvailabilityIfNeeded()
+                    self.onSystemActiveNeedsResync?()
+                }
+            }
+        }
+    }
+
+    private func recheckAvailabilityIfNeeded() {
+        guard let code = activeISRC, !systemTrackHasAppleHaptics else { return }
+        MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] (available: Bool) in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeISRC == code else { return }
+                self.systemTrackHasAppleHaptics = available
+                let active = self.isSystemMusicHapticsActive
+                let streaming = self.isSystemHapticsStreaming
+                Task {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Apple Music Haptics ISRC=\(code) available=\(available) systemActive=\(active) streaming=\(streaming)"
+                    )
+                }
             }
         }
     }

@@ -193,7 +193,13 @@ enum LyricsService {
                 if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
                    netease.hasTranslation {
                     let merged = mergeTranslations(into: lrc.lines, from: netease.lines)
-                    return convertForDisplay(Result(lines: merged, isSynced: true, sourceName: "LRCLIB + 网易云翻译", hasTranslation: true))
+                    return convertForDisplay(Result(
+                        lines: merged,
+                        isSynced: true,
+                        sourceName: "LRCLIB + 网易云翻译",
+                        hasTranslation: true,
+                        sourceDuration: lrc.sourceDuration
+                    ))
                 }
                 return convertForDisplay(lrc)
             }
@@ -569,13 +575,25 @@ enum LyricsService {
                 return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration)
             }
             let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: data)
-            let synced = LyricParser.parse(decoded.syncedLyrics)
-            if !synced.isEmpty {
-                return Result(lines: synced, isSynced: true, sourceName: "LRCLIB", sourceDuration: track.duration)
-            }
-            let plain = LyricParser.parsePlain(decoded.plainLyrics)
-            if !plain.isEmpty {
-                return Result(lines: plain, isSynced: false, sourceName: "LRCLIB (纯文本)", sourceDuration: track.duration)
+            let resolvedDuration = decoded.duration ?? track.duration
+            let durationMismatched: Bool = {
+                guard let lrclibDur = decoded.duration, let expected = track.duration, expected > 30, lrclibDur > 20 else {
+                    return false
+                }
+                return abs(lrclibDur - expected) > 15
+            }()
+            if !durationMismatched {
+                let synced = LyricParser.parse(decoded.syncedLyrics)
+                if !synced.isEmpty,
+                   LyricSyncDetector.isValidSyncedLines(synced, expectedDuration: track.duration),
+                   !LyricSyncDetector.isMismatchedHeader(synced, expectedTitle: cleanTitle, expectedArtist: cleanArtist) {
+                    return Result(lines: synced, isSynced: true, sourceName: "LRCLIB", sourceDuration: resolvedDuration)
+                }
+                let plain = LyricParser.parsePlain(decoded.plainLyrics)
+                if !plain.isEmpty,
+                   !LyricSyncDetector.isMismatchedHeader(plain, expectedTitle: cleanTitle, expectedArtist: cleanArtist) {
+                    return Result(lines: plain, isSynced: false, sourceName: "LRCLIB (纯文本)", sourceDuration: resolvedDuration)
+                }
             }
             return await searchBestLRCLIB(cleanTitle: cleanTitle, cleanArtist: cleanArtist, expectedDuration: track.duration)
         } catch {
@@ -703,6 +721,7 @@ enum LyricsService {
             ranked = pickSoftVariantFallback(pool: candidates, expectedTitle: title, expectedArtist: artist)
         }
 
+        var plainFallback: Result?
         for (song, _) in ranked.prefix(5) {
             guard let songID = song.id else { continue }
             if let option = await fetchNetEaseSongLyric(
@@ -712,16 +731,22 @@ enum LyricsService {
                 duration: song.duration.map { TimeInterval($0) / 1000.0 }
             ), !option.lines.isEmpty,
                !LyricSyncDetector.isMismatchedHeader(option.lines, expectedTitle: title, expectedArtist: artist) {
-                return Result(
+                let candidateResult = Result(
                     lines: option.lines,
                     isSynced: option.isSynced,
                     sourceName: option.sourceName,
                     hasTranslation: option.hasTranslation,
                     sourceDuration: option.duration
                 )
+                if option.isSynced {
+                    return candidateResult
+                }
+                if plainFallback == nil {
+                    plainFallback = candidateResult
+                }
             }
         }
-        return nil
+        return plainFallback
     }
 
     /// Fallback matcher for tracks where NetEase only hosts a DJ / Remix / Live variant with lyrics.
@@ -821,7 +846,9 @@ enum LyricsService {
                 )
             }
 
-            let orig = yrc.isEmpty ? LyricParser.parse(resp.lrc?.lyric) : yrc
+            let parsedLrc = LyricParser.parse(resp.lrc?.lyric)
+            let validLrc = LyricSyncDetector.isValidSyncedLines(parsedLrc, expectedDuration: duration) ? parsedLrc : []
+            let orig = yrc.isEmpty ? validLrc : yrc
             if !orig.isEmpty {
                 let merged = trans.isEmpty ? orig : mergeTranslations(into: orig, from: trans)
                 let hasTrans = merged.contains { $0.translation != nil }
@@ -1007,13 +1034,26 @@ enum LyricsService {
         let duration: TimeInterval?
     }
 
+    /// Minimum normalized `scoreCandidate` threshold for QQ Music lyrics (same 0.0...1.38 scale as NetEase).
+    nonisolated static let qqMusicMinCandidateScore: Double = 0.35
+
     private static func fetchBestFromQQMusic(
         title: String,
         artist: String,
         expectedDuration: TimeInterval?
     ) async -> Result? {
+        let parsed = parseTitleAndTags(title)
         let query = artist.isEmpty ? title : "\(title) \(artist)"
-        let candidates = await searchQQMusicSongs(query: query, limit: 6)
+        var candidates = await searchQQMusicSongs(query: query, limit: 8)
+        if !parsed.tags.isEmpty && parsed.baseTitle != title {
+            let baseQuery = artist.isEmpty ? parsed.baseTitle : "\(parsed.baseTitle) \(artist)"
+            let baseHits = await searchQQMusicSongs(query: baseQuery, limit: 8)
+            let seen = Set(candidates.map(\.mid))
+            candidates.append(contentsOf: baseHits.filter { !seen.contains($0.mid) })
+        }
+        if candidates.isEmpty && !artist.isEmpty {
+            candidates = await searchQQMusicSongs(query: parsed.baseTitle, limit: 8)
+        }
         guard !candidates.isEmpty else { return nil }
 
         let scored: [(song: QQMusicLyricsSong, score: Double)] = candidates.map { song in
@@ -1028,26 +1068,34 @@ enum LyricsService {
             )
             return (song, score)
         }
-        .filter { $0.score >= 55 }
+        .filter { $0.score >= qqMusicMinCandidateScore }
         .sorted { $0.score > $1.score }
 
-        for entry in scored.prefix(3) {
+        var plainFallback: Result?
+        for entry in scored.prefix(5) {
             if let option = await fetchQQMusicSongLyric(
                 mid: entry.song.mid,
                 title: entry.song.title,
                 artist: entry.song.artist,
                 duration: entry.song.duration
-            ), !option.lines.isEmpty {
-                return Result(
+            ), !option.lines.isEmpty,
+               !LyricSyncDetector.isMismatchedHeader(option.lines, expectedTitle: title, expectedArtist: artist) {
+                let candidateResult = Result(
                     lines: option.lines,
                     isSynced: option.isSynced,
                     sourceName: option.sourceName,
                     hasTranslation: option.hasTranslation,
                     sourceDuration: entry.song.duration
                 )
+                if option.isSynced {
+                    return candidateResult
+                }
+                if plainFallback == nil {
+                    plainFallback = candidateResult
+                }
             }
         }
-        return nil
+        return plainFallback
     }
 
     private static func searchQQMusicOptions(query: String, limit: Int = 5) async -> [LyricsSearchOption] {

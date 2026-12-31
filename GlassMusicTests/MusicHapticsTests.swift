@@ -125,4 +125,25 @@ final class MusicHapticsTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(score, 0.70)
     }
+
+    func testQQMusicLyricScoreThresholdMatchesNormalizedScale() {
+        XCTAssertLessThanOrEqual(LyricsService.qqMusicMinCandidateScore, 0.5)
+        let exact = LyricsService.scoreCandidate(
+            candidateTitle: "把回忆拼好给你",
+            candidateArtist: "王贰浪",
+            candidateDuration: 242,
+            expectedTitle: "把回忆拼好给你",
+            expectedArtist: "王贰浪",
+            expectedDuration: 243,
+            isSynced: true
+        )
+        XCTAssertGreaterThanOrEqual(exact, LyricsService.qqMusicMinCandidateScore)
+    }
+
+    func testLRCLIBResponseDecodesDuration() throws {
+        let json = #"{"trackName":"Watch Me Work","artistName":"Tinashe","duration":266.5,"syncedLyrics":"[00:10.00]Hello"}"#
+        let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.duration ?? 0, 266.5, accuracy: 0.01)
+        XCTAssertEqual(decoded.trackName, "Watch Me Work")
+    }
 }
