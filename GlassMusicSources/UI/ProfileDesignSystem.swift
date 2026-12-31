@@ -1,4 +1,228 @@
 import SwiftUI
+import UIKit
+
+// MARK: - App Appearance & User-Selectable Accent Color (iOS 26 Light-First Monochrome Default)
+
+enum AppColorSchemeMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色（白天）"
+        case .dark: return "深色（夜间）"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+enum AppAccentPreset: String, CaseIterable, Identifiable {
+    case monochrome
+    case systemBlue
+    case applePink
+    case emerald
+    case amber
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .monochrome: return "系统黑白（默认）"
+        case .systemBlue: return "系统蓝"
+        case .applePink: return "经典粉红"
+        case .emerald: return "翡翠绿"
+        case .amber: return "琥珀橙"
+        }
+    }
+
+    var dynamicUIColor: UIColor {
+        switch self {
+        case .monochrome:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .white : .black
+            }
+        case .systemBlue:
+            return .systemBlue
+        case .applePink:
+            return UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0)
+        case .emerald:
+            return UIColor(red: 0.11, green: 0.72, blue: 0.34, alpha: 1.0)
+        case .amber:
+            return UIColor(red: 0.96, green: 0.58, blue: 0.08, alpha: 1.0)
+        }
+    }
+
+    var contrastUIColor: UIColor {
+        switch self {
+        case .monochrome:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .black : .white
+            }
+        case .systemBlue, .applePink, .emerald, .amber:
+            return .white
+        }
+    }
+
+    var previewColor: Color {
+        Color(uiColor: dynamicUIColor)
+    }
+}
+
+@MainActor
+final class AppAppearanceStore: ObservableObject {
+    static let shared = AppAppearanceStore()
+    static let colorSchemeKey = "GlassMusic.appearance.colorSchemeMode"
+    static let accentPresetKey = "GlassMusic.appearance.accentPreset"
+
+    @Published var colorSchemeMode: AppColorSchemeMode {
+        didSet {
+            UserDefaults.standard.set(colorSchemeMode.rawValue, forKey: Self.colorSchemeKey)
+        }
+    }
+
+    @Published var accentPreset: AppAccentPreset {
+        didSet {
+            UserDefaults.standard.set(accentPreset.rawValue, forKey: Self.accentPresetKey)
+        }
+    }
+
+    private init() {
+        let savedScheme = UserDefaults.standard.string(forKey: Self.colorSchemeKey)
+        self.colorSchemeMode = savedScheme.flatMap(AppColorSchemeMode.init(rawValue:)) ?? .system
+
+        let savedAccent = UserDefaults.standard.string(forKey: Self.accentPresetKey)
+        self.accentPreset = savedAccent.flatMap(AppAccentPreset.init(rawValue:)) ?? .monochrome
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        colorSchemeMode.colorScheme
+    }
+
+    var accentColor: Color {
+        Color(uiColor: accentPreset.dynamicUIColor)
+    }
+
+    var contrastColor: Color {
+        Color(uiColor: accentPreset.contrastUIColor)
+    }
+
+    nonisolated static var activePreset: AppAccentPreset {
+        let raw = UserDefaults.standard.string(forKey: accentPresetKey)
+        return raw.flatMap(AppAccentPreset.init(rawValue:)) ?? .monochrome
+    }
+
+    nonisolated static var dynamicAccentColor: Color {
+        Color(uiColor: UIColor { traits in
+            activePreset.dynamicUIColor.resolvedColor(with: traits)
+        })
+    }
+
+    nonisolated static var dynamicContrastOnAccent: Color {
+        Color(uiColor: UIColor { traits in
+            activePreset.contrastUIColor.resolvedColor(with: traits)
+        })
+    }
+}
+
+/// iOS 26 Apple Music-style grouped card appearance & accent picker page.
+struct AppearanceSettingsView: View {
+    @ObservedObject private var appearance = AppAppearanceStore.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ProfileModuleSection(title: "外观模式", trailingNote: "白天默认浅色白色") {
+                    ForEach(Array(AppColorSchemeMode.allCases.enumerated()), id: \.element.id) { idx, mode in
+                        if idx > 0 {
+                            Divider().opacity(0.45).padding(.leading, 16)
+                        }
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                appearance.colorSchemeMode = mode
+                            }
+                        } label: {
+                            HStack {
+                                Text(mode.title)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if appearance.colorSchemeMode == mode {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(appearance.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                ProfileModuleSection(title: "强调色", trailingNote: "默认系统黑白风") {
+                    ForEach(Array(AppAccentPreset.allCases.enumerated()), id: \.element.id) { idx, preset in
+                        if idx > 0 {
+                            Divider().opacity(0.45).padding(.leading, 54)
+                        }
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                appearance.accentPreset = preset
+                            }
+                        } label: {
+                            HStack(spacing: 14) {
+                                Circle()
+                                    .fill(preset.previewColor)
+                                    .frame(width: 24, height: 24)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                                    )
+                                Text(preset.title)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if appearance.accentPreset == preset {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(preset.previewColor)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text("主界面在白天自动呈现 Apple Music 浅色白色卡片与液态玻璃效果；全屏播放器始终保持封面取色沉浸深色流光。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 110)
+        }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle("外观与强调色")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 // MARK: - Unified iOS 26 Liquid Glass Profile & Settings Design System
 

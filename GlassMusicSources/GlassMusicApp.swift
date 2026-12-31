@@ -109,6 +109,7 @@ struct GlassMusicApp: App {
     @StateObject private var plugins = PluginManager()
     @StateObject private var homeLayout = HomeLayoutStore()
     @StateObject private var router = AppNavigationRouter()
+    @ObservedObject private var appearance = AppAppearanceStore.shared
 
     var body: some Scene {
         WindowGroup {
@@ -120,9 +121,9 @@ struct GlassMusicApp: App {
                 .environmentObject(plugins)
                 .environmentObject(homeLayout)
                 .environmentObject(router)
-                .tint(Color.white)
+                .tint(appearance.accentColor)
                 .toggleStyle(MonochromeSwitchToggleStyle())
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(appearance.preferredColorScheme)
                 .onOpenURL { url in
                     Task {
                         if await spotify.handleCallback(url: url) {
@@ -139,6 +140,7 @@ struct ContentView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var router: AppNavigationRouter
+    @ObservedObject private var appearance = AppAppearanceStore.shared
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
     @State private var showKeychainResidualAlert = false
@@ -166,7 +168,7 @@ struct ContentView: View {
             showFullPlayer = true
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
-        .tint(Color.white)
+        .tint(appearance.accentColor)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView(namespace: playerNamespace) {
@@ -247,6 +249,7 @@ struct SettingsView: View {
     @ObservedObject private var extensions = GlassExtensionManager.shared
     @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
     @ObservedObject private var regionStore = NetworkRegionStore.shared
+    @ObservedObject private var appearance = AppAppearanceStore.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
@@ -345,18 +348,34 @@ struct SettingsView: View {
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
-                // 3. 偏好与体验（首页布局 + 播放偏好统一卡片交互）
+                // 3. 偏好与体验（外观与强调色 + 首页布局 + 播放偏好统一卡片交互）
                 ProfileModuleSection(title: "偏好与体验") {
+                    NavigationLink {
+                        AppearanceSettingsView()
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "circle.lefthalf.filled",
+                            tint: appearance.accentColor,
+                            title: "外观与强调色",
+                            subtitle: "\(appearance.colorSchemeMode.title) · \(appearance.accentPreset.title)",
+                            badgeText: appearance.accentPreset == .monochrome ? "黑白" : appearance.accentPreset.title,
+                            badgeTint: appearance.accentColor
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
+
+                    ProfileRowDivider()
+
                     Button {
                         showHomeCustomize = true
                     } label: {
                         ProfileModuleRow(
                             icon: "rectangle.grid.1x2.fill",
-                            tint: .indigo,
+                            tint: .primary,
                             title: "首页模块与排序",
                             subtitle: "推荐源：\(homeLayout.recommendationSource.shortLabel)",
                             badgeText: homeLayout.recommendationSource.shortLabel,
-                            badgeTint: .indigo
+                            badgeTint: .secondary
                         )
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
@@ -369,11 +388,11 @@ struct SettingsView: View {
                         let blacklistTotal = library.blacklistedTrackIDs.count + library.blacklistedArtists.count
                         ProfileModuleRow(
                             icon: "slider.horizontal.3",
-                            tint: .purple,
+                            tint: .primary,
                             title: "播放与显示设置",
                             subtitle: "随机算法 · 续播 · 繁简转换 · 歌词偏移",
                             badgeText: blacklistTotal > 0 ? "屏蔽 \(blacklistTotal)" : nil,
-                            badgeTint: .purple
+                            badgeTint: .secondary
                         )
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
@@ -474,7 +493,10 @@ struct SettingsView: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: [Color.appleMusicPink, Color.purple.opacity(0.88)],
+                                    colors: [
+                                        Color(.systemGray4),
+                                        Color(.systemGray2),
+                                    ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
@@ -482,7 +504,7 @@ struct SettingsView: View {
                             .frame(width: 54, height: 54)
                             .overlay(
                                 Circle()
-                                    .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
                             )
                         let initial = spotify.userProfile?.displayName?.prefix(1).uppercased()
                         if let initial, !initial.isEmpty {
@@ -530,7 +552,7 @@ struct SettingsView: View {
                     ProfileMetricChip(
                         label: "当前音源",
                         value: activeAudioShortMetric,
-                        tint: .indigo
+                        tint: .secondary
                     )
                     ProfileMetricChip(
                         label: "网络路由",
@@ -916,20 +938,20 @@ struct MonochromeSwitchToggleStyle: ToggleStyle {
                 }
             } label: {
                 Capsule()
-                    .fill(configuration.isOn ? Color.white.opacity(0.92) : Color.white.opacity(0.20))
+                    .fill(configuration.isOn ? Color.appleMusicPink : Color(.systemGray4))
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                configuration.isOn ? Color.white.opacity(0.95) : Color.white.opacity(0.28),
+                                configuration.isOn ? Color.appleMusicPink.opacity(0.85) : Color.primary.opacity(0.12),
                                 lineWidth: 0.8
                             )
                     )
                     .frame(width: 50, height: 30)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                         Circle()
-                            .fill(configuration.isOn ? Color(white: 0.08) : Color.white.opacity(0.92))
+                            .fill(configuration.isOn ? Color.contrastOnAccent : Color.white)
                             .frame(width: 24, height: 24)
-                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .shadow(color: .black.opacity(0.20), radius: 2, y: 1)
                             .padding(3)
                     }
             }

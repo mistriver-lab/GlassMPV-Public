@@ -10,6 +10,37 @@ import Foundation
 //  * Strictly rejects instrumentals, KTV, covers, and sped-up edits during automatic playback unless
 //    explicitly requested by the track title.
 
+/// Persistently stores user-blocked audio candidate IDs (e.g. `bili:BV1xxx`, `yt:xxxx`)
+/// so remixed / pitch-shifted / wrong-song uploads are permanently skipped during future playback.
+enum BlockedCandidateStore {
+    private static let key = "GlassMusic.blockedAudioCandidates.v1"
+    private static let maxEntries = 500
+
+    static func all() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    }
+
+    static func isBlocked(_ candidateID: String?) -> Bool {
+        guard let id = candidateID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            return false
+        }
+        return all().contains(id)
+    }
+
+    static func block(_ candidateID: String) {
+        let trimmed = candidateID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        if !list.contains(trimmed) {
+            list.append(trimmed)
+            if list.count > maxEntries {
+                list = Array(list.suffix(maxEntries))
+            }
+            UserDefaults.standard.set(list, forKey: key)
+        }
+    }
+}
+
 actor BilibiliCookieStore {
     static let shared = BilibiliCookieStore()
     static let sessdataKeychainKey = "GlassMusic.bilibili.sessdata"
@@ -252,7 +283,12 @@ enum BilibiliAudioResolver {
             var candidates: [AudioService.AudioCandidate] = []
             for item in items {
                 guard let bvid = item.bvid, !bvid.isEmpty else { continue }
+                if BlockedCandidateStore.isBlocked("bili:\(bvid)") {
+                    continue
+                }
                 let cleanTitle = stripHTMLTags(item.title ?? "")
+                let cleanDesc = stripHTMLTags(item.description ?? "")
+                let cleanTag = stripHTMLTags(item.tag ?? "")
                 let author = item.author ?? ""
                 let dur = parseDuration(item.duration?.stringValue)
                 // Filter out obviously unusable Bilibili videos (ultra-short clips, hour-long compilations/streams, paid/preview junk).
@@ -266,6 +302,12 @@ enum BilibiliAudioResolver {
                     continue
                 }
                 let keywordNonOrig = AudioService.isLikelyNonOriginal(candidateTitle: cleanTitle, expectedTitle: track.title)
+                    || Self.isRemixedOrAlteredMetadata(
+                        title: cleanTitle,
+                        description: cleanDesc,
+                        tag: cleanTag,
+                        expectedTitle: track.title
+                    )
                 let artistMatched = RealAudioService.matchesExpectedArtist(
                     candidateTitle: cleanTitle,
                     uploader: author,
@@ -290,14 +332,14 @@ enum BilibiliAudioResolver {
                 if let dur {
                     if let expected = track.duration, expected >= 60 {
                         let diff = abs(dur - expected)
-                        if diff <= 3 && !nonOrig {
-                            conf += 0.10
+                        if diff <= 5 && !nonOrig {
+                            conf += 0.12
                         } else if diff > 25 {
-                            conf -= 0.35
+                            conf -= 0.38
                         } else if diff > 15 {
-                            conf -= 0.22
+                            conf -= 0.25
                         } else if diff > 10 {
-                            conf -= 0.12
+                            conf -= 0.14
                         }
                     } else if dur >= 105 && dur <= 450 {
                         conf += nonOrig ? 0.0 : 0.08
@@ -334,12 +376,15 @@ enum BilibiliAudioResolver {
 
     static func resolve(track: Track, query: String) async -> ResolvedAudio? {
         let candidates = await searchCandidates(track: track, query: query)
-        // Hard-block instrumentals / KTV / covers / low-confidence mismatches / wrong-duration compilations during automatic resolution.
+        // Hard-block instrumentals / KTV / covers / pitch-shifted remixes / low-confidence mismatches / wrong-duration compilations.
         let strictOriginals = candidates.filter { cand in
             guard !cand.isLikelyNonOriginal else { return false }
             guard cand.confidence >= 0.58 else { return false }
             if let expected = track.duration, expected >= 60, let dur = cand.duration {
-                if abs(dur - expected) > 25 { return false }
+                let expectedLower = track.title.lowercased()
+                let isLiveExpected = expectedLower.contains("live") || expectedLower.contains("现场")
+                let maxDiff: TimeInterval = isLiveExpected ? 30 : 18
+                if abs(dur - expected) > maxDiff { return false }
             }
             return true
         }
@@ -524,6 +569,8 @@ enum BilibiliAudioResolver {
             guard let bvid = dict["bvid"] as? String, !bvid.isEmpty else { return nil }
             let title = dict["title"] as? String
             let author = dict["author"] as? String
+            let description = dict["description"] as? String
+            let tag = dict["tag"] as? String
             let durStr: String? = (dict["duration"] as? String) ?? (dict["duration"] as? Int).map { String($0) }
             let payVal = (dict["is_pay"] as? Int) ?? ((dict["is_pay"] as? Bool) == true ? 1 : 0)
             let chargeVal = (dict["is_charge_video"] as? Bool) ?? ((dict["is_charge_video"] as? Int) == 1)
@@ -531,12 +578,39 @@ enum BilibiliAudioResolver {
                 bvid: bvid,
                 title: title,
                 author: author,
+                description: description,
+                tag: tag,
                 duration: durStr.map { FlexibleString(stringValue: $0) },
                 is_pay: FlexibleBool(boolValue: payVal != 0),
                 is_charge_video: FlexibleBool(boolValue: chargeVal)
             )
         }
         return (code, items)
+    }
+
+    /// Detects Bilibili UGC pitch-shifted / speed-altered / reverb / DJ / remix / AI cover uploads
+    /// by inspecting both title and video description/tags (unless the expected track title itself asks for that variant).
+    nonisolated static func isRemixedOrAlteredMetadata(
+        title: String,
+        description: String,
+        tag: String,
+        expectedTitle: String
+    ) -> Bool {
+        let expectedLower = expectedTitle.lowercased()
+        let combined = "\(title) \(description) \(tag)".lowercased()
+        let remixKeywords = [
+            "升调", "降调", "升key", "降key", "变速", "加速版", "减速版",
+            "0.8x", "0.85x", "0.9x", "1.1x", "1.2x", "1.25x", "1.5x",
+            "sped up", "speed up", "slowed", "reverb", "nightcore",
+            "3d环绕", "8d环绕", "8d音频", "全景环绕", "dj版", "dj热播",
+            "混剪", "踩点", "鬼畜", "ai翻唱", "ai演唱", "电音版", "慢摇"
+        ]
+        for kw in remixKeywords {
+            if combined.contains(kw) && !expectedLower.contains(kw) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func stripHTMLTags(_ text: String) -> String {
@@ -615,6 +689,8 @@ private struct BiliSearchItem: Decodable {
     var bvid: String?
     var title: String?
     var author: String?
+    var description: String?
+    var tag: String?
     var duration: FlexibleString?
     var is_pay: FlexibleBool?
     var is_charge_video: FlexibleBool?

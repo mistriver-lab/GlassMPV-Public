@@ -5,14 +5,13 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
-// Apple Music 粉色，用于随机 / 循环的激活态和迷你播放器的进度条。
+// 全局动态强调色：默认系统黑白风（浅色纯黑 / 深色纯白），用户可在设置中自选强调色。
 // 注意：绝不在 .foregroundStyle 里写 .accentColor（那曾导致 CI 崩溃），
-// 永远写 Color.appleMusicPink 或 Color.white 这类完整写法。
+// 永远写 Color.appleMusicPink / Color.nowPlayingAccent / Color.contrastOnAccent 这类完整写法。
 extension Color {
-    // 统一黑白单色高级美学：保留符号兼容避免全项目漏改
-    static let appleMusicPink = Color.white
-    // 「正在播放」高亮色：统一采用纯净白色高亮，与全局黑白液态玻璃视觉体系一致（不再混用 Spotify 霓虹绿）。
-    static let nowPlayingAccent = Color.white
+    static var appleMusicPink: Color { AppAppearanceStore.dynamicAccentColor }
+    static var nowPlayingAccent: Color { AppAppearanceStore.dynamicAccentColor }
+    static var contrastOnAccent: Color { AppAppearanceStore.dynamicContrastOnAccent }
 }
 
 /// 全局极简动态播放指示图标（Apple Music 风格 3 柱圆角均衡器：播放时丝滑律动，暂停时收平静止）。
@@ -74,11 +73,11 @@ struct LocateNowPlayingButton: View {
             } label: {
                 Image(systemName: "dot.scope")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(Color.primary)
                     .frame(width: 34, height: 34)
                     .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
-                    .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
             }
             .buttonStyle(ScalePressButtonStyle(scale: 0.92))
             .padding(.trailing, 14)
@@ -88,17 +87,17 @@ struct LocateNowPlayingButton: View {
     }
 }
 
-/// 白底黑字胶囊主按钮：避免在白色 tint 下 `.borderedProminent` 出现白字白底的空白按钮。
+/// 高对比主胶囊按钮：默认浅色模式纯黑底白字、深色模式纯白底黑字；自选强调色时自动适配对比文字。
 struct WhitePillButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color.black)
+            .foregroundStyle(Color.contrastOnAccent)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .background(
-                Color.white.opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1.0) : 0.35),
+                Color.appleMusicPink.opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : 0.35),
                 in: Capsule()
             )
     }
@@ -195,7 +194,17 @@ struct MiniPlayerView: View {
         .gesture(
             DragGesture(minimumDistance: 16)
                 .onEnded { value in
-                    if value.translation.height < -22, player.currentTrack != nil {
+                    guard player.currentTrack != nil else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if abs(dx) > abs(dy) && abs(dx) > 42 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if dx < 0 {
+                            player.next()
+                        } else {
+                            player.previous()
+                        }
+                    } else if dy < -22 {
                         onExpand()
                     }
                 }
@@ -560,6 +569,19 @@ private struct FullPlayerContentView: View {
                         showSourcesSheet = true
                     } label: {
                         Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if player.currentSourceCandidateID != nil {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            GlassToastCenter.shared.show(
+                                icon: "hand.raised.slash.fill",
+                                title: "已屏蔽当前魔改/错歌源",
+                                subtitle: "正在切换下一个干净音源"
+                            )
+                            Task { await player.reportBadCandidateAndSwitch() }
+                        } label: {
+                            Label("魔改/错歌 · 屏蔽并换源", systemImage: "hand.raised.slash")
+                        }
                     }
                     Button {
                         showCommentsSheet = true

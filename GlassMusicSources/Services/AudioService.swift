@@ -1901,11 +1901,30 @@ enum AudioService {
             return nil
         }
 
+        /// Immediately trips the pure-audio fast-path cooldown when AVPlayer rejects a returned URL
+        /// at playback time (e.g. ANDROID_VR HTTP 403 / CoreMediaErrorDomain -12660).
+        func tripImmediately(minSeconds: TimeInterval = 1800) -> TimeInterval {
+            consecutiveFailures = max(consecutiveFailures + 1, 2)
+            consecutiveTrips = max(consecutiveTrips + 1, 2)
+            let seconds = max(minSeconds, AudioService.pureAudioFastPathCooldownSeconds(consecutiveTrips: consecutiveTrips))
+            cooldownUntil = Date().addingTimeInterval(seconds)
+            return seconds
+        }
+
         func reset() {
             consecutiveFailures = 0
             consecutiveTrips = 0
             cooldownUntil = .distantPast
         }
+    }
+
+    /// Called by AudioPlayerManager when a `yt-pure:*` stream fails playback (e.g. -12660 HTTP 403).
+    static func recordPureAudioPlaybackFailure(reason: String) async {
+        let seconds = await pureAudioFastPathCooldown.tripImmediately(minSeconds: 1800)
+        await AppLogger.shared.log(
+            .audio,
+            "YouTube pure-audio fast-path disabled for \(Int(seconds / 60))m after playback failure: \(reason)"
+        )
     }
 
     /// Exponential backoff for YouTube pure-audio fast-path trips: 10m -> 30m -> 60m -> 120m.

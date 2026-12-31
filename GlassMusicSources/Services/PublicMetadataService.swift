@@ -143,8 +143,8 @@ enum PublicMetadataService {
         return primary
     }
 
-    /// 严格面向中国大陆的 Apple Music 国区搜索（强制 `country=cn&lang=zh_cn`，不回退美区），
-    /// 支持分页 `offset` 并在首页并发检索歌曲、专辑与真实艺人（自动用匹配歌曲/专辑封面补全艺人头像）。
+    /// Apple Music 搜索（默认优先 `country=cn&lang=zh_cn`；当海外代理等网络环境下国区返回 0 结果时，
+    /// 自动无缝回退尝试 `hk` / `us` 并保持中文展示，避免“周杰伦”等华语热门检索出现 0 结果）。
     static func searchAppleMusicCN(
         query: String,
         limit: Int = 25,
@@ -153,12 +153,38 @@ enum PublicMetadataService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ([], [], []) }
 
-        async let tracksTask = performSearchTracksRequest(trimmed: trimmed, limit: limit, country: "cn", offset: offset)
+        let primaryCountry = "cn"
+        let primaryResult = await performAppleMusicRegionSearch(trimmed: trimmed, limit: limit, offset: offset, country: primaryCountry)
+        if !primaryResult.tracks.isEmpty || !primaryResult.albums.isEmpty || !primaryResult.artists.isEmpty {
+            return primaryResult
+        }
+
+        // Fallback to HK -> US when CN returns empty (common under JP/SG/US overseas proxies).
+        let cooling = await ITunesRateLimiter.shared.isCoolingDown()
+        guard !cooling else { return primaryResult }
+        for fallbackCountry in ["hk", "us"] {
+            let fallback = await performAppleMusicRegionSearch(trimmed: trimmed, limit: limit, offset: offset, country: fallbackCountry)
+            if !fallback.tracks.isEmpty || !fallback.albums.isEmpty || !fallback.artists.isEmpty {
+                await AppLogger.shared.log(.metadata, "iTunes search '\(trimmed)' fallback (\(fallbackCountry)) -> \(fallback.tracks.count) tracks")
+                return fallback
+            }
+        }
+        return primaryResult
+    }
+
+    private static func performAppleMusicRegionSearch(
+        trimmed: String,
+        limit: Int,
+        offset: Int,
+        country: String
+    ) async -> (tracks: [Track], albums: [PublicAlbum], artists: [AggregatedArtist]) {
+        let regionLabel = country == "cn" ? "Apple Music 国区" : "Apple Music"
+        async let tracksTask = performSearchTracksRequest(trimmed: trimmed, limit: limit, country: country, offset: offset)
         async let albumsTask: [PublicAlbum] = offset == 0
-            ? performStrictCountryAlbumSearch(trimmed: trimmed, limit: 20, country: "cn")
+            ? performStrictCountryAlbumSearch(trimmed: trimmed, limit: 20, country: country)
             : []
         async let artistsTask: [ITunesItem] = offset == 0
-            ? performStrictCountryArtistSearch(trimmed: trimmed, limit: 15, country: "cn")
+            ? performStrictCountryArtistSearch(trimmed: trimmed, limit: 15, country: country)
             : []
 
         let (tracks, albums, rawArtists) = await (tracksTask, albumsTask, artistsTask)
@@ -190,7 +216,7 @@ enum PublicMetadataService {
             let norm = ArtistNormalizer.normalizeSingle(rawName)
             let key = ArtistNormalizer.toSimplifiedChinese(norm).lowercased()
             guard !key.isEmpty, seen.insert(key).inserted else { continue }
-            let aid = item.artistId.map { "itunes:cn:artist:\($0)" } ?? "itunes:cn:artist:\(key)"
+            let aid = item.artistId.map { "itunes:\(country):artist:\($0)" } ?? "itunes:\(country):artist:\(key)"
             artists.append(
                 AggregatedArtist(
                     id: aid,
@@ -198,7 +224,7 @@ enum PublicMetadataService {
                     artworkURL: artworkByArtist[key],
                     albumCount: nil,
                     trackCount: nil,
-                    sourceLabel: "Apple Music 国区"
+                    sourceLabel: regionLabel
                 )
             )
             if artists.count >= 12 { break }
@@ -213,12 +239,12 @@ enum PublicMetadataService {
                     guard !key.isEmpty, seen.insert(key).inserted else { continue }
                     artists.append(
                         AggregatedArtist(
-                            id: "itunes:cn:artist:\(key)",
+                            id: "itunes:\(country):artist:\(key)",
                             name: TextDisplayConverter.display(norm),
                             artworkURL: track.artworkURL,
                             albumCount: nil,
                             trackCount: nil,
-                            sourceLabel: "Apple Music 国区"
+                            sourceLabel: regionLabel
                         )
                     )
                     if artists.count >= 12 { break }

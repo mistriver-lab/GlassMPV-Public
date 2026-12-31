@@ -22,17 +22,16 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             if isSelected {
-                // Solid crisp pill for selected state — avoids iOS 26 `.interactive()` rubber-band
-                // deformation when pressed & dragged inside a horizontal ScrollView.
+                // Solid crisp pill for selected state — adapts to light/dark monochrome or user-selected accent.
                 content
-                    .background(Color.white, in: Capsule())
+                    .background(Color.appleMusicPink, in: Capsule())
             } else {
                 content
                     .glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
             }
         } else {
             if isSelected {
-                content.background(Color.white, in: Capsule())
+                content.background(Color.appleMusicPink, in: Capsule())
             } else {
                 content.background(.ultraThinMaterial, in: Capsule())
             }
@@ -474,7 +473,7 @@ struct AppleMusicPlaylistDetailView: View {
     let artworkURL: URL?
     let initialTracks: [Track]
     var remotePlaylistToFetch: AggregatedPlaylist? = nil
-    var accentTint: Color = .white
+    var accentTint: Color = Color.appleMusicPink
 
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
@@ -523,29 +522,27 @@ struct AppleMusicPlaylistDetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 ZStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Spacer()
-                            ArtworkView(
-                                url: artworkURL ?? displayedTracks.first?.artworkURL,
-                                size: 228,
-                                cornerRadius: 12
-                            )
-                            .shadow(color: .black.opacity(0.40), radius: 22, y: 12)
-                            Spacer()
-                        }
+                    VStack(alignment: .center, spacing: 14) {
+                        ArtworkView(
+                            url: artworkURL ?? displayedTracks.first?.artworkURL,
+                            size: 228,
+                            cornerRadius: 16
+                        )
+                        .shadow(color: .black.opacity(0.24), radius: 22, y: 12)
                         .padding(.top, 108)
 
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .center, spacing: 5) {
                             Text(liveLocalPlaylist?.name ?? title)
                                 .font(.title2.bold())
                                 .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
                                 .lineLimit(2)
 
                             if !subtitle.isEmpty {
                                 Text(subtitle)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
                                     .lineLimit(2)
                             }
 
@@ -563,35 +560,8 @@ struct AppleMusicPlaylistDetailView: View {
                                 .background(accentTint.opacity(0.14), in: Capsule())
                         }
 
-                        // Spotify-style action bar
-                        HStack(spacing: 18) {
-                            if liveLocalPlaylist == nil && !displayedTracks.isEmpty {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    let id = remotePlaylistToFetch.map { "plugin:\($0.sourcePlatform):\($0.remoteID)" } ?? "playlist:\(StableHash.hex(title))"
-                                    library.upsertSyncedPlaylist(id: id, name: title, tracks: displayedTracks)
-                                    savedBanner = "已保存到资料库歌单"
-                                    GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已保存到资料库", subtitle: title, tint: accentTint)
-                                } label: {
-                                    Image(systemName: savedBanner == nil ? "plus.circle" : "checkmark.circle.fill")
-                                        .font(.system(size: 24))
-                                        .foregroundStyle(savedBanner == nil ? .secondary : accentTint)
-                                }
-                            } else if let local = liveLocalPlaylist, local.remoteSourceRaw != nil {
-                                Button {
-                                    Task {
-                                        let count = await accounts.refreshPlaylist(local, in: library)
-                                        savedBanner = "已同步最新曲目（\(count) 首）"
-                                    }
-                                } label: {
-                                    Image(systemName: "arrow.clockwise.circle")
-                                        .font(.system(size: 24))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-
-                            Spacer()
-
+                        // iOS 26 Apple Music centered 3-button action bar (Shuffle circle · High-contrast Play capsule · Save/Sync circle)
+                        HStack(spacing: 14) {
                             Button {
                                 guard !visibleTracks.isEmpty else { return }
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -602,10 +572,12 @@ struct AppleMusicPlaylistDetailView: View {
                                 }
                             } label: {
                                 Image(systemName: "shuffle")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(player.shuffleEnabled ? accentTint : .secondary)
-                                    .frame(width: 36, height: 36)
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(player.shuffleEnabled ? accentTint : .primary)
+                                    .frame(width: 46, height: 46)
+                                    .background(Color(.secondarySystemFill), in: Circle())
                             }
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.93))
                             .disabled(visibleTracks.isEmpty)
 
                             Button {
@@ -618,17 +590,52 @@ struct AppleMusicPlaylistDetailView: View {
                                     Task { await player.play(track: first, in: visibleTracks) }
                                 }
                             } label: {
-                                Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 22, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .frame(width: 52, height: 52)
-                                    .background(Color.white, in: Circle())
-                                    .shadow(color: Color.black.opacity(0.30), radius: 10, y: 4)
+                                HStack(spacing: 7) {
+                                    Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 15, weight: .bold))
+                                    Text(isPlayingThisPlaylist ? "暂停" : "播放")
+                                        .font(.subheadline.weight(.bold))
+                                }
+                                .foregroundStyle(Color.contrastOnAccent)
+                                .frame(minWidth: 132, minHeight: 46)
+                                .padding(.horizontal, 20)
+                                .background(Color.appleMusicPink, in: Capsule())
                             }
-                            .buttonStyle(ScalePressButtonStyle(scale: 0.92))
+                            .buttonStyle(ScalePressButtonStyle(scale: 0.95))
                             .disabled(visibleTracks.isEmpty)
+
+                            if liveLocalPlaylist == nil && !displayedTracks.isEmpty {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    let id = remotePlaylistToFetch.map { "plugin:\($0.sourcePlatform):\($0.remoteID)" } ?? "playlist:\(StableHash.hex(title))"
+                                    library.upsertSyncedPlaylist(id: id, name: title, tracks: displayedTracks)
+                                    savedBanner = "已保存到资料库歌单"
+                                    GlassToastCenter.shared.show(icon: "checkmark.circle.fill", title: "已保存到资料库", subtitle: title, tint: accentTint)
+                                } label: {
+                                    Image(systemName: savedBanner == nil ? "plus" : "checkmark")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(savedBanner == nil ? .primary : accentTint)
+                                        .frame(width: 46, height: 46)
+                                        .background(Color(.secondarySystemFill), in: Circle())
+                                }
+                                .buttonStyle(ScalePressButtonStyle(scale: 0.93))
+                            } else if let local = liveLocalPlaylist, local.remoteSourceRaw != nil {
+                                Button {
+                                    Task {
+                                        let count = await accounts.refreshPlaylist(local, in: library)
+                                        savedBanner = "已同步最新曲目（\(count) 首）"
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 46, height: 46)
+                                        .background(Color(.secondarySystemFill), in: Circle())
+                                }
+                                .buttonStyle(ScalePressButtonStyle(scale: 0.93))
+                            }
                         }
-                        .padding(.top, 2)
+                        .padding(.top, 4)
 
                         // Quick capsule action row (Search / Sort / Save)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -716,7 +723,13 @@ struct AppleMusicPlaylistDetailView: View {
                         ForEach(visibleTracks) { track in
                             let isActive = player.currentTrack?.id == track.id
                             let isLiked = library.isLiked(track)
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color.secondary.opacity(0.72))
+                                    .opacity(isLiked ? 1 : 0)
+                                    .frame(width: 10)
+
                                 Button {
                                     Task { await player.play(track: track, in: visibleTracks) }
                                 } label: {
@@ -1398,7 +1411,13 @@ struct SpotifyPlaylistDetailView: View {
                         ForEach(visibleTracks) { track in
                             let isActive = player.currentTrack?.id == track.id
                             let isLiked = library.isLiked(track)
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color.secondary.opacity(0.72))
+                                    .opacity(isLiked ? 1 : 0)
+                                    .frame(width: 10)
+
                                 Button {
                                     Task { await player.play(track: track, in: visibleTracks) }
                                 } label: {

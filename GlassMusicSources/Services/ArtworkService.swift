@@ -251,15 +251,15 @@ struct CachedArtworkImage: View {
                 ZStack {
                     LinearGradient(
                         colors: [
-                            Color(red: 0.22, green: 0.14, blue: 0.30),
-                            Color(red: 0.10, green: 0.08, blue: 0.16),
+                            Color(.secondarySystemFill),
+                            Color(.tertiarySystemFill),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     Image(systemName: fallbackIcon)
                         .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.45))
+                        .foregroundStyle(Color.secondary.opacity(0.65))
                 }
             }
         }

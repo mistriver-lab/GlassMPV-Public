@@ -327,6 +327,63 @@ def test_glassmusic_concurrency_and_swiftui_perf_contracts():
     assert "TimelineView(.animation(minimumInterval: 0.25, paused: isPaused))" in fp_src
 
 
+def test_glassmusic_ios26_appearance_no_purple_and_search_fallback_contracts():
+    gm = ROOT / "GlassMusicSources"
+
+    # 1. Default light-first monochrome theme + user-selectable accent color (never force dark globally)
+    app_src = (gm / "GlassMusicApp.swift").read_text(encoding="utf-8")
+    assert ".preferredColorScheme(.dark)" not in app_src
+    assert ".preferredColorScheme(appearance.preferredColorScheme)" in app_src
+    assert "Color.purple" not in app_src
+
+    design_src = (gm / "UI" / "ProfileDesignSystem.swift").read_text(encoding="utf-8")
+    assert "final class AppAppearanceStore" in design_src
+    assert "enum AppAccentPreset" in design_src
+    assert "struct AppearanceSettingsView" in design_src
+
+    # 2. Artwork fallback never uses hardcoded purple gradient
+    art_src = (gm / "Services" / "ArtworkService.swift").read_text(encoding="utf-8")
+    assert "Color(red: 0.22, green: 0.14, blue: 0.30)" not in art_src
+    assert "Color(.secondarySystemFill)" in art_src
+
+    # 3. Search engine resilience: Spotify Pathfinder fallback + Apple Music multi-region fallback + Aggregated fallback
+    sp_src = (gm / "Services" / "SpotifyService.swift").read_text(encoding="utf-8")
+    assert "parseSearchTracksAsFullTracks" in sp_src
+    assert "Pathfinder searchTracks fallback hit" in sp_src
+
+    meta_src = (gm / "Services" / "PublicMetadataService.swift").read_text(encoding="utf-8")
+    assert 'for fallbackCountry in ["hk", "us"]' in meta_src
+
+    search_src = (gm / "UI" / "SearchView.swift").read_text(encoding="utf-8")
+    assert "AggregatedSearchService.searchAll" in search_src
+
+    # 4. Lyrics auto-hide + tap reveal + pause reveal
+    lyr_src = (gm / "UI" / "LyricsView.swift").read_text(encoding="utf-8")
+    assert ".onChange(of: player.isPlaying)" in lyr_src
+    assert "if isTransportAutoHidden && !isImmersiveFullscreen" in lyr_src
+
+    # 5. Playback resilience: ANDROID_VR pure-audio 403 cooldown + 5s YouTube watchdog + Spotify 401/429 short-circuit
+    audio_src = (gm / "Services" / "AudioService.swift").read_text(encoding="utf-8")
+    assert "static func recordPureAudioPlaybackFailure(" in audio_src
+    player_src = (gm / "Player" / "AudioPlayerManager.swift").read_text(encoding="utf-8")
+    assert "await AudioService.recordPureAudioPlaybackFailure(reason: reason)" in player_src
+    assert "let watchdogSeconds: UInt64 = resolved.source == .youtube ? 5 : 8" in player_src
+    assert "authRefreshCooldownUntil" in sp_src
+    assert "lastHomeWebAPIExtrasAttemptAt" in sp_src
+
+    # 6. Bilibili anti-remix filter + BlockedCandidateStore + AMLL NetEase upgrade + per-source lyrics offset
+    bili_src = (gm / "Services" / "BilibiliAudioResolver.swift").read_text(encoding="utf-8")
+    assert "enum BlockedCandidateStore" in bili_src
+    assert "isRemixedOrAlteredMetadata(" in bili_src
+    assert "BlockedCandidateStore.isBlocked(" in bili_src
+
+    lyrics_svc_src = (gm / "Services" / "LyricsService.swift").read_text(encoding="utf-8")
+    assert lyrics_svc_src.count("private static func fetchAMLLByNetEaseID(") == 1
+    assert "func reportBadCandidateAndSwitch()" in player_src
+    assert "lyricsOffsetStorageKey(for track: Track, candidateID: String?)" in player_src
+
+
+
 
 
 

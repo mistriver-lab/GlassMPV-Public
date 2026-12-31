@@ -1031,13 +1031,18 @@ final class AudioPlayerManager: ObservableObject {
         player.play()
         isPlaying = true
         isResolving = false
+        if let track = currentTrack,
+           let perSourceOffset = storedLyricsOffset(for: track, candidateID: resolved.candidateID) {
+            lyricsOffset = perSourceOffset
+        }
         updateNowPlaying()
 
-        // 8s startup watchdog: prevents infinite spinner if a stream hangs in waitingToPlayAtSpecifiedRate.
+        // Startup watchdog: 5s for YouTube (fail-fast to Bilibili on proxy stalls), 8s for other online sources.
         playbackWatchdogTask?.cancel()
         if resolved.source != .local && resolved.source != .demo {
+            let watchdogSeconds: UInt64 = resolved.source == .youtube ? 5 : 8
             playbackWatchdogTask = Task<Void, Never> { [weak self] in
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                try? await Task.sleep(nanoseconds: watchdogSeconds * 1_000_000_000)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation, self.isPlaying else { return }
@@ -1049,7 +1054,7 @@ final class AudioPlayerManager: ObservableObject {
                             await self.handleItemFailed(
                                 generation: generation,
                                 source: resolved.source,
-                                reason: "缓冲超时（8秒无音频流响应）",
+                                reason: "缓冲超时（\(watchdogSeconds)秒无音频流响应）",
                                 allowAutoFallback: allowAutoFallback
                             )
                         }
@@ -1376,17 +1381,35 @@ final class AudioPlayerManager: ObservableObject {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 1)
         if lyricsOffset > 8 { lyricsOffset = 8 }
         if lyricsOffset < -8 { lyricsOffset = -8 }
-        if let track = currentTrack { saveLyricsOffset(lyricsOffset, for: track, manual: true) }
+        if let track = currentTrack {
+            saveLyricsOffset(lyricsOffset, for: track, candidateID: currentSourceCandidateID, manual: true)
+        }
     }
 
-    private func storedLyricsOffset(for track: Track) -> Double? {
+    private func lyricsOffsetStorageKey(for track: Track, candidateID: String?) -> String {
+        if let cid = candidateID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            return "\(track.id)|\(cid)"
+        }
+        return track.id
+    }
+
+    private func storedLyricsOffset(for track: Track, candidateID: String? = nil) -> Double? {
         let dict = UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetStoreKey) as? [String: Double]
+        if let cid = candidateID?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty,
+           let perSource = dict?["\(track.id)|\(cid)"] {
+            return perSource
+        }
         return dict?[track.id]
     }
 
-    private func saveLyricsOffset(_ value: Double, for track: Track, manual: Bool) {
+    private func saveLyricsOffset(_ value: Double, for track: Track, candidateID: String? = nil, manual: Bool) {
         var dict = (UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetStoreKey) as? [String: Double]) ?? [:]
-        if value == 0 && manual { dict.removeValue(forKey: track.id) } else { dict[track.id] = value }
+        let key = lyricsOffsetStorageKey(for: track, candidateID: candidateID)
+        if value == 0 && manual {
+            dict.removeValue(forKey: key)
+        } else {
+            dict[key] = value
+        }
         if dict.count > 800 { dict = Dictionary(uniqueKeysWithValues: Array(dict.suffix(500))) }
         UserDefaults.standard.set(dict, forKey: Self.lyricsOffsetStoreKey)
     }
@@ -1394,10 +1417,25 @@ final class AudioPlayerManager: ObservableObject {
     /// 音频比歌词所属版本多出 2~8 秒（常见于 B 站/YouTube 视频前奏）时自动延后歌词；用户手动微调过则不覆盖。
     private func autoAlignLyricsIfNeeded(assetSeconds: TimeInterval, source: AudioService.ResolvedSource) {
         guard let track = currentTrack, let expected = track.duration, expected > 30, source != .local, source != .demo else { return }
-        guard storedLyricsOffset(for: track) == nil else { return }
+        guard storedLyricsOffset(for: track, candidateID: currentSourceCandidateID) == nil else { return }
         let diff = assetSeconds - expected
         guard diff >= 2, diff <= 8 else { return }
         lyricsOffset = -diff.rounded(toPlaces: 1)
+    }
+
+    /// 一键屏蔽当前魔改/错歌候选（如升调/加速/翻唱 BV 号）并立即重解析切换至下一个干净音源。
+    func reportBadCandidateAndSwitch() async {
+        guard let track = currentTrack else { return }
+        let resume = max(0, currentTime())
+        if let cid = currentSourceCandidateID, !cid.isEmpty {
+            BlockedCandidateStore.block(cid)
+            await AppLogger.shared.log(.audio, "Blocked bad/remixed candidate '\(cid)' for '\(track.displayTitle)'")
+        }
+        PinnedSourceStore.unpin(for: track)
+        if let src = resolvedSource {
+            await BestSourceMemory.shared.invalidate(track: track, source: src)
+        }
+        await startLoadCurrent(excludingSources: [], resumeAt: resume > 3 ? resume : nil)
     }
 
     /// 手动切换音源失败时回到切换前可用的音源并从原进度继续。
@@ -1817,6 +1855,9 @@ final class AudioPlayerManager: ObservableObject {
         await AppLogger.shared.log(.player, "Playback failed (\(source.label)): \(reason)")
         await AudioDiagnosticsStore.shared.recordFailure(provider: "AVPlayer(\(source.label))", reason: reason)
         if source == .youtube {
+            if let detail = resolvedProviderDetail, detail.contains("yt-pure:") {
+                await AudioService.recordPureAudioPlaybackFailure(reason: reason)
+            }
             NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: reason)
             if YouTubeStreamCircuitBreaker.shared.recordFailure() {
                 await AppLogger.shared.log(.audio, "YouTube stream circuit breaker tripped (consecutive failures >= \(YouTubeStreamCircuitBreaker.failureThreshold)) — demoting YouTube behind Bilibili for \(Int(YouTubeStreamCircuitBreaker.cooldownSeconds))s")

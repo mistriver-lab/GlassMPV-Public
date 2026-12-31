@@ -417,6 +417,8 @@ final class SpotifyService: ObservableObject {
     private var webAPIRateLimitedUntil: Date?
     private var webAPIConsecutive429Count: Int = 0
     private var lastWebAPIRequestAt: Date = .distantPast
+    private var authRefreshCooldownUntil: Date = .distantPast
+    private var lastHomeWebAPIExtrasAttemptAt: Date = .distantPast
     private var playlistTracksCache: [String: [Track]] = [:]
 
     private struct CachedHomeWebAPIShelves {
@@ -517,6 +519,9 @@ final class SpotifyService: ObservableObject {
         if isWebAPIRateLimited {
             throw URLError(.resourceUnavailable)
         }
+        if Date() < authRefreshCooldownUntil {
+            throw URLError(.userAuthenticationRequired)
+        }
         // Space out Web API calls slightly to avoid tripping Spotify's burst 429 limiter on WebPlayer tokens.
         let minInterval: TimeInterval = 0.35
         let sinceLast = Date().timeIntervalSince(lastWebAPIRequestAt)
@@ -562,7 +567,12 @@ final class SpotifyService: ObservableObject {
                 await AppLogger.shared.log(.spotify, "GET \(path) returned \(http.statusCode), refreshing token (single-flight)")
             }
             let refreshed = await refreshTokenSingleFlight()
-            guard refreshed, let retryToken = accessToken else { throw URLError(.userAuthenticationRequired) }
+            guard refreshed, let retryToken = accessToken else {
+                // Short-circuit subsequent /me/* calls for 45s so a failed token refresh never stalls Home for 200s.
+                authRefreshCooldownUntil = Date().addingTimeInterval(45)
+                throw URLError(.userAuthenticationRequired)
+            }
+            authRefreshCooldownUntil = .distantPast
             if isWebAPIRateLimited {
                 throw URLError(.resourceUnavailable)
             }
@@ -1402,26 +1412,28 @@ final class SpotifyService: ObservableObject {
         let likedTracks = fetchedLiked.isEmpty ? (prev?.liked ?? cachedLikedTracks) : fetchedLiked
         let savedAlbums = fetchedSavedAlbums.isEmpty ? (prev?.savedAlbums ?? []) : fetchedSavedAlbums
 
-        // Phase 2: Optional Web API extras — rate-limit friendly (30m TTL) so switching sources or
-        // foreground resumes never hammer `/me/player/recently-played` into HTTP 429 cooldown loops.
+        // Phase 2: Optional Web API extras — strictly throttled by attempt timestamp (30m TTL even on empty/429)
+        // so foreground resumes and Home refreshes never hammer `/me/player/recently-played` into HTTP 429 cooldown loops.
         var recentTracks = prev?.recent ?? []
         var topArtists = prev?.topArtists ?? []
         var topTracks = prev?.topTracks ?? []
         var newReleases = prev?.newReleases ?? []
 
-        let extrasStale = prev == nil || Date().timeIntervalSince(prev!.fetchedAt) >= 1800
-        if !isWebAPIRateLimited && (forceRefresh || (extrasStale && recentTracks.isEmpty)) {
+        let sinceLastExtrasAttempt = Date().timeIntervalSince(lastHomeWebAPIExtrasAttemptAt)
+        let extrasAllowed = forceRefresh ? (sinceLastExtrasAttempt >= 120) : (sinceLastExtrasAttempt >= 1800)
+        if !isWebAPIRateLimited && Date() >= authRefreshCooldownUntil && extrasAllowed && recentTracks.isEmpty {
+            lastHomeWebAPIExtrasAttemptAt = Date()
             let fetchedRecent = await fetchRecentlyPlayed()
             if !fetchedRecent.isEmpty { recentTracks = fetchedRecent }
-            if !isWebAPIRateLimited && topArtists.isEmpty {
+            if !isWebAPIRateLimited && Date() >= authRefreshCooldownUntil && topArtists.isEmpty {
                 let fetchedTopArtists = await fetchTopArtists()
                 if !fetchedTopArtists.isEmpty { topArtists = fetchedTopArtists }
             }
-            if !isWebAPIRateLimited && topTracks.isEmpty {
+            if !isWebAPIRateLimited && Date() >= authRefreshCooldownUntil && topTracks.isEmpty {
                 let fetchedTopTracks = await fetchTopTracks()
                 if !fetchedTopTracks.isEmpty { topTracks = fetchedTopTracks }
             }
-            if !isWebAPIRateLimited && savedAlbums.isEmpty && newReleases.isEmpty {
+            if !isWebAPIRateLimited && Date() >= authRefreshCooldownUntil && savedAlbums.isEmpty && newReleases.isEmpty {
                 let fetchedNewReleases = await fetchNewReleases()
                 if !fetchedNewReleases.isEmpty { newReleases = fetchedNewReleases }
             }
@@ -1728,30 +1740,60 @@ final class SpotifyService: ObservableObject {
     }
 
     /// 一次搜全四类（搜索页的 歌曲 / 专辑 / 艺人 / 歌单 四个筛选项），支持分页。
+    /// 当 Spotify Web API 触发 429 冷却或返回空时，自动无缝回退至 Pathfinder v2 `searchTracks`（不受 Web API 429 影响）。
     func searchAll(_ query: String, offset: Int = 0, limit: Int = 25) async -> (tracks: [Track], albums: [SpotifyAlbum], artists: [SpotifyArtist], playlists: [SpotifyPlaylist]) {
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return ([], [], [], []) }
         let clampedLimit = max(1, min(limit, 50))
         let clampedOffset = max(0, offset)
-        do {
-            if clampedOffset > 0 {
-                let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track&limit=\(clampedLimit)&offset=\(clampedOffset)")
-                return (
-                    (result.tracks?.items ?? []).map { $0.asTrack() },
-                    [],
-                    [],
-                    []
-                )
+
+        if !isWebAPIRateLimited {
+            do {
+                if clampedOffset > 0 {
+                    let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track&limit=\(clampedLimit)&offset=\(clampedOffset)")
+                    let tracks = (result.tracks?.items ?? []).map { $0.asTrack() }
+                    if !tracks.isEmpty {
+                        return (tracks, [], [], [])
+                    }
+                } else {
+                    let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track,album,artist,playlist&limit=\(clampedLimit)")
+                    let tracks = (result.tracks?.items ?? []).map { $0.asTrack() }
+                    let albums = result.albums?.items ?? []
+                    let artists = result.artists?.items ?? []
+                    let playlists = result.playlists?.items ?? []
+                    if !tracks.isEmpty || !albums.isEmpty || !artists.isEmpty || !playlists.isEmpty {
+                        return (tracks, albums, artists, playlists)
+                    }
+                }
+            } catch {
+                // Fall through to Pathfinder searchTracks below.
             }
-            let result: SpotifySearchAllResponse = try await authorizedGET("/search?q=\(encoded)&type=track,album,artist,playlist&limit=\(clampedLimit)")
-            return (
-                (result.tracks?.items ?? []).map { $0.asTrack() },
-                result.albums?.items ?? [],
-                result.artists?.items ?? [],
-                result.playlists?.items ?? []
-            )
-        } catch {
-            return ([], [], [], [])
         }
+
+        // Fallback: Direct Pathfinder v2 `searchTracks` (immune to Web API 429 cooldowns).
+        let pfVars: [String: Any] = [
+            "searchTerm": query,
+            "offset": clampedOffset,
+            "limit": clampedLimit,
+            "includePreReleases": false,
+            "numberOfTopResults": min(clampedLimit, 20),
+            "includeAudiobooks": false,
+            "includeAuthors": false,
+        ]
+        if let root = await pathfinderQuery(
+            operationName: "searchTracks",
+            variables: pfVars,
+            defaultHash: SpotifyPathfinder.Hashes.searchTracks
+        ) {
+            let parsed = SpotifyPathfinder.parseSearchTracksAsFullTracks(root)
+            if !parsed.tracks.isEmpty || !parsed.albums.isEmpty || !parsed.artists.isEmpty {
+                await AppLogger.shared.log(
+                    .spotify,
+                    "Pathfinder searchTracks fallback hit for '\(query)': tracks=\(parsed.tracks.count), albums=\(parsed.albums.count), artists=\(parsed.artists.count)"
+                )
+                return (parsed.tracks, clampedOffset == 0 ? parsed.albums : [], clampedOffset == 0 ? parsed.artists : [], [])
+            }
+        }
+        return ([], [], [], [])
     }
 
     /// 专辑里的歌（专辑页点开后播，含 Embed 兜底绕过 429）。
@@ -2907,6 +2949,83 @@ enum SpotifyPathfinder {
             results.append(SearchTrackCandidate(id: id, name: name, artists: artists, durationMs: durMs))
         }
         return results
+    }
+
+    /// Parses Pathfinder `searchTracks` response into full `Track` + derived `SpotifyAlbum` + `SpotifyArtist` lists
+    /// so user search still returns rich covers and metadata even while Spotify Web API `/search` is in HTTP 429 cooldown.
+    static func parseSearchTracksAsFullTracks(_ root: [String: Any]) -> (tracks: [Track], albums: [SpotifyAlbum], artists: [SpotifyArtist]) {
+        guard let dataObj = root["data"] as? [String: Any],
+              let searchObj = dataObj["searchV2"] as? [String: Any],
+              let tracksObj = searchObj["tracksV2"] as? [String: Any],
+              let items = tracksObj["items"] as? [[String: Any]] else {
+            return ([], [], [])
+        }
+        var tracks: [Track] = []
+        var albums: [SpotifyAlbum] = []
+        var artists: [SpotifyArtist] = []
+        var seenAlbumIDs = Set<String>()
+        var seenArtistKeys = Set<String>()
+
+        for entry in items {
+            guard let td = (entry["item"] as? [String: Any])?["data"] as? [String: Any] else { continue }
+            let uri = (td["uri"] as? String) ?? ""
+            let id = (td["id"] as? String) ?? (uri.hasPrefix("spotify:track:") ? String(uri.dropFirst("spotify:track:".count)) : "")
+            guard !id.isEmpty, let name = td["name"] as? String, !name.isEmpty else { continue }
+
+            let artistItems = (td["artists"] as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let artistNames = artistItems.compactMap { (($0["profile"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
+            let joinedArtist = artistNames.isEmpty ? "未知艺人" : artistNames.joined(separator: " / ")
+
+            let albumObj = td["albumOfTrack"] as? [String: Any]
+            let albumName = (albumObj?["name"] as? String) ?? ""
+            let albumURI = (albumObj?["uri"] as? String) ?? ""
+            let albumID = (albumObj?["id"] as? String) ?? (albumURI.hasPrefix("spotify:album:") ? String(albumURI.dropFirst("spotify:album:".count)) : "")
+            let coverSources = (albumObj?["coverArt"] as? [String: Any])?["sources"] as? [[String: Any]]
+            let artworkURL = pickBestImageURL(from: coverSources)
+
+            let durMs = ((td["duration"] as? [String: Any])?["totalMilliseconds"] as? NSNumber)?.intValue
+            let durationSec = durMs.map { Double($0) / 1000.0 }
+
+            tracks.append(
+                Track(
+                    id: "spotify:\(id)",
+                    title: name,
+                    artist: joinedArtist,
+                    album: albumName,
+                    artworkURL: artworkURL,
+                    duration: durationSec,
+                    spotifyID: id,
+                    spotifyAlbumID: albumID.isEmpty ? nil : albumID,
+                    sourcePlatformLabel: "Spotify"
+                )
+            )
+
+            if !albumID.isEmpty, !albumName.isEmpty, seenAlbumIDs.insert(albumID).inserted {
+                let spImages: [SpotifyImage]? = artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                let spArtists: [SpotifyArtist]? = artistNames.map { SpotifyArtist(id: "", name: $0, images: nil) }
+                albums.append(
+                    SpotifyAlbum(
+                        id: albumID,
+                        name: albumName,
+                        images: spImages,
+                        artists: spArtists,
+                        releaseDate: nil,
+                        totalTracks: nil
+                    )
+                )
+            }
+
+            for aItem in artistItems {
+                let aName = ((aItem["profile"] as? [String: Any])?["name"] as? String) ?? (aItem["name"] as? String) ?? ""
+                let aURI = (aItem["uri"] as? String) ?? ""
+                let aID = aURI.hasPrefix("spotify:artist:") ? String(aURI.dropFirst("spotify:artist:".count)) : aName
+                let key = aName.lowercased()
+                guard !aName.isEmpty, seenArtistKeys.insert(key).inserted else { continue }
+                let spImages: [SpotifyImage]? = artworkURL.map { [SpotifyImage(url: $0.absoluteString)] }
+                artists.append(SpotifyArtist(id: aID, name: aName, images: spImages))
+            }
+        }
+        return (tracks, albums, artists)
     }
 }
 

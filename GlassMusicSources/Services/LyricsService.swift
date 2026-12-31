@@ -802,8 +802,26 @@ enum LyricsService {
             let rawYrc = LyricParser.parseNetEaseYRC(resp.yrc?.lyric)
             let yrcValid = LyricSyncDetector.isValidSyncedLines(rawYrc, expectedDuration: duration)
             let yrc = yrcValid ? rawYrc : []
-            let orig = yrc.isEmpty ? LyricParser.parse(resp.lrc?.lyric) : yrc
             let trans = LyricParser.parse(resp.tlyric?.lyric)
+
+            // When NetEase only has line-level LRC (no word-timed YRC), try upgrading via AMLL-TTML-DB `ncm-lyrics/<id>.ttml`.
+            if yrc.isEmpty, let amllLines = await fetchAMLLByNetEaseID(id: id, title: title, artist: artist, expectedDuration: duration) {
+                let amllHasTrans = amllLines.contains { !($0.translation ?? "").isEmpty }
+                let merged = (!amllHasTrans && !trans.isEmpty) ? mergeTranslations(into: amllLines, from: trans) : amllLines
+                let hasTrans = merged.contains { !($0.translation ?? "").isEmpty }
+                return LyricsSearchOption(
+                    id: "amll:ncm:\(id)",
+                    title: title,
+                    artist: artist,
+                    sourceName: hasTrans ? "AMLL 逐字双语" : "AMLL 逐字",
+                    lines: merged,
+                    isSynced: true,
+                    hasTranslation: hasTrans,
+                    duration: duration
+                )
+            }
+
+            let orig = yrc.isEmpty ? LyricParser.parse(resp.lrc?.lyric) : yrc
             if !orig.isEmpty {
                 let merged = trans.isEmpty ? orig : mergeTranslations(into: orig, from: trans)
                 let hasTrans = merged.contains { $0.translation != nil }
@@ -929,6 +947,38 @@ enum LyricsService {
                     // Network error on this mirror -> try next mirror.
                     continue
                 }
+            }
+        }
+        return nil
+    }
+
+    /// Upgrades line-level NetEase matches to syllable-synced Apple Music-style TTML via AMLL-TTML-DB `ncm-lyrics/<id>.ttml`.
+    private static func fetchAMLLByNetEaseID(
+        id: Int,
+        title: String,
+        artist: String,
+        expectedDuration: TimeInterval?
+    ) async -> [LyricLine]? {
+        for base in amllMirrors {
+            guard let url = URL(string: "\(base)ncm-lyrics/\(id).ttml") else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 2.8)
+            req.setValue("GlassMusic/0.5 (iOS)", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { continue }
+                if http.statusCode == 404 { break }
+                guard (200...299).contains(http.statusCode),
+                      let xml = String(data: data, encoding: .utf8),
+                      !xml.isEmpty else { continue }
+                let lines = LyricParser.parseTTML(xml)
+                let hasWords = lines.contains { !$0.words.isEmpty }
+                guard hasWords,
+                      LyricSyncDetector.isValidSyncedLines(lines, expectedDuration: expectedDuration),
+                      !LyricSyncDetector.isMismatchedHeader(lines, expectedTitle: title, expectedArtist: artist)
+                else { break }
+                return lines
+            } catch {
+                continue
             }
         }
         return nil

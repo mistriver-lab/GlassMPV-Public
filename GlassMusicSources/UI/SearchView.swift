@@ -175,10 +175,10 @@ struct SearchView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isSearchFocused ? Color.appleMusicPink.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 1)
+                Capsule()
+                    .strokeBorder(isSearchFocused ? Color.appleMusicPink.opacity(0.65) : Color.primary.opacity(0.10), lineWidth: 1)
             )
 
             if isSearchFocused || searched {
@@ -385,7 +385,7 @@ struct SearchView: View {
                     } label: {
                         Text(scopeLabel(item))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.black : Color.primary)
+                            .foregroundStyle(isSelected ? Color.contrastOnAccent : Color.primary)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 7)
                             .liquidGlassCapsule(selected: isSelected)
@@ -684,7 +684,7 @@ struct SearchView: View {
             }
         }
 
-        // 国内引擎（或海外未登录 Spotify 兜底）：严格纯 Apple Music 国区 (country=cn)，支持真实 offset 分页
+        // 国内引擎（或海外未登录 / Spotify 限流兜底）：Apple Music（cn 优先 + 自动 hk/us 容错）
         if reset {
             hasMoreAppleMusicResults = true
         } else if !hasMoreAppleMusicResults {
@@ -692,19 +692,40 @@ struct SearchView: View {
             return
         }
         let cn = await PublicMetadataService.searchAppleMusicCN(query: trimmed, limit: 25, offset: currentOffset)
+        let hasAppleResults = !cn.tracks.isEmpty || !cn.albums.isEmpty || !cn.artists.isEmpty
+        if hasAppleResults {
+            if reset {
+                result = AggregatedSearchResult(
+                    tracks: cn.tracks,
+                    albums: cn.albums,
+                    artists: cn.artists,
+                    playlists: []
+                )
+                spotifyPlaylists = []
+                hasMoreAppleMusicResults = cn.tracks.count >= 15
+            } else {
+                var seen = Set(result.tracks.map(\.id))
+                var added = 0
+                for t in cn.tracks where seen.insert(t.id).inserted {
+                    result.tracks.append(t)
+                    added += 1
+                }
+                hasMoreAppleMusicResults = added > 0
+            }
+            searched = true
+            return
+        }
+
+        // 第三级终极兜底：若 Spotify 与 Apple Music 均受限流/网络波动返回空，自动切聚合检索（网易云曲库），绝不让热门歌手搜出 0 结果
+        let fallback = await AggregatedSearchService.searchAll(query: trimmed, offset: currentOffset)
         if reset {
-            result = AggregatedSearchResult(
-                tracks: cn.tracks,
-                albums: cn.albums,
-                artists: cn.artists,
-                playlists: []
-            )
+            result = fallback
             spotifyPlaylists = []
-            hasMoreAppleMusicResults = cn.tracks.count >= 15
+            hasMoreAppleMusicResults = fallback.tracks.count >= 15
         } else {
             var seen = Set(result.tracks.map(\.id))
             var added = 0
-            for t in cn.tracks where seen.insert(t.id).inserted {
+            for t in fallback.tracks where seen.insert(t.id).inserted {
                 result.tracks.append(t)
                 added += 1
             }

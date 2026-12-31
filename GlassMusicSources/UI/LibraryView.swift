@@ -108,7 +108,7 @@ struct LibraryView: View {
                     } label: {
                         Image(systemName: "person.crop.circle.fill")
                             .font(.system(size: 20))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityLabel("个人中心与设置")
                     }

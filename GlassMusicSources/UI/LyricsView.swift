@@ -125,6 +125,13 @@ struct AppleMusicLyricsContent: View {
                 } else {
                     lyricsScrollBody
                         .simultaneousGesture(
+                            TapGesture(count: 1).onEnded {
+                                if isTransportAutoHidden && !isImmersiveFullscreen {
+                                    revealTransportControls(scheduleAutoHide: true)
+                                }
+                            }
+                        )
+                        .simultaneousGesture(
                             TapGesture(count: 2).onEnded {
                                 setImmersiveFullscreen(!isImmersiveFullscreen)
                             }
@@ -180,8 +187,20 @@ struct AppleMusicLyricsContent: View {
                 flashImmersiveExitPill()
             }
         }
+        .onChange(of: player.isPlaying) { _, playing in
+            guard !isImmersiveFullscreen else { return }
+            if playing {
+                scheduleTransportAutoHide()
+            } else {
+                revealTransportControls(scheduleAutoHide: false)
+            }
+        }
         .onAppear {
-            scheduleTransportAutoHide()
+            if player.isPlaying {
+                scheduleTransportAutoHide()
+            } else {
+                revealTransportControls(scheduleAutoHide: false)
+            }
         }
         .onDisappear {
             scrollResumeTask?.cancel()
