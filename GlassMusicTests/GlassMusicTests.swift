@@ -1889,13 +1889,13 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: true, isUserScrolling: false, distance: 0), 0)
         // Upcoming lines stay gently legible for look-ahead
         XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1, isPast: false), 0.8, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: false), 2.0, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 3, isPast: false), 3.2, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 5, isPast: false), 4.2, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: false), 1.6, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 3, isPast: false), 2.4, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 5, isPast: false), 3.2, accuracy: 0.01)
         // Already-sung past lines recede more noticeably into soft depth blur
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1, isPast: true), 2.4, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: true), 3.8, accuracy: 0.01)
-        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 4, isPast: true), 5.0, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 1, isPast: true), 1.8, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 2, isPast: true), 3.0, accuracy: 0.01)
+        XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: false, distance: 4, isPast: true), 4.0, accuracy: 0.01)
         // Scrolling or unsynced lyrics must immediately clear all blur
         XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: true, isCurrent: false, isUserScrolling: true, distance: 3, isPast: true), 0)
         XCTAssertEqual(AppleMusicLyricRow.blurRadius(isSynced: false, isCurrent: false, isUserScrolling: false, distance: 3, isPast: false), 0)

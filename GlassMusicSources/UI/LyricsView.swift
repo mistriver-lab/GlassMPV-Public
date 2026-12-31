@@ -811,8 +811,8 @@ struct AppleMusicLyricRow: View, Equatable {
     }
 
     /// Apple Music asymmetric depth-of-field Gaussian blur curve:
-    /// active line & user-scrolling stay razor sharp (0pt); upcoming lines stay gently legible for look-ahead,
-    /// while already-sung past lines recede more noticeably into soft depth blur.
+    /// active line & user-scrolling stay razor sharp (0pt); upcoming lines stay gently legible for look-ahead
+    /// with monotonically increasing depth blur, while past lines recede softly further.
     nonisolated static func blurRadius(
         isSynced: Bool,
         isCurrent: Bool,
@@ -823,16 +823,16 @@ struct AppleMusicLyricRow: View, Equatable {
         guard isSynced, !isCurrent, !isUserScrolling, distance > 0 else { return 0 }
         if isPast {
             switch distance {
-            case 1: return 2.4
-            case 2: return 3.8
-            default: return 5.0
+            case 1: return 1.8
+            case 2: return 3.0
+            default: return 4.0
             }
         }
         switch distance {
         case 1: return 0.8
-        case 2: return 2.0
-        case 3: return 3.2
-        default: return 4.2
+        case 2: return 1.6
+        case 3: return 2.4
+        default: return 3.2
         }
     }
 
@@ -880,7 +880,7 @@ struct AppleMusicLyricRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
         .opacity(isPast && isSynced && !isUserScrolling ? targetOpacity * 0.78 : targetOpacity)
-        .blur(radius: distance <= 2 ? targetBlurRadius : 0)
+        .blur(radius: targetBlurRadius)
         .contentShape(Rectangle())
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCurrent)
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)

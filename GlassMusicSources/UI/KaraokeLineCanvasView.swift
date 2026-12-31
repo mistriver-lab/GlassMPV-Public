@@ -289,10 +289,8 @@ final class KaraokeLineCanvasUIView: UIView {
             }
         }
         if !dirty.isNull {
-            let visible = dirty.intersection(bounds)
-            if !visible.isEmpty {
-                setNeedsDisplay(visible.integral)
-            }
+            // Redraw full single-line canvas to avoid rectangular clipping artifacts from shadow/glow bleed.
+            setNeedsDisplay()
         }
     }
 
@@ -300,6 +298,7 @@ final class KaraokeLineCanvasUIView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(),
               let line = currentLine,
               bounds.width > 0, bounds.height > 0 else { return }
+        ctx.clear(rect)
 
         let scale = max(2, traitCollection.displayScale)
         if tiles.isEmpty || cachedBounds != bounds || cachedScale != scale {
@@ -342,11 +341,11 @@ final class KaraokeLineCanvasUIView: UIView {
             if reveal >= 0.999 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                if glow > 0.02 {
+                if glow > 0.05 {
                     ctx.setShadow(
                         offset: .zero,
-                        blur: 4.0 + glow * 6.5,
-                        color: CGColor(gray: 1.0, alpha: min(0.85, 0.25 + glow * 0.55))
+                        blur: 2.5 + glow * 3.0,
+                        color: CGColor(gray: 1.0, alpha: min(0.32, 0.10 + glow * 0.22))
                     )
                 }
                 ctx.draw(tile.image, in: drawRect)
@@ -354,14 +353,15 @@ final class KaraokeLineCanvasUIView: UIView {
             } else if reveal > 0.001 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                if glow > 0.02 {
+                if glow > 0.05 {
                     ctx.setShadow(
                         offset: .zero,
-                        blur: 3.5 + glow * 6.0,
-                        color: CGColor(gray: 1.0, alpha: min(0.80, 0.22 + glow * 0.50))
+                        blur: 2.0 + glow * 2.5,
+                        color: CGColor(gray: 1.0, alpha: min(0.28, 0.08 + glow * 0.20))
                     )
                 }
-                ctx.beginTransparencyLayer(in: drawRect.insetBy(dx: -8, dy: -8), auxiliaryInfo: nil)
+                // Use generous transparency-layer bounds so subtle glow is never clipped into a visible box.
+                ctx.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
                 ctx.draw(tile.image, in: drawRect)
                 ctx.setBlendMode(.destinationIn)
                 let feather = min(drawRect.width * 0.45, fontSize * 0.24)
