@@ -1206,4 +1206,75 @@ final class GlassReadCoreTests: XCTestCase {
         let decoded = try JSONDecoder().decode(PageTurnMode.self, from: encoded)
         XCTAssertEqual(decoded, .none)
     }
+
+    @MainActor
+    func testBookshelfBatchOperationsGroupsPinDeleteAndSorting() {
+        let store = BookshelfStore()
+        let b1 = BookItem(bookId: "batch_1", name: "阿尔法书", author: "甲", source: "番茄")
+        let b2 = BookItem(bookId: "batch_2", name: "贝塔书", author: "乙", source: "番茄")
+        let b3 = BookItem(bookId: "batch_3", name: "伽马书", author: "丙", source: "七猫")
+        store.addOrUpdateBook(b1)
+        store.addOrUpdateBook(b2)
+        store.addOrUpdateBook(b3)
+
+        store.createCustomGroup("追更精选")
+        store.moveBooks(ids: Set([b1.id, b2.id]), toGroup: "追更精选")
+        XCTAssertEqual(store.sortedEntries(for: "追更精选").count, 2)
+
+        store.setPinned(true, for: Set([b2.id]))
+        let pinnedFirst = store.sortedEntries(for: "追更精选", sortOrder: .title)
+        XCTAssertEqual(pinnedFirst.first?.book.bookId, "batch_2")
+
+        let filtered = store.sortedEntries(for: "全部", searchQuery: "伽马")
+        XCTAssertEqual(filtered.map(\.book.bookId), ["batch_3"])
+
+        store.removeBooks(ids: Set([b1.id, b2.id, b3.id]))
+        store.deleteCustomGroup("追更精选")
+        XCTAssertNil(store.entry(for: b1))
+        XCTAssertNil(store.entry(for: b2))
+        XCTAssertNil(store.entry(for: b3))
+    }
+
+    @MainActor
+    func testCrossEncodingBookIdDeduplicationAndForceAdoptRemoteProgress() {
+        let store = BookshelfStore()
+        // Base64 encoded "7656998233381555225" -> "NzY1Njk5ODIzMzM4MTU1NTIyNQ"
+        let b64Book = BookItem(bookId: "NzY1Njk5ODIzMzM4MTU1NTIyNQ", name: "跨编码测试", author: "作者", source: "番茄")
+        store.updateProgress(
+            book: b64Book,
+            chapterIndex: 5,
+            chapterItemId: "old_item",
+            chapterTitle: "第6章",
+            charOffset: 100,
+            totalChapters: 200
+        )
+
+        // Cloud returns numeric ID + group using numeric ID + older timestamp but forceAdoptRemote=true
+        let numericBook = BookItem(bookId: "7656998233381555225", name: "跨编码测试", author: "作者", source: "番茄")
+        let remoteProgress = CloudReadingProgress(
+            bookId: "7656998233381555225",
+            source: "番茄",
+            chapterIndex: 88,
+            chapterItemId: "7689704686835728921",
+            chapterTitle: "第89章 真相",
+            charOffset: 0,
+            totalChapters: 200,
+            updatedAt: Date().addingTimeInterval(-600),
+            origin: "fanqie_official"
+        )
+        let updated = store.mergeCloudRecords(
+            [SyncedBookRecord(book: numericBook, progress: remoteProgress)],
+            groups: [BookshelfGroup(name: "玄幻", bookIds: ["7656998233381555225"])],
+            markFromFanqie: true,
+            forceAdoptRemote: true
+        )
+        XCTAssertEqual(updated, 1)
+        let matched = store.entries.filter { FanqieSyncService.resolveFanqieNumericId($0.book.bookId) == "7656998233381555225" }
+        XCTAssertEqual(matched.count, 1)
+        XCTAssertEqual(matched.first?.chapterIndex, 88)
+        XCTAssertEqual(matched.first?.groupName, "玄幻")
+
+        store.removeBooks(ids: Set(matched.map(\.id)))
+        store.deleteCustomGroup("玄幻")
+    }
 }

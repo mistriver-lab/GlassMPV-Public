@@ -620,6 +620,16 @@ public actor DahuilangClient {
         book: BookItem,
         origin: String
     ) -> CloudReadingProgress? {
+        // 兼容嵌套进度对象（如 read_info / reading_progress / progress）
+        var mergedDict = dict
+        for nestedKey in ["read_info", "reading_progress", "progress", "book_progress"] {
+            if let nested = dict[nestedKey] as? [String: Any] {
+                for (k, v) in nested where mergedDict[k] == nil {
+                    mergedDict[k] = v
+                }
+            }
+        }
+
         // 注意：严禁使用 `last_chapter_item_id` / `last_chapter_title` / `last_chapter_index`！
         // 这些字段在番茄及大灰狼书架/历史接口中代表「全书最新连载章节」，而非用户当前阅读进度。
         var itemIdKeys = [
@@ -627,12 +637,14 @@ public actor DahuilangClient {
             "last_read_item_id",
             "cur_item_id",
             "reading_item_id",
-            "dur_chapter_id"
+            "dur_chapter_id",
+            "read_chapter_id",
+            "current_item_id"
         ]
         if origin == "fanqie_official" {
             itemIdKeys.append(contentsOf: ["item_id", "chapter_id"])
         }
-        let itemId = firstNonEmptyString(dict, keys: itemIdKeys) ?? ""
+        let itemId = firstNonEmptyString(mergedDict, keys: itemIdKeys) ?? ""
 
         let titleKeys = [
             "read_chapter_title",
@@ -642,9 +654,9 @@ public actor DahuilangClient {
             "dur_chapter_title",
             "read_title"
         ]
-        var chapterTitle = firstNonEmptyString(dict, keys: titleKeys) ?? ""
+        var chapterTitle = firstNonEmptyString(mergedDict, keys: titleKeys) ?? ""
 
-        let chapterIndex = firstIntValue(dict, keys: [
+        let chapterIndex = firstIntValue(mergedDict, keys: [
             "read_chapter_index",
             "chapter_index",
             "dur_chapter_index",
@@ -653,20 +665,20 @@ public actor DahuilangClient {
             "read_progress"
         ])
 
-        let charOffset = firstIntValue(dict, keys: [
+        let charOffset = firstIntValue(mergedDict, keys: [
             "char_offset",
             "dur_chapter_pos",
             "read_offset",
             "offset"
         ]) ?? 0
 
-        let totalChapters = firstIntValue(dict, keys: [
+        let totalChapters = firstIntValue(mergedDict, keys: [
             "total_chapters",
             "chapter_count",
             "serial_count"
         ]) ?? 0
 
-        let updatedAt = parseTimestamp(dict, keys: [
+        let updatedAt = parseTimestamp(mergedDict, keys: [
             "last_read_time",
             "read_time",
             "read_timestamp",

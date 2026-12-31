@@ -60,7 +60,7 @@ public struct GlassReadApp: App {
                 }
                 .tag(3)
             }
-            .tint(Color(red: 0.98, green: 0.37, blue: 0.22))
+            .tint(GlassReadPalette.accent)
         }
     }
 }

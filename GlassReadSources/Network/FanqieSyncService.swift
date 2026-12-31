@@ -10,6 +10,25 @@ public struct FanqieWriteBackResult: Sendable {
     public let statusSummary: String
 }
 
+public struct FanqieOfficialShelfResult: Sendable {
+    public let progressMap: [String: CloudReadingProgress]
+    public let books: [SyncedBookRecord]
+    public let diagnosticHint: String
+    public let isAuthExpired: Bool
+
+    public init(
+        progressMap: [String: CloudReadingProgress] = [:],
+        books: [SyncedBookRecord] = [],
+        diagnosticHint: String = "",
+        isAuthExpired: Bool = false
+    ) {
+        self.progressMap = progressMap
+        self.books = books
+        self.diagnosticHint = diagnosticHint
+        self.isAuthExpired = isAuthExpired
+    }
+}
+
 public actor FanqieSyncService {
     public static let shared = FanqieSyncService()
 
@@ -124,38 +143,197 @@ public actor FanqieSyncService {
         return DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_history")
     }
 
-    /// 直连番茄官方书架信息接口 (`/reading/bookapi/bookshelf/info/v:version/`)，
+    public func fetchAllBookshelfPages(
+        sessionId: String,
+        host: String,
+        maxPages: Int = 10
+    ) async throws -> [SyncedBookRecord] {
+        var all: [SyncedBookRecord] = []
+        var seenNumericIds: Set<String> = []
+        let limit = max(1, maxPages)
+        for page in 1...limit {
+            let pageRecords: [SyncedBookRecord]
+            do {
+                pageRecords = try await fetchBookshelfWithProgress(sessionId: sessionId, page: page, host: host)
+            } catch {
+                if page == 1 { throw error }
+                break
+            }
+            if pageRecords.isEmpty { break }
+            var addedThisPage = 0
+            for rec in pageRecords {
+                let normId = Self.resolveFanqieNumericId(rec.book.bookId)
+                let key = normId.isEmpty ? rec.book.bookId : normId
+                if seenNumericIds.insert(key).inserted {
+                    all.append(rec)
+                    addedThisPage += 1
+                }
+            }
+            if addedThisPage == 0 || pageRecords.count < 10 {
+                break
+            }
+        }
+        return all
+    }
+
+    public func fetchAllHistoryPages(
+        sessionId: String,
+        host: String,
+        maxPages: Int = 5
+    ) async throws -> [SyncedBookRecord] {
+        var all: [SyncedBookRecord] = []
+        var seenNumericIds: Set<String> = []
+        let limit = max(1, maxPages)
+        for page in 1...limit {
+            let pageRecords: [SyncedBookRecord]
+            do {
+                pageRecords = try await fetchHistoryWithProgress(sessionId: sessionId, page: page, host: host)
+            } catch {
+                if page == 1 { throw error }
+                break
+            }
+            if pageRecords.isEmpty { break }
+            var addedThisPage = 0
+            for rec in pageRecords {
+                let normId = Self.resolveFanqieNumericId(rec.book.bookId)
+                let key = normId.isEmpty ? rec.book.bookId : normId
+                if seenNumericIds.insert(key).inserted {
+                    all.append(rec)
+                    addedThisPage += 1
+                }
+            }
+            if addedThisPage == 0 || pageRecords.count < 10 {
+                break
+            }
+        }
+        return all
+    }
+
+    /// 直连番茄官方书架信息接口 (`/reading/bookapi/bookshelf/info/v:version/`) 及多端点回退，
     /// 拉取每本书真实的阅读章节 `item_id`、阅读进度与时间戳，按纯数字 `book_id` 返回映射表。
     public func fetchOfficialBookshelfProgress(
         sessionId: String,
         fullCookie: String = ""
     ) async -> [String: CloudReadingProgress] {
+        let res = await fetchOfficialBookshelfWithDiagnostics(sessionId: sessionId, fullCookie: fullCookie)
+        return res.progressMap
+    }
+
+    /// 带完整诊断信息与兜底书目列表的番茄官方书架拉取（支持多端点回退，不再静默失败）。
+    public func fetchOfficialBookshelfWithDiagnostics(
+        sessionId: String,
+        fullCookie: String = ""
+    ) async -> FanqieOfficialShelfResult {
         let cookieHeader = Self.resolvedCookieHeader(sessionId: sessionId, fullCookie: fullCookie)
-        guard !cookieHeader.isEmpty else { return [:] }
-        guard let url = URL(string: "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700") else {
-            return [:]
+        guard !cookieHeader.isEmpty else {
+            return FanqieOfficialShelfResult(diagnosticHint: "未配置番茄登录态")
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
-            req.setValue(value, forHTTPHeaderField: key)
-        }
-        do {
-            let (data, response) = try await session.data(for: req)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 else {
-                ReadLog.debug(.sync, "番茄官方书架进度接口返回 HTTP \(code)")
-                return [:]
+
+        let endpoints: [String] = [
+            "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700",
+            "https://fanqienovel.com/api/bookshelf/book_shelf_info/v1/",
+            "https://fanqienovel.com/api/user/bookshelf/v1/"
+        ]
+
+        var lastDiagnostic = ""
+        var sawAuthExpired = false
+
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
+                req.setValue(value, forHTTPHeaderField: key)
             }
-            let parsed = Self.parseOfficialBookshelfProgress(data: data)
-            ReadLog.info(.sync, "番茄官方书架进度拉取完成：\(parsed.count) 本")
-            return parsed
-        } catch {
-            if !Self.isCancellationError(error) {
-                ReadLog.debug(.sync, "番茄官方书架进度拉取降级：\(error.localizedDescription)")
+            do {
+                let (data, response) = try await session.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 401 || code == 403 {
+                    sawAuthExpired = true
+                    lastDiagnostic = "番茄官网拒绝访问 (HTTP \(code))，请到「我的」网页重登"
+                    ReadLog.warn(.sync, lastDiagnostic, detail: endpoint)
+                    continue
+                }
+                guard code == 200 else {
+                    lastDiagnostic = "番茄官方接口 HTTP \(code)"
+                    ReadLog.debug(.sync, lastDiagnostic, detail: endpoint)
+                    continue
+                }
+                if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let apiCode = (root["code"] as? Int) ?? (root["code"] as? NSNumber)?.intValue
+                    let apiMsg = (root["message"] as? String) ?? (root["msg"] as? String) ?? ""
+                    if let apiCode, apiCode != 0 {
+                        if apiMsg.contains("登录") || apiMsg.lowercased().contains("login") || apiCode == 10002 {
+                            sawAuthExpired = true
+                            lastDiagnostic = "番茄登录态已失效：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                        } else {
+                            lastDiagnostic = "番茄官方返回异常：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                        }
+                        ReadLog.warn(.sync, lastDiagnostic, detail: endpoint)
+                        continue
+                    }
+                }
+                let parsedProgress = Self.parseOfficialBookshelfProgress(data: data)
+                let parsedBooks = Self.parseOfficialBookshelfRecords(data: data)
+                if !parsedProgress.isEmpty || !parsedBooks.isEmpty {
+                    ReadLog.info(.sync, "番茄官方书架拉取成功：进度 \(parsedProgress.count) 本 / 书目 \(parsedBooks.count) 本", detail: endpoint)
+                    return FanqieOfficialShelfResult(
+                        progressMap: parsedProgress,
+                        books: parsedBooks,
+                        diagnosticHint: "官方进度 \(parsedProgress.count) 本",
+                        isAuthExpired: false
+                    )
+                }
+            } catch {
+                if Self.isCancellationError(error) {
+                    return FanqieOfficialShelfResult(diagnosticHint: "同步已取消")
+                }
+                lastDiagnostic = "番茄官方连接异常：\(error.localizedDescription)"
+                ReadLog.debug(.sync, lastDiagnostic, detail: endpoint)
             }
-            return [:]
         }
+        return FanqieOfficialShelfResult(
+            progressMap: [:],
+            books: [],
+            diagnosticHint: lastDiagnostic.isEmpty ? "番茄官方未返回进度（可尝试网页重登刷新 Cookie）" : lastDiagnostic,
+            isAuthExpired: sawAuthExpired
+        )
+    }
+
+    public nonisolated static func parseOfficialBookshelfRecords(data: Data) -> [SyncedBookRecord] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        let dataObj = (root["data"] as? [String: Any]) ?? root
+        let list: [[String: Any]] =
+            (dataObj["book_shelf_info"] as? [[String: Any]])
+            ?? (dataObj["book_list"] as? [[String: Any]])
+            ?? (dataObj["list"] as? [[String: Any]])
+            ?? (dataObj["books"] as? [[String: Any]])
+            ?? (root["book_shelf_info"] as? [[String: Any]])
+            ?? []
+        var records: [SyncedBookRecord] = []
+        for item in list {
+            let rawBookId: String
+            if let s = item["book_id"] as? String {
+                rawBookId = s
+            } else if let n = item["book_id"] as? NSNumber {
+                rawBookId = n.stringValue
+            } else {
+                continue
+            }
+            let numericBookId = resolveFanqieNumericId(rawBookId)
+            guard !numericBookId.isEmpty else { continue }
+            let name = (item["book_name"] as? String) ?? (item["title"] as? String) ?? ""
+            guard !name.isEmpty else { continue }
+            var normalizedDict = item
+            normalizedDict["book_id"] = numericBookId
+            normalizedDict["book_name"] = name
+            let book = DahuilangClient.parseBook(normalizedDict, defaultSource: "番茄", defaultTab: "小说")
+            let progress = DahuilangClient.parseCloudProgress(item, book: book, origin: "fanqie_official")
+            records.append(SyncedBookRecord(book: book, progress: progress))
+        }
+        return records
     }
 
     public nonisolated static func parseOfficialBookshelfProgress(data: Data) -> [String: CloudReadingProgress] {
@@ -360,15 +538,15 @@ public actor FanqieSyncService {
         }
     }
 
-    /// 同步将书籍移出番茄官方书架 (`/reading/bookapi/bookshelf/delete/v:version/`)。
-    public func removeFromBookshelf(
-        bookId: String,
+    /// 批量将书籍移出番茄官方书架 (`/reading/bookapi/bookshelf/delete/v:version/`)。
+    public func removeBooksFromBookshelf(
+        bookIds: [String],
         sessionId: String,
         fullCookie: String = ""
     ) async -> FanqieWriteBackResult {
         let cookieHeader = Self.resolvedCookieHeader(sessionId: sessionId, fullCookie: fullCookie)
-        let resolvedBookId = Self.resolveFanqieNumericId(bookId)
-        guard !cookieHeader.isEmpty, !resolvedBookId.isEmpty else {
+        let resolvedIds = Array(Set(bookIds.map { Self.resolveFanqieNumericId($0) }.filter { !$0.isEmpty }))
+        guard !cookieHeader.isEmpty, !resolvedIds.isEmpty else {
             return FanqieWriteBackResult(succeeded: false, statusSummary: "未登录番茄或缺少书籍 ID")
         }
         guard let url = URL(string: "https://fanqienovel.com/reading/bookapi/bookshelf/delete/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700") else {
@@ -380,39 +558,46 @@ public actor FanqieSyncService {
             req.setValue(value, forHTTPHeaderField: key)
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let payload: [String: Any] = [
-            "identify_data": [
-                [
-                    "book_id": resolvedBookId,
-                    "book_type": 0,
-                    "remove_type": 1,
-                    "modify_time": nowMs
-                ]
+        let identifyData: [[String: Any]] = resolvedIds.map { bid in
+            [
+                "book_id": bid,
+                "book_type": 0,
+                "remove_type": 1,
+                "modify_time": nowMs
             ]
-        ]
+        }
+        let payload: [String: Any] = ["identify_data": identifyData]
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         do {
             let (data, response) = try await session.data(for: req)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             let rawText = String(data: data, encoding: .utf8) ?? ""
-            if code == 200,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               (json["code"] as? Int) == 0 {
-                ReadLog.info(.sync, "番茄移出书架成功 book=\(resolvedBookId)", detail: String(rawText.prefix(180)))
-                return FanqieWriteBackResult(succeeded: true, statusSummary: "已同步移出番茄书架")
+            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if Self.isFanqieSuccessResponse(httpStatus: code, json: json) {
+                ReadLog.info(.sync, "番茄批量移出书架成功：\(resolvedIds.count) 本", detail: String(rawText.prefix(180)))
+                return FanqieWriteBackResult(succeeded: true, statusSummary: "已同步移出 \(resolvedIds.count) 本番茄书架书籍")
             }
-            let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String) ?? ""
-            let summary = message.isEmpty ? "番茄移出书架未通过 (HTTP \(code))" : "番茄移出书架失败：\(message)"
-            ReadLog.warn(.sync, summary, detail: "book=\(resolvedBookId) raw=\(String(rawText.prefix(200)))")
+            let message = (json["message"] as? String) ?? (json["msg"] as? String) ?? ""
+            let summary = message.isEmpty ? "番茄批量移出未通过 (HTTP \(code))" : "番茄批量移出失败：\(message)"
+            ReadLog.warn(.sync, summary, detail: "count=\(resolvedIds.count) raw=\(String(rawText.prefix(200)))")
             return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
         } catch {
             if Self.isCancellationError(error) {
-                return FanqieWriteBackResult(succeeded: false, statusSummary: "番茄移出书架已取消")
+                return FanqieWriteBackResult(succeeded: false, statusSummary: "番茄批量移出已取消")
             }
-            let summary = "番茄移出书架网络异常：\(error.localizedDescription)"
-            ReadLog.warn(.sync, summary, detail: "book=\(resolvedBookId)")
+            let summary = "番茄批量移出网络异常：\(error.localizedDescription)"
+            ReadLog.warn(.sync, summary)
             return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
         }
+    }
+
+    /// 同步将书籍移出番茄官方书架 (`/reading/bookapi/bookshelf/delete/v:version/`)。
+    public func removeFromBookshelf(
+        bookId: String,
+        sessionId: String,
+        fullCookie: String = ""
+    ) async -> FanqieWriteBackResult {
+        await removeBooksFromBookshelf(bookIds: [bookId], sessionId: sessionId, fullCookie: fullCookie)
     }
 
     public nonisolated static func normalizeCookieHeader(_ raw: String) -> String {

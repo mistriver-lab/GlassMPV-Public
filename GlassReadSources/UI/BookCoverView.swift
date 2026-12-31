@@ -4,24 +4,30 @@ import UIKit
 public struct BookCoverView: View {
     public let urlString: String
     public let title: String
-    public var width: CGFloat = 78
-    public var height: CGFloat = 106
+    public var width: CGFloat?
+    public var height: CGFloat?
     public var score: String = ""
+    public var progress: Double? = nil
+    public var cornerRadius: CGFloat = 10
 
     @State private var loadedImage: UIImage?
 
     public init(
         urlString: String,
         title: String,
-        width: CGFloat = 78,
-        height: CGFloat = 106,
-        score: String = ""
+        width: CGFloat? = 78,
+        height: CGFloat? = 106,
+        score: String = "",
+        progress: Double? = nil,
+        cornerRadius: CGFloat = 10
     ) {
         self.urlString = urlString
         self.title = title
         self.width = width
         self.height = height
         self.score = score
+        self.progress = progress
+        self.cornerRadius = cornerRadius
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let key = CoverImageCache.cacheKey(for: trimmed)
@@ -32,36 +38,84 @@ public struct BookCoverView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                if let loadedImage {
-                    Image(uiImage: loadedImage)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    placeholderView
+        coverCore
+            .modifier(CoverFrameModifier(width: width, height: height))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.6)
+            )
+            .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 3)
+            .task(id: urlString) {
+                await loadCoverImageIfNeeded()
+            }
+    }
+
+    private var coverCore: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let loadedImage {
+                        Image(uiImage: loadedImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        placeholderView
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+
+                // 精装书脊折痕光影（左侧微高光 + 暗槽）
+                HStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 3)
+                    Rectangle()
+                        .fill(Color.black.opacity(0.14))
+                        .frame(width: 1)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+
+                if !score.isEmpty && score != "0" && score != "0.0" {
+                    Text(score.contains("分") ? score : "\(score)分")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(red: 0.96, green: 0.42, blue: 0.16), Color(red: 0.88, green: 0.28, blue: 0.16)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .padding(5)
+                }
+
+                if let progress, progress > 0.005 {
+                    VStack {
+                        Spacer()
+                        GeometryReader { barGeo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.black.opacity(0.32))
+                                Capsule()
+                                    .fill(GlassReadPalette.accent)
+                                    .frame(width: max(4, barGeo.size.width * min(1, max(0, progress))))
+                            }
+                        }
+                        .frame(height: 3.5)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 5)
+                    }
                 }
             }
-            .frame(width: width, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.black.opacity(0.08), lineWidth: 0.6)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
-
-            if !score.isEmpty && score != "0" && score != "0.0" {
-                Text(score.contains("分") ? score : "\(score)分")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color(red: 0.96, green: 0.42, blue: 0.16), in: RoundedRectangle(cornerRadius: 5))
-                    .padding(4)
-            }
-        }
-        .task(id: urlString) {
-            await loadCoverImageIfNeeded()
         }
     }
 
@@ -84,26 +138,41 @@ public struct BookCoverView: View {
     }
 
     private var placeholderView: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.95, green: 0.91, blue: 0.85),
-                    Color(red: 0.88, green: 0.82, blue: 0.74)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(spacing: 4) {
+        let hash = abs(title.hashValue)
+        let palettes: [(Color, Color)] = [
+            (Color(red: 0.30, green: 0.36, blue: 0.48), Color(red: 0.18, green: 0.22, blue: 0.32)),
+            (Color(red: 0.48, green: 0.33, blue: 0.28), Color(red: 0.30, green: 0.19, blue: 0.16)),
+            (Color(red: 0.24, green: 0.42, blue: 0.38), Color(red: 0.14, green: 0.26, blue: 0.24)),
+            (Color(red: 0.42, green: 0.34, blue: 0.46), Color(red: 0.26, green: 0.20, blue: 0.30)),
+            (Color(red: 0.50, green: 0.42, blue: 0.28), Color(red: 0.32, green: 0.26, blue: 0.16))
+        ]
+        let pair = palettes[hash % palettes.count]
+        return ZStack {
+            LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 6) {
                 Image(systemName: "book.closed.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
                 Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary.opacity(0.75))
+                    .font(.system(size: 11, weight: .semibold, design: .serif))
+                    .foregroundStyle(.white.opacity(0.92))
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 8)
             }
+        }
+    }
+}
+
+private struct CoverFrameModifier: ViewModifier {
+    let width: CGFloat?
+    let height: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let width, let height {
+            content.frame(width: width, height: height)
+        } else {
+            content.aspectRatio(0.73, contentMode: .fit)
         }
     }
 }

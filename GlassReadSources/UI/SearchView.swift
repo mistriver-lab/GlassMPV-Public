@@ -22,6 +22,7 @@ public struct SearchView: View {
     }
 
     private let historyStorageKey = "glassread.search.history.v1"
+    private let hotKeywords = ["十日终焉", "斩神", "宿命之环", "道诡异仙", "诡秘之主", "深海余烬", "剑来", "凡人修仙传"]
 
     @FocusState private var isInputFocused: Bool
     @State private var query = ""
@@ -49,23 +50,25 @@ public struct SearchView: View {
             VStack(spacing: 0) {
                 alwaysVisibleSearchBar
                 sourcePickerStrip
-                Divider()
 
                 if isSearching && results.isEmpty {
                     Spacer()
-                    ProgressView("正在搜索「\(query.trimmingCharacters(in: .whitespacesAndNewlines))」...")
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(GlassReadPalette.accent)
+                        Text("正在搜索「\(query.trimmingCharacters(in: .whitespacesAndNewlines))」...")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                 } else if let errorMessage, results.isEmpty {
                     Spacer()
-                    VStack(spacing: 14) {
-                        Image(systemName: "magnifyingglass.circle")
-                            .font(.system(size: 40))
-                            .foregroundStyle(.secondary)
-                        Text(errorMessage)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
+                    VStack(spacing: 16) {
+                        GlassEmptyStateView(
+                            symbol: "magnifyingglass.circle",
+                            title: "未找到结果",
+                            subtitle: errorMessage
+                        )
                         HStack(spacing: 12) {
                             Button("重试") {
                                 triggerSearch(reset: true)
@@ -78,7 +81,7 @@ public struct SearchView: View {
                                     triggerSearch(reset: true)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.orange)
+                                .tint(GlassReadPalette.accent)
                             }
                         }
                     }
@@ -86,70 +89,48 @@ public struct SearchView: View {
                 } else if results.isEmpty {
                     emptySearchHome
                 } else {
-                    List {
-                        ForEach(results) { book in
-                            NavigationLink(value: book) {
-                                HStack(alignment: .top, spacing: 12) {
-                                    BookCoverView(
-                                        urlString: book.coverUrl,
-                                        title: book.cleanDisplayName,
-                                        width: 62,
-                                        height: 84,
-                                        score: book.score
-                                    )
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(book.cleanDisplayName)
-                                            .font(.headline)
-                                            .lineLimit(1)
-                                        Text("\(book.author.isEmpty ? "佚名" : book.author) · \(book.source)")
+                    ScrollView {
+                        LazyVStack(spacing: 11) {
+                            ForEach(results) { book in
+                                NavigationLink(value: book) {
+                                    searchResultCard(book)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if canLoadMore {
+                                HStack {
+                                    Spacer()
+                                    if isLoadingMore {
+                                        ProgressView().controlSize(.small)
+                                        Text("正在加载更多...")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
-                                        if !book.abstract.isEmpty {
-                                            Text(book.abstract)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
+                                    } else {
+                                        Button("加载更多结果") {
+                                            triggerSearch(reset: false)
                                         }
-                                        if !book.lastChapterTitle.isEmpty {
-                                            Text("最新：\(book.lastChapterTitle)")
-                                                .font(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                                .lineLimit(1)
-                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(GlassReadPalette.accent)
                                     }
+                                    Spacer()
                                 }
-                                .padding(.vertical, 4)
-                            }
-                        }
-
-                        if canLoadMore {
-                            HStack {
-                                Spacer()
-                                if isLoadingMore {
-                                    ProgressView().controlSize(.small)
-                                    Text("正在加载更多...")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Button("加载更多结果") {
+                                .padding(.vertical, 12)
+                                .onAppear {
+                                    if !isLoadingMore {
                                         triggerSearch(reset: false)
                                     }
-                                    .font(.caption.weight(.semibold))
-                                }
-                                Spacer()
-                            }
-                            .padding(.vertical, 10)
-                            .onAppear {
-                                if !isLoadingMore {
-                                    triggerSearch(reset: false)
                                 }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 24)
                     }
-                    .listStyle(.plain)
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
+            .background(GlassReadPalette.pageBackground.ignoresSafeArea())
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -193,11 +174,79 @@ public struct SearchView: View {
         }
     }
 
+    private func searchResultCard(_ book: BookItem) -> some View {
+        let inShelf = bookshelfStore.isInShelf(book)
+        return HStack(alignment: .top, spacing: 12) {
+            BookCoverView(
+                urlString: book.coverUrl,
+                title: book.cleanDisplayName,
+                width: 64,
+                height: 88,
+                score: book.score,
+                cornerRadius: 8
+            )
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(book.cleanDisplayName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        GlassHaptics.light()
+                        if inShelf {
+                            bookshelfStore.removeBook(book)
+                        } else {
+                            bookshelfStore.addOrUpdateBook(book, isFromFanqie: book.source == "番茄")
+                        }
+                    } label: {
+                        Text(inShelf ? "已在书架" : "+ 书架")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(inShelf ? .secondary : GlassReadPalette.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(inShelf ? GlassReadPalette.subtleFill : GlassReadPalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 6) {
+                    Text(book.author.isEmpty ? "佚名" : book.author)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(book.source)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(GlassReadPalette.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(GlassReadPalette.accentSoft, in: Capsule())
+                }
+
+                if !book.abstract.isEmpty {
+                    Text(book.abstract)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .lineSpacing(1.5)
+                }
+
+                if !book.lastChapterTitle.isEmpty {
+                    Text("最新：\(book.lastChapterTitle)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .glassCard(cornerRadius: 15, padding: 12)
+    }
+
     private var alwaysVisibleSearchBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(GlassReadPalette.accent)
                 TextField("搜索书名 / 作者（当前：\(selectedSource)）", text: $query)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -220,18 +269,27 @@ public struct SearchView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.vertical, 10)
+            .background(GlassReadPalette.cardSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(GlassReadPalette.hairlineBorder, lineWidth: 0.75)
+            )
 
-            Button("搜索") {
+            Button {
                 isInputFocused = false
                 triggerSearch(reset: true)
+            } label: {
+                Text("搜索")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(GlassReadPalette.heroGradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .controlSize(.regular)
+            .buttonStyle(.plain)
             .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSearching)
+            .opacity(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -240,11 +298,11 @@ public struct SearchView: View {
 
     private var emptySearchHome: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 if !searchHistory.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("搜索历史")
+                            Label("搜索历史", systemImage: "clock.arrow.circlepath")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Button("清空") {
@@ -263,31 +321,55 @@ public struct SearchView: View {
                                 } label: {
                                     Text(item)
                                         .font(.caption)
+                                        .foregroundStyle(.primary)
                                         .lineLimit(1)
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 7)
                                         .frame(maxWidth: .infinity)
-                                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                                        .background(GlassReadPalette.subtleFill, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
+                    .glassCard(cornerRadius: 16, padding: 14)
                 }
 
-                VStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass.circle")
-                        .font(.system(size: 42))
-                        .foregroundStyle(.secondary)
-                    Text("输入书名或作者，点击右侧「搜索」或键盘回车")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Text("支持指定书源语法，如：十日终焉@番茄")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("热门书单直达", systemImage: "flame.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(GlassReadPalette.accent)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(hotKeywords, id: \.self) { kw in
+                            Button {
+                                GlassHaptics.selection()
+                                query = kw
+                                isInputFocused = false
+                                triggerSearch(reset: true)
+                            } label: {
+                                Text(kw)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity)
+                                    .background(GlassReadPalette.subtleFill, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, searchHistory.isEmpty ? 70 : 28)
+                .glassCard(cornerRadius: 16, padding: 14)
+
+                HStack(spacing: 8) {
+                    Image(systemName: "lightbulb.fill")
+                        .foregroundStyle(GlassReadPalette.gold)
+                    Text("进阶技巧：输入「书名@来源」（如 十日终焉@番茄）可直接定向检索指定书源")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
             }
             .padding(16)
         }
@@ -300,6 +382,7 @@ public struct SearchView: View {
                 ForEach(sourceOptions, id: \.self) { src in
                     let selected = selectedSource == src
                     Button {
+                        GlassHaptics.selection()
                         selectedSource = src
                         if src != "全部" && src != "导入书源" {
                             configStore.account.preferredSource = src
@@ -309,17 +392,26 @@ public struct SearchView: View {
                         }
                     } label: {
                         Text(src)
-                            .font(.caption.weight(selected ? .semibold : .regular))
+                            .font(.caption.weight(selected ? .semibold : .medium))
                             .foregroundStyle(selected ? .white : .primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(selected ? Color.orange : Color(.secondarySystemGroupedBackground), in: Capsule())
+                            .background(
+                                selected
+                                    ? AnyShapeStyle(GlassReadPalette.heroGradient)
+                                    : AnyShapeStyle(GlassReadPalette.cardSurface),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(selected ? Color.clear : GlassReadPalette.hairlineBorder, lineWidth: 0.7)
+                            )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
         }
     }
 

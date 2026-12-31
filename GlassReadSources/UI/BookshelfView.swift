@@ -8,10 +8,25 @@ public struct BookshelfView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var selectedGroup: String = "全部"
+    @State private var sortOrder: BookshelfSortOrder = .recentRead
+    @State private var shelfSearchText: String = ""
+    @State private var showShelfSearch: Bool = false
     @State private var isGridMode: Bool = true
     @State private var isSyncing: Bool = false
     @State private var readingBook: BookItem?
     @State private var activeSyncTask: Task<Void, Never>?
+    @State private var didInitialAutoSync: Bool = false
+
+    // 批量管理状态
+    @State private var isSelectionMode: Bool = false
+    @State private var selectedBookIds: Set<String> = []
+    @State private var showBatchGroupSheet: Bool = false
+    @State private var showBatchDeleteConfirm: Bool = false
+    @State private var showNewGroupAlert: Bool = false
+    @State private var newGroupNameInput: String = ""
+    @State private var batchStatusToast: String?
+    @State private var isBatchCaching: Bool = false
+    @State private var syncWarningBanner: String?
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 14),
@@ -19,34 +34,166 @@ public struct BookshelfView: View {
         GridItem(.flexible(), spacing: 14)
     ]
 
+    public init(
+        bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore,
+        configStore: SourceConfigStore,
+        onTapAccount: @escaping () -> Void
+    ) {
+        self.bookshelfStore = bookshelfStore
+        self.settingsStore = settingsStore
+        self.configStore = configStore
+        self.onTapAccount = onTapAccount
+    }
+
+    private var displayedItems: [BookshelfEntry] {
+        bookshelfStore.sortedEntries(
+            for: selectedGroup,
+            sortOrder: sortOrder,
+            searchQuery: shelfSearchText
+        )
+    }
+
+    private var selectedEntries: [BookshelfEntry] {
+        bookshelfStore.entries.filter { selectedBookIds.contains($0.id) }
+    }
+
+    private var allDisplayedSelected: Bool {
+        let items = displayedItems
+        guard !items.isEmpty else { return false }
+        return items.allSatisfy { selectedBookIds.contains($0.id) }
+    }
+
     public var body: some View {
         NavigationStack {
             shelfScrollRoot
-                .background(Color(.systemGroupedBackground))
-                .navigationTitle("书架")
-                .navigationBarTitleDisplayMode(.large)
+                .background(GlassReadPalette.pageBackground.ignoresSafeArea())
+                .navigationTitle(isSelectionMode ? "已选 \(selectedBookIds.count) 本" : "书架")
+                .navigationBarTitleDisplayMode(isSelectionMode ? .inline : .large)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HStack(spacing: 14) {
-                            Button {
-                                Task { await triggerSyncDetached() }
-                            } label: {
-                                if isSyncing {
-                                    ProgressView()
+                    if isSelectionMode {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(allDisplayedSelected ? "取消全选" : "全选") {
+                                GlassHaptics.selection()
+                                let items = displayedItems
+                                if allDisplayedSelected {
+                                    for item in items { selectedBookIds.remove(item.id) }
                                 } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                    for item in items { selectedBookIds.insert(item.id) }
                                 }
                             }
-                            .disabled(isSyncing)
-
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isGridMode.toggle()
+                            .fontWeight(.medium)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") {
+                                exitSelectionMode()
+                            }
+                            .fontWeight(.semibold)
+                        }
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            HStack(spacing: 12) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showShelfSearch.toggle()
+                                        if !showShelfSearch { shelfSearchText = "" }
+                                    }
+                                } label: {
+                                    Image(systemName: showShelfSearch ? "magnifyingglass.circle.fill" : "magnifyingglass")
                                 }
-                            } label: {
-                                Image(systemName: isGridMode ? "list.bullet" : "square.grid.3x3")
+                                .accessibilityLabel("书架内搜索")
+
+                                Menu {
+                                    Section("云端同步") {
+                                        Button {
+                                            Task { await triggerSyncDetached() }
+                                        } label: {
+                                            Label("智能同步云端书架与进度", systemImage: "arrow.triangle.2.circlepath")
+                                        }
+                                        Button {
+                                            Task { await triggerSyncDetached(forceAdoptRemote: true) }
+                                        } label: {
+                                            Label("强制以云端进度覆盖本地", systemImage: "icloud.and.arrow.down")
+                                        }
+                                        Button {
+                                            Task { await pushAllLocalProgressToCloud() }
+                                        } label: {
+                                            Label("上传本地阅读进度到云端", systemImage: "icloud.and.arrow.up")
+                                        }
+                                    }
+                                    Section("书架排序") {
+                                        ForEach(BookshelfSortOrder.allCases) { order in
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.2)) {
+                                                    sortOrder = order
+                                                }
+                                            } label: {
+                                                if sortOrder == order {
+                                                    Label(order.displayName, systemImage: "checkmark")
+                                                } else {
+                                                    Label(order.displayName, systemImage: order.symbolName)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Section("视图与管理") {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.2)) {
+                                                isGridMode.toggle()
+                                            }
+                                        } label: {
+                                            Label(isGridMode ? "切换列表视图" : "切换封面网格", systemImage: isGridMode ? "list.bullet" : "square.grid.3x3")
+                                        }
+                                        Button {
+                                            enterSelectionMode()
+                                        } label: {
+                                            Label("批量管理书架", systemImage: "checkmark.circle")
+                                        }
+                                        .disabled(bookshelfStore.entries.isEmpty)
+
+                                        Button {
+                                            newGroupNameInput = ""
+                                            showNewGroupAlert = true
+                                        } label: {
+                                            Label("新建自定义分组", systemImage: "folder.badge.plus")
+                                        }
+                                    }
+                                } label: {
+                                    if isSyncing {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "ellipsis.circle")
+                                    }
+                                }
+
+                                if !bookshelfStore.entries.isEmpty {
+                                    Button("管理") {
+                                        enterSelectionMode()
+                                    }
+                                    .font(.subheadline.weight(.medium))
+                                }
                             }
                         }
+                    }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if isSelectionMode {
+                        batchActionDock
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if let toast = batchStatusToast {
+                        Text(toast)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(.black.opacity(0.82), in: Capsule())
+                            .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                            .padding(.top, 10)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
                 .fullScreenCover(item: $readingBook) { book in
@@ -57,177 +204,425 @@ public struct BookshelfView: View {
                         configStore: configStore
                     )
                 }
+                .sheet(isPresented: $showBatchGroupSheet) {
+                    batchGroupPickerSheet
+                }
+                .confirmationDialog(
+                    "确认移出选中的 \(selectedBookIds.count) 本书？",
+                    isPresented: $showBatchDeleteConfirm,
+                    titleVisibility: .visible
+                ) {
+                    let hasFanqieSelected = configStore.account.isFanqieLoggedIn && selectedEntries.contains(where: { $0.book.source == "番茄" || $0.isFromFanqie })
+                    if hasFanqieSelected {
+                        Button("移出本地并同步删除番茄书架", role: .destructive) {
+                            performBatchDelete(syncToFanqie: true)
+                        }
+                    }
+                    Button("仅移出本地书架", role: .destructive) {
+                        performBatchDelete(syncToFanqie: false)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("移出后可随时在书城重新加入，或通过云端同步找回。")
+                }
+                .alert("新建书架分组", isPresented: $showNewGroupAlert) {
+                    TextField("例如：追更、完结精品", text: $newGroupNameInput)
+                    Button("创建") {
+                        let name = newGroupNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !name.isEmpty {
+                            bookshelfStore.createCustomGroup(name)
+                            selectedGroup = name
+                            showToast("已创建分组「\(name)」")
+                        }
+                    }
+                    Button("取消", role: .cancel) {}
+                }
+                .task {
+                    guard !didInitialAutoSync else { return }
+                    didInitialAutoSync = true
+                    let acc = configStore.account
+                    guard acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn else { return }
+                    if let lastDate = bookshelfStore.lastSyncDate,
+                       Date().timeIntervalSince(lastDate) < 300 {
+                        return
+                    }
+                    await triggerSyncDetached()
+                }
         }
     }
 
-    /// 让 ScrollView / List 成为 NavigationStack 的直接滚动容器，避免 UIRefreshControl 与 Large Title / 固定头冲突产生大块空白。
+    /// 让 ScrollView 成为 NavigationStack 的直接滚动容器，避免 UIRefreshControl 与 Large Title 冲突产生大块空白。
     @ViewBuilder
     private var shelfScrollRoot: some View {
-        let items = bookshelfStore.sortedEntries(for: selectedGroup)
-        if isGridMode || items.isEmpty {
-            ScrollView {
-                VStack(spacing: 0) {
-                    fanqieSyncBanner
-                    groupTabs
+        let items = displayedItems
+        ScrollView {
+            VStack(spacing: 14) {
+                if showShelfSearch && !isSelectionMode {
+                    shelfSearchBar
+                }
 
-                    if items.isEmpty {
-                        emptyShelfPlaceholder
-                            .padding(.top, 90)
-                    } else {
-                        LazyVGrid(columns: gridColumns, spacing: 18) {
-                            ForEach(items) { entry in
-                                gridCell(entry)
-                            }
+                if !isSelectionMode {
+                    fanqieSyncCard
+                }
+
+                if !isSelectionMode,
+                   selectedGroup == "全部",
+                   shelfSearchText.isEmpty,
+                   let heroEntry = items.first {
+                    continueReadingHeroCard(heroEntry)
+                }
+
+                groupTabsStrip
+
+                if items.isEmpty {
+                    emptyShelfPlaceholder
+                        .padding(.top, 56)
+                } else if isGridMode {
+                    LazyVGrid(columns: gridColumns, spacing: 18) {
+                        ForEach(items) { entry in
+                            gridCell(entry)
                         }
-                        .padding(16)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, isSelectionMode ? 90 : 24)
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(items) { entry in
+                            listCardRow(entry)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, isSelectionMode ? 90 : 24)
                 }
             }
-            .refreshable {
-                await triggerSyncDetached()
-            }
-        } else {
-            List {
-                Section {
-                    EmptyView()
-                } header: {
-                    VStack(spacing: 0) {
-                        fanqieSyncBanner
-                        groupTabs
-                    }
-                    .textCase(nil)
-                    .listRowInsets(EdgeInsets())
-                }
-
-                Section {
-                    ForEach(items) { entry in
-                        listRow(entry)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .refreshable {
+            .padding(.top, 6)
+        }
+        .refreshable {
+            if !isSelectionMode {
                 await triggerSyncDetached()
             }
         }
     }
 
-    private var emptyShelfPlaceholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "books.vertical")
-                .font(.system(size: 44))
+    private var shelfSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            Text("书架空空如也")
-                .font(.headline)
-            Text("去「书城」挑一本好书，或下拉刷新同步你的云端书架")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            TextField("筛选书架中的书名、作者或分组", text: $shelfSearchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !shelfSearchText.isEmpty {
+                Button {
+                    shelfSearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(GlassReadPalette.cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(GlassReadPalette.hairlineBorder, lineWidth: 0.75)
+        )
+        .padding(.horizontal, 16)
     }
 
-    private var fanqieSyncBanner: some View {
+    private var fanqieSyncCard: some View {
         let acc = configStore.account
         let hasAnyCloud = acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn
-        return HStack(spacing: 10) {
-            Image(systemName: hasAnyCloud ? "checkmark.icloud.fill" : "person.crop.circle.badge.plus")
-                .foregroundStyle(hasAnyCloud ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                if hasAnyCloud {
-                    let channels: [String] = [
-                        acc.isFanqieLoggedIn ? "番茄(\(acc.fanqieUserName.isEmpty ? "已连" : acc.fanqieUserName))" : nil,
-                        acc.isDahuilangLoggedIn ? "大灰狼云端" : nil
-                    ].compactMap { $0 }
-                    Text("云端同步已就绪：\(channels.joined(separator: " + "))")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                    if !bookshelfStore.lastSyncMessage.isEmpty {
-                        Text(bookshelfStore.lastSyncMessage)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(hasAnyCloud ? GlassReadPalette.emerald.opacity(0.14) : GlassReadPalette.accentSoft)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: hasAnyCloud ? "icloud.fill" : "person.crop.circle.badge.plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(hasAnyCloud ? GlassReadPalette.emerald : GlassReadPalette.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if hasAnyCloud {
+                        let channels: [String] = [
+                            acc.isFanqieLoggedIn ? "番茄(\(acc.fanqieUserName.isEmpty ? "已连" : acc.fanqieUserName))" : nil,
+                            acc.isDahuilangLoggedIn ? "大灰狼" : nil
+                        ].compactMap { $0 }
+                        Text(channels.joined(separator: " · "))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(bookshelfStore.lastSyncMessage.isEmpty ? "下拉书架或点右侧按钮拉取最新书架与进度" : bookshelfStore.lastSyncMessage)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     } else {
-                        Text("下拉书架或点右侧按钮拉取最新书架与阅读进度")
+                        Text("绑定番茄或大灰狼账号")
+                            .font(.caption.weight(.semibold))
+                        Text("开启多端书架同步、官方阅读进度互通与分组备份")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                } else {
-                    Text("绑定番茄或大灰狼账号，自动同步书架与阅读进度")
-                        .font(.caption.weight(.semibold))
-                    if !bookshelfStore.lastSyncMessage.isEmpty {
-                        Text(bookshelfStore.lastSyncMessage)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+
+                Button {
+                    GlassHaptics.light()
+                    if hasAnyCloud {
+                        Task { await triggerSyncDetached() }
+                    } else {
+                        onTapAccount()
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isSyncing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: hasAnyCloud ? "arrow.triangle.2.circlepath" : "link")
+                                .font(.caption2.weight(.bold))
+                        }
+                        Text(hasAnyCloud ? (isSyncing ? "同步中" : "同步") : "去绑定")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(GlassReadPalette.heroGradient, in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .disabled(isSyncing)
             }
-            Spacer()
-            Button(hasAnyCloud ? (isSyncing ? "同步中" : "立即同步") : "去绑定") {
-                if hasAnyCloud {
-                    Task { await triggerSyncDetached() }
-                } else {
-                    onTapAccount()
+
+            if let warn = syncWarningBanner, !warn.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(warn)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("重登") {
+                        onTapAccount()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(GlassReadPalette.accent)
                 }
+                .padding(.top, 2)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .controlSize(.small)
-            .disabled(isSyncing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(.systemBackground))
+        .glassCard(cornerRadius: 16, padding: 12)
+        .padding(.horizontal, 16)
     }
 
-    private var groupTabs: some View {
+    private func continueReadingHeroCard(_ entry: BookshelfEntry) -> some View {
+        Button {
+            GlassHaptics.light()
+            readingBook = entry.book
+        } label: {
+            HStack(spacing: 14) {
+                BookCoverView(
+                    urlString: entry.book.coverUrl,
+                    title: entry.book.cleanDisplayName,
+                    width: 68,
+                    height: 92,
+                    progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
+                    cornerRadius: 9
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("最近在读")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(GlassReadPalette.accentSoft, in: Capsule())
+                        if entry.isFromFanqie {
+                            Text("番茄云端")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+
+                    Text(entry.book.cleanDisplayName)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(entry.chapterTitle.isEmpty ? progressLabel(for: entry) : entry.chapterTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 8) {
+                        if entry.totalChapters > 0 {
+                            ProgressView(value: entry.progressFraction)
+                                .tint(GlassReadPalette.accent)
+                            Text("\(Int(round(entry.progressFraction * 100)))%")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(GlassReadPalette.accent)
+                        } else {
+                            Text(progressLabel(for: entry))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                    }
+                }
+
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(GlassReadPalette.accent)
+            }
+            .glassCard(cornerRadius: 18, padding: 14)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+    }
+
+    private var groupTabsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(bookshelfStore.availableGroupNames, id: \.self) { group in
                     let selected = selectedGroup == group
+                    let count = group == "全部"
+                        ? bookshelfStore.entries.count
+                        : bookshelfStore.sortedEntries(for: group).count
                     Button {
-                        selectedGroup = group
+                        GlassHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedGroup = group
+                        }
                     } label: {
-                        Text(group)
-                            .font(.caption.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? .white : .primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(selected ? Color.accentColor : Color(.secondarySystemGroupedBackground), in: Capsule())
+                        HStack(spacing: 4) {
+                            Text(group)
+                            Text("\(count)")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .opacity(selected ? 0.9 : 0.6)
+                        }
+                        .font(.caption.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .white : .primary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(
+                            selected
+                                ? AnyShapeStyle(GlassReadPalette.heroGradient)
+                                : AnyShapeStyle(GlassReadPalette.cardSurface),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(selected ? Color.clear : GlassReadPalette.hairlineBorder, lineWidth: 0.75)
+                        )
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if group != "全部" {
+                            Button(role: .destructive) {
+                                bookshelfStore.deleteCustomGroup(group)
+                                if selectedGroup == group { selectedGroup = "全部" }
+                                showToast("已删除分组「\(group)」")
+                            } label: {
+                                Label("删除此分组", systemImage: "trash")
+                            }
+                        }
+                    }
                 }
+
+                Button {
+                    newGroupNameInput = ""
+                    showNewGroupAlert = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(GlassReadPalette.subtleFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新建分组")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
         }
-        .background(Color(.systemBackground))
+    }
+
+    private var emptyShelfPlaceholder: some View {
+        GlassEmptyStateView(
+            symbol: shelfSearchText.isEmpty ? "books.vertical" : "magnifyingglass",
+            title: shelfSearchText.isEmpty ? "书架空空如也" : "未找到匹配的书籍",
+            subtitle: shelfSearchText.isEmpty
+                ? "去「书城」挑一本好书，或绑定账号下拉同步你的云端书架与阅读进度"
+                : "尝试更换关键词，或切换到「全部」分组查看",
+            actionTitle: shelfSearchText.isEmpty && !(configStore.account.isFanqieLoggedIn || configStore.account.isDahuilangLoggedIn) ? "绑定云端账号" : nil,
+            onAction: shelfSearchText.isEmpty ? onTapAccount : nil
+        )
     }
 
     private func gridCell(_ entry: BookshelfEntry) -> some View {
-        Button {
-            readingBook = entry.book
+        let isSelected = selectedBookIds.contains(entry.id)
+        return Button {
+            if isSelectionMode {
+                toggleSelection(entry.id)
+            } else {
+                GlassHaptics.light()
+                readingBook = entry.book
+            }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .bottomLeading) {
-                    BookCoverView(
-                        urlString: entry.book.coverUrl,
-                        title: entry.book.cleanDisplayName,
-                        width: 102,
-                        height: 138
-                    )
-                    if entry.isFromFanqie {
-                        Text("番茄")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
-                            .padding(5)
+            VStack(alignment: .leading, spacing: 7) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack(alignment: .bottomLeading) {
+                        BookCoverView(
+                            urlString: entry.book.coverUrl,
+                            title: entry.book.cleanDisplayName,
+                            width: nil,
+                            height: nil,
+                            progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
+                            cornerRadius: 10
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(isSelected ? GlassReadPalette.accent : Color.clear, lineWidth: 2.5)
+                        )
+                        .scaleEffect(isSelected ? 0.96 : 1.0)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isSelected)
+
+                        HStack(spacing: 4) {
+                            if entry.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(4)
+                                    .background(GlassReadPalette.accent.opacity(0.92), in: Circle())
+                            }
+                            if entry.isFromFanqie {
+                                Text("番茄")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    if isSelectionMode {
+                        selectionBadge(isSelected: isSelected)
+                            .padding(6)
                     }
                 }
+
                 Text(entry.book.cleanDisplayName)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -235,71 +630,274 @@ public struct BookshelfView: View {
                     .frame(height: 32, alignment: .topLeading)
 
                 Text(progressLabel(for: entry))
-                    .font(.caption2)
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
         .buttonStyle(.plain)
         .contextMenu {
-            shelfContextMenu(for: entry)
+            if !isSelectionMode {
+                shelfContextMenu(for: entry)
+            }
         }
     }
 
-    private func listRow(_ entry: BookshelfEntry) -> some View {
-        Button {
-            readingBook = entry.book
+    private func listCardRow(_ entry: BookshelfEntry) -> some View {
+        let isSelected = selectedBookIds.contains(entry.id)
+        return Button {
+            if isSelectionMode {
+                toggleSelection(entry.id)
+            } else {
+                GlassHaptics.light()
+                readingBook = entry.book
+            }
         } label: {
             HStack(spacing: 12) {
+                if isSelectionMode {
+                    selectionBadge(isSelected: isSelected)
+                }
                 BookCoverView(
                     urlString: entry.book.coverUrl,
                     title: entry.book.cleanDisplayName,
                     width: 56,
-                    height: 76
+                    height: 76,
+                    progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
+                    cornerRadius: 8
                 )
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
+                    HStack(spacing: 5) {
                         if entry.isPinned {
                             Image(systemName: "pin.fill")
                                 .font(.caption2)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(GlassReadPalette.accent)
                         }
                         Text(entry.book.cleanDisplayName)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
-                    Text(entry.book.author)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(entry.book.author.isEmpty ? "佚名" : entry.book.author)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if entry.groupName != "全部" {
+                            Text(entry.groupName)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(GlassReadPalette.subtleFill, in: Capsule())
+                        }
+                    }
                     Text(entry.chapterTitle.isEmpty ? progressLabel(for: entry) : "读至：\(entry.chapterTitle)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if entry.isFromFanqie {
                     Text("番茄")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .foregroundStyle(GlassReadPalette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(GlassReadPalette.accentSoft, in: Capsule())
                 }
             }
-            .padding(.vertical, 4)
+            .glassCard(cornerRadius: 14, padding: 11)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isSelected ? GlassReadPalette.accent : Color.clear, lineWidth: 1.8)
+            )
         }
         .buttonStyle(.plain)
         .contextMenu {
-            shelfContextMenu(for: entry)
+            if !isSelectionMode {
+                shelfContextMenu(for: entry)
+            }
         }
+    }
+
+    private func selectionBadge(isSelected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(isSelected ? GlassReadPalette.accent : Color.black.opacity(0.35))
+                .frame(width: 24, height: 24)
+            Circle()
+                .strokeBorder(.white, lineWidth: 1.6)
+                .frame(width: 24, height: 24)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+
+    private var batchActionDock: some View {
+        let hasSelection = !selectedBookIds.isEmpty
+        let allSelectedPinned = hasSelection && selectedEntries.allSatisfy(\.isPinned)
+        return VStack(spacing: 8) {
+            if isBatchCaching {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在批量缓存所选书籍目录与后续章节...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+            }
+            HStack(spacing: 0) {
+                batchDockButton(
+                    title: "分组",
+                    icon: "folder",
+                    enabled: hasSelection
+                ) {
+                    showBatchGroupSheet = true
+                }
+
+                batchDockButton(
+                    title: allSelectedPinned ? "取消置顶" : "置顶",
+                    icon: allSelectedPinned ? "pin.slash" : "pin",
+                    enabled: hasSelection
+                ) {
+                    GlassHaptics.light()
+                    bookshelfStore.setPinned(!allSelectedPinned, for: selectedBookIds)
+                    showToast(allSelectedPinned ? "已取消置顶 \(selectedBookIds.count) 本" : "已置顶 \(selectedBookIds.count) 本")
+                    exitSelectionMode()
+                }
+
+                batchDockButton(
+                    title: "缓存",
+                    icon: "arrow.down.circle",
+                    enabled: hasSelection && !isBatchCaching
+                ) {
+                    Task { await performBatchOfflineCache() }
+                }
+
+                batchDockButton(
+                    title: "清缓存",
+                    icon: "internaldrive",
+                    enabled: hasSelection && !isBatchCaching
+                ) {
+                    Task { await performBatchClearCache() }
+                }
+
+                batchDockButton(
+                    title: "移出(\(selectedBookIds.count))",
+                    icon: "trash",
+                    tint: .red,
+                    enabled: hasSelection
+                ) {
+                    showBatchDeleteConfirm = true
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(GlassReadPalette.hairlineBorder, lineWidth: 0.8)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func batchDockButton(
+        title: String,
+        icon: String,
+        tint: Color = .primary,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(enabled ? tint : .secondary.opacity(0.45))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+
+    private var batchGroupPickerSheet: some View {
+        NavigationStack {
+            List {
+                Section("选择目标分组（共 \(selectedBookIds.count) 本书）") {
+                    ForEach(bookshelfStore.availableGroupNames, id: \.self) { group in
+                        Button {
+                            bookshelfStore.moveBooks(ids: selectedBookIds, toGroup: group)
+                            showBatchGroupSheet = false
+                            showToast("已将 \(selectedBookIds.count) 本书移入「\(group)」")
+                            exitSelectionMode()
+                        } label: {
+                            HStack {
+                                Label(group, systemImage: group == "全部" ? "tray.full" : "folder.fill")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+                Section("或新建分组并移入") {
+                    HStack {
+                        TextField("输入新分组名称", text: $newGroupNameInput)
+                        Button("创建并移入") {
+                            let name = newGroupNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !name.isEmpty else { return }
+                            bookshelfStore.createCustomGroup(name)
+                            bookshelfStore.moveBooks(ids: selectedBookIds, toGroup: name)
+                            newGroupNameInput = ""
+                            showBatchGroupSheet = false
+                            showToast("已移入新分组「\(name)」")
+                            exitSelectionMode()
+                        }
+                        .disabled(newGroupNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("批量移动分组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showBatchGroupSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     @ViewBuilder
     private func shelfContextMenu(for entry: BookshelfEntry) -> some View {
         Button {
+            enterSelectionMode(initialId: entry.id)
+        } label: {
+            Label("批量管理 / 多选", systemImage: "checkmark.circle")
+        }
+        Button {
             bookshelfStore.togglePin(entry.book)
         } label: {
             Label(entry.isPinned ? "取消置顶" : "置顶书籍", systemImage: entry.isPinned ? "pin.slash" : "pin")
+        }
+        Button {
+            selectedBookIds = [entry.id]
+            showBatchGroupSheet = true
+        } label: {
+            Label("移动到分组...", systemImage: "folder")
         }
         Button {
             let urls = FanqieSyncService.fanqieDeepLinkURLs(
@@ -317,6 +915,7 @@ public struct BookshelfView: View {
         Button {
             Task {
                 await OfflineChapterCache.shared.clearBook(source: entry.book.source, bookId: entry.book.bookId)
+                showToast("已清理《\(entry.book.cleanDisplayName)》缓存")
             }
         } label: {
             Label("清理本书离线缓存", systemImage: "internaldrive")
@@ -351,18 +950,204 @@ public struct BookshelfView: View {
         if !entry.chapterTitle.isEmpty {
             return "读至 \(entry.chapterTitle)"
         }
-        return entry.chapterIndex > 0 ? "第\(entry.chapterIndex + 1)章" : "未开始阅读"
+        if entry.chapterIndex > 0 {
+            return "第\(entry.chapterIndex + 1)章"
+        }
+        if !entry.chapterItemId.isEmpty {
+            return "已同步云端进度"
+        }
+        return "未开始阅读"
     }
+
+    // MARK: - Selection Helpers
+
+    private func enterSelectionMode(initialId: String? = nil) {
+        GlassHaptics.light()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            isSelectionMode = true
+            if let initialId {
+                selectedBookIds = [initialId]
+            } else {
+                selectedBookIds = []
+            }
+        }
+    }
+
+    private func exitSelectionMode() {
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            isSelectionMode = false
+            selectedBookIds = []
+        }
+    }
+
+    private func toggleSelection(_ id: String) {
+        GlassHaptics.selection()
+        if selectedBookIds.contains(id) {
+            selectedBookIds.remove(id)
+        } else {
+            selectedBookIds.insert(id)
+        }
+    }
+
+    private func performBatchDelete(syncToFanqie: Bool) {
+        let targets = selectedEntries
+        let idsToDelete = selectedBookIds
+        bookshelfStore.removeBooks(ids: idsToDelete)
+        exitSelectionMode()
+        showToast("已从书架移出 \(targets.count) 本书")
+
+        if syncToFanqie {
+            let acc = configStore.account
+            let fanqieIds = targets
+                .filter { $0.book.source == "番茄" || $0.isFromFanqie }
+                .map { $0.book.bookId }
+            guard acc.isFanqieLoggedIn, !fanqieIds.isEmpty else { return }
+            let sid = acc.fanqieSessionId
+            let cookie = acc.effectiveFanqieCookie
+            Task {
+                let res = await FanqieSyncService.shared.removeBooksFromBookshelf(
+                    bookIds: fanqieIds,
+                    sessionId: sid,
+                    fullCookie: cookie
+                )
+                await MainActor.run {
+                    showToast(res.statusSummary)
+                }
+            }
+        }
+    }
+
+    private func performBatchClearCache() async {
+        let targets = selectedEntries
+        for entry in targets {
+            await OfflineChapterCache.shared.clearBook(source: entry.book.source, bookId: entry.book.bookId)
+        }
+        showToast("已清理 \(targets.count) 本书的离线缓存")
+        exitSelectionMode()
+    }
+
+    private func performBatchOfflineCache() async {
+        let targets = selectedEntries
+        guard !targets.isEmpty else { return }
+        isBatchCaching = true
+        defer { isBatchCaching = false }
+        let acc = configStore.account
+        var cachedChapters = 0
+        for entry in targets {
+            do {
+                let (chapters, _) = try await DahuilangClient.shared.fetchCatalog(
+                    bookId: entry.book.bookId,
+                    source: entry.book.source,
+                    tab: entry.book.tab,
+                    host: acc.effectiveHost,
+                    token: acc.qtToken,
+                    deviceId: acc.deviceId
+                )
+                await OfflineChapterCache.shared.saveCatalog(chapters, source: entry.book.source, bookId: entry.book.bookId)
+                let startIdx = max(0, min(entry.chapterIndex, max(0, chapters.count - 1)))
+                let slice = chapters.dropFirst(startIdx).filter { !$0.isVolume }.prefix(20)
+                for ch in slice {
+                    if await OfflineChapterCache.shared.hasChapter(source: entry.book.source, bookId: entry.book.bookId, itemId: ch.itemId) {
+                        continue
+                    }
+                    if let (payload, _) = try? await DahuilangClient.shared.fetchChapterContent(
+                        bookId: entry.book.bookId,
+                        itemId: ch.itemId,
+                        title: ch.title,
+                        source: entry.book.source,
+                        tab: entry.book.tab,
+                        enableReview: false,
+                        includeChapterReview: false,
+                        fanqieSessionId: acc.fanqieSessionId,
+                        host: acc.effectiveHost,
+                        token: acc.qtToken,
+                        deviceId: acc.deviceId
+                    ) {
+                        if await OfflineChapterCache.shared.saveChapter(payload, source: entry.book.source, bookId: entry.book.bookId, tier: .permanent) {
+                            cachedChapters += 1
+                        }
+                    }
+                }
+            } catch {
+                ReadLog.warn(.cache, "批量缓存跳过《\(entry.book.cleanDisplayName)》", detail: error.localizedDescription)
+            }
+        }
+        GlassHaptics.success()
+        showToast("批量缓存完成：新增 \(cachedChapters) 章离线内容")
+        exitSelectionMode()
+    }
+
+    private func pushAllLocalProgressToCloud() async {
+        let acc = configStore.account
+        guard acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn else {
+            showToast("请先绑定番茄或大灰狼账号")
+            return
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+        let candidates = bookshelfStore.entries.filter { $0.chapterIndex > 0 || !$0.chapterItemId.isEmpty }
+        guard !candidates.isEmpty else {
+            showToast("本地暂无可上传的阅读进度")
+            return
+        }
+        var okCount = 0
+        for entry in candidates.prefix(30) {
+            var syncedOne = false
+            if acc.isDahuilangLoggedIn {
+                let res = await DahuilangClient.shared.syncBookToDahuilangShelf(
+                    book: entry.book,
+                    chapterIndex: entry.chapterIndex,
+                    chapterItemId: entry.chapterItemId,
+                    chapterTitle: entry.chapterTitle,
+                    charOffset: entry.charOffset,
+                    totalChapters: entry.totalChapters,
+                    host: acc.effectiveHost,
+                    token: acc.qtToken,
+                    deviceId: acc.deviceId
+                )
+                if res.succeeded { syncedOne = true }
+            }
+            if acc.isFanqieLoggedIn, (entry.book.source == "番茄" || entry.isFromFanqie), !entry.chapterItemId.isEmpty {
+                let res = await FanqieSyncService.shared.attemptWriteBackProgress(
+                    bookId: entry.book.bookId,
+                    itemId: entry.chapterItemId,
+                    chapterIndex: entry.chapterIndex,
+                    sessionId: acc.fanqieSessionId,
+                    fullCookie: acc.effectiveFanqieCookie
+                )
+                if res.succeeded { syncedOne = true }
+            }
+            if syncedOne { okCount += 1 }
+        }
+        bookshelfStore.lastSyncMessage = "已上传 \(okCount)/\(min(candidates.count, 30)) 本阅读进度至云端"
+        showToast(bookshelfStore.lastSyncMessage)
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            batchStatusToast = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if batchStatusToast == message {
+                    batchStatusToast = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - Cloud Sync Engine
 
     /// 独立于 SwiftUI .refreshable 生命周期的防取消同步调度器：
     /// 下拉回弹或父视图更新时绝不会中断网络请求，也不会再误报「已取消」。
-    private func triggerSyncDetached() async {
+    private func triggerSyncDetached(forceAdoptRemote: Bool = false) async {
         if let existing = activeSyncTask {
             await existing.value
             return
         }
         let task = Task { @MainActor in
-            await syncFromFanqie()
+            await syncFromFanqie(forceAdoptRemote: forceAdoptRemote)
             activeSyncTask = nil
         }
         activeSyncTask = task
@@ -376,8 +1161,9 @@ public struct BookshelfView: View {
         return nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled
     }
 
-    private func syncFromFanqie() async {
+    private func syncFromFanqie(forceAdoptRemote: Bool = false) async {
         let acc = configStore.account
+        syncWarningBanner = nil
         guard acc.isFanqieLoggedIn || acc.isDahuilangLoggedIn else {
             let icloudUpdated = bookshelfStore.mergeFromICloudSnapshot()
             if icloudUpdated > 0 {
@@ -389,83 +1175,112 @@ public struct BookshelfView: View {
         }
         isSyncing = true
         defer { isSyncing = false }
-        ReadLog.info(.sync, "开始书架下拉刷新/云端同步", detail: "host=\(acc.effectiveHost)")
+        ReadLog.info(.sync, "开始书架全量同步(force=\(forceAdoptRemote))", detail: "host=\(acc.effectiveHost)")
 
         var summaryParts: [String] = []
         var totalProgressUpdated = 0
         var lastError: String?
 
         if acc.isFanqieLoggedIn {
-            do {
-                async let shelfRecordsTask = FanqieSyncService.shared.fetchBookshelfWithProgress(
-                    sessionId: acc.fanqieSessionId,
-                    page: 1,
-                    host: acc.effectiveHost
-                )
-                async let groupsTask = FanqieSyncService.shared.fetchGroups(
-                    sessionId: acc.fanqieSessionId,
-                    host: acc.effectiveHost
-                )
-                async let historyRecordsTask = FanqieSyncService.shared.fetchHistoryWithProgress(
-                    sessionId: acc.fanqieSessionId,
-                    page: 1,
-                    host: acc.effectiveHost
-                )
-                async let officialProgressTask = FanqieSyncService.shared.fetchOfficialBookshelfProgress(
-                    sessionId: acc.fanqieSessionId,
-                    fullCookie: acc.effectiveFanqieCookie
-                )
-                let shelfRecords = try await shelfRecordsTask
-                let fetchedGroups = (try? await groupsTask) ?? []
-                let historyRecords = (try? await historyRecordsTask) ?? []
-                let officialProgressMap = await officialProgressTask
+            async let shelfRecordsTask: Result<[SyncedBookRecord], Error> = {
+                do {
+                    return .success(try await FanqieSyncService.shared.fetchAllBookshelfPages(
+                        sessionId: acc.fanqieSessionId,
+                        host: acc.effectiveHost
+                    ))
+                } catch {
+                    return .failure(error)
+                }
+            }()
+            async let groupsTask = FanqieSyncService.shared.fetchGroups(
+                sessionId: acc.fanqieSessionId,
+                host: acc.effectiveHost
+            )
+            async let historyRecordsTask = FanqieSyncService.shared.fetchAllHistoryPages(
+                sessionId: acc.fanqieSessionId,
+                host: acc.effectiveHost
+            )
+            async let officialResultTask = FanqieSyncService.shared.fetchOfficialBookshelfWithDiagnostics(
+                sessionId: acc.fanqieSessionId,
+                fullCookie: acc.effectiveFanqieCookie
+            )
 
-                // 优先级：番茄官方书架真实进度 > 番茄历史 > 番茄书架
-                var mergedMap: [String: SyncedBookRecord] = [:]
-                for rec in shelfRecords {
-                    mergedMap[rec.book.bookId] = rec
+            let shelfResult = await shelfRecordsTask
+            let fetchedGroups = (try? await groupsTask) ?? []
+            let historyRecords = (try? await historyRecordsTask) ?? []
+            let officialResult = await officialResultTask
+            let officialProgressMap = officialResult.progressMap
+
+            if officialResult.isAuthExpired {
+                syncWarningBanner = officialResult.diagnosticHint
+            } else if officialProgressMap.isEmpty && !officialResult.diagnosticHint.isEmpty {
+                ReadLog.warn(.sync, "番茄官方进度未命中", detail: officialResult.diagnosticHint)
+            }
+
+            var shelfRecords: [SyncedBookRecord] = []
+            switch shelfResult {
+            case .success(let list):
+                shelfRecords = list
+            case .failure(let error):
+                if !isCancellationError(error) {
+                    lastError = "番茄书架拉取失败：\(error.localizedDescription)"
+                    ReadLog.error(.sync, "番茄书架同步失败", detail: error.localizedDescription)
                 }
-                for hist in historyRecords {
-                    if let existing = mergedMap[hist.book.bookId] {
-                        let chosenProgress = hist.progress ?? existing.progress
-                        mergedMap[hist.book.bookId] = SyncedBookRecord(book: existing.book, progress: chosenProgress)
-                    } else {
-                        mergedMap[hist.book.bookId] = hist
+            }
+
+            // 如果大灰狼节点未返回书架，则使用番茄官方直连书目兜底
+            if shelfRecords.isEmpty && !officialResult.books.isEmpty {
+                shelfRecords = officialResult.books
+            }
+
+            // 按纯数字 bookId 规范化去重合并（彻底修复 Base64 vs 纯数字不匹配问题）
+            // 优先级：番茄官方书架真实进度 > 番茄历史 > 番茄书架
+            var mergedMap: [String: SyncedBookRecord] = [:]
+            for rec in shelfRecords {
+                let normKey = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                let key = normKey.isEmpty ? rec.book.bookId : normKey
+                mergedMap[key] = rec
+            }
+            for hist in historyRecords {
+                let normKey = FanqieSyncService.resolveFanqieNumericId(hist.book.bookId)
+                let key = normKey.isEmpty ? hist.book.bookId : normKey
+                if let existing = mergedMap[key] {
+                    let chosenProgress = hist.progress ?? existing.progress
+                    mergedMap[key] = SyncedBookRecord(book: existing.book, progress: chosenProgress)
+                } else {
+                    mergedMap[key] = hist
+                }
+            }
+            if !officialProgressMap.isEmpty {
+                for (normKey, rec) in mergedMap {
+                    let numericId = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                    if let official = officialProgressMap[numericId] ?? officialProgressMap[normKey] {
+                        let remapped = CloudReadingProgress(
+                            bookId: rec.book.bookId,
+                            source: rec.book.source,
+                            chapterIndex: official.chapterIndex,
+                            chapterItemId: official.chapterItemId,
+                            chapterTitle: official.chapterTitle.isEmpty ? (rec.progress?.chapterTitle ?? "") : official.chapterTitle,
+                            charOffset: official.charOffset,
+                            totalChapters: max(official.totalChapters, rec.progress?.totalChapters ?? 0),
+                            updatedAt: official.updatedAt ?? rec.progress?.updatedAt,
+                            origin: "fanqie_official"
+                        )
+                        mergedMap[normKey] = SyncedBookRecord(book: rec.book, progress: remapped)
                     }
                 }
-                if !officialProgressMap.isEmpty {
-                    for (bookIdKey, rec) in mergedMap {
-                        let numericId = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
-                        if let official = officialProgressMap[numericId] {
-                            let remapped = CloudReadingProgress(
-                                bookId: rec.book.bookId,
-                                source: rec.book.source,
-                                chapterIndex: official.chapterIndex,
-                                chapterItemId: official.chapterItemId,
-                                chapterTitle: official.chapterTitle.isEmpty ? (rec.progress?.chapterTitle ?? "") : official.chapterTitle,
-                                charOffset: official.charOffset,
-                                totalChapters: max(official.totalChapters, rec.progress?.totalChapters ?? 0),
-                                updatedAt: official.updatedAt ?? rec.progress?.updatedAt,
-                                origin: "fanqie_official"
-                            )
-                            mergedMap[bookIdKey] = SyncedBookRecord(book: rec.book, progress: remapped)
-                        }
-                    }
-                }
+            }
+
+            if !mergedMap.isEmpty || !fetchedGroups.isEmpty {
                 let updated = bookshelfStore.mergeCloudRecords(
                     Array(mergedMap.values),
                     groups: fetchedGroups,
-                    markFromFanqie: true
+                    markFromFanqie: true,
+                    forceAdoptRemote: forceAdoptRemote
                 )
                 totalProgressUpdated += updated
-                summaryParts.append("番茄 \(shelfRecords.count) 书架/\(historyRecords.count) 历史")
-            } catch {
-                if isCancellationError(error) {
-                    ReadLog.debug(.sync, "番茄同步请求收到系统取消信号，已静默忽略")
-                } else {
-                    lastError = "番茄同步失败：\(error.localizedDescription)"
-                    ReadLog.error(.sync, "番茄书架同步失败", detail: error.localizedDescription)
-                }
+                let officialTag = officialProgressMap.isEmpty ? "" : "/官方进度\(officialProgressMap.count)"
+                summaryParts.append("番茄 \(shelfRecords.count)书架/\(historyRecords.count)历史\(officialTag)")
             }
         }
 
@@ -476,9 +1291,13 @@ public struct BookshelfView: View {
                     token: acc.qtToken,
                     deviceId: acc.deviceId
                 )
-                let updated = bookshelfStore.mergeCloudRecords(dhlRecords, markFromFanqie: false)
+                let updated = bookshelfStore.mergeCloudRecords(
+                    dhlRecords,
+                    markFromFanqie: false,
+                    forceAdoptRemote: forceAdoptRemote
+                )
                 totalProgressUpdated += updated
-                summaryParts.append("大灰狼 \(dhlRecords.count) 本")
+                summaryParts.append("大灰狼 \(dhlRecords.count)本")
             } catch {
                 if !isCancellationError(error) {
                     ReadLog.warn(.sync, "大灰狼云端书架拉取未返回数据", detail: error.localizedDescription)
@@ -491,12 +1310,18 @@ public struct BookshelfView: View {
 
         let icloudUpdated = bookshelfStore.mergeFromICloudSnapshot()
         totalProgressUpdated += icloudUpdated
+        bookshelfStore.lastSyncDate = Date()
 
         if !summaryParts.isEmpty {
-            let progressHint = totalProgressUpdated > 0 ? " · 已更新 \(totalProgressUpdated) 本进度" : " · 进度已是最新"
+            let progressHint = totalProgressUpdated > 0
+                ? " · 更新 \(totalProgressUpdated) 本进度"
+                : (syncWarningBanner != nil ? " · 官方进度待重登" : " · 进度已对齐")
             let msg = "已同步 " + summaryParts.joined(separator: " + ") + progressHint
             bookshelfStore.lastSyncMessage = msg
             ReadLog.info(.sync, "书架刷新完成", detail: msg)
+            if forceAdoptRemote {
+                showToast("已强制对齐云端进度（更新 \(totalProgressUpdated) 本）")
+            }
         } else if let lastError {
             bookshelfStore.lastSyncMessage = lastError
         }

@@ -331,7 +331,7 @@ def test_cloud_progress_never_uses_latest_chapter_and_fetches_official_fanqie_pr
     assert "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/" in fanqie_code
 
     shelf_view = (GLASSREAD / "UI" / "BookshelfView.swift").read_text(encoding="utf-8")
-    assert "fetchOfficialBookshelfProgress(" in shelf_view
+    assert "fetchOfficialBookshelfWithDiagnostics(" in shelf_view
     assert "resolveFanqieNumericId(" in shelf_view
 
     shelf_store = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
@@ -358,6 +358,57 @@ def test_instant_no_animation_page_turn_mode_wired():
 
     assert "testReaderContentPurifierStripsDuplicateTitleAdsAndConvertsTraditionalChinese" in swift_tests
     assert "testReaderBookmarkStoreTogglesAndPersistsBookmarks" in swift_tests
+
+
+def test_bookshelf_batch_management_pagination_sync_and_design_system():
+    design_sys = GLASSREAD / "UI" / "GlassReadDesignSystem.swift"
+    assert design_sys.exists(), "Missing GlassReadDesignSystem.swift"
+    ds_code = design_sys.read_text(encoding="utf-8")
+    assert "enum GlassReadPalette" in ds_code
+    assert "func glassCard(" in ds_code
+    assert "struct GlassEmptyStateView" in ds_code
+    assert "struct GlassIconBadge" in ds_code
+
+    shelf_store = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
+    for marker in [
+        "enum BookshelfSortOrder",
+        "func removeBooks(ids:",
+        "func setPinned(",
+        "func moveBooks(ids:",
+        "func createCustomGroup(",
+        "func deleteCustomGroup(",
+        "forceAdoptRemote: Bool",
+    ]:
+        assert marker in shelf_store, f"Missing BookshelfStore batch/sync API: {marker}"
+
+    fanqie_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    for marker in [
+        "func fetchAllBookshelfPages(",
+        "func fetchAllHistoryPages(",
+        "func fetchOfficialBookshelfWithDiagnostics(",
+        "func removeBooksFromBookshelf(",
+        "struct FanqieOfficialShelfResult",
+    ]:
+        assert marker in fanqie_code, f"Missing FanqieSyncService upgrade: {marker}"
+
+    shelf_view = (GLASSREAD / "UI" / "BookshelfView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "isSelectionMode",
+        "selectedBookIds",
+        "batchActionDock",
+        "batchGroupPickerSheet",
+        "continueReadingHeroCard(",
+        "performBatchDelete(",
+        "performBatchOfflineCache(",
+        "pushAllLocalProgressToCloud()",
+        "强制以云端进度覆盖本地",
+    ]:
+        assert marker in shelf_view, f"Missing BookshelfView batch/UX feature: {marker}"
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testBookshelfBatchOperationsGroupsPinDeleteAndSorting" in swift_tests
+    assert "testCrossEncodingBookIdDeduplicationAndForceAdoptRemoteProgress" in swift_tests
+
 
 
 

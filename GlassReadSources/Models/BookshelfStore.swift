@@ -1,10 +1,38 @@
 import Foundation
 
+public enum BookshelfSortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
+    case recentRead = "recentRead"
+    case addedAt = "addedAt"
+    case title = "title"
+    case progress = "progress"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .recentRead: return "最近阅读"
+        case .addedAt: return "加入时间"
+        case .title: return "按书名"
+        case .progress: return "按阅读进度"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .recentRead: return "clock"
+        case .addedAt: return "calendar.badge.plus"
+        case .title: return "textformat"
+        case .progress: return "chart.bar.fill"
+        }
+    }
+}
+
 @MainActor
 public final class BookshelfStore: ObservableObject {
     @Published public private(set) var entries: [BookshelfEntry] = []
     @Published public private(set) var groups: [BookshelfGroup] = []
     @Published public var lastSyncMessage: String = ""
+    @Published public var lastSyncDate: Date? = nil
 
     private let entriesKey = "glassread.bookshelf.entries.v1"
     private let groupsKey = "glassread.bookshelf.groups.v1"
@@ -69,9 +97,84 @@ public final class BookshelfStore: ObservableObject {
         persist()
     }
 
+    public func removeBooks(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let removedBookIds = Set(entries.filter { ids.contains($0.id) }.map { $0.book.bookId })
+        entries.removeAll(where: { ids.contains($0.id) })
+        if !removedBookIds.isEmpty {
+            groups = groups.map { group in
+                BookshelfGroup(
+                    name: group.name,
+                    bookIds: group.bookIds.filter { !removedBookIds.contains($0) }
+                )
+            }
+        }
+        persist()
+    }
+
     public func togglePin(_ book: BookItem) {
         guard let idx = entries.firstIndex(where: { $0.id == book.id }) else { return }
         entries[idx].isPinned.toggle()
+        persist()
+    }
+
+    public func setPinned(_ pinned: Bool, for ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for idx in entries.indices where ids.contains(entries[idx].id) {
+            if entries[idx].isPinned != pinned {
+                entries[idx].isPinned = pinned
+                changed = true
+            }
+        }
+        if changed {
+            persist()
+        }
+    }
+
+    public func moveBooks(ids: Set<String>, toGroup groupName: String) {
+        let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = trimmed.isEmpty ? "全部" : trimmed
+        guard !ids.isEmpty else { return }
+        var movedBookIds: Set<String> = []
+        for idx in entries.indices where ids.contains(entries[idx].id) {
+            entries[idx].groupName = target
+            movedBookIds.insert(entries[idx].book.bookId)
+        }
+        if target != "全部" {
+            if let gIdx = groups.firstIndex(where: { $0.name == target }) {
+                let merged = Array(Set(groups[gIdx].bookIds).union(movedBookIds))
+                groups[gIdx] = BookshelfGroup(name: target, bookIds: merged)
+            } else {
+                groups.append(BookshelfGroup(name: target, bookIds: Array(movedBookIds)))
+            }
+        }
+        // Remove moved books from other groups so they don't show up under stale groups
+        groups = groups.map { group in
+            if group.name == target { return group }
+            return BookshelfGroup(
+                name: group.name,
+                bookIds: group.bookIds.filter { !movedBookIds.contains($0) }
+            )
+        }
+        persist()
+    }
+
+    public func createCustomGroup(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "全部" else { return }
+        if !groups.contains(where: { $0.name == trimmed }) {
+            groups.append(BookshelfGroup(name: trimmed, bookIds: []))
+            persist()
+        }
+    }
+
+    public func deleteCustomGroup(_ name: String) {
+        guard name != "全部" else { return }
+        groups.removeAll(where: { $0.name == name })
+        for idx in entries.indices where entries[idx].groupName == name {
+            entries[idx].groupName = "全部"
+        }
         persist()
     }
 
@@ -119,38 +222,77 @@ public final class BookshelfStore: ObservableObject {
     public func mergeCloudRecords(
         _ records: [SyncedBookRecord],
         groups: [BookshelfGroup] = [],
-        markFromFanqie: Bool = false
+        markFromFanqie: Bool = false,
+        forceAdoptRemote: Bool = false
     ) -> Int {
         if !groups.isEmpty {
-            self.groups = groups
+            // 保留用户本地自定义分组，同时合并云端分组
+            var mergedGroups = self.groups
+            for incoming in groups {
+                if let idx = mergedGroups.firstIndex(where: { $0.name == incoming.name }) {
+                    let combined = Array(Set(mergedGroups[idx].bookIds).union(incoming.bookIds))
+                    mergedGroups[idx] = BookshelfGroup(name: incoming.name, bookIds: combined)
+                } else {
+                    mergedGroups.append(incoming)
+                }
+            }
+            self.groups = mergedGroups
         }
         var bookGroupMap: [String: String] = [:]
         for group in self.groups {
             for bid in group.bookIds {
                 bookGroupMap[bid] = group.name
+                let normBid = FanqieSyncService.resolveFanqieNumericId(bid)
+                if !normBid.isEmpty {
+                    bookGroupMap[normBid] = group.name
+                }
             }
         }
 
         var progressUpdatedCount = 0
         for record in records {
             let book = record.book
-            let groupName = bookGroupMap[book.bookId] ?? "全部"
+            let normBookId = FanqieSyncService.resolveFanqieNumericId(book.bookId)
+            let groupName = bookGroupMap[book.bookId] ?? bookGroupMap[normBookId] ?? "全部"
             let matchedIndex = entries.firstIndex(where: { $0.book.bookId == book.bookId && $0.book.source == book.source })
-                ?? entries.firstIndex(where: {
-                    $0.book.bookId == book.bookId
-                        && (Self.normalizedSourceName($0.book.source) == Self.normalizedSourceName(book.source)
-                            || $0.book.cleanDisplayName == book.cleanDisplayName)
+                ?? entries.firstIndex(where: { existing in
+                    let existingNorm = FanqieSyncService.resolveFanqieNumericId(existing.book.bookId)
+                    let sameId = existing.book.bookId == book.bookId
+                        || (!normBookId.isEmpty && existingNorm == normBookId)
+                    guard sameId else { return false }
+                    return Self.normalizedSourceName(existing.book.source) == Self.normalizedSourceName(book.source)
+                        || existing.book.cleanDisplayName == book.cleanDisplayName
                 })
             if let idx = matchedIndex {
-                entries[idx].book = book
+                // 保留更完整的封面/简介元数据
+                let mergedBook = BookItem(
+                    bookId: book.bookId.isEmpty ? entries[idx].book.bookId : book.bookId,
+                    name: book.name.isEmpty ? entries[idx].book.name : book.name,
+                    author: book.author.isEmpty ? entries[idx].book.author : book.author,
+                    coverUrl: book.coverUrl.isEmpty ? entries[idx].book.coverUrl : book.coverUrl,
+                    abstract: book.abstract.isEmpty ? entries[idx].book.abstract : book.abstract,
+                    category: book.category.isEmpty ? entries[idx].book.category : book.category,
+                    score: book.score.isEmpty ? entries[idx].book.score : book.score,
+                    status: book.status.isEmpty ? entries[idx].book.status : book.status,
+                    wordCount: book.wordCount.isEmpty ? entries[idx].book.wordCount : book.wordCount,
+                    tags: book.tags.isEmpty ? entries[idx].book.tags : book.tags,
+                    source: book.source.isEmpty ? entries[idx].book.source : book.source,
+                    tab: book.tab.isEmpty ? entries[idx].book.tab : book.tab,
+                    tocUrl: book.tocUrl.isEmpty ? entries[idx].book.tocUrl : book.tocUrl,
+                    lastChapterTitle: book.lastChapterTitle.isEmpty ? entries[idx].book.lastChapterTitle : book.lastChapterTitle,
+                    lastUpdateTime: book.lastUpdateTime.isEmpty ? entries[idx].book.lastUpdateTime : book.lastUpdateTime,
+                    role: book.role.isEmpty ? entries[idx].book.role : book.role,
+                    copyrightInfo: book.copyrightInfo.isEmpty ? entries[idx].book.copyrightInfo : book.copyrightInfo
+                )
+                entries[idx].book = mergedBook
                 if markFromFanqie || book.source == "番茄" {
                     entries[idx].isFromFanqie = true
                 }
-                if groupName != "全部" {
+                if groupName != "全部" && entries[idx].groupName == "全部" {
                     entries[idx].groupName = groupName
                 }
                 if let progress = record.progress,
-                   applyCloudProgressIfNewer(progress, to: &entries[idx]) {
+                   applyCloudProgressIfNewer(progress, to: &entries[idx], forceAdoptRemote: forceAdoptRemote) {
                     progressUpdatedCount += 1
                 }
             } else {
@@ -162,7 +304,7 @@ public final class BookshelfStore: ObservableObject {
                     isFromFanqie: markFromFanqie || book.source == "番茄"
                 )
                 if let progress = record.progress, progress.hasMeaningfulProgress {
-                    newEntry.chapterIndex = max(0, progress.chapterIndex ?? 0)
+                    newEntry.chapterIndex = max(0, progress.chapterIndex ?? Self.inferredChapterIndex(fromTitle: progress.chapterTitle) ?? 0)
                     newEntry.chapterItemId = progress.chapterItemId
                     newEntry.chapterTitle = progress.chapterTitle
                     newEntry.charOffset = max(0, progress.charOffset)
@@ -250,7 +392,11 @@ public final class BookshelfStore: ObservableObject {
         return updatedCount
     }
 
-    private func applyCloudProgressIfNewer(_ progress: CloudReadingProgress, to entry: inout BookshelfEntry) -> Bool {
+    private func applyCloudProgressIfNewer(
+        _ progress: CloudReadingProgress,
+        to entry: inout BookshelfEntry,
+        forceAdoptRemote: Bool = false
+    ) -> Bool {
         guard progress.hasMeaningfulProgress else { return false }
 
         let localHasProgress = entry.chapterIndex > 0 || !entry.chapterItemId.isEmpty || entry.charOffset > 0
@@ -261,8 +407,14 @@ public final class BookshelfStore: ObservableObject {
             && entry.chapterTitle == entry.book.lastChapterTitle
             && entry.charOffset == 0
 
+        let normLocalItemId = FanqieSyncService.resolveFanqieNumericId(entry.chapterItemId)
+        let normRemoteItemId = FanqieSyncService.resolveFanqieNumericId(progress.chapterItemId)
+        let itemIdDiffers = !normRemoteItemId.isEmpty && normRemoteItemId != normLocalItemId
+
         let shouldAdopt: Bool
-        if !localHasProgress {
+        if forceAdoptRemote {
+            shouldAdopt = true
+        } else if !localHasProgress {
             shouldAdopt = true
         } else if isAuthoritativeFanqie && localLooksPollutedByLatestChapter {
             // 纠偏：本地曾被旧版误同步为「全书最新章」，用番茄官方真实进度直接修正（允许回退章节号）。
@@ -274,7 +426,7 @@ public final class BookshelfStore: ObservableObject {
         } else if entry.chapterItemId.isEmpty && !progress.chapterItemId.isEmpty {
             shouldAdopt = true
         } else if localOnlyAtInitialChapter
-                    && (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
+                    && itemIdDiffers
                     && (!progress.chapterTitle.isEmpty || isAuthoritativeFanqie) {
             shouldAdopt = true
         } else {
@@ -283,12 +435,12 @@ public final class BookshelfStore: ObservableObject {
 
         guard shouldAdopt else { return false }
 
-        let chapterChanged = (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
+        let chapterChanged = itemIdDiffers
             || (inferredRemoteIndex != nil && inferredRemoteIndex != entry.chapterIndex)
 
         if let remoteIdx = inferredRemoteIndex, remoteIdx >= 0 {
             entry.chapterIndex = remoteIdx
-        } else if isAuthoritativeFanqie && localLooksPollutedByLatestChapter && chapterChanged {
+        } else if (isAuthoritativeFanqie && localLooksPollutedByLatestChapter && chapterChanged) || (forceAdoptRemote && chapterChanged) {
             entry.chapterIndex = 0
         }
         if !progress.chapterItemId.isEmpty {
@@ -296,7 +448,7 @@ public final class BookshelfStore: ObservableObject {
         }
         if !progress.chapterTitle.isEmpty {
             entry.chapterTitle = progress.chapterTitle
-        } else if chapterChanged && localLooksPollutedByLatestChapter {
+        } else if chapterChanged && (localLooksPollutedByLatestChapter || forceAdoptRemote) {
             // 清除旧的「最新章」标题，打开阅读器时由 ChapterLocator 按 chapterItemId 精准定位真实章节。
             entry.chapterTitle = ""
         }
@@ -306,7 +458,7 @@ public final class BookshelfStore: ObservableObject {
         if progress.totalChapters > entry.totalChapters {
             entry.totalChapters = progress.totalChapters
         }
-        if let remoteDate = progress.updatedAt, remoteDate > entry.lastReadAt {
+        if let remoteDate = progress.updatedAt, (forceAdoptRemote || remoteDate > entry.lastReadAt) {
             entry.lastReadAt = remoteDate
         }
         return true
@@ -343,17 +495,51 @@ public final class BookshelfStore: ObservableObject {
         return names
     }
 
-    public func sortedEntries(for groupName: String) -> [BookshelfEntry] {
-        let filtered: [BookshelfEntry]
+    public func sortedEntries(
+        for groupName: String,
+        sortOrder: BookshelfSortOrder = .recentRead,
+        searchQuery: String = ""
+    ) -> [BookshelfEntry] {
+        var filtered: [BookshelfEntry]
         if groupName == "全部" {
             filtered = entries
         } else {
-            let groupIds = Set(groups.first(where: { $0.name == groupName })?.bookIds ?? [])
-            filtered = entries.filter { $0.groupName == groupName || groupIds.contains($0.book.bookId) }
+            let rawGroupIds = groups.first(where: { $0.name == groupName })?.bookIds ?? []
+            var groupIdSet = Set(rawGroupIds)
+            for bid in rawGroupIds {
+                let norm = FanqieSyncService.resolveFanqieNumericId(bid)
+                if !norm.isEmpty { groupIdSet.insert(norm) }
+            }
+            filtered = entries.filter { entry in
+                if entry.groupName == groupName { return true }
+                if groupIdSet.contains(entry.book.bookId) { return true }
+                let norm = FanqieSyncService.resolveFanqieNumericId(entry.book.bookId)
+                return !norm.isEmpty && groupIdSet.contains(norm)
+            }
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            filtered = filtered.filter {
+                $0.book.cleanDisplayName.lowercased().contains(q)
+                    || $0.book.author.lowercased().contains(q)
+                    || $0.groupName.lowercased().contains(q)
+            }
         }
         return filtered.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            return lhs.lastReadAt > rhs.lastReadAt
+            switch sortOrder {
+            case .recentRead:
+                return lhs.lastReadAt > rhs.lastReadAt
+            case .addedAt:
+                return lhs.addedAt > rhs.addedAt
+            case .title:
+                return lhs.book.cleanDisplayName.localizedCompare(rhs.book.cleanDisplayName) == .orderedAscending
+            case .progress:
+                if lhs.progressFraction != rhs.progressFraction {
+                    return lhs.progressFraction > rhs.progressFraction
+                }
+                return lhs.chapterIndex > rhs.chapterIndex
+            }
         }
     }
 

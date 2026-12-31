@@ -23,7 +23,7 @@ public struct BookDetailView: View {
             }
             .padding(18)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(GlassReadPalette.pageBackground)
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
@@ -79,7 +79,7 @@ public struct BookDetailView: View {
             metaColumn(value: activeBook.status.isEmpty ? "连载/完结" : activeBook.status, label: "状态")
         }
         .padding(.vertical, 12)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .glassCard(cornerRadius: 16, padding: 0)
     }
 
     private func metaColumn(value: String, label: String) -> some View {
@@ -104,8 +104,7 @@ public struct BookDetailView: View {
                 .lineSpacing(6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .glassCard(cornerRadius: 16, padding: 16)
     }
 
     private var fanqieActionCard: some View {
@@ -133,8 +132,7 @@ public struct BookDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .glassCard(cornerRadius: 16, padding: 14)
     }
 
     private var bottomActionBar: some View {
@@ -164,7 +162,7 @@ public struct BookDetailView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(Color(red: 0.98, green: 0.37, blue: 0.22), in: RoundedRectangle(cornerRadius: 14))
+                    .background(GlassReadPalette.heroGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
         }

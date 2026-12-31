@@ -43,11 +43,14 @@ public struct AccountSettingsView: View {
     public var body: some View {
         NavigationStack {
             Form {
+                profileHeaderSection
                 sourceAndDiagnosticsSection
                 fanqieSection
                 dahuilangSection
                 serverSection
             }
+            .scrollContentBackground(.hidden)
+            .background(GlassReadPalette.pageBackground)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("我的与同步")
             .toolbar {
@@ -85,6 +88,67 @@ public struct AccountSettingsView: View {
         }
     }
 
+    private var profileHeaderSection: some View {
+        let acc = configStore.account
+        let displayName: String = {
+            if !acc.fanqieUserName.isEmpty { return acc.fanqieUserName }
+            if !acc.qtNickname.isEmpty { return acc.qtNickname }
+            if !acc.qtEmail.isEmpty { return acc.qtEmail }
+            return "GlassRead 读者"
+        }()
+        let cloudReadyCount = (acc.isFanqieLoggedIn ? 1 : 0) + (acc.isDahuilangLoggedIn ? 1 : 0)
+        return Section {
+            VStack(spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(GlassReadPalette.heroGradient)
+                            .frame(width: 52, height: 52)
+                        Image(systemName: "book.pages.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(displayName)
+                            .font(.headline)
+                        HStack(spacing: 6) {
+                            Label(
+                                cloudReadyCount > 0 ? "已连通 \(cloudReadyCount) 个云端通道" : "本地阅读模式",
+                                systemImage: cloudReadyCount > 0 ? "checkmark.icloud.fill" : "icloud.slash"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(cloudReadyCount > 0 ? GlassReadPalette.emerald : .secondary)
+                        }
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                HStack {
+                    profileMetric(value: "\(bookshelfStore.entries.count)", label: "书架藏书")
+                    Divider().frame(height: 26)
+                    profileMetric(value: "\(max(0, bookshelfStore.availableGroupNames.count - 1))", label: "书架分组")
+                    Divider().frame(height: 26)
+                    profileMetric(value: "\(bookSourceStore.enabledSources.count)", label: "启用书源")
+                }
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func profileMetric(value: String, label: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.title3.weight(.bold).monospacedDigit())
+                .foregroundStyle(.primary)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var sourceAndDiagnosticsSection: some View {
         Section {
             NavigationLink {
@@ -95,8 +159,9 @@ public struct AccountSettingsView: View {
                     subscriptionStore: subscriptionStore
                 )
             } label: {
-                HStack {
-                    Label("备份、离线缓存与听书", systemImage: "externaldrive.badge.icloud")
+                HStack(spacing: 12) {
+                    GlassIconBadge(systemName: "externaldrive.badge.icloud", color: .blue)
+                    Text("备份、离线缓存与听书")
                         .foregroundStyle(.primary)
                     Spacer()
                     Text("WebDAV · TTS")
@@ -108,8 +173,9 @@ public struct AccountSettingsView: View {
             NavigationLink {
                 BookSourceManagerView(bookSourceStore: bookSourceStore)
             } label: {
-                HStack {
-                    Label("书源管理（Legado 兼容）", systemImage: "books.vertical.circle.fill")
+                HStack(spacing: 12) {
+                    GlassIconBadge(systemName: "books.vertical.fill", color: GlassReadPalette.accent)
+                    Text("书源管理（Legado 兼容）")
                         .foregroundStyle(.primary)
                     Spacer()
                     Text("\(bookSourceStore.enabledSources.count)/\(bookSourceStore.sources.count)")
@@ -124,8 +190,9 @@ public struct AccountSettingsView: View {
                     bookSourceStore: bookSourceStore
                 )
             } label: {
-                HStack {
-                    Label("订阅中心（规则订阅 / RSS）", systemImage: "antenna.radiowaves.left.and.right.circle.fill")
+                HStack(spacing: 12) {
+                    GlassIconBadge(systemName: "antenna.radiowaves.left.and.right", color: .purple)
+                    Text("订阅中心（规则 / RSS）")
                         .foregroundStyle(.primary)
                     Spacer()
                     Text("\(subscriptionStore.subscriptions.count) 项")
@@ -141,8 +208,9 @@ public struct AccountSettingsView: View {
                     bookSourceStore: bookSourceStore
                 )
             } label: {
-                HStack {
-                    Label("日志与 Bug 检测", systemImage: "ladybug.fill")
+                HStack(spacing: 12) {
+                    GlassIconBadge(systemName: "ladybug.fill", color: errorLogCount > 0 ? .red : GlassReadPalette.emerald)
+                    Text("日志与 Bug 检测")
                         .foregroundStyle(.primary)
                     Spacer()
                     if errorLogCount > 0 {
@@ -155,14 +223,14 @@ public struct AccountSettingsView: View {
                     } else {
                         Text("正常")
                             .font(.caption)
-                            .foregroundStyle(.green)
+                            .foregroundStyle(GlassReadPalette.emerald)
                     }
                 }
             }
         } header: {
             Text("书源、订阅与诊断")
         } footer: {
-            Text("参考开源阅读（Legado）与轻阅读架构：支持网络/文件/剪贴板导入书源、书源仓库与 RSS 订阅，以及内置实时日志与一键自检。")
+            Text("支持网络/文件/剪贴板导入 Legado 书源、规则与 RSS 订阅、WebDAV 备份及实时日志自检。")
         }
     }
 

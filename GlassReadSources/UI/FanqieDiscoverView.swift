@@ -25,16 +25,26 @@ public struct FanqieDiscoverView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
 
-    private let fanqieOrange = Color(red: 0.98, green: 0.37, blue: 0.22)
-
     private var activeDiscoverSource: String {
         GlassReadSourceCatalog.normalizedDiscoverSource(configStore.account.preferredSource)
+    }
+
+    public init(
+        bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore,
+        configStore: SourceConfigStore,
+        onTapSearch: @escaping () -> Void
+    ) {
+        self.bookshelfStore = bookshelfStore
+        self.settingsStore = settingsStore
+        self.configStore = configStore
+        self.onTapSearch = onTapSearch
     }
 
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                fanqieTopHeader
+                discoverTopBar
                 channelTabBar
                 if !(selectedChannel == .recommend && activeDiscoverSource == "番茄" && categories.isEmpty) && !categories.isEmpty {
                     categoryStrip
@@ -44,7 +54,7 @@ public struct FanqieDiscoverView: View {
                 }
                 feedContent
             }
-            .background(Color(.systemGroupedBackground))
+            .background(GlassReadPalette.pageBackground.ignoresSafeArea())
             .navigationDestination(for: BookItem.self) { book in
                 BookDetailView(
                     book: book,
@@ -59,66 +69,65 @@ public struct FanqieDiscoverView: View {
         }
     }
 
-    private var fanqieTopHeader: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button(action: onTapSearch) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        Text("搜索\(activeDiscoverSource)好书、作者或书名@来源")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color(.systemBackground), in: Capsule())
+    private var discoverTopBar: some View {
+        HStack(spacing: 10) {
+            Button(action: onTapSearch) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(GlassReadPalette.accent)
+                    Text("搜索\(activeDiscoverSource)好书、作者或书名@来源")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(GlassReadPalette.cardSurface, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(GlassReadPalette.hairlineBorder, lineWidth: 0.75)
+                )
+                .shadow(color: GlassReadPalette.cardShadow, radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
 
-                Menu {
-                    Section("切换书城书源") {
-                        ForEach(GlassReadSourceCatalog.discoverSources, id: \.self) { src in
-                            Button {
-                                configStore.account.preferredSource = src
-                            } label: {
-                                if src == activeDiscoverSource {
-                                    Label(src, systemImage: "checkmark")
-                                } else {
-                                    Text(src)
-                                }
+            Menu {
+                Section("切换书城书源") {
+                    ForEach(GlassReadSourceCatalog.discoverSources, id: \.self) { src in
+                        Button {
+                            GlassHaptics.selection()
+                            configStore.account.preferredSource = src
+                        } label: {
+                            if src == activeDiscoverSource {
+                                Label(src, systemImage: "checkmark")
+                            } else {
+                                Text(src)
                             }
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.stack.3d.up.fill")
-                            .font(.caption2)
-                        Text(activeDiscoverSource)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.white.opacity(0.22), in: Capsule())
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.caption2)
+                    Text(activeDiscoverSource)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(GlassReadPalette.heroGradient, in: Capsule())
+                .shadow(color: GlassReadPalette.accent.opacity(0.25), radius: 6, y: 2)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
         }
-        .background(
-            LinearGradient(
-                colors: [fanqieOrange, fanqieOrange.opacity(0.86)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     private var channelTabBar: some View {
@@ -127,14 +136,17 @@ public struct FanqieDiscoverView: View {
                 ForEach(FanqieHomeChannel.allCases) { channel in
                     let isSelected = channel == selectedChannel
                     Button {
-                        selectedChannel = channel
+                        GlassHaptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedChannel = channel
+                        }
                     } label: {
-                        VStack(spacing: 5) {
+                        VStack(spacing: 6) {
                             Text(channel.rawValue)
                                 .font(.system(size: isSelected ? 17 : 15, weight: isSelected ? .bold : .medium))
-                                .foregroundStyle(isSelected ? fanqieOrange : .primary)
+                                .foregroundStyle(isSelected ? GlassReadPalette.accent : .secondary)
                             Capsule()
-                                .fill(isSelected ? fanqieOrange : Color.clear)
+                                .fill(isSelected ? GlassReadPalette.accent : Color.clear)
                                 .frame(width: 22, height: 3)
                         }
                     }
@@ -142,10 +154,9 @@ public struct FanqieDiscoverView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
         }
-        .background(Color(.systemBackground))
     }
 
     private var categoryStrip: some View {
@@ -154,30 +165,36 @@ public struct FanqieDiscoverView: View {
                 ForEach(categories) { cat in
                     let selected = cat.id == selectedCategory?.id
                     Button {
+                        GlassHaptics.selection()
                         selectedCategory = cat
                         Task { await loadBooks(reset: true) }
                     } label: {
                         Text(cat.title)
-                            .font(.caption.weight(selected ? .semibold : .regular))
+                            .font(.caption.weight(selected ? .semibold : .medium))
                             .foregroundStyle(selected ? .white : .primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(
-                                selected ? fanqieOrange : Color(.secondarySystemGroupedBackground),
+                                selected
+                                    ? AnyShapeStyle(GlassReadPalette.heroGradient)
+                                    : AnyShapeStyle(GlassReadPalette.cardSurface),
                                 in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(selected ? Color.clear : GlassReadPalette.hairlineBorder, lineWidth: 0.7)
                             )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
         }
-        .background(Color(.systemBackground))
     }
 
     private var filterBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             filterMenu(title: "字数", current: filter.wordFilter, options: FanqieFilterState.wordOptions) { val in
                 filter.wordFilter = val
                 Task { await reloadChannel() }
@@ -194,7 +211,6 @@ public struct FanqieDiscoverView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(Color(.systemBackground))
     }
 
     private func filterMenu(
@@ -222,48 +238,54 @@ public struct FanqieDiscoverView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9))
             }
-            .foregroundStyle(current == "不限" ? .secondary : fanqieOrange)
+            .foregroundStyle(current == "不限" ? .secondary : GlassReadPalette.accent)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            .background(GlassReadPalette.cardSurface, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(current == "不限" ? GlassReadPalette.hairlineBorder : GlassReadPalette.accent.opacity(0.35), lineWidth: 0.75)
+            )
         }
     }
 
     private var feedContent: some View {
         Group {
             if isLoading && books.isEmpty {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Spacer()
                     ProgressView()
-                    Text("正在拉取\(activeDiscoverSource)书城...")
+                        .tint(GlassReadPalette.accent)
+                    Text("正在拉取\(activeDiscoverSource)书城精选...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
             } else if let errorMessage, books.isEmpty {
-                VStack(spacing: 12) {
-                    Spacer()
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("重新加载") {
-                        Task { await reloadChannel() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(fanqieOrange)
-                    Spacer()
+                Spacer()
+                GlassEmptyStateView(
+                    symbol: "wifi.exclamationmark",
+                    title: "书城加载失败",
+                    subtitle: errorMessage,
+                    actionTitle: "重新加载"
+                ) {
+                    Task { await reloadChannel() }
                 }
+                Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(books) { book in
+                        if selectedChannel != .ranking && books.count >= 4 {
+                            featuredCarousel(Array(books.prefix(4)))
+                        }
+
+                        let listBooks = (selectedChannel != .ranking && books.count >= 4)
+                            ? Array(books.dropFirst(4))
+                            : books
+
+                        ForEach(Array(listBooks.enumerated()), id: \.element.id) { idx, book in
                             NavigationLink(value: book) {
-                                fanqieBookCard(book)
+                                fanqieBookCard(book, rank: selectedChannel == .ranking ? idx + 1 : nil)
                             }
                             .buttonStyle(.plain)
                         }
@@ -272,21 +294,24 @@ public struct FanqieDiscoverView: View {
                             Button {
                                 Task { await loadBooks(reset: false) }
                             } label: {
-                                if isLoading {
-                                    ProgressView()
-                                        .padding(.vertical, 12)
-                                } else {
-                                    Text("加载更多推荐")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(fanqieOrange)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
+                                HStack(spacing: 8) {
+                                    if isLoading {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Text("加载更多推荐")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(GlassReadPalette.accent)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
                             }
-                            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                            .glassCard(cornerRadius: 14, padding: 0)
                         }
                     }
-                    .padding(14)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
                 .refreshable {
                     await reloadChannel()
@@ -295,30 +320,101 @@ public struct FanqieDiscoverView: View {
         }
     }
 
-    private func fanqieBookCard(_ book: BookItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            BookCoverView(
-                urlString: book.coverUrl,
-                title: book.cleanDisplayName,
-                width: 78,
-                height: 104,
-                score: book.score
-            )
+    private func featuredCarousel(_ featured: [BookItem]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("主编精选")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Text(selectedCategory?.title ?? selectedChannel.rawValue)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(featured) { book in
+                        NavigationLink(value: book) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                BookCoverView(
+                                    urlString: book.coverUrl,
+                                    title: book.cleanDisplayName,
+                                    width: 104,
+                                    height: 140,
+                                    score: book.score,
+                                    cornerRadius: 10
+                                )
+                                Text(book.cleanDisplayName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(book.author.isEmpty ? "精选推荐" : book.author)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 104)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .glassCard(cornerRadius: 16, padding: 14)
+    }
+
+    private func fanqieBookCard(_ book: BookItem, rank: Int?) -> some View {
+        let inShelf = bookshelfStore.isInShelf(book)
+        return HStack(alignment: .top, spacing: 12) {
+            ZStack(alignment: .topLeading) {
+                BookCoverView(
+                    urlString: book.coverUrl,
+                    title: book.cleanDisplayName,
+                    width: 76,
+                    height: 102,
+                    score: book.score,
+                    cornerRadius: 9
+                )
+                if let rank {
+                    rankBadge(rank)
+                        .offset(x: -4, y: -4)
+                }
+            }
             VStack(alignment: .leading, spacing: 6) {
-                Text(book.cleanDisplayName)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                HStack(alignment: .top, spacing: 6) {
+                    Text(book.cleanDisplayName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        GlassHaptics.light()
+                        if inShelf {
+                            bookshelfStore.removeBook(book)
+                        } else {
+                            bookshelfStore.addOrUpdateBook(book, isFromFanqie: book.source == "番茄")
+                        }
+                    } label: {
+                        Text(inShelf ? "已在书架" : "+ 书架")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(inShelf ? .secondary : GlassReadPalette.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(inShelf ? GlassReadPalette.subtleFill : GlassReadPalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Text(book.abstract.isEmpty ? "暂无简介" : book.abstract)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .lineSpacing(2)
 
                 Spacer(minLength: 2)
 
                 HStack(spacing: 6) {
-                    Text(book.author)
+                    Text(book.author.isEmpty ? "佚名" : book.author)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -326,16 +422,32 @@ public struct FanqieDiscoverView: View {
                     ForEach(book.tagList.prefix(2), id: \.self) { tag in
                         Text(tag)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(fanqieOrange)
-                            .padding(.horizontal, 6)
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
-                            .background(fanqieOrange.opacity(0.10), in: Capsule())
+                            .background(GlassReadPalette.accentSoft, in: Capsule())
                     }
                 }
             }
         }
-        .padding(12)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassCard(cornerRadius: 15, padding: 12)
+    }
+
+    private func rankBadge(_ rank: Int) -> some View {
+        let color: Color = {
+            switch rank {
+            case 1: return Color(red: 0.94, green: 0.65, blue: 0.14)
+            case 2: return Color(red: 0.56, green: 0.60, blue: 0.66)
+            case 3: return Color(red: 0.76, green: 0.46, blue: 0.25)
+            default: return Color.black.opacity(0.62)
+            }
+        }()
+        return Text("\(rank)")
+            .font(.system(size: 11, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: 22, height: 22)
+            .background(color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .shadow(color: color.opacity(0.35), radius: 3, y: 1)
     }
 
     // MARK: - Data Loading
