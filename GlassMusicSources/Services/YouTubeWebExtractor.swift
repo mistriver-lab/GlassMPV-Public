@@ -416,7 +416,6 @@ final class YouTubeWebExtractor: NSObject {
             var headers: [String: String] = [
                 "User-Agent": Self.mobileSafariUA,
                 "Referer": "https://m.youtube.com/",
-                "Origin": "https://m.youtube.com",
             ]
             let cookieHeader = Self.buildCookieHeader(from: cookies, for: streamURL.host)
             if let cookieHeader, !cookieHeader.isEmpty {

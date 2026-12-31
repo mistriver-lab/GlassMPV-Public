@@ -57,6 +57,78 @@ final class MusicHapticsTests: XCTestCase {
         XCTAssertEqual(missingISRC.pillText, "系统已开启")
         XCTAssertEqual(missingISRC.tone, .activeIdle)
         XCTAssertTrue(missingISRC.subtitle.contains("未获取到 ISRC"))
+
+        let fallback = MusicHapticsEngine.statusSummary(
+            isSystemActive: true,
+            hasAppleHaptics: true,
+            isStreaming: false,
+            activeISRC: "TWK970801412",
+            streamCode: nil,
+            isFallbackActive: true
+        )
+        XCTAssertEqual(fallback.pillText, "律动触感中")
+        XCTAssertEqual(fallback.tone, .streaming)
+        XCTAssertTrue(fallback.subtitle.contains("CoreHaptics"))
+    }
+
+    func testYouTubeStreamAssetLoaderProxyAndHeaders() {
+        let ytMP4 = ResolvedAudio(
+            url: URL(string: "https://rr3---sn-ajogu5-5v.googlevideo.com/videoplayback?itag=18&mime=video/mp4")!,
+            source: .youtube,
+            format: .aacMP4,
+            providerDetail: "yt-webkit:video-src(aacMP4):abc",
+            headers: [:]
+        )
+        let ytHLS = ResolvedAudio(
+            url: URL(string: "https://manifest.googlevideo.com/api/manifest/hls_playlist/x.m3u8")!,
+            source: .youtube,
+            format: .hls,
+            providerDetail: "yt-webkit:fetch-hls(hls):abc",
+            headers: [:]
+        )
+        let bili = ResolvedAudio(
+            url: URL(string: "https://upos.bilivideo.com/a.mp4")!,
+            source: .bilibili,
+            format: .aacMP4,
+            providerDetail: "bili:BV1",
+            headers: [:]
+        )
+        XCTAssertTrue(YouTubeStreamAssetLoader.shouldProxy(ytMP4))
+        XCTAssertFalse(YouTubeStreamAssetLoader.shouldProxy(ytHLS))
+        XCTAssertFalse(YouTubeStreamAssetLoader.shouldProxy(bili))
+
+        let cleaned = YouTubeStreamAssetLoader.sanitizedHeaders(from: [
+            "User-Agent": "Mozilla/5.0",
+            "Origin": "https://m.youtube.com",
+            "Host": "rr3.googlevideo.com",
+            "Range": "bytes=0-1",
+        ])
+        XCTAssertNil(cleaned["Origin"])
+        XCTAssertNil(cleaned["Host"])
+        XCTAssertNil(cleaned["Range"])
+        XCTAssertEqual(cleaned["Referer"], "https://m.youtube.com/")
+        XCTAssertEqual(cleaned["User-Agent"], "Mozilla/5.0")
+
+        XCTAssertEqual(
+            YouTubeStreamAssetLoader.resolvedContentTypeIdentifier(
+                for: URL(string: "https://rr1.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4")!,
+                responseMIMEType: nil
+            ),
+            "public.mpeg-4-audio"
+        )
+        XCTAssertEqual(
+            YouTubeStreamAssetLoader.resolvedContentTypeIdentifier(
+                for: URL(string: "https://rr1.googlevideo.com/videoplayback?itag=18&mime=video%2Fmp4")!,
+                responseMIMEType: "video/mp4"
+            ),
+            "public.mpeg-4"
+        )
+        XCTAssertTrue(YouTubeStreamAssetLoader.isRetryableTransportError(
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+        ))
+        XCTAssertFalse(YouTubeStreamAssetLoader.isRetryableTransportError(
+            NSError(domain: "YouTubeStreamAssetLoader", code: 403)
+        ))
     }
 
     func testBuildNowPlayingMetadataForMusicHaptics() {

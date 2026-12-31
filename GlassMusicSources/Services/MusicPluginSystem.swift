@@ -1775,7 +1775,7 @@ enum YouTubeSyncPlugin {
             req.setValue(v, forHTTPHeaderField: k)
         }
         var body: [String: Any] = [
-            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20240111.09.00", "hl": "zh-CN"]],
+            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250401.01.00", "hl": "zh-CN"]],
             "query": query
         ]
         if let params, !params.isEmpty {
@@ -1809,7 +1809,7 @@ enum YouTubeSyncPlugin {
             "context": [
                 "client": [
                     "clientName": "WEB_REMIX",
-                    "clientVersion": "1.20240111.01.00",
+                    "clientVersion": "1.20250401.01.00",
                     "hl": "zh-CN"
                 ]
             ],

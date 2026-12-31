@@ -65,7 +65,7 @@ final class AudioPlayerManager: ObservableObject {
         let trackID: String
         let resolved: ResolvedAudio
         let item: AVPlayerItem
-        let loader: BilibiliDashAssetLoader?
+        let loader: (any AudioStreamAssetLoader)?
         let createdAt: Date
     }
     private var prewarmedNext: PrewarmedTrack?
@@ -138,6 +138,13 @@ final class AudioPlayerManager: ObservableObject {
     @AppStorage("GlassMusic.autoStallFallback") var autoStallFallbackEnabled: Bool = true
 
     private let player = AVPlayer()
+    /// Binds `AVPlayer` directly to MediaRemote so iOS `MAMusicHapticsManager` / `hapticd`
+    /// can synchronize Apple's official Music Haptics timeline with this player instance.
+    private lazy var nowPlayingSession: MPNowPlayingSession = {
+        let session = MPNowPlayingSession(players: [player])
+        session.automaticallyPublishesNowPlayingInfo = false
+        return session
+    }()
     private nonisolated(unsafe) var finishObserver: NSObjectProtocol?
     private nonisolated(unsafe) var failToEndObserver: NSObjectProtocol?
     private nonisolated(unsafe) var stalledObserver: NSObjectProtocol?
@@ -146,7 +153,7 @@ final class AudioPlayerManager: ObservableObject {
     private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlStatusObservation: NSKeyValueObservation?
-    private nonisolated(unsafe) var activeAssetLoader: BilibiliDashAssetLoader?
+    private nonisolated(unsafe) var activeAssetLoader: (any AudioStreamAssetLoader)?
     private var volumeFadeTask: Task<Void, Never>?
     private let stallDetector = PlaybackStallDetector()
     private var midStreamStallTask: Task<Void, Never>?
@@ -170,6 +177,7 @@ final class AudioPlayerManager: ObservableObject {
     private var durationTask: Task<Void, Never>?
     private var playbackWatchdogTask: Task<Void, Never>?
     private var autoSkipTask: Task<Void, Never>?
+    private var transientErrorDismissTask: Task<Void, Never>?
     private var pendingResumeAt: TimeInterval?
     private var userDidSeekNearEnd = false
     private var pendingPinCandidate: (candidate: AudioService.AudioCandidate, track: Track)?
@@ -741,7 +749,7 @@ final class AudioPlayerManager: ObservableObject {
         allowAutoFallback: Bool,
         isTransientRetry: Bool = false,
         prewarmedItem: AVPlayerItem? = nil,
-        prewarmedLoader: BilibiliDashAssetLoader? = nil
+        prewarmedLoader: (any AudioStreamAssetLoader)? = nil
     ) {
         guard generation == loadGeneration else { return }
         if !isTransientRetry {
@@ -769,6 +777,7 @@ final class AudioPlayerManager: ObservableObject {
             || resolved.providerDetail.contains("bilibili-dash")
             || resolved.url.pathExtension.lowercased() == "m4s"
             || resolved.url.absoluteString.lowercased().contains(".m4s")
+        let needsYouTubeProxy = YouTubeStreamAssetLoader.shouldProxy(resolved)
         let item: AVPlayerItem
         if let readyItem = prewarmedItem {
             activeAssetLoader = prewarmedLoader
@@ -776,6 +785,9 @@ final class AudioPlayerManager: ObservableObject {
         } else {
             let asset: AVURLAsset
             if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
+                activeAssetLoader = proxied.loader
+                asset = proxied.asset
+            } else if needsYouTubeProxy, let proxied = YouTubeStreamAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
                 activeAssetLoader = proxied.loader
                 asset = proxied.asset
             } else {
@@ -823,6 +835,7 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self, self.loadGeneration == generation,
                       self.player.currentItem === item else { return }
                 if status == .waitingToPlayAtSpecifiedRate {
+                    MusicHapticsEngine.shared.setAudiblyPlaying(false)
                     self.updateNowPlaying()
                     if enableStallFallback && self.isPlaying && self.currentTime() >= 0.5 {
                         await self.handleMidStreamStallSignal(
@@ -832,6 +845,7 @@ final class AudioPlayerManager: ObservableObject {
                         )
                     }
                 } else if status == .playing {
+                    MusicHapticsEngine.shared.setAudiblyPlaying(self.isPlaying)
                     self.updateNowPlaying()
                     if enableStallFallback {
                         self.midStreamStallTask?.cancel()
@@ -910,7 +924,10 @@ final class AudioPlayerManager: ObservableObject {
                         // Pre-warmed items can hit stale idle CDN sockets (-1005) on track switch;
                         // do not penalize the circuit breaker until a fresh connection retry also fails.
                         if resolved.source == .youtube && prewarmedItem == nil {
-                            YouTubeStreamCircuitBreaker.shared.recordFailure()
+                            if YouTubeStreamCircuitBreaker.shared.recordFailure() {
+                                let cooldown = Int(YouTubeStreamCircuitBreaker.shared.currentCooldownSeconds)
+                                await AppLogger.shared.log(.audio, "YouTube stream circuit breaker tripped (transient failures >= \(YouTubeStreamCircuitBreaker.failureThreshold)) — demoting YouTube behind Bilibili for \(cooldown)s")
+                            }
                         }
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         guard self.loadGeneration == generation else { return }
@@ -1443,7 +1460,7 @@ final class AudioPlayerManager: ObservableObject {
         await startLoadCurrent(excludingSources: [], resumeAt: resume > 3 ? resume : nil)
     }
 
-    /// 手动切换音源失败时回到切换前可用的音源并从原进度继续。
+    /// 手动切换音源失败时回到切换前可用的音源并从原进度继续，短暂提示后自动消失。
     private func rollbackToPreviousSource(reason: String, generation: Int) {
         guard let snap = rollbackSnapshot else { return }
         rollbackSnapshot = nil
@@ -1452,7 +1469,14 @@ final class AudioPlayerManager: ObservableObject {
         currentSourceTitle = snap.title
         currentSourceArtist = snap.artist
         attachAndPlay(resolved: snap.audio, generation: generation, resumeAt: snap.resumeAt, allowAutoFallback: true)
-        resolveError = "已自动恢复原音源。\(reason)"
+        let message = "已自动恢复原音源。\(reason)"
+        resolveError = message
+        transientErrorDismissTask?.cancel()
+        transientErrorDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, let self, self.resolveError == message else { return }
+            self.resolveError = nil
+        }
         Task { await AppLogger.shared.log(.player, "Source switch rolled back: \(reason)") }
     }
 
@@ -1765,10 +1789,14 @@ final class AudioPlayerManager: ObservableObject {
 
             // 预建 AVURLAsset 并触发 async load(.isPlayable, .duration) 提前完成握手与音轨头解析
             let asset: AVURLAsset
-            var loader: BilibiliDashAssetLoader?
+            var loader: (any AudioStreamAssetLoader)?
             let needsDashProxy = resolved.providerDetail.hasPrefix("bili-dash:")
                 || resolved.url.pathExtension.lowercased() == "m4s"
+            let needsYouTubeProxy = YouTubeStreamAssetLoader.shouldProxy(resolved)
             if needsDashProxy, let proxied = BilibiliDashAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
+                loader = proxied.loader
+                asset = proxied.asset
+            } else if needsYouTubeProxy, let proxied = YouTubeStreamAssetLoader.makeAsset(for: resolved.url, headers: resolved.headers) {
                 loader = proxied.loader
                 asset = proxied.asset
             } else {
@@ -2134,7 +2162,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
-        let center = MPNowPlayingInfoCenter.default()
+        let center = nowPlayingSession.nowPlayingInfoCenter
         // If ISRC arrived asynchronously for an already-published track, briefly clear nowPlayingInfo
         // before publishing the ISRC-enriched dictionary so iOS MediaRemote re-evaluates Music Haptics matching.
         let isrcJustBound = (currentTrack?.id != nil)
@@ -2145,14 +2173,8 @@ final class AudioPlayerManager: ObservableObject {
             center.nowPlayingInfo = nil
         }
         center.nowPlayingInfo = info
-        // Explicit playbackState is required by iOS MediaRemote / MAMusicHapticsManager to synchronize
-        // Apple's official Music Haptics engine with the active AVPlayer playback timeline.
-        if currentTrack == nil {
-            center.playbackState = .stopped
-        } else if isAudiblyPlaying {
-            center.playbackState = .playing
-        } else {
-            center.playbackState = isPlaying ? .playing : .paused
+        if isAudiblyPlaying {
+            nowPlayingSession.becomeActiveIfPossible()
         }
         lastNowPlayingTrackID = currentTrack?.id
         lastNowPlayingISRC = resolvedISRC
@@ -2269,7 +2291,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func setupRemoteCommands() {
-        let center = MPRemoteCommandCenter.shared()
+        let center = nowPlayingSession.remoteCommandCenter
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in
                 if self?.isPlaying == false { self?.playPause() }

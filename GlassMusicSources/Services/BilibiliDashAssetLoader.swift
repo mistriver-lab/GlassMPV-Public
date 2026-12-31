@@ -42,7 +42,7 @@ private final class BilibiliWeakSessionProxy: NSObject, URLSessionDataDelegate, 
     }
 }
 
-final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, @unchecked Sendable {
+final class BilibiliDashAssetLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, AudioStreamAssetLoader, @unchecked Sendable {
     static let customScheme = "gm-bili-m4a"
 
     let queue = DispatchQueue(label: "com.glassmusic.bili-dash-loader")

@@ -57,8 +57,9 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var isLoadingMore = false
     @State private var currentOffset = 0
-    @State private var hasMoreAppleMusicResults = true
+    @State private var hasMoreTracks = true
     @State private var searched = false
+    @State private var searchDebounceTask: Task<Void, Never>?
     @State private var addSheetTrack: Track?
     @State private var showSpotifyLogin = false
     @State private var recentQueries: [String] = UserDefaults.standard.stringArray(forKey: "GlassMusic.recentSearches") ?? []
@@ -95,8 +96,23 @@ struct SearchView: View {
             .navigationTitle("搜索")
             .appGlobalNavigationDestinations(tabIndex: 2)
             .onChange(of: query) { _, newValue in
-                if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                searchDebounceTask?.cancel()
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
                     clearResults()
+                } else {
+                    searchDebounceTask = Task {
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        guard !Task.isCancelled else { return }
+                        await performSearch(reset: true, saveHistory: false)
+                    }
+                }
+            }
+            .onChange(of: activeEngine) { _, _ in
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if searched && !trimmed.isEmpty {
+                    searchDebounceTask?.cancel()
+                    Task { await performSearch(reset: true, saveHistory: false) }
                 }
             }
             .toolbar {
@@ -158,6 +174,7 @@ struct SearchView: View {
                     .focused($isSearchFocused)
                     .onSubmit {
                         isSearchFocused = false
+                        searchDebounceTask?.cancel()
                         Task { await performSearch(reset: true) }
                     }
 
@@ -423,7 +440,7 @@ struct SearchView: View {
         switch scope {
         case .tracks:
             List {
-                ForEach(result.tracks) { track in
+                ForEach(Array(result.tracks.enumerated()), id: \.element.id) { index, track in
                     HStack(spacing: 12) {
                         Button {
                             Task { await player.play(track: track, in: result.tracks) }
@@ -476,25 +493,56 @@ struct SearchView: View {
                             addSheetTrack = track
                         }
                     }
+                    .onAppear {
+                        // Auto-load next page when user nears the end of the track list.
+                        if hasMoreTracks && !isLoadingMore && !isSearching && index >= max(0, result.tracks.count - 3) {
+                            Task { await performSearch(reset: false) }
+                        }
+                    }
                 }
 
                 if !result.tracks.isEmpty {
-                    Button {
-                        Task { await performSearch(reset: false) }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isLoadingMore {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("加载更多歌曲")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.appleMusicPink)
+                    Group {
+                        if hasMoreTracks {
+                            Button {
+                                Task { await performSearch(reset: false) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Spacer()
+                                    if isLoadingMore {
+                                        ProgressView().controlSize(.small)
+                                        Text("正在加载更多…")
+                                            .font(.footnote.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("加载更多歌曲")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 10)
                             }
-                            Spacer()
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if !isLoadingMore && !isSearching {
+                                    Task { await performSearch(reset: false) }
+                                }
+                            }
+                        } else {
+                            HStack {
+                                Spacer()
+                                Text("已加载全部歌曲")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                Spacer()
+                            }
+                            .padding(.vertical, 10)
                         }
-                        .padding(.vertical, 6)
                     }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                 }
             }
             .listStyle(.plain)
@@ -602,9 +650,11 @@ struct SearchView: View {
     // MARK: - Search Actions
 
     private func clearResults() {
+        searchDebounceTask?.cancel()
         result = AggregatedSearchResult()
         spotifyPlaylists = []
         currentOffset = 0
+        hasMoreTracks = true
         searched = false
     }
 
@@ -616,16 +666,19 @@ struct SearchView: View {
         UserDefaults.standard.set(list, forKey: "GlassMusic.recentSearches")
     }
 
-    private func performSearch(reset: Bool) async {
+    private func performSearch(reset: Bool, saveHistory: Bool = true) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         if reset {
-            saveRecentQuery(trimmed)
+            if saveHistory {
+                saveRecentQuery(trimmed)
+            }
             isSearching = true
             currentOffset = 0
+            hasMoreTracks = true
         } else {
-            guard !isLoadingMore else { return }
+            guard !isLoadingMore, !isSearching, hasMoreTracks else { return }
             isLoadingMore = true
             currentOffset += 25
         }
@@ -639,6 +692,8 @@ struct SearchView: View {
         // - 国内（或海外尚未绑定 Spotify 时兜底）：纯 Apple Music 国区（强制 country=cn，支持分页加载）
         if activeEngine == .spotify {
             let sp = await spotify.searchAll(trimmed, offset: currentOffset, limit: 25)
+            // Discard stale response if user kept typing.
+            guard query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
             let hasAnySpotifyResult = !sp.tracks.isEmpty || !sp.albums.isEmpty || !sp.artists.isEmpty || !sp.playlists.isEmpty
             if hasAnySpotifyResult || !reset {
                 if reset {
@@ -673,11 +728,15 @@ struct SearchView: View {
                         playlists: []
                     )
                     spotifyPlaylists = sp.playlists
+                    hasMoreTracks = sp.tracks.count >= 20
                 } else {
                     var seen = Set(result.tracks.map(\.id))
+                    var added = 0
                     for t in sp.tracks where seen.insert(t.id).inserted {
                         result.tracks.append(t)
+                        added += 1
                     }
+                    hasMoreTracks = added > 0 && sp.tracks.count >= 15
                 }
                 searched = true
                 return
@@ -685,13 +744,12 @@ struct SearchView: View {
         }
 
         // 国内引擎（或海外未登录 / Spotify 限流兜底）：Apple Music（cn 优先 + 自动 hk/us 容错）
-        if reset {
-            hasMoreAppleMusicResults = true
-        } else if !hasMoreAppleMusicResults {
+        if !reset && !hasMoreTracks {
             searched = true
             return
         }
         let cn = await PublicMetadataService.searchAppleMusicCN(query: trimmed, limit: 25, offset: currentOffset)
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
         let hasAppleResults = !cn.tracks.isEmpty || !cn.albums.isEmpty || !cn.artists.isEmpty
         if hasAppleResults {
             if reset {
@@ -702,7 +760,7 @@ struct SearchView: View {
                     playlists: []
                 )
                 spotifyPlaylists = []
-                hasMoreAppleMusicResults = cn.tracks.count >= 15
+                hasMoreTracks = cn.tracks.count >= 15
             } else {
                 var seen = Set(result.tracks.map(\.id))
                 var added = 0
@@ -710,7 +768,7 @@ struct SearchView: View {
                     result.tracks.append(t)
                     added += 1
                 }
-                hasMoreAppleMusicResults = added > 0
+                hasMoreTracks = added > 0
             }
             searched = true
             return
@@ -718,10 +776,11 @@ struct SearchView: View {
 
         // 第三级终极兜底：若 Spotify 与 Apple Music 均受限流/网络波动返回空，自动切聚合检索（网易云曲库），绝不让热门歌手搜出 0 结果
         let fallback = await AggregatedSearchService.searchAll(query: trimmed, offset: currentOffset)
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
         if reset {
             result = fallback
             spotifyPlaylists = []
-            hasMoreAppleMusicResults = fallback.tracks.count >= 15
+            hasMoreTracks = fallback.tracks.count >= 15
         } else {
             var seen = Set(result.tracks.map(\.id))
             var added = 0
@@ -729,7 +788,7 @@ struct SearchView: View {
                 result.tracks.append(t)
                 added += 1
             }
-            hasMoreAppleMusicResults = added > 0
+            hasMoreTracks = added > 0
         }
         searched = true
     }
