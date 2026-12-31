@@ -715,8 +715,8 @@ struct HomeView: View {
                     return SpotifyNativeHomeSection(
                         id: sec.id,
                         title: sec.title,
-                        isShortcut: sec.isShortcut,
-                        items: dedupedItems
+                        items: dedupedItems,
+                        isShortcut: sec.isShortcut
                     )
                 }
                 ForEach(visibleSections) { section in
