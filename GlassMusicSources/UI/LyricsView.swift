@@ -18,10 +18,6 @@ struct LyricsView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
-
     var body: some View {
         AppleMusicLyricsContent(
             onCloseLyrics: { dismiss() },
@@ -850,10 +846,6 @@ struct AppleMusicLyricRow: View, Equatable {
         )
     }
 
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
@@ -912,10 +904,6 @@ private struct ActiveLyricLineText: View {
 
     @EnvironmentObject private var player: AudioPlayerManager
 
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
-
     var body: some View {
         KaraokeLineCanvasView(
             line: line,
@@ -937,10 +925,6 @@ private struct ScopedIntroInterludeView: View {
     let isPaused: Bool
     @EnvironmentObject private var player: AudioPlayerManager
 
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
-
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
             let now = player.currentTime() + player.lyricsOffset
@@ -959,10 +943,6 @@ private struct ScopedGapInterludeView: View {
     let nextLineTime: TimeInterval
     let isPaused: Bool
     @EnvironmentObject private var player: AudioPlayerManager
-
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.12, paused: isPaused)) { _ in
@@ -984,10 +964,6 @@ private struct ScopedGapInterludeView: View {
 private struct InterludeDotsView: View {
     let progress: Double
     let isActive: Bool
-
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1026,10 +1002,6 @@ struct AppleMusicScrubber: View {
     private var remainingText: String {
         guard duration > 0 else { return "-0:00" }
         return "-" + max(duration - currentTime, 0).mmss
-    }
-
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
     }
 
     var body: some View {
@@ -1115,10 +1087,6 @@ private struct LyricsSearchSheet: View {
     @State private var query = ""
     @State private var options: [LyricsSearchOption] = []
     @State private var isSearching = false
-
-    private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
-    }
 
     var body: some View {
         NavigationStack {
