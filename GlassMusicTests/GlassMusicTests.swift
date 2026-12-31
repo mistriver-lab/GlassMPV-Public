@@ -1442,11 +1442,23 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(10)))
         XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(11)))
 
-        // Third consecutive failure within 300s window trips 120s cooldown
+        // Third consecutive failure within 300s window trips 120s cooldown (tier 1)
         XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(20)))
+        XCTAssertEqual(breaker.currentCooldownSeconds, 120)
         XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(21)))
         XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(139)))
         XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(141)))
+
+        // Post-cooldown relapse escalates to 600s (tier 2) and then 1800s (tier 3)
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(145)))
+        XCTAssertEqual(breaker.currentCooldownSeconds, 600)
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(740)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(746)))
+
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(750)))
+        XCTAssertEqual(breaker.currentCooldownSeconds, 1800)
+        XCTAssertTrue(breaker.isDemoted(now: t0.addingTimeInterval(2540)))
+        XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(2551)))
 
         // Demoted order moves YouTube right behind Bilibili while preserving fallback
         let baseOrder: [AudioService.ResolvedSource] = [.youtube, .bilibili, .netease]
@@ -1459,8 +1471,9 @@ final class GlassMusicTests: XCTestCase {
             baseOrder
         )
 
-        // Success clears demotion immediately
+        // Success clears demotion and resets backoff tier immediately
         breaker.recordSuccess()
+        XCTAssertEqual(breaker.currentCooldownSeconds, 120)
         XCTAssertFalse(breaker.isDemoted(now: t0.addingTimeInterval(30)))
 
         // Failure outside 300s window resets counter to 1 instead of tripping
@@ -1755,16 +1768,28 @@ final class GlassMusicTests: XCTestCase {
             .value: "nope",
         ])!
 
-        let header = YouTubeWebExtractor.buildCookieHeader(
+        let gvHeader = YouTubeWebExtractor.buildCookieHeader(
             from: [ytCookie, gvCookie, expiredCookie, unrelatedCookie],
             for: "rr2---sn-oguelnle.googlevideo.com",
             now: now
         )
-        XCTAssertNotNil(header)
-        XCTAssertTrue(header!.contains("VISITOR_INFO1_LIVE=abc123"))
-        XCTAssertTrue(header!.contains("YSC=xyz789"))
-        XCTAssertFalse(header!.contains("EXPIRED="))
-        XCTAssertFalse(header!.contains("OTHER="))
+        XCTAssertNotNil(gvHeader)
+        // Cross-site youtube.com cookies must NOT be forwarded to googlevideo.com CDN hosts
+        XCTAssertFalse(gvHeader!.contains("VISITOR_INFO1_LIVE="))
+        XCTAssertTrue(gvHeader!.contains("YSC=xyz789"))
+        XCTAssertFalse(gvHeader!.contains("EXPIRED="))
+        XCTAssertFalse(gvHeader!.contains("OTHER="))
+
+        let ytHeader = YouTubeWebExtractor.buildCookieHeader(
+            from: [ytCookie, gvCookie, expiredCookie, unrelatedCookie],
+            for: "m.youtube.com",
+            now: now
+        )
+        XCTAssertNotNil(ytHeader)
+        XCTAssertTrue(ytHeader!.contains("VISITOR_INFO1_LIVE=abc123"))
+        XCTAssertFalse(ytHeader!.contains("YSC="))
+        XCTAssertFalse(ytHeader!.contains("EXPIRED="))
+        XCTAssertFalse(ytHeader!.contains("OTHER="))
     }
 
     func testYouTubePrewarmReuseAvoidsStaleSocketsAfter60Seconds() {

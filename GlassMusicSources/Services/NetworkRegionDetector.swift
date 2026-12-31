@@ -304,10 +304,28 @@ final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
     static let cooldownSeconds: TimeInterval = 120
     static let stableSuccessSeconds: TimeInterval = 15
 
+    /// Progressive backoff for consecutive circuit-breaker trips without an intervening stable playback:
+    /// 2m -> 10m -> 30m so persistent googlevideo -1005 failures stop stalling track switches every 2 minutes.
+    static func cooldownSeconds(forTripCount tripCount: Int) -> TimeInterval {
+        switch max(1, tripCount) {
+        case 1: return cooldownSeconds
+        case 2: return 600
+        default: return 1800
+        }
+    }
+
     private let lock = NSLock()
     private var consecutiveFailures: Int = 0
+    private var consecutiveTrips: Int = 0
     private var lastFailureAt: Date = .distantPast
     private var demotedUntil: Date = .distantPast
+    private var lastAppliedCooldownSeconds: TimeInterval = cooldownSeconds
+
+    var currentCooldownSeconds: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastAppliedCooldownSeconds
+    }
 
     init() {}
 
@@ -316,16 +334,29 @@ final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
     func recordFailure(now: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if now.timeIntervalSince(lastFailureAt) > Self.failureWindowSeconds {
+        let wasDemoted = now < demotedUntil
+        // Allow post-cooldown probe failures to escalate the backoff tier instead of resetting
+        // if the previous cooldown was longer than `failureWindowSeconds` (e.g. 600s -> 1800s).
+        let effectiveWindow = consecutiveTrips > 0
+            ? max(Self.failureWindowSeconds, lastAppliedCooldownSeconds + Self.failureWindowSeconds)
+            : Self.failureWindowSeconds
+        if now.timeIntervalSince(lastFailureAt) > effectiveWindow {
             consecutiveFailures = 1
+            consecutiveTrips = 0
         } else {
             consecutiveFailures += 1
         }
         lastFailureAt = now
         if consecutiveFailures >= Self.failureThreshold {
-            let wasDemoted = now < demotedUntil
-            demotedUntil = now.addingTimeInterval(Self.cooldownSeconds)
-            return !wasDemoted
+            if !wasDemoted {
+                consecutiveTrips += 1
+                let duration = Self.cooldownSeconds(forTripCount: consecutiveTrips)
+                lastAppliedCooldownSeconds = duration
+                demotedUntil = now.addingTimeInterval(duration)
+                return true
+            }
+            demotedUntil = now.addingTimeInterval(lastAppliedCooldownSeconds)
+            return false
         }
         return false
     }
@@ -334,8 +365,10 @@ final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         consecutiveFailures = 0
+        consecutiveTrips = 0
         lastFailureAt = .distantPast
         demotedUntil = .distantPast
+        lastAppliedCooldownSeconds = Self.cooldownSeconds
     }
 
     func reset() {

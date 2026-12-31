@@ -436,20 +436,20 @@ final class YouTubeWebExtractor: NSObject {
         }
     }
 
-    /// Builds a `Cookie` header from WKWebView cookies relevant to YouTube / GoogleVideo playback,
-    /// filtering out expired cookies and unrelated domains so AVPlayer inherits the WebKit session.
+    /// Builds a `Cookie` header from WKWebView cookies strictly matching the target stream host
+    /// (RFC 6265 domain-match), avoiding cross-site `youtube.com` login cookies on `googlevideo.com` CDN requests.
     nonisolated static func buildCookieHeader(from cookies: [HTTPCookie], for host: String?, now: Date = Date()) -> String? {
-        let targetHost = (host ?? "").lowercased()
+        let targetHost = (host ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !targetHost.isEmpty else { return nil }
         var pairs: [String] = []
         var seenNames = Set<String>()
         for cookie in cookies {
             if let exp = cookie.expiresDate, exp <= now { continue }
             let domain = cookie.domain.lowercased()
             let cleanDomain = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
-            let isYouTubeDomain = cleanDomain == "youtube.com" || cleanDomain.hasSuffix(".youtube.com")
-                || cleanDomain == "googlevideo.com" || cleanDomain.hasSuffix(".googlevideo.com")
-            let matchesTarget = !targetHost.isEmpty && (targetHost == cleanDomain || targetHost.hasSuffix(".\(cleanDomain)"))
-            guard isYouTubeDomain || matchesTarget else { continue }
+            guard !cleanDomain.isEmpty else { continue }
+            let matchesTarget = targetHost == cleanDomain || targetHost.hasSuffix(".\(cleanDomain)")
+            guard matchesTarget else { continue }
             guard !cookie.name.isEmpty, seenNames.insert(cookie.name).inserted else { continue }
             pairs.append("\(cookie.name)=\(cookie.value)")
         }

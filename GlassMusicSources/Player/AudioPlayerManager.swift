@@ -1868,7 +1868,8 @@ final class AudioPlayerManager: ObservableObject {
             }
             NetworkRegionStore.shared.triggerOverseasRecheckIfNeeded(reason: reason)
             if YouTubeStreamCircuitBreaker.shared.recordFailure() {
-                await AppLogger.shared.log(.audio, "YouTube stream circuit breaker tripped (consecutive failures >= \(YouTubeStreamCircuitBreaker.failureThreshold)) — demoting YouTube behind Bilibili for \(Int(YouTubeStreamCircuitBreaker.cooldownSeconds))s")
+                let cooldown = Int(YouTubeStreamCircuitBreaker.shared.currentCooldownSeconds)
+                await AppLogger.shared.log(.audio, "YouTube stream circuit breaker tripped (consecutive failures >= \(YouTubeStreamCircuitBreaker.failureThreshold)) — demoting YouTube behind Bilibili for \(cooldown)s")
             }
         }
         if allowAutoFallback && source == .local {

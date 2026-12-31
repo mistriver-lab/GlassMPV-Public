@@ -111,7 +111,6 @@ struct HomeView: View {
     @State private var extensionChangeDebounceTask: Task<Void, Never>?
     @State private var loadGeneration: Int = 0
     @State private var lastLoadedAt: [HomeRecommendationSource: Date] = [:]
-    @Namespace private var homeSourceNamespace
 
     private var activeSource: HomeRecommendationSource {
         homeLayout.recommendationSource
@@ -231,59 +230,59 @@ struct HomeView: View {
                     .accessibilityLabel("自定义首页")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
-                        } label: {
-                            if isLoading {
-                                ProgressView()
-                                    .tint(.primary)
-                                    .scaleEffect(0.82)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                            }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        scheduleLoad(forceRefresh: true, trigger: "toolbar_button")
+                    } label: {
+                        if isLoading {
+                            ProgressView()
+                                .tint(.primary)
+                                .scaleEffect(0.82)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
                         }
-                        .disabled(isLoading)
-                        .contextMenu {
-                            Button {
-                                scheduleLoad(forceRefresh: true, trigger: "toolbar_menu_refresh")
-                            } label: {
-                                Label("刷新当前首页", systemImage: "arrow.clockwise")
-                            }
-                            if let loginPlatform = activeSourceLoginPlatform {
-                                if isSignedIn(for: activeSource) {
-                                    Button {
-                                        Task { await syncAccountForHomePlatform(loginPlatform) }
-                                    } label: {
-                                        Label("同步\(activeSource.shortLabel)歌单与红心", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(isLoading)
+                    .contextMenu {
+                        Button {
+                            scheduleLoad(forceRefresh: true, trigger: "toolbar_menu_refresh")
+                        } label: {
+                            Label("刷新当前首页", systemImage: "arrow.clockwise")
+                        }
+                        if let loginPlatform = activeSourceLoginPlatform {
+                            if isSignedIn(for: activeSource) {
+                                Button {
+                                    Task { await syncAccountForHomePlatform(loginPlatform) }
+                                } label: {
+                                    Label("同步\(activeSource.shortLabel)歌单与红心", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                            } else {
+                                Button {
+                                    if activeSource == .spotify {
+                                        showSpotifyLogin = true
+                                    } else {
+                                        activeLoginPlatform = loginPlatform
                                     }
-                                } else {
-                                    Button {
-                                        if activeSource == .spotify {
-                                            showSpotifyLogin = true
-                                        } else {
-                                            activeLoginPlatform = loginPlatform
-                                        }
-                                    } label: {
-                                        Label("绑定\(activeSource.shortLabel)账号", systemImage: "person.badge.plus")
-                                    }
+                                } label: {
+                                    Label("绑定\(activeSource.shortLabel)账号", systemImage: "person.badge.plus")
                                 }
                             }
                         }
-                        .accessibilityLabel("刷新首页（长按可同步歌单）")
-
-                        NavigationLink {
-                            SettingsView()
-                        } label: {
-                            Image(systemName: "person.crop.circle.fill")
-                                .font(.system(size: 20))
-                                .foregroundStyle(.primary)
-                        }
-                        .accessibilityLabel("个人中心与设置")
                     }
+                    .accessibilityLabel("刷新首页（长按可同步歌单）")
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel("个人中心与设置")
                 }
             }
             .task {
@@ -585,7 +584,7 @@ struct HomeView: View {
 
     private var homeSourceSwitcherBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 ForEach(visibleHomeSources) { source in
                     let isSel = activeSource == source
                     Button {
@@ -595,28 +594,37 @@ struct HomeView: View {
                             homeLayout.recommendationSource = source
                         }
                     } label: {
-                        Text(source.shortLabel)
-                            .font(.subheadline.weight(isSel ? .semibold : .medium))
-                            .foregroundStyle(isSel ? Color.contrastOnAccent : Color.primary.opacity(0.76))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background {
-                                if isSel {
+                        if isSel {
+                            Text(source.shortLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(Color.contrastOnAccent)
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 8)
+                                .background(
                                     Capsule(style: .continuous)
                                         .fill(Color.appleMusicPink)
-                                        .matchedGeometryEffect(id: "activeHomeSourcePill", in: homeSourceNamespace)
                                         .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                                }
-                            }
-                            .contentShape(Capsule())
+                                )
+                                .contentShape(Capsule())
+                        } else {
+                            Text(source.shortLabel)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(Color.primary.opacity(0.84))
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 8)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .contentShape(Capsule())
+                        }
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.96))
                 }
             }
-            .padding(4)
-            .glassEffect(.regular.interactive(), in: .capsule)
             .padding(.horizontal, 20)
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
         }
         .onAppear {
             if let first = visibleHomeSources.first, !visibleHomeSources.contains(homeLayout.recommendationSource) {
