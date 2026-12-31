@@ -82,8 +82,8 @@ enum AppAccentPreset: String, CaseIterable, Identifiable {
 @MainActor
 final class AppAppearanceStore: ObservableObject {
     static let shared = AppAppearanceStore()
-    static let colorSchemeKey = "GlassMusic.appearance.colorSchemeMode"
-    static let accentPresetKey = "GlassMusic.appearance.accentPreset"
+    nonisolated static let colorSchemeKey = "GlassMusic.appearance.colorSchemeMode"
+    nonisolated static let accentPresetKey = "GlassMusic.appearance.accentPreset"
 
     @Published var colorSchemeMode: AppColorSchemeMode {
         didSet {
