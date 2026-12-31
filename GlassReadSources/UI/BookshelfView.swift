@@ -1069,7 +1069,7 @@ public struct BookshelfView: View {
                     }
                 }
             } catch {
-                ReadLog.warn(.cache, "批量缓存跳过《\(entry.book.cleanDisplayName)》", detail: error.localizedDescription)
+                ReadLog.warn(.network, "批量缓存跳过《\(entry.book.cleanDisplayName)》", detail: error.localizedDescription)
             }
         }
         GlassHaptics.success()
