@@ -8,9 +8,11 @@ public struct ReaderView: View {
     @ObservedObject public var configStore: SourceConfigStore
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var ttsService = TTSPlayerService.shared
+    @ObservedObject private var bookmarkStore = ReaderBookmarkStore.shared
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var systemColorScheme
 
     @State private var activeBook: BookItem
     @State private var chapters: [ChapterItem] = []
@@ -40,6 +42,10 @@ public struct ReaderView: View {
     @State private var activeCommentURL: URL?
     @State private var syncToast: String?
     @State private var cloudSyncTask: Task<Void, Never>?
+    @State private var adjacentRepaginateTask: Task<Void, Never>?
+    @State private var eyeRestTask: Task<Void, Never>?
+    @State private var showEyeRestBanner = false
+    @State private var volumeTurner = VolumeButtonPageTurner()
     @State private var lastCloudSyncHint: String = ""
 
     public init(
@@ -130,16 +136,62 @@ public struct ReaderView: View {
                         }
                     )
                     .ignoresSafeArea()
+                    .allowsHitTesting(!showAppearance)
+                }
+
+                if settingsStore.settings.warmFilterOverlayOpacity > 0 {
+                    Color(red: 1.0, green: 0.72, blue: 0.34)
+                        .opacity(settingsStore.settings.warmFilterOverlayOpacity)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .zIndex(10)
                 }
 
                 if settingsStore.settings.extraLowLightDimOpacity > 0 {
                     Color.black.opacity(settingsStore.settings.extraLowLightDimOpacity)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
+                        .zIndex(11)
+                }
+
+                if showEyeRestBanner {
+                    VStack {
+                        HStack(spacing: 10) {
+                            Image(systemName: "eye.circle.fill")
+                                .foregroundStyle(.green)
+                            Text("已连续阅读 \(settingsStore.settings.eyeRestReminderMinutes) 分钟，远眺 20 秒护眼")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button("切听书") {
+                                withAnimation { showEyeRestBanner = false }
+                                if !ttsService.isActive { toggleTTSReading() }
+                                restartEyeRestTimer()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            Button("知道了") {
+                                withAnimation { showEyeRestBanner = false }
+                                restartEyeRestTimer()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(.black.opacity(0.82), in: Capsule())
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        Spacer()
+                    }
+                    .zIndex(25)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if showHUD && !showAppearance {
                     hudOverlay
+                        .zIndex(15)
                         .transition(.opacity)
                 }
 
@@ -152,13 +204,17 @@ public struct ReaderView: View {
                                     showAppearance = false
                                 }
                             }
-                        ReaderAppearanceDock(settingsStore: settingsStore) {
+                        ReaderAppearanceDock(
+                            settingsStore: settingsStore,
+                            bottomSafeArea: geo.safeAreaInsets.bottom
+                        ) {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 showAppearance = false
                             }
                         }
                     }
                     .ignoresSafeArea(edges: .bottom)
+                    .zIndex(20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -207,7 +263,20 @@ public struct ReaderView: View {
             }
             .onAppear {
                 updateGeometry(size: geo.size, insets: geo.safeAreaInsets)
+                syncThemeWithSystemAppearanceIfNeeded()
                 applyReaderDisplayEnvironment()
+                configureVolumeButtonPageTurner()
+                restartEyeRestTimer()
+                ReaderDynamicFontDownloader.shared.ensureFontAvailableIfNeeded(for: settingsStore.settings.fontStyle)
+            }
+            .onChange(of: systemColorScheme) { _, _ in
+                syncThemeWithSystemAppearanceIfNeeded()
+            }
+            .onChange(of: ttsService.isActive) { _, _ in
+                configureVolumeButtonPageTurner()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ReaderDynamicFontDownloader.didFinishDownloadingNotification)) { _ in
+                repaginatePreservingOffset()
             }
             .onChange(of: geo.size) { _, newSize in
                 updateGeometry(size: newSize, insets: geo.safeAreaInsets)
@@ -223,6 +292,9 @@ public struct ReaderView: View {
         }
         .onDisappear {
             restoreReaderDisplayEnvironment()
+            volumeTurner.stop()
+            eyeRestTask?.cancel()
+            adjacentRepaginateTask?.cancel()
             cloudSyncTask?.cancel()
             flushCloudProgressSyncImmediately()
             ttsService.onChapterFinished = nil
@@ -231,7 +303,14 @@ public struct ReaderView: View {
             }
         }
         .onChange(of: settingsStore.settings) { oldVal, newVal in
+            if newVal.followSystemAppearance && oldVal.followSystemAppearance != newVal.followSystemAppearance {
+                syncThemeWithSystemAppearanceIfNeeded()
+            }
             applyReaderDisplayEnvironment()
+            configureVolumeButtonPageTurner()
+            if oldVal.eyeRestReminderMinutes != newVal.eyeRestReminderMinutes {
+                restartEyeRestTimer()
+            }
             if oldVal.pageTurnMode != .scroll && newVal.pageTurnMode == .scroll {
                 ensureScrollStreamSeeded(around: currentChapterIndex)
             }
@@ -242,10 +321,26 @@ public struct ReaderView: View {
                 bookTitle: activeBook.cleanDisplayName,
                 chapters: chapters,
                 currentChapterIndex: currentChapterIndex,
-                cachedItemIds: cachedItemIds
-            ) { targetIdx in
-                Task { await switchChapter(to: targetIdx, startAtLastPage: false) }
-            }
+                cachedItemIds: cachedItemIds,
+                bookmarks: bookmarkStore.bookmarks(for: activeBook),
+                onSelectChapter: { targetIdx in
+                    Task { await switchChapter(to: targetIdx, startAtLastPage: false) }
+                },
+                onSelectBookmark: { bm in
+                    Task {
+                        let resolved = ChapterLocator.resolveInitialChapterIndex(
+                            chapters: chapters,
+                            savedItemId: bm.chapterItemId,
+                            savedTitle: bm.chapterTitle,
+                            savedIndex: bm.chapterIndex
+                        )
+                        await loadChapter(at: resolved, targetCharOffset: bm.charOffset, startAtLastPage: false)
+                    }
+                },
+                onDeleteBookmark: { bm in
+                    bookmarkStore.remove(bm)
+                }
+            )
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showTTSSettings) {
@@ -380,7 +475,12 @@ public struct ReaderView: View {
         bodyFont: Font,
         clampedSize: CGFloat
     ) -> some View {
-        if let payload = chapterCache[chIdx] ?? (chIdx == currentChapterIndex ? currentPayload : nil) {
+        if let rawPayload = chapterCache[chIdx] ?? (chIdx == currentChapterIndex ? currentPayload : nil) {
+            let payload = ReaderContentPurifier.purify(
+                payload: rawPayload,
+                purifyEnabled: settingsStore.settings.purifyContentEnabled,
+                traditionalChinese: settingsStore.settings.traditionalChineseEnabled
+            )
             VStack(alignment: .leading, spacing: settingsStore.settings.paragraphSpacing) {
                 Text(payload.title)
                     .font(titleFont)
@@ -528,6 +628,13 @@ public struct ReaderView: View {
                             .background(Color.orange.opacity(0.15), in: Capsule())
                             .foregroundStyle(.orange)
                     }
+                }
+                Button {
+                    toggleCurrentPageBookmark()
+                } label: {
+                    Image(systemName: isCurrentPageBookmarked ? "bookmark.circle.fill" : "bookmark.circle")
+                        .font(.title3)
+                        .foregroundStyle(isCurrentPageBookmarked ? .orange : .primary)
                 }
                 Button {
                     if bookshelfStore.isInShelf(activeBook) {
@@ -1114,14 +1221,113 @@ public struct ReaderView: View {
 
     private func applyReaderDisplayEnvironment() {
         UIApplication.shared.isIdleTimerDisabled = settingsStore.settings.keepScreenAwake
-        if !settingsStore.settings.followSystemBrightness {
+        let currentBrightness = activeWindowScreen?.brightness ?? 0.5
+        if let targetHardware = settingsStore.settings.resolvedHardwareBrightness(currentSystemBrightness: currentBrightness) {
             if savedSystemBrightness == nil {
-                savedSystemBrightness = activeWindowScreen?.brightness
+                savedSystemBrightness = currentBrightness
             }
-            activeWindowScreen?.brightness = ReaderSettings.clampedBrightness(settingsStore.settings.customBrightness)
+            activeWindowScreen?.brightness = targetHardware
         } else if let original = savedSystemBrightness {
             activeWindowScreen?.brightness = original
             savedSystemBrightness = nil
+        }
+    }
+
+    private func syncThemeWithSystemAppearanceIfNeeded() {
+        guard settingsStore.settings.followSystemAppearance else { return }
+        let target = settingsStore.settings.resolvedTheme(for: systemColorScheme)
+        if settingsStore.settings.theme != target {
+            settingsStore.settings.theme = target
+        }
+    }
+
+    private func restartEyeRestTimer() {
+        eyeRestTask?.cancel()
+        let mins = settingsStore.settings.eyeRestReminderMinutes
+        guard mins > 0 else {
+            showEyeRestBanner = false
+            return
+        }
+        eyeRestTask = Task {
+            try? await Task.sleep(for: .seconds(mins * 60))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showEyeRestBanner = true
+            }
+        }
+    }
+
+    private var currentCharOffset: Int {
+        pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
+    }
+
+    private var isCurrentPageBookmarked: Bool {
+        bookmarkStore.matchingBookmark(
+            for: activeBook,
+            chapterIndex: currentChapterIndex,
+            charOffset: currentCharOffset
+        ) != nil
+    }
+
+    private func toggleCurrentPageBookmark() {
+        guard chapters.indices.contains(currentChapterIndex) else { return }
+        let chapter = chapters[currentChapterIndex]
+        let excerpt: String
+        if pages.indices.contains(currentPageIndex) {
+            excerpt = pages[currentPageIndex].attributedText.string
+        } else {
+            excerpt = currentPayload?.paragraphs.first?.text ?? chapter.title
+        }
+        let added = bookmarkStore.toggleBookmark(
+            book: activeBook,
+            chapterIndex: currentChapterIndex,
+            chapterItemId: chapter.itemId,
+            chapterTitle: chapter.title,
+            charOffset: currentCharOffset,
+            excerpt: excerpt
+        )
+        showToast(added ? "已添加书签" : "已移除书签")
+    }
+
+    private func configureVolumeButtonPageTurner() {
+        let shouldEnable = settingsStore.settings.volumeKeyPageTurnEnabled
+            && settingsStore.settings.pageTurnMode != .scroll
+            && !ttsService.isActive
+        if shouldEnable {
+            volumeTurner.onVolumeUp = {
+                stepPageFromHardwareKey(delta: -1)
+            }
+            volumeTurner.onVolumeDown = {
+                stepPageFromHardwareKey(delta: 1)
+            }
+            volumeTurner.start()
+        } else {
+            volumeTurner.stop()
+        }
+    }
+
+    private func stepPageFromHardwareKey(delta: Int) {
+        guard !pages.isEmpty else { return }
+        let next = currentPageIndex + delta
+        if next < 0 {
+            Task {
+                if let prevIdx = ReaderChapterWindowNavigator.previousReadableIndex(before: currentChapterIndex, in: chapters) {
+                    await switchChapter(to: prevIdx, startAtLastPage: true)
+                } else {
+                    showToast("已经是第一章了")
+                }
+            }
+        } else if next >= pages.count {
+            Task {
+                if let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: currentChapterIndex, in: chapters) {
+                    await switchChapter(to: nextIdx, startAtLastPage: false)
+                } else {
+                    showToast("已经是最后一章了")
+                }
+            }
+        } else {
+            currentPageIndex = next
+            persistReadingProgress()
         }
     }
 
@@ -1176,26 +1382,34 @@ public struct ReaderView: View {
         chapterPagesCache.removeAll()
         chapterPagesCache[currentChapterIndex] = newPages
 
-        // Keep adjacent 3-chapter deck slices synchronized with the new typography/layout metrics.
-        let adjacentIndices = [
-            ReaderChapterWindowNavigator.previousReadableIndex(before: currentChapterIndex, in: chapters),
-            ReaderChapterWindowNavigator.nextReadableIndex(after: currentChapterIndex, in: chapters)
-        ].compactMap { $0 }
-        for adjIdx in adjacentIndices {
-            if let adjPayload = chapterCache[adjIdx] {
-                chapterPagesCache[adjIdx] = TextPaginationEngine.paginate(
-                    payload: adjPayload,
-                    chapterIndex: adjIdx,
-                    metrics: metrics,
-                    settings: currentSettings,
-                    revision: UUID()
-                )
-            }
-        }
-
         paginationRevision = revision
         pages = newPages
         currentPageIndex = TextPaginationEngine.pageIndex(forCharOffset: oldOffset, in: newPages)
+
+        // Debounce adjacent 3-chapter deck repagination so dragging font/spacing sliders stays 60/120fps smooth.
+        adjacentRepaginateTask?.cancel()
+        let centerChapter = currentChapterIndex
+        let adjacentIndices = [
+            ReaderChapterWindowNavigator.previousReadableIndex(before: centerChapter, in: chapters),
+            ReaderChapterWindowNavigator.nextReadableIndex(after: centerChapter, in: chapters)
+        ].compactMap { $0 }
+        adjacentRepaginateTask = Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, currentChapterIndex == centerChapter else { return }
+            let latestMetrics = currentLayoutMetrics
+            let latestSettings = settingsStore.settings
+            for adjIdx in adjacentIndices {
+                if let adjPayload = chapterCache[adjIdx] {
+                    chapterPagesCache[adjIdx] = TextPaginationEngine.paginate(
+                        payload: adjPayload,
+                        chapterIndex: adjIdx,
+                        metrics: latestMetrics,
+                        settings: latestSettings,
+                        revision: UUID()
+                    )
+                }
+            }
+        }
     }
 
     private func prefetchAdjacentChapters(around index: Int) {
@@ -1352,8 +1566,8 @@ public struct ReaderView: View {
             )
             if res.succeeded {
                 hints.append("番茄已回写")
-            } else if hints.isEmpty {
-                hints.append("已本地+iCloud保存")
+            } else {
+                hints.append(res.statusSummary)
             }
         }
         if !hints.isEmpty {

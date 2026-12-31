@@ -6,9 +6,13 @@ public struct ReaderCatalogSheet: View {
     public let chapters: [ChapterItem]
     public let currentChapterIndex: Int
     public let cachedItemIds: Set<String>
+    public let bookmarks: [ReaderBookmark]
     public let onSelectChapter: (Int) -> Void
+    public let onSelectBookmark: ((ReaderBookmark) -> Void)?
+    public let onDeleteBookmark: ((ReaderBookmark) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab: Int = 0
     @State private var reversed = false
     @State private var searchText = ""
 
@@ -17,13 +21,19 @@ public struct ReaderCatalogSheet: View {
         chapters: [ChapterItem],
         currentChapterIndex: Int,
         cachedItemIds: Set<String> = [],
-        onSelectChapter: @escaping (Int) -> Void
+        bookmarks: [ReaderBookmark] = [],
+        onSelectChapter: @escaping (Int) -> Void,
+        onSelectBookmark: ((ReaderBookmark) -> Void)? = nil,
+        onDeleteBookmark: ((ReaderBookmark) -> Void)? = nil
     ) {
         self.bookTitle = bookTitle
         self.chapters = chapters
         self.currentChapterIndex = currentChapterIndex
         self.cachedItemIds = cachedItemIds
+        self.bookmarks = bookmarks
         self.onSelectChapter = onSelectChapter
+        self.onSelectBookmark = onSelectBookmark
+        self.onDeleteBookmark = onDeleteBookmark
     }
 
     private var filteredChapters: [ChapterItem] {
@@ -33,69 +43,140 @@ public struct ReaderCatalogSheet: View {
 
     public var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(filteredChapters) { chapter in
-                        Button {
-                            if !chapter.isVolume {
-                                onSelectChapter(chapter.index)
-                                dismiss()
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(chapter.title)
-                                    .font(chapter.isVolume ? .subheadline.weight(.semibold) : .body)
-                                    .foregroundStyle(
-                                        chapter.index == currentChapterIndex
-                                            ? Color.accentColor
-                                            : (chapter.isVolume ? .secondary : .primary)
-                                    )
-                                    .lineLimit(1)
-                                Spacer()
-                                if cachedItemIds.contains(chapter.itemId) {
-                                    Text("已缓存")
-                                        .font(.caption2)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Color.green.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(.green)
-                                }
-                                if chapter.index == currentChapterIndex {
-                                    Text("当前")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                        .id(chapter.index)
-                    }
+            VStack(spacing: 0) {
+                Picker("视图", selection: $selectedTab) {
+                    Text("目录 (\(chapters.count))").tag(0)
+                    Text("书签 (\(bookmarks.count))").tag(1)
                 }
-                .listStyle(.plain)
-                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节名或章号")
-                .onAppear {
-                    proxy.scrollTo(currentChapterIndex, anchor: .center)
-                }
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        Button(reversed ? "正序" : "倒序") {
-                            reversed.toggle()
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
+                if selectedTab == 0 {
+                    ScrollViewReader { proxy in
+                        List {
+                            ForEach(filteredChapters) { chapter in
+                                Button {
+                                    if !chapter.isVolume {
+                                        onSelectChapter(chapter.index)
+                                        dismiss()
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(chapter.title)
+                                            .font(chapter.isVolume ? .subheadline.weight(.semibold) : .body)
+                                            .foregroundStyle(
+                                                chapter.index == currentChapterIndex
+                                                    ? Color.accentColor
+                                                    : (chapter.isVolume ? .secondary : .primary)
+                                            )
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if cachedItemIds.contains(chapter.itemId) {
+                                            Text("已缓存")
+                                                .font(.caption2)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color.green.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(.green)
+                                        }
+                                        if chapter.index == currentChapterIndex {
+                                            Text("当前")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                }
+                                .id(chapter.index)
+                            }
                         }
-                        Button("定位当前") {
-                            searchText = ""
-                            withAnimation {
-                                proxy.scrollTo(currentChapterIndex, anchor: .center)
+                        .listStyle(.plain)
+                        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节名或章号")
+                        .onAppear {
+                            proxy.scrollTo(currentChapterIndex, anchor: .center)
+                        }
+                        .toolbar {
+                            ToolbarItemGroup(placement: .topBarLeading) {
+                                Button(reversed ? "正序" : "倒序") {
+                                    reversed.toggle()
+                                }
+                                Button("定位当前") {
+                                    searchText = ""
+                                    withAnimation {
+                                        proxy.scrollTo(currentChapterIndex, anchor: .center)
+                                    }
+                                }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("关闭") { dismiss() }
                             }
                         }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("关闭") { dismiss() }
+                } else {
+                    if bookmarks.isEmpty {
+                        VStack(spacing: 10) {
+                            Spacer()
+                            Image(systemName: "bookmark.slash")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.secondary)
+                            Text("本书还没有书签")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("在阅读页轻点屏幕中央，点击右上角书签图标即可添加")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                        }
+                        .padding()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("关闭") { dismiss() }
+                            }
+                        }
+                    } else {
+                        List {
+                            ForEach(bookmarks) { bm in
+                                Button {
+                                    onSelectBookmark?(bm)
+                                    dismiss()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(bm.chapterTitle)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(bm.excerpt)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                        Text(bm.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.vertical, 3)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        onDeleteBookmark?(bm)
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("关闭") { dismiss() }
+                            }
+                        }
                     }
                 }
             }
-            .navigationTitle("\(bookTitle) · 共 \(chapters.count) 章")
+            .navigationTitle("\(bookTitle)")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
@@ -103,15 +184,19 @@ public struct ReaderCatalogSheet: View {
 
 public struct ReaderAppearanceDock: View {
     @ObservedObject public var settingsStore: ReaderSettingsStore
+    @ObservedObject private var fontDownloader = ReaderDynamicFontDownloader.shared
+    public let bottomSafeArea: CGFloat
     public let onClose: () -> Void
 
     @State private var showMoreOptions = false
 
     public init(
         settingsStore: ReaderSettingsStore,
+        bottomSafeArea: CGFloat = 0,
         onClose: @escaping () -> Void
     ) {
         self.settingsStore = settingsStore
+        self.bottomSafeArea = bottomSafeArea
         self.onClose = onClose
     }
 
@@ -154,39 +239,76 @@ public struct ReaderAppearanceDock: View {
                     .font(.subheadline.weight(.semibold))
             }
 
-            // Brightness control row (independent reader brightness + follow system)
-            HStack(spacing: 10) {
-                Image(systemName: "sun.min")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Slider(
-                    value: Binding(
-                        get: { settingsStore.settings.customBrightness },
-                        set: { newVal in
-                            settingsStore.settings.followSystemBrightness = false
-                            settingsStore.settings.customBrightness = ReaderSettings.clampedBrightness(newVal)
-                        }
-                    ),
-                    in: ReaderSettings.minBrightness...ReaderSettings.maxBrightness
-                )
-                Image(systemName: "sun.max")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // Brightness & OLED Anti-Flicker (DC-like white-point reduction) control
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sun.min")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if settingsStore.settings.oledAntiFlickerEnabled {
+                        // In OLED anti-flicker mode, slider directly controls software white-point dimming (inverse feel: right = brighter)
+                        Slider(
+                            value: Binding(
+                                get: { 1.0 - settingsStore.settings.oledWhitePointReduction },
+                                set: { newVal in
+                                    settingsStore.settings.oledWhitePointReduction = min(0.75, max(0.0, 1.0 - newVal))
+                                }
+                            ),
+                            in: 0.25...1.0
+                        )
+                    } else {
+                        Slider(
+                            value: Binding(
+                                get: { settingsStore.settings.customBrightness },
+                                set: { newVal in
+                                    settingsStore.settings.followSystemBrightness = false
+                                    settingsStore.settings.customBrightness = ReaderSettings.clampedBrightness(newVal)
+                                }
+                            ),
+                            in: ReaderSettings.minBrightness...ReaderSettings.maxBrightness
+                        )
+                    }
+                    Image(systemName: "sun.max")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                Button {
-                    settingsStore.settings.followSystemBrightness.toggle()
-                } label: {
-                    Text(settingsStore.settings.followSystemBrightness ? "跟随系统" : "独立亮度")
-                        .font(.caption2.weight(.medium))
+                    Button {
+                        if settingsStore.settings.oledAntiFlickerEnabled {
+                            settingsStore.settings.oledAntiFlickerEnabled = false
+                        } else {
+                            settingsStore.settings.applyOLEDEyeCarePreset(isDarkEnvironment: settingsStore.settings.theme.isDark)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "eye.fill")
+                                .font(.caption2)
+                            Text(settingsStore.settings.oledAntiFlickerEnabled ? "OLED护眼开" : "OLED护眼")
+                                .font(.caption2.weight(.semibold))
+                        }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(
-                            settingsStore.settings.followSystemBrightness ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12),
+                            settingsStore.settings.oledAntiFlickerEnabled ? Color.green.opacity(0.20) : Color.secondary.opacity(0.12),
                             in: Capsule()
                         )
-                        .foregroundStyle(settingsStore.settings.followSystemBrightness ? Color.accentColor : .secondary)
+                        .foregroundStyle(settingsStore.settings.oledAntiFlickerEnabled ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                if settingsStore.settings.oledAntiFlickerEnabled {
+                    HStack(spacing: 8) {
+                        Text("暖光")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $settingsStore.settings.warmColorFilterStrength, in: 0...0.35, step: 0.02)
+                            .tint(.orange)
+                        Text("\(Int(round(settingsStore.settings.warmColorFilterStrength * 100)))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, alignment: .trailing)
+                    }
+                }
             }
 
             // Live font size stepper + slider (non-blocking WeRead / Fanqie style)
@@ -246,29 +368,81 @@ public struct ReaderAppearanceDock: View {
                 }
             }
 
-            // Theme swatches
-            HStack(spacing: 10) {
-                ForEach(ReaderTheme.allCases) { theme in
-                    let selected = settingsStore.settings.theme == theme
-                    Button {
-                        settingsStore.settings.theme = theme
-                    } label: {
-                        VStack(spacing: 4) {
-                            Circle()
-                                .fill(theme.backgroundColor)
-                                .frame(width: 32, height: 32)
-                                .overlay(
-                                    Circle()
-                                        .stroke(selected ? Color.accentColor : Color.gray.opacity(0.35), lineWidth: selected ? 2.4 : 1)
-                                )
-                            Text(theme.displayName)
-                                .font(.caption2)
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
+            // Theme swatches (scrollable to include OLED Charcoal & OLED Pure Black)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(ReaderTheme.allCases) { theme in
+                        let selected = settingsStore.settings.theme == theme
+                        Button {
+                            settingsStore.settings.followSystemAppearance = false
+                            settingsStore.settings.theme = theme
+                            if theme.isDark {
+                                settingsStore.settings.preferredNightTheme = theme
+                            } else {
+                                settingsStore.settings.preferredDayTheme = theme
+                            }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Circle()
+                                    .fill(theme.backgroundColor)
+                                    .frame(width: 32, height: 32)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(selected ? Color.accentColor : Color.gray.opacity(0.35), lineWidth: selected ? 2.4 : 1)
+                                    )
+                                Text(theme.displayName)
+                                    .font(.caption2)
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(minWidth: 48)
+                            .contentShape(Rectangle())
                         }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+            }
+
+            // Font family selector (directly visible in main dock with real font preview + on-demand download)
+            VStack(alignment: .leading, spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ReaderFontStyle.allCases) { style in
+                            let selected = settingsStore.settings.fontStyle == style
+                            let isDownloading = fontDownloader.downloadingStyles.contains(style)
+                            Button {
+                                settingsStore.settings.fontStyle = style
+                                fontDownloader.ensureFontAvailableIfNeeded(for: style)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isDownloading {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                    }
+                                    Text(style.displayName)
+                                        .font(Font(style.uiFont(size: 13, weight: selected ? .semibold : .regular)))
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(
+                                    selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
+                                    in: RoundedRectangle(cornerRadius: 9)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 9))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !fontDownloader.statusHint.isEmpty {
+                    Text(fontDownloader.statusHint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
 
@@ -304,29 +478,6 @@ public struct ReaderAppearanceDock: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 8) {
-                            ForEach(ReaderFontStyle.allCases) { style in
-                                let selected = settingsStore.settings.fontStyle == style
-                                Button {
-                                    settingsStore.settings.fontStyle = style
-                                } label: {
-                                    Text(style.displayName)
-                                        .font(.caption.weight(selected ? .semibold : .regular))
-                                        .frame(maxWidth: .infinity, minHeight: 32)
-                                        .background(
-                                            selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
-                                            in: RoundedRectangle(cornerRadius: 9)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9)
-                                                .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
-                                        )
-                                        .contentShape(RoundedRectangle(cornerRadius: 9))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
                         HStack {
                             Text("行距")
                                 .font(.caption)
@@ -390,6 +541,67 @@ public struct ReaderAppearanceDock: View {
                             }
                         }
 
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("OLED 15 Pro Max 护眼微调")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+
+                            Toggle("OLED 防频闪（锁高硬件亮度+软件降白点）", isOn: $settingsStore.settings.oledAntiFlickerEnabled)
+                                .font(.caption)
+
+                            if settingsStore.settings.oledAntiFlickerEnabled {
+                                HStack {
+                                    Text("硬件下限")
+                                        .font(.caption)
+                                        .frame(width: 54, alignment: .leading)
+                                    Slider(value: $settingsStore.settings.oledHardwareBrightnessFloor, in: 0.35...0.70, step: 0.05)
+                                    Text("\(Int(round(settingsStore.settings.oledHardwareBrightnessFloor * 100)))%")
+                                        .font(.caption.monospacedDigit())
+                                        .frame(width: 34, alignment: .trailing)
+                                }
+                            } else {
+                                HStack {
+                                    Text("暖色温")
+                                        .font(.caption)
+                                        .frame(width: 54, alignment: .leading)
+                                    Slider(value: $settingsStore.settings.warmColorFilterStrength, in: 0...0.35, step: 0.02)
+                                        .tint(.orange)
+                                    Text("\(Int(round(settingsStore.settings.warmColorFilterStrength * 100)))%")
+                                        .font(.caption.monospacedDigit())
+                                        .frame(width: 34, alignment: .trailing)
+                                }
+                            }
+
+                            Toggle("跟随系统深浅色自动切换日/夜间", isOn: $settingsStore.settings.followSystemAppearance)
+                                .font(.caption)
+
+                            HStack {
+                                Text("护眼休息提醒")
+                                    .font(.caption)
+                                Spacer()
+                                ForEach([0, 30, 45, 60], id: \.self) { mins in
+                                    let active = settingsStore.settings.eyeRestReminderMinutes == mins
+                                    Button(mins == 0 ? "关" : "\(mins)分") {
+                                        settingsStore.settings.eyeRestReminderMinutes = mins
+                                    }
+                                    .font(.caption2.weight(active ? .semibold : .regular))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(active ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10), in: Capsule())
+                                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        Toggle("正文智能净化（去重复标题与广告行）", isOn: $settingsStore.settings.purifyContentEnabled)
+                            .font(.caption)
+                        Toggle("繁体中文显示", isOn: $settingsStore.settings.traditionalChineseEnabled)
+                            .font(.caption)
+                        Toggle("音量键翻页（非听书时生效）", isOn: $settingsStore.settings.volumeKeyPageTurnEnabled)
+                            .font(.caption)
                         Toggle("阅读常亮（防自动熄屏）", isOn: $settingsStore.settings.keepScreenAwake)
                             .font(.caption)
                         Toggle("段首缩进两字符", isOn: $settingsStore.settings.firstLineIndent)
@@ -400,12 +612,12 @@ public struct ReaderAppearanceDock: View {
                             .font(.caption)
                     }
                 }
-                .frame(maxHeight: 210)
+                .frame(maxHeight: 240)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
-        .padding(.bottom, 18)
+        .padding(.bottom, max(18, bottomSafeArea + 10))
         .background(
             .ultraThinMaterial,
             in: UnevenRoundedRectangle(
@@ -488,9 +700,10 @@ public struct ReaderAppearanceSheet: View {
                     let selected = settingsStore.settings.fontStyle == style
                     Button {
                         settingsStore.settings.fontStyle = style
+                        ReaderDynamicFontDownloader.shared.ensureFontAvailableIfNeeded(for: style)
                     } label: {
                         Text(style.displayName)
-                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .font(Font(style.uiFont(size: 14, weight: selected ? .semibold : .regular)))
                             .frame(maxWidth: .infinity, minHeight: 38)
                             .background(
                                 selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),

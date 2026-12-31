@@ -203,4 +203,103 @@ def test_m3_three_tier_cache_cover_cache_single_flight_and_keychain_vault():
     assert "testCoverImageCacheStoresReadsAndClearsDiskEntries" in swift_tests
 
 
+def test_typography_fonts_page_turn_animations_and_progress_sync_fixes():
+    settings_code = (GLASSREAD / "Models" / "ReaderSettings.swift").read_text(encoding="utf-8")
+    assert "HiraMinProN-W3" in settings_code
+    assert "HiraginoSans-W3" in settings_code
+    assert "PingFangSC-Light" in settings_code
+    assert "class ReaderDynamicFontDownloader" in settings_code
+    assert "CTFontDescriptorMatchFontDescriptorsWithProgressHandler" in settings_code
+
+    sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
+    assert "bottomSafeArea: CGFloat" in sheets_code
+    assert "ensureFontAvailableIfNeeded(" in sheets_code
+    assert "max(18, bottomSafeArea + 10)" in sheets_code
+
+    host_code = (GLASSREAD / "Reader" / "PageTurnContainerView.swift").read_text(encoding="utf-8")
+    assert "for gesture in pvc.gestureRecognizers where gesture is UITapGestureRecognizer" in host_code
+    assert "isAnimatingPageTurn" in host_code
+    assert "flushDeferredUpdatesAfterAnimation()" in host_code
+    assert "attachCoverDimOverlay(" in host_code
+
+    page_vc_code = (GLASSREAD / "Reader" / "ReaderPageViewController.swift").read_text(encoding="utf-8")
+    assert "class NonBlockingReaderTextView" in page_vc_code
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    assert ".allowsHitTesting(!showAppearance)" in reader_code
+    assert "adjacentRepaginateTask" in reader_code
+    assert "ReaderDynamicFontDownloader.didFinishDownloadingNotification" in reader_code
+
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    assert "fetchRawDataWithFailover(" in dhl_code
+    assert "isDahuilangSuccessResponse(" in dhl_code
+
+    fanqie_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    assert "client.fetchRawDataWithFailover(" in fanqie_code
+    assert "isFanqieSuccessResponse(" in fanqie_code
+
+    shelf_code = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
+    assert "inferredChapterIndex(fromTitle:" in shelf_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testFontStyleCandidatesIncludeGuaranteedIOSBuiltInCJKFonts" in swift_tests
+    assert "testPageTurnHostDisablesBuiltInPageViewControllerTapInCurlAndSlideModes" in swift_tests
+    assert "testCloudProgressMergeAdoptsRemoteTitleProgressWhenLocalOnlyAtChapterZero" in swift_tests
+    assert "testCloudResponseSuccessHelpersAcceptFlexibleCodes" in swift_tests
+    assert "testDahuilangEncodeQueryValueEscapesReservedCharacters" in swift_tests
+
+    search_code = (GLASSREAD / "UI" / "SearchView.swift").read_text(encoding="utf-8")
+    assert "alwaysVisibleSearchBar" in search_code
+    assert "activeSearchTask" in search_code
+    assert "searchImportedSourcesConcurrently(" in search_code
+    assert "切换全源搜索" in search_code
+    assert "searchHistory" in search_code
+
+
+def test_oled_eye_care_purifier_bookmarks_and_volume_turner():
+    settings_code = (GLASSREAD / "Models" / "ReaderSettings.swift").read_text(encoding="utf-8")
+    for marker in [
+        "case oledCharcoal",
+        "case oledPureBlack",
+        "oledAntiFlickerEnabled",
+        "oledHardwareBrightnessFloor",
+        "oledWhitePointReduction",
+        "warmColorFilterStrength",
+        "resolvedHardwareBrightness(",
+        "applyOLEDEyeCarePreset(",
+        "eyeRestReminderMinutes",
+        "purifyContentEnabled",
+        "traditionalChineseEnabled",
+        "volumeKeyPageTurnEnabled",
+    ]:
+        assert marker in settings_code, f"Missing OLED/polish setting: {marker}"
+
+    pagination_code = (GLASSREAD / "Reader" / "TextPaginationEngine.swift").read_text(encoding="utf-8")
+    assert "enum ReaderContentPurifier" in pagination_code
+    assert "CFStringTransform(" in pagination_code
+
+    service_file = GLASSREAD / "Services" / "ReaderBookmarkAndVolumeService.swift"
+    assert service_file.exists()
+    service_code = service_file.read_text(encoding="utf-8")
+    assert "class ReaderBookmarkStore" in service_code
+    assert "class VolumeButtonPageTurner" in service_code
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    assert "warmFilterOverlayOpacity" in reader_code
+    assert "showEyeRestBanner" in reader_code
+    assert "toggleCurrentPageBookmark()" in reader_code
+    assert "configureVolumeButtonPageTurner()" in reader_code
+
+    sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
+    assert "OLED护眼" in sheets_code
+    assert "书签 (" in sheets_code
+    assert "正文智能净化" in sheets_code
+    assert "音量键翻页" in sheets_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testOLEDEyeCarePresetKeepsHardwareFloorAndAppliesSoftwareDimmingAndWarmFilter" in swift_tests
+    assert "testReaderContentPurifierStripsDuplicateTitleAdsAndConvertsTraditionalChinese" in swift_tests
+    assert "testReaderBookmarkStoreTogglesAndPersistsBookmarks" in swift_tests
+
+
 

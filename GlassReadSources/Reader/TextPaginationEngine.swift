@@ -104,6 +104,96 @@ public struct ReaderPageSlice {
     }
 }
 
+/// Purifies noisy web-novel chapter paragraphs (duplicate leading titles, anti-piracy ads, stray whitespace)
+/// and optionally converts Simplified Chinese to Traditional Chinese via native CoreFoundation transform.
+public enum ReaderContentPurifier {
+    private static let noiseLinePatterns: [String] = [
+        "天才一秒记住",
+        "笔趣阁",
+        "请记住本书首发域名",
+        "手机版阅读网址",
+        "最新章节请访问",
+        "求月票",
+        "求推荐票",
+        "求收藏",
+        "本章未完，点击下一页继续阅读",
+        "（本章完）",
+        "PS：求",
+        "Ps：求"
+    ]
+
+    public static func purify(
+        payload: ChapterContentPayload,
+        purifyEnabled: Bool,
+        traditionalChinese: Bool
+    ) -> ChapterContentPayload {
+        guard purifyEnabled || traditionalChinese else { return payload }
+
+        let normalizedTitle = ChapterLocator.normalizeTitle(payload.title)
+        var cleanedParagraphs: [ParagraphBlock] = []
+        cleanedParagraphs.reserveCapacity(payload.paragraphs.count)
+
+        for (idx, block) in payload.paragraphs.enumerated() {
+            var text = block.text
+            if purifyEnabled {
+                text = text
+                    .replacingOccurrences(of: "\u{200B}", with: "")
+                    .replacingOccurrences(of: "\u{FEFF}", with: "")
+                    .replacingOccurrences(of: "\r", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if text.isEmpty && block.godNoteText == nil {
+                    continue
+                }
+                // Drop duplicated chapter title appearing as the first paragraph.
+                if idx == 0, !normalizedTitle.isEmpty, ChapterLocator.normalizeTitle(text) == normalizedTitle {
+                    continue
+                }
+                // Drop obvious piracy/ad boilerplate lines (only short standalone noise lines).
+                if text.count <= 64, noiseLinePatterns.contains(where: { text.contains($0) }) {
+                    continue
+                }
+            }
+
+            var godText = block.godNoteText
+            if traditionalChinese {
+                text = toTraditionalChinese(text)
+                if let g = godText {
+                    godText = toTraditionalChinese(g)
+                }
+            }
+
+            cleanedParagraphs.append(
+                ParagraphBlock(
+                    id: block.id,
+                    text: text,
+                    commentCount: block.commentCount,
+                    commentUrl: block.commentUrl,
+                    godNoteText: godText,
+                    godNoteUrl: block.godNoteUrl
+                )
+            )
+        }
+
+        let finalTitle = traditionalChinese ? toTraditionalChinese(payload.title) : payload.title
+        return ChapterContentPayload(
+            bookId: payload.bookId,
+            itemId: payload.itemId,
+            title: finalTitle,
+            paragraphs: cleanedParagraphs.isEmpty ? payload.paragraphs : cleanedParagraphs,
+            chapterReviewUrl: payload.chapterReviewUrl,
+            rawMessage: payload.rawMessage
+        )
+    }
+
+    public static func toTraditionalChinese(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, "Hans-Hant" as CFString, false)
+        return mutable as String
+    }
+}
+
 @MainActor
 public enum TextPaginationEngine {
     public static let commentLinkScheme = "glassread-comment"
@@ -112,6 +202,11 @@ public enum TextPaginationEngine {
         payload: ChapterContentPayload,
         settings: ReaderSettings
     ) -> NSAttributedString {
+        let effectivePayload = ReaderContentPurifier.purify(
+            payload: payload,
+            purifyEnabled: settings.purifyContentEnabled,
+            traditionalChinese: settings.traditionalChineseEnabled
+        )
         let clampedFontSize = ReaderSettings.clampedFontSize(settings.fontSize)
         let result = NSMutableAttributedString()
         let titleStyle = NSMutableParagraphStyle()
@@ -126,7 +221,7 @@ public enum TextPaginationEngine {
             .foregroundColor: settings.theme.uiTextColor,
             .paragraphStyle: titleStyle
         ]
-        result.append(NSAttributedString(string: payload.title + "\n", attributes: titleAttrs))
+        result.append(NSAttributedString(string: effectivePayload.title + "\n", attributes: titleAttrs))
 
         let bodyFont = settings.fontStyle.uiFont(size: clampedFontSize, weight: .regular)
         let bodyStyle = NSMutableParagraphStyle()
@@ -152,7 +247,7 @@ public enum TextPaginationEngine {
         godStyle.headIndent = 8
         let godFont = UIFont.systemFont(ofSize: max(13, clampedFontSize - 4), weight: .regular)
 
-        for (idx, block) in payload.paragraphs.enumerated() {
+        for (idx, block) in effectivePayload.paragraphs.enumerated() {
             if !block.text.isEmpty {
                 result.append(NSAttributedString(string: block.text, attributes: bodyAttrs))
                 if settings.showParagraphComments, block.commentCount > 0, let urlStr = block.commentUrl,
@@ -167,7 +262,7 @@ public enum TextPaginationEngine {
                     ]
                     result.append(NSAttributedString(string: " [\(countLabel)]", attributes: badgeAttrs))
                 }
-                if idx < payload.paragraphs.count - 1 || block.godNoteText != nil {
+                if idx < effectivePayload.paragraphs.count - 1 || block.godNoteText != nil {
                     result.append(NSAttributedString(string: "\n", attributes: bodyAttrs))
                 }
             }
@@ -183,18 +278,18 @@ public enum TextPaginationEngine {
                    let linkURL = URL(string: "\(commentLinkScheme)://open?u=\(encoded)") {
                     godAttrs[.link] = linkURL
                 }
-                let suffix = idx < payload.paragraphs.count - 1 ? "\n" : ""
+                let suffix = idx < effectivePayload.paragraphs.count - 1 ? "\n" : ""
                 result.append(NSAttributedString(string: "「神评」\(godText)\(suffix)", attributes: godAttrs))
             }
         }
 
-        if payload.paragraphs.isEmpty {
+        if effectivePayload.paragraphs.isEmpty {
             let emptyAttrs: [NSAttributedString.Key: Any] = [
                 .font: bodyFont,
                 .foregroundColor: settings.theme.uiSecondaryColor,
                 .paragraphStyle: bodyStyle
             ]
-            result.append(NSAttributedString(string: payload.rawMessage ?? "本章暂无正文内容，请检查书源登录状态或切换线路。", attributes: emptyAttrs))
+            result.append(NSAttributedString(string: effectivePayload.rawMessage ?? "本章暂无正文内容，请检查书源登录状态或切换线路。", attributes: emptyAttrs))
         }
 
         return result

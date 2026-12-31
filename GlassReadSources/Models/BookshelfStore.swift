@@ -135,7 +135,13 @@ public final class BookshelfStore: ObservableObject {
         for record in records {
             let book = record.book
             let groupName = bookGroupMap[book.bookId] ?? "全部"
-            if let idx = entries.firstIndex(where: { $0.book.bookId == book.bookId && $0.book.source == book.source }) {
+            let matchedIndex = entries.firstIndex(where: { $0.book.bookId == book.bookId && $0.book.source == book.source })
+                ?? entries.firstIndex(where: {
+                    $0.book.bookId == book.bookId
+                        && (Self.normalizedSourceName($0.book.source) == Self.normalizedSourceName(book.source)
+                            || $0.book.cleanDisplayName == book.cleanDisplayName)
+                })
+            if let idx = matchedIndex {
                 entries[idx].book = book
                 if markFromFanqie || book.source == "番茄" {
                     entries[idx].isFromFanqie = true
@@ -248,14 +254,21 @@ public final class BookshelfStore: ObservableObject {
         guard progress.hasMeaningfulProgress else { return false }
 
         let localHasProgress = entry.chapterIndex > 0 || !entry.chapterItemId.isEmpty || entry.charOffset > 0
+        let localOnlyAtInitialChapter = entry.chapterIndex == 0 && entry.charOffset == 0
+        let inferredRemoteIndex = progress.chapterIndex ?? Self.inferredChapterIndex(fromTitle: progress.chapterTitle)
+
         let shouldAdopt: Bool
         if !localHasProgress {
             shouldAdopt = true
         } else if let remoteDate = progress.updatedAt, remoteDate.timeIntervalSince(entry.lastReadAt) > 5 {
             shouldAdopt = true
-        } else if let remoteIdx = progress.chapterIndex, remoteIdx > entry.chapterIndex {
+        } else if let remoteIdx = inferredRemoteIndex, remoteIdx > entry.chapterIndex {
             shouldAdopt = true
         } else if entry.chapterItemId.isEmpty && !progress.chapterItemId.isEmpty {
+            shouldAdopt = true
+        } else if localOnlyAtInitialChapter
+                    && (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
+                    && !progress.chapterTitle.isEmpty {
             shouldAdopt = true
         } else {
             shouldAdopt = false
@@ -264,9 +277,9 @@ public final class BookshelfStore: ObservableObject {
         guard shouldAdopt else { return false }
 
         let chapterChanged = (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
-            || (progress.chapterIndex != nil && progress.chapterIndex != entry.chapterIndex)
+            || (inferredRemoteIndex != nil && inferredRemoteIndex != entry.chapterIndex)
 
-        if let remoteIdx = progress.chapterIndex, remoteIdx >= 0 {
+        if let remoteIdx = inferredRemoteIndex, remoteIdx >= 0 {
             entry.chapterIndex = remoteIdx
         }
         if !progress.chapterItemId.isEmpty {
@@ -285,6 +298,26 @@ public final class BookshelfStore: ObservableObject {
             entry.lastReadAt = remoteDate
         }
         return true
+    }
+
+    private static func normalizedSourceName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("番茄") { return "番茄" }
+        return trimmed
+    }
+
+    /// Best-effort 0-based chapter index extraction from Chinese chapter titles like "第128章 ..." when API omits numeric index.
+    public static func inferredChapterIndex(fromTitle title: String) -> Int? {
+        guard !title.isEmpty else { return nil }
+        let pattern = #"第\s*(\d{1,5})\s*[章回节话]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              let range = Range(match.range(at: 1), in: title),
+              let num = Int(title[range]),
+              num > 0 else {
+            return nil
+        }
+        return num - 1
     }
 
     public var availableGroupNames: [String] {

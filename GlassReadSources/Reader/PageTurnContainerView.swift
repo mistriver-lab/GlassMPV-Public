@@ -94,8 +94,12 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     private var pageViewController: UIPageViewController?
     private var coverTopVC: ReaderPageViewController?
     private var coverUnderVC: ReaderPageViewController?
+    private var coverDimView: UIView?
     private var coverPanDirection: Int = 0 // -1 prev, +1 next
     private var coverPanCrossesChapter: Int = 0 // -1 prev chapter, 0 same, +1 next chapter
+    private var isAnimatingPageTurn: Bool = false
+    private var pendingContentRefresh: Bool = false
+    private var pendingDataSourceReload: Bool = false
 
     private var currentChapterIndex: Int? {
         pages.first?.chapterIndex
@@ -106,6 +110,13 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             return pvc.viewControllers?.first as? ReaderPageViewController
         }
         return coverTopVC
+    }
+
+    var isBuiltInPageViewTapDisabledForTesting: Bool {
+        guard let pvc = pageViewController else { return true }
+        return pvc.gestureRecognizers
+            .compactMap { $0 as? UITapGestureRecognizer }
+            .allSatisfy { !$0.isEnabled }
     }
 
     public init(settings: ReaderSettings) {
@@ -130,6 +141,17 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCoverPan(_:)))
         pan.delegate = self
         view.addGestureRecognizer(pan)
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let pvc = pageViewController {
+            pvc.view.frame = view.bounds
+        }
+        if coverPanDirection == 0 && !isAnimatingPageTurn, let top = coverTopVC {
+            top.view.frame = view.bounds
+            updateCoverShadowPath(for: top.view)
+        }
     }
 
     public func update(
@@ -161,12 +183,22 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         view.backgroundColor = settings.theme.uiBackgroundColor
 
         if modeChanged {
+            isAnimatingPageTurn = false
+            pendingContentRefresh = false
+            pendingDataSourceReload = false
             self.currentIndex = clampedIndex
             rebuildPresentationMode()
         } else if contentChanged {
             self.currentIndex = clampedIndex
-            refreshActivePageInPlace()
+            if isAnimatingPageTurn {
+                pendingContentRefresh = true
+            } else {
+                refreshActivePageInPlace()
+            }
         } else if self.currentIndex != clampedIndex {
+            if isAnimatingPageTurn {
+                return
+            }
             let forward = clampedIndex > self.currentIndex
             self.currentIndex = clampedIndex
             jumpToCurrentPage(animated: false, forward: forward)
@@ -174,9 +206,29 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                   coverPanDirection == 0,
                   let pvc = pageViewController,
                   (settings.pageTurnMode == .curl || settings.pageTurnMode == .slide) {
-            // Refresh dataSource so UIPageViewController immediately sees newly prefetched neighbor chapters.
-            pvc.dataSource = nil
-            pvc.dataSource = self
+            if isAnimatingPageTurn {
+                pendingDataSourceReload = true
+            } else {
+                // Refresh dataSource so UIPageViewController immediately sees newly prefetched neighbor chapters.
+                pvc.dataSource = nil
+                pvc.dataSource = self
+            }
+        }
+    }
+
+    private func flushDeferredUpdatesAfterAnimation() {
+        isAnimatingPageTurn = false
+        if pendingContentRefresh {
+            pendingContentRefresh = false
+            pendingDataSourceReload = false
+            refreshActivePageInPlace()
+        } else if pendingDataSourceReload {
+            pendingDataSourceReload = false
+            if let pvc = pageViewController,
+               (settings.pageTurnMode == .curl || settings.pageTurnMode == .slide) {
+                pvc.dataSource = nil
+                pvc.dataSource = self
+            }
         }
     }
 
@@ -214,6 +266,11 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             pvc.dataSource = self
             pvc.delegate = self
             pvc.view.backgroundColor = settings.theme.uiBackgroundColor
+            // Disable UIPageViewController's built-in tap recognizer so it never double-fires
+            // or cancels our custom tap-zone page-turn animation (especially in .pageCurl mode).
+            for gesture in pvc.gestureRecognizers where gesture is UITapGestureRecognizer {
+                gesture.isEnabled = false
+            }
             addChild(pvc)
             pvc.view.frame = view.bounds
             pvc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -235,11 +292,14 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             child.view.removeFromSuperview()
             child.removeFromParent()
         }
+        coverDimView?.removeFromSuperview()
+        coverDimView = nil
         pageViewController = nil
         coverTopVC = nil
         coverUnderVC = nil
         coverPanDirection = 0
         coverPanCrossesChapter = 0
+        isAnimatingPageTurn = false
     }
 
     private func makePageVC(at index: Int) -> ReaderPageViewController? {
@@ -270,9 +330,28 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
 
     private func applyCoverShadow(to target: UIView) {
         target.layer.shadowColor = UIColor.black.cgColor
-        target.layer.shadowOpacity = 0.22
-        target.layer.shadowOffset = CGSize(width: 4, height: 0)
-        target.layer.shadowRadius = 10
+        target.layer.shadowOpacity = 0.24
+        target.layer.shadowOffset = CGSize(width: 5, height: 0)
+        target.layer.shadowRadius = 12
+        updateCoverShadowPath(for: target)
+    }
+
+    private func updateCoverShadowPath(for target: UIView) {
+        if target.bounds.width > 0 && target.bounds.height > 0 {
+            target.layer.shadowPath = UIBezierPath(rect: target.bounds).cgPath
+        }
+    }
+
+    private func attachCoverDimOverlay(above targetView: UIView, initialAlpha: CGFloat) -> UIView {
+        coverDimView?.removeFromSuperview()
+        let dim = UIView(frame: view.bounds)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        dim.alpha = initialAlpha
+        dim.isUserInteractionEnabled = false
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(dim, aboveSubview: targetView)
+        coverDimView = dim
+        return dim
     }
 
     private func jumpToCurrentPage(animated: Bool, forward: Bool) {
@@ -287,7 +366,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     // MARK: - Configurable Tap Zones (Standard / Fanqie Single-Hand / Left-Hand)
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard coverPanDirection == 0 else { return }
+        guard coverPanDirection == 0, !isAnimatingPageTurn else { return }
         let loc = gesture.location(in: view)
         let action = settings.tapZoneMode.resolveAction(at: loc, in: view.bounds.size)
         switch action {
@@ -301,7 +380,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     }
 
     private func turnPage(delta: Int) {
-        guard !pages.isEmpty else { return }
+        guard !pages.isEmpty, !isAnimatingPageTurn else { return }
         let target = currentIndex + delta
         if target < 0 {
             if let prevEdge = prevChapterLastPage {
@@ -323,15 +402,24 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             }
             return
         }
-        currentIndex = target
-        onPageChanged?(currentIndex)
 
+        currentIndex = target
         if let pvc = pageViewController, let nextVC = makePageVC(at: currentIndex) {
-            pvc.setViewControllers([nextVC], direction: delta > 0 ? .forward : .reverse, animated: true)
+            isAnimatingPageTurn = true
+            let committedIndex = currentIndex
+            pvc.setViewControllers([nextVC], direction: delta > 0 ? .forward : .reverse, animated: true) { [weak self] _ in
+                guard let self else { return }
+                self.flushDeferredUpdatesAfterAnimation()
+                self.onPageChanged?(committedIndex)
+            }
         } else if settings.pageTurnMode == .cover {
-            animateCoverTransition(to: currentIndex, forward: delta > 0)
+            let committedIndex = currentIndex
+            animateCoverTransition(to: currentIndex, forward: delta > 0) { [weak self] in
+                self?.onPageChanged?(committedIndex)
+            }
         } else {
             mountCoverTopPage(at: currentIndex)
+            onPageChanged?(currentIndex)
         }
     }
 
@@ -342,7 +430,9 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     ) {
         let nextVC = makePageVC(for: slice)
         if let pvc = pageViewController {
-            pvc.setViewControllers([nextVC], direction: forward ? .forward : .reverse, animated: true) { _ in
+            isAnimatingPageTurn = true
+            pvc.setViewControllers([nextVC], direction: forward ? .forward : .reverse, animated: true) { [weak self] _ in
+                self?.flushDeferredUpdatesAfterAnimation()
                 completion()
             }
         } else if settings.pageTurnMode == .cover {
@@ -354,12 +444,13 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
 
     // MARK: - Smooth Cover Page Turn (Seamless 3-Chapter Support)
 
-    private func animateCoverTransition(to targetIndex: Int, forward: Bool) {
+    private func animateCoverTransition(to targetIndex: Int, forward: Bool, completion: (() -> Void)? = nil) {
         guard let nextVC = makePageVC(at: targetIndex) else {
             mountCoverTopPage(at: targetIndex)
+            completion?()
             return
         }
-        animateCoverTransition(toViewController: nextVC, forward: forward, completion: nil)
+        animateCoverTransition(toViewController: nextVC, forward: forward, completion: completion)
     }
 
     private func animateCoverTransition(
@@ -371,42 +462,58 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             completion?()
             return
         }
-        let width = view.bounds.width
+        view.layoutIfNeeded()
+        let width = max(view.bounds.width, UIScreen.main.bounds.width)
+        isAnimatingPageTurn = true
+
         addChild(nextVC)
         nextVC.view.frame = view.bounds
         nextVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         applyCoverShadow(to: nextVC.view)
+        applyCoverShadow(to: oldTop.view)
 
         if forward {
             view.insertSubview(nextVC.view, belowSubview: oldTop.view)
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+            let dim = attachCoverDimOverlay(above: nextVC.view, initialAlpha: 1.0)
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
                 oldTop.view.frame.origin.x = -width
+                dim.alpha = 0
             } completion: { [weak self] _ in
+                guard let self else { return }
+                dim.removeFromSuperview()
+                if self.coverDimView === dim { self.coverDimView = nil }
                 oldTop.willMove(toParent: nil)
                 oldTop.view.removeFromSuperview()
                 oldTop.removeFromParent()
                 nextVC.didMove(toParent: self)
-                self?.coverTopVC = nextVC
+                self.coverTopVC = nextVC
+                self.flushDeferredUpdatesAfterAnimation()
                 completion?()
             }
         } else {
+            let dim = attachCoverDimOverlay(above: oldTop.view, initialAlpha: 0.0)
             nextVC.view.frame.origin.x = -width
             view.addSubview(nextVC.view)
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
                 nextVC.view.frame.origin.x = 0
+                dim.alpha = 1.0
             } completion: { [weak self] _ in
+                guard let self else { return }
+                dim.removeFromSuperview()
+                if self.coverDimView === dim { self.coverDimView = nil }
                 oldTop.willMove(toParent: nil)
                 oldTop.view.removeFromSuperview()
                 oldTop.removeFromParent()
                 nextVC.didMove(toParent: self)
-                self?.coverTopVC = nextVC
+                self.coverTopVC = nextVC
+                self.flushDeferredUpdatesAfterAnimation()
                 completion?()
             }
         }
     }
 
     @objc private func handleCoverPan(_ gesture: UIPanGestureRecognizer) {
-        guard settings.pageTurnMode == .cover, let topVC = coverTopVC else { return }
+        guard settings.pageTurnMode == .cover, !isAnimatingPageTurn, let topVC = coverTopVC else { return }
         let translation = gesture.translation(in: view)
         let velocity = gesture.velocity(in: view)
         let width = max(1, view.bounds.width)
@@ -421,42 +528,59 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                     coverPanDirection = 1 // next
                     if currentIndex + 1 < pages.count, let under = makePageVC(at: currentIndex + 1) {
                         mountCoverUnder(under, below: topVC)
+                        _ = attachCoverDimOverlay(above: under.view, initialAlpha: 1.0)
                         coverPanCrossesChapter = 0
                     } else if let nextEdge = nextChapterFirstPage {
-                        mountCoverUnder(makePageVC(for: nextEdge), below: topVC)
+                        let under = makePageVC(for: nextEdge)
+                        mountCoverUnder(under, below: topVC)
+                        _ = attachCoverDimOverlay(above: under.view, initialAlpha: 1.0)
                         coverPanCrossesChapter = 1
                     }
                 } else if translation.x > 4 {
                     coverPanDirection = -1 // prev
                     if currentIndex - 1 >= 0, let prev = makePageVC(at: currentIndex - 1) {
+                        _ = attachCoverDimOverlay(above: topVC.view, initialAlpha: 0.0)
                         mountCoverOverLeft(prev, width: width)
                         coverPanCrossesChapter = 0
                     } else if let prevEdge = prevChapterLastPage {
+                        _ = attachCoverDimOverlay(above: topVC.view, initialAlpha: 0.0)
                         mountCoverOverLeft(makePageVC(for: prevEdge), width: width)
                         coverPanCrossesChapter = -1
                     }
                 }
             }
             if coverPanDirection == 1, coverUnderVC != nil {
-                topVC.view.frame.origin.x = min(0, translation.x)
+                let offsetX = min(0, translation.x)
+                topVC.view.frame.origin.x = offsetX
+                let progress = min(1, max(0, -offsetX / width))
+                coverDimView?.alpha = 1.0 - progress
             } else if coverPanDirection == -1, let prevVC = coverUnderVC {
-                prevVC.view.frame.origin.x = min(0, -width + max(0, translation.x))
+                let offsetX = min(0, -width + max(0, translation.x))
+                prevVC.view.frame.origin.x = offsetX
+                let progress = min(1, max(0, (offsetX + width) / width))
+                coverDimView?.alpha = progress
             }
         case .ended, .cancelled:
             let crossed = coverPanCrossesChapter
             if coverPanDirection == 1 {
                 if let under = coverUnderVC {
-                    let shouldCommit = translation.x < -width * 0.25 || velocity.x < -400
-                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                    let shouldCommit = translation.x < -width * 0.22 || velocity.x < -360
+                    let dim = coverDimView
+                    isAnimatingPageTurn = true
+                    UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
                         topVC.view.frame.origin.x = shouldCommit ? -width : 0
+                        dim?.alpha = shouldCommit ? 0 : 1
                     } completion: { [weak self] _ in
                         guard let self else { return }
+                        dim?.removeFromSuperview()
+                        if self.coverDimView === dim { self.coverDimView = nil }
                         if shouldCommit {
                             topVC.willMove(toParent: nil)
                             topVC.view.removeFromSuperview()
                             topVC.removeFromParent()
                             self.coverTopVC = under
                             self.coverUnderVC = nil
+                            self.flushDeferredUpdatesAfterAnimation()
                             if crossed == 1 {
                                 self.onRequestNextChapter?()
                             } else {
@@ -468,24 +592,31 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             under.view.removeFromSuperview()
                             under.removeFromParent()
                             self.coverUnderVC = nil
+                            self.flushDeferredUpdatesAfterAnimation()
                         }
                     }
-                } else if translation.x < -width * 0.25 {
+                } else if translation.x < -width * 0.22 {
                     onRequestNextChapter?()
                 }
             } else if coverPanDirection == -1 {
                 if let prev = coverUnderVC {
-                    let shouldCommit = translation.x > width * 0.25 || velocity.x > 400
-                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                    let shouldCommit = translation.x > width * 0.22 || velocity.x > 360
+                    let dim = coverDimView
+                    isAnimatingPageTurn = true
+                    UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
                         prev.view.frame.origin.x = shouldCommit ? 0 : -width
+                        dim?.alpha = shouldCommit ? 1 : 0
                     } completion: { [weak self] _ in
                         guard let self else { return }
+                        dim?.removeFromSuperview()
+                        if self.coverDimView === dim { self.coverDimView = nil }
                         if shouldCommit {
                             topVC.willMove(toParent: nil)
                             topVC.view.removeFromSuperview()
                             topVC.removeFromParent()
                             self.coverTopVC = prev
                             self.coverUnderVC = nil
+                            self.flushDeferredUpdatesAfterAnimation()
                             if crossed == -1 {
                                 self.onRequestPrevChapter?()
                             } else {
@@ -497,9 +628,10 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             prev.view.removeFromSuperview()
                             prev.removeFromParent()
                             self.coverUnderVC = nil
+                            self.flushDeferredUpdatesAfterAnimation()
                         }
                     }
-                } else if translation.x > width * 0.25 {
+                } else if translation.x > width * 0.22 {
                     onRequestPrevChapter?()
                 }
             }

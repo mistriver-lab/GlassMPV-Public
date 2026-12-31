@@ -915,4 +915,179 @@ final class GlassReadCoreTests: XCTestCase {
         let after = await coverCache.stats()
         XCTAssertEqual(after.imageCount, 0)
     }
+
+    func testFontStyleCandidatesIncludeGuaranteedIOSBuiltInCJKFonts() {
+        XCTAssertTrue(ReaderFontStyle.songti.candidatePostScriptNames().contains("HiraMinProN-W3"))
+        XCTAssertEqual(ReaderFontStyle.songti.downloadablePostScriptName, "STSongti-SC-Regular")
+        XCTAssertEqual(ReaderFontStyle.kaiti.downloadablePostScriptName, "STKaitiSC-Regular")
+        XCTAssertTrue(ReaderFontStyle.hiragino.candidatePostScriptNames().contains("HiraginoSans-W3"))
+        XCTAssertTrue(ReaderFontStyle.pingfangLight.candidatePostScriptNames().contains("PingFangSC-Light"))
+    }
+
+    @MainActor
+    func testPageTurnHostDisablesBuiltInPageViewControllerTapInCurlAndSlideModes() {
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+        let payload = ChapterContentPayload(
+            bookId: "b_anim",
+            itemId: "c1",
+            title: "翻书动画测试",
+            paragraphs: [ParagraphBlock(id: 0, text: "用于验证仿真与平移模式下内置 Tap 手势已被禁用。")]
+        )
+
+        for mode in [PageTurnMode.curl, PageTurnMode.slide] {
+            var settings = ReaderSettings()
+            settings.pageTurnMode = mode
+            let pages = TextPaginationEngine.paginate(
+                payload: payload,
+                chapterIndex: 0,
+                metrics: metrics,
+                settings: settings
+            )
+            let host = ReaderHostViewController(settings: settings)
+            host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            host.loadViewIfNeeded()
+            host.update(pages: pages, currentIndex: 0, paginationRevision: pages[0].paginationRevision, settings: settings)
+            XCTAssertTrue(host.isBuiltInPageViewTapDisabledForTesting, "Built-in UIPageViewController tap should be disabled in \(mode)")
+        }
+    }
+
+    @MainActor
+    func testCloudProgressMergeAdoptsRemoteTitleProgressWhenLocalOnlyAtChapterZero() {
+        let store = BookshelfStore()
+        let book = BookItem(bookId: "sync_fix_01", name: "同步修复测试", author: "作者", source: "番茄")
+        // Simulate user having just opened chapter 1 locally (index 0, charOffset 0, recent lastReadAt).
+        store.updateProgress(
+            book: book,
+            chapterIndex: 0,
+            chapterItemId: "item_ch1",
+            chapterTitle: "第1章 开篇",
+            charOffset: 0,
+            totalChapters: 300
+        )
+
+        // Cloud returns progress without numeric chapterIndex or updatedAt, only itemId + Chinese title.
+        let remoteProgress = CloudReadingProgress(
+            bookId: "sync_fix_01",
+            source: "番茄",
+            chapterIndex: nil,
+            chapterItemId: "item_ch128",
+            chapterTitle: "第128章 破境",
+            charOffset: 0,
+            totalChapters: 300,
+            updatedAt: nil,
+            origin: "fanqie_history"
+        )
+        XCTAssertEqual(BookshelfStore.inferredChapterIndex(fromTitle: "第128章 破境"), 127)
+
+        let updated = store.mergeCloudRecords([SyncedBookRecord(book: book, progress: remoteProgress)])
+        XCTAssertEqual(updated, 1)
+        let entry = store.entry(for: book)
+        XCTAssertEqual(entry?.chapterIndex, 127)
+        XCTAssertEqual(entry?.chapterItemId, "item_ch128")
+        XCTAssertEqual(entry?.chapterTitle, "第128章 破境")
+        store.removeBook(book)
+    }
+
+    func testCloudResponseSuccessHelpersAcceptFlexibleCodes() {
+        XCTAssertTrue(DahuilangClient.isDahuilangSuccessResponse(["code": 0]))
+        XCTAssertTrue(DahuilangClient.isDahuilangSuccessResponse(["code": 200]))
+        XCTAssertTrue(DahuilangClient.isDahuilangSuccessResponse(["msg": "更新成功"]))
+        XCTAssertFalse(DahuilangClient.isDahuilangSuccessResponse(["code": 500, "msg": "失败"]))
+
+        XCTAssertTrue(FanqieSyncService.isFanqieSuccessResponse(httpStatus: 200, json: ["code": 0]))
+        XCTAssertTrue(FanqieSyncService.isFanqieSuccessResponse(httpStatus: 200, json: ["code": "0"]))
+        XCTAssertFalse(FanqieSyncService.isFanqieSuccessResponse(httpStatus: 401, json: ["code": 0]))
+    }
+
+    func testDahuilangEncodeQueryValueEscapesReservedCharacters() {
+        let encoded = DahuilangClient.encodeQueryValue("C++ & 1=2? #1")
+        XCTAssertFalse(encoded.contains("+"))
+        XCTAssertFalse(encoded.contains("&"))
+        XCTAssertFalse(encoded.contains("="))
+        XCTAssertFalse(encoded.contains("?"))
+        XCTAssertFalse(encoded.contains("#"))
+    }
+
+    func testOLEDEyeCarePresetKeepsHardwareFloorAndAppliesSoftwareDimmingAndWarmFilter() {
+        var settings = ReaderSettings()
+        settings.applyOLEDEyeCarePreset(isDarkEnvironment: true)
+
+        XCTAssertTrue(settings.oledAntiFlickerEnabled)
+        XCTAssertEqual(settings.theme, .oledCharcoal)
+        XCTAssertTrue(settings.theme.isDark)
+        // Even if system brightness is 12% (harsh 480Hz PWM zone), hardware floor holds at 45%.
+        let hw = settings.resolvedHardwareBrightness(currentSystemBrightness: 0.12)
+        XCTAssertEqual(hw ?? 0, 0.45, accuracy: 0.001)
+        XCTAssertGreaterThan(settings.extraLowLightDimOpacity, 0.3)
+        XCTAssertGreaterThan(settings.warmFilterOverlayOpacity, 0.1)
+
+        settings.followSystemAppearance = true
+        settings.preferredDayTheme = .eyeGreen
+        settings.preferredNightTheme = .oledCharcoal
+        XCTAssertEqual(settings.resolvedTheme(for: .light), .eyeGreen)
+        XCTAssertEqual(settings.resolvedTheme(for: .dark), .oledCharcoal)
+    }
+
+    func testReaderContentPurifierStripsDuplicateTitleAdsAndConvertsTraditionalChinese() {
+        let payload = ChapterContentPayload(
+            bookId: "p1",
+            itemId: "c1",
+            title: "第10章 剑道宗师",
+            paragraphs: [
+                ParagraphBlock(id: 0, text: "第10章 剑道宗师"),
+                ParagraphBlock(id: 1, text: "天才一秒记住本站笔趣阁地址"),
+                ParagraphBlock(id: 2, text: "他拔出长剑，直指苍穹。")
+            ]
+        )
+
+        let purified = ReaderContentPurifier.purify(payload: payload, purifyEnabled: true, traditionalChinese: false)
+        XCTAssertEqual(purified.paragraphs.count, 1)
+        XCTAssertEqual(purified.paragraphs[0].text, "他拔出长剑，直指苍穹。")
+
+        let traditional = ReaderContentPurifier.purify(payload: payload, purifyEnabled: true, traditionalChinese: true)
+        XCTAssertTrue(traditional.title.contains("劍"))
+        XCTAssertTrue(traditional.paragraphs[0].text.contains("長劍"))
+    }
+
+    @MainActor
+    func testReaderBookmarkStoreTogglesAndPersistsBookmarks() {
+        let key = "glassread.test.bookmarks.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+
+        let store = ReaderBookmarkStore(storageKey: key)
+        let book = BookItem(bookId: "bm_book_01", name: "书签测试", author: "作者", source: "番茄")
+
+        let added = store.toggleBookmark(
+            book: book,
+            chapterIndex: 5,
+            chapterItemId: "item_5",
+            chapterTitle: "第6章 测试",
+            charOffset: 240,
+            excerpt: "这是一段用于测试书签功能的正文摘录。"
+        )
+        XCTAssertTrue(added)
+        XCTAssertEqual(store.bookmarks(for: book).count, 1)
+        XCTAssertNotNil(store.matchingBookmark(for: book, chapterIndex: 5, charOffset: 260))
+
+        // Reload from persistence
+        let reloaded = ReaderBookmarkStore(storageKey: key)
+        XCTAssertEqual(reloaded.bookmarks(for: book).count, 1)
+
+        // Toggle again removes it
+        let removedState = reloaded.toggleBookmark(
+            book: book,
+            chapterIndex: 5,
+            chapterItemId: "item_5",
+            chapterTitle: "第6章 测试",
+            charOffset: 250,
+            excerpt: ""
+        )
+        XCTAssertFalse(removedState)
+        XCTAssertTrue(reloaded.bookmarks(for: book).isEmpty)
+    }
 }

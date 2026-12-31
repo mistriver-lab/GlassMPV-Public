@@ -60,22 +60,26 @@ public actor FanqieSyncService {
 
     public func fetchBookshelfWithProgress(sessionId: String, page: Int = 1, host: String) async throws -> [SyncedBookRecord] {
         let cleaned = Self.sanitizeSessionId(sessionId)
-        let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        ReadLog.debug(.sync, "拉取番茄书架 page=\(page)", detail: normalized)
-        let rawData = try await client.fetchRawData(urlString: "\(normalized)/bookshelf?page=\(page)&ssionid=\(cleaned)")
+        ReadLog.debug(.sync, "拉取番茄书架 page=\(page)", detail: host)
+        let (rawData, usedHost) = try await client.fetchRawDataWithFailover(
+            primaryHost: host,
+            path: "/bookshelf?page=\(page)&ssionid=\(cleaned)"
+        )
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
-            ReadLog.error(.sync, "番茄书架响应非有效 JSON", detail: "\(rawData.count) bytes")
+            ReadLog.error(.sync, "番茄书架响应非有效 JSON", detail: "\(rawData.count) bytes @ \(usedHost)")
             throw DahuilangError.invalidJSON
         }
         let records = DahuilangClient.parseSyncedBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_shelf")
-        ReadLog.info(.sync, "番茄书架拉取完成：\(records.count) 本")
+        ReadLog.info(.sync, "番茄书架拉取完成：\(records.count) 本", detail: usedHost)
         return records
     }
 
     public func fetchGroups(sessionId: String, host: String) async throws -> [BookshelfGroup] {
         let cleaned = Self.sanitizeSessionId(sessionId)
-        let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let rawData = try await client.fetchRawData(urlString: "\(normalized)/group_name?ssionid=\(cleaned)")
+        let (rawData, _) = try await client.fetchRawDataWithFailover(
+            primaryHost: host,
+            path: "/group_name?ssionid=\(cleaned)"
+        )
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
             throw DahuilangError.invalidJSON
         }
@@ -100,8 +104,10 @@ public actor FanqieSyncService {
 
     public func fetchHistoryWithProgress(sessionId: String, page: Int = 1, host: String) async throws -> [SyncedBookRecord] {
         let cleaned = Self.sanitizeSessionId(sessionId)
-        let normalized = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let rawData = try await client.fetchRawData(urlString: "\(normalized)/fqhistory?page=\(page)&ssionid=\(cleaned)")
+        let (rawData, _) = try await client.fetchRawDataWithFailover(
+            primaryHost: host,
+            path: "/fqhistory?page=\(page)&ssionid=\(cleaned)"
+        )
         guard let dict = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
             throw DahuilangError.invalidJSON
         }
@@ -118,7 +124,8 @@ public actor FanqieSyncService {
         return DahuilangClient.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
     }
 
-    /// 回传阅读进度到番茄官方 Web 端 (`/api/reader/book/update_progress`)；遇风控或接口拒绝时自动降级，绝不阻塞阅读。
+    /// 回传阅读进度到番茄官方 Web 端 (`/api/reader/book/update_progress`)；
+    /// 携带 query + JSON body 双参数并自动进行 1 次退避重试，遇风控或登录过期时返回明确原因。
     public func attemptWriteBackProgress(
         bookId: String,
         itemId: String,
@@ -132,43 +139,78 @@ public actor FanqieSyncService {
         }
         var components = URLComponents(string: "https://fanqienovel.com/api/reader/book/update_progress")
         let safeIndex = max(0, chapterIndex)
-        let nowSec = String(Int(Date().timeIntervalSince1970))
+        let nowSec = Int(Date().timeIntervalSince1970)
         components?.queryItems = [
             URLQueryItem(name: "book_id", value: bookId),
             URLQueryItem(name: "item_id", value: itemId),
             URLQueryItem(name: "read_progress", value: String(safeIndex)),
             URLQueryItem(name: "index", value: String(safeIndex)),
-            URLQueryItem(name: "read_timestamp", value: nowSec),
+            URLQueryItem(name: "read_timestamp", value: String(nowSec)),
             URLQueryItem(name: "genre_type", value: "1")
         ]
         guard let url = components?.url else {
             return FanqieWriteBackResult(succeeded: false, statusSummary: "无效的番茄进度回写地址")
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/reader/\(itemId)") {
-            req.setValue(value, forHTTPHeaderField: key)
-        }
-        req.httpBody = Data("{}".utf8)
-        do {
-            let (data, response) = try await session.data(for: req)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let rawText = String(data: data, encoding: .utf8) ?? ""
-            if code == 200,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               (json["code"] as? Int) == 0 {
-                ReadLog.info(.sync, "番茄阅读进度回传成功 book=\(bookId) ch=\(safeIndex + 1)", detail: String(rawText.prefix(180)))
-                return FanqieWriteBackResult(succeeded: true, statusSummary: "番茄进度已回传")
+        let bodyPayload: [String: Any] = [
+            "book_id": bookId,
+            "item_id": itemId,
+            "read_progress": safeIndex,
+            "index": safeIndex,
+            "read_timestamp": nowSec,
+            "genre_type": 1
+        ]
+        let bodyData = (try? JSONSerialization.data(withJSONObject: bodyPayload)) ?? Data("{}".utf8)
+
+        var lastResult = FanqieWriteBackResult(succeeded: false, statusSummary: "番茄进度回传失败")
+        for attempt in 0..<2 {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/reader/\(itemId)") {
+                req.setValue(value, forHTTPHeaderField: key)
             }
-            let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String) ?? ""
-            let summary = message.isEmpty ? "番茄进度回传未通过 (HTTP \(code))" : "番茄进度回传失败：\(message)"
-            ReadLog.warn(.sync, summary, detail: "book=\(bookId) item=\(itemId) raw=\(String(rawText.prefix(200)))")
-            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
-        } catch {
-            let summary = "番茄进度回传网络异常：\(error.localizedDescription)"
-            ReadLog.warn(.sync, summary, detail: "book=\(bookId)")
-            return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+            req.httpBody = bodyData
+            do {
+                let (data, response) = try await session.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let rawText = String(data: data, encoding: .utf8) ?? ""
+                let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                if Self.isFanqieSuccessResponse(httpStatus: code, json: json) {
+                    ReadLog.info(.sync, "番茄阅读进度回传成功 book=\(bookId) ch=\(safeIndex + 1)", detail: String(rawText.prefix(180)))
+                    return FanqieWriteBackResult(succeeded: true, statusSummary: "番茄进度已回传")
+                }
+                let message = (json["message"] as? String) ?? (json["msg"] as? String) ?? ""
+                if code == 401 || code == 403 || message.contains("登录") || message.contains("login") {
+                    let summary = "番茄登录态已过期，请到「我的」重登"
+                    ReadLog.warn(.sync, summary, detail: "book=\(bookId) HTTP=\(code)")
+                    return FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+                }
+                let summary = message.isEmpty ? "番茄进度回传未通过 (HTTP \(code))" : "番茄进度回传失败：\(message)"
+                ReadLog.warn(.sync, summary, detail: "attempt=\(attempt + 1) book=\(bookId) item=\(itemId) raw=\(String(rawText.prefix(200)))")
+                lastResult = FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+            } catch {
+                let summary = "番茄进度回传网络异常：\(error.localizedDescription)"
+                ReadLog.warn(.sync, summary, detail: "attempt=\(attempt + 1) book=\(bookId)")
+                lastResult = FanqieWriteBackResult(succeeded: false, statusSummary: summary)
+            }
+            if attempt == 0 {
+                try? await Task.sleep(for: .milliseconds(600))
+            }
         }
+        return lastResult
+    }
+
+    public nonisolated static func isFanqieSuccessResponse(httpStatus: Int, json: [String: Any]) -> Bool {
+        guard httpStatus == 200 else { return false }
+        if let intCode = json["code"] as? Int {
+            return intCode == 0
+        }
+        if let numCode = json["code"] as? NSNumber {
+            return numCode.intValue == 0
+        }
+        if let strCode = json["code"] as? String {
+            return strCode == "0"
+        }
+        return false
     }
 
     /// 同步将书籍加入番茄官方书架 (`/reading/bookapi/bookshelf/add/v:version/`)。

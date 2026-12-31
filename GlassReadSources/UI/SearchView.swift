@@ -21,11 +21,20 @@ public struct SearchView: View {
         self.onTapSourceSettings = onTapSourceSettings
     }
 
+    private let historyStorageKey = "glassread.search.history.v1"
+
+    @FocusState private var isInputFocused: Bool
     @State private var query = ""
     @State private var selectedSource = "番茄"
+    @State private var hasInitializedSource = false
     @State private var results: [BookItem] = []
+    @State private var searchHistory: [String] = []
+    @State private var currentPage = 1
+    @State private var canLoadMore = false
     @State private var isSearching = false
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    @State private var activeSearchTask: Task<Void, Never>?
 
     private var sourceOptions: [String] {
         var base = GlassReadSourceCatalog.searchSources
@@ -38,57 +47,103 @@ public struct SearchView: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                alwaysVisibleSearchBar
                 sourcePickerStrip
-                if isSearching {
+                Divider()
+
+                if isSearching && results.isEmpty {
                     Spacer()
-                    ProgressView("正在搜索...")
+                    ProgressView("正在搜索「\(query.trimmingCharacters(in: .whitespacesAndNewlines))」...")
                     Spacer()
-                } else if let errorMessage {
+                } else if let errorMessage, results.isEmpty {
                     Spacer()
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding()
-                    Spacer()
-                } else if results.isEmpty {
-                    Spacer()
-                    VStack(spacing: 10) {
+                    VStack(spacing: 14) {
                         Image(systemName: "magnifyingglass.circle")
-                            .font(.system(size: 44))
+                            .font(.system(size: 40))
                             .foregroundStyle(.secondary)
-                        Text("输入书名或作者开始搜索")
+                        Text(errorMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Text("支持快捷语法，如：十日终焉@番茄")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        HStack(spacing: 12) {
+                            Button("重试") {
+                                triggerSearch(reset: true)
+                            }
+                            .buttonStyle(.bordered)
+
+                            if selectedSource != "全部" {
+                                Button("切换全源搜索") {
+                                    selectedSource = "全部"
+                                    triggerSearch(reset: true)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                            }
+                        }
                     }
                     Spacer()
+                } else if results.isEmpty {
+                    emptySearchHome
                 } else {
-                    List(results) { book in
-                        NavigationLink(value: book) {
-                            HStack(alignment: .top, spacing: 12) {
-                                BookCoverView(
-                                    urlString: book.coverUrl,
-                                    title: book.cleanDisplayName,
-                                    width: 62,
-                                    height: 84,
-                                    score: book.score
-                                )
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(book.cleanDisplayName)
-                                        .font(.headline)
-                                        .lineLimit(1)
-                                    Text("\(book.author) · \(book.source)")
+                    List {
+                        ForEach(results) { book in
+                            NavigationLink(value: book) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    BookCoverView(
+                                        urlString: book.coverUrl,
+                                        title: book.cleanDisplayName,
+                                        width: 62,
+                                        height: 84,
+                                        score: book.score
+                                    )
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(book.cleanDisplayName)
+                                            .font(.headline)
+                                            .lineLimit(1)
+                                        Text("\(book.author.isEmpty ? "佚名" : book.author) · \(book.source)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if !book.abstract.isEmpty {
+                                            Text(book.abstract)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                        }
+                                        if !book.lastChapterTitle.isEmpty {
+                                            Text("最新：\(book.lastChapterTitle)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+
+                        if canLoadMore {
+                            HStack {
+                                Spacer()
+                                if isLoadingMore {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在加载更多...")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    Text(book.abstract)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
+                                } else {
+                                    Button("加载更多结果") {
+                                        triggerSearch(reset: false)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 10)
+                            .onAppear {
+                                if !isLoadingMore {
+                                    triggerSearch(reset: false)
                                 }
                             }
-                            .padding(.vertical, 4)
                         }
                     }
                     .listStyle(.plain)
@@ -96,6 +151,7 @@ public struct SearchView: View {
                 }
             }
             .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let onTapSourceSettings {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -109,9 +165,13 @@ public struct SearchView: View {
                 }
             }
             .onAppear {
-                let preferred = configStore.account.preferredSource
-                if sourceOptions.contains(preferred) {
-                    selectedSource = preferred
+                loadSearchHistory()
+                if !hasInitializedSource {
+                    let preferred = configStore.account.preferredSource
+                    if sourceOptions.contains(preferred) {
+                        selectedSource = preferred
+                    }
+                    hasInitializedSource = true
                 }
             }
             .onChange(of: configStore.account.preferredSource) { _, newVal in
@@ -119,9 +179,8 @@ public struct SearchView: View {
                     selectedSource = newVal
                 }
             }
-            .searchable(text: $query, prompt: "搜索书名 / 作者（当前：\(selectedSource)）")
-            .onSubmit(of: .search) {
-                Task { await performSearch() }
+            .onDisappear {
+                activeSearchTask?.cancel()
             }
             .navigationDestination(for: BookItem.self) { book in
                 BookDetailView(
@@ -134,6 +193,107 @@ public struct SearchView: View {
         }
     }
 
+    private var alwaysVisibleSearchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索书名 / 作者（当前：\(selectedSource)）", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($isInputFocused)
+                    .onSubmit {
+                        triggerSearch(reset: true)
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        results = []
+                        errorMessage = nil
+                        canLoadMore = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button("搜索") {
+                isInputFocused = false
+                triggerSearch(reset: true)
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.regular)
+            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSearching)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var emptySearchHome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !searchHistory.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("搜索历史")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button("清空") {
+                                searchHistory = []
+                                UserDefaults.standard.removeObject(forKey: historyStorageKey)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], alignment: .leading, spacing: 8) {
+                            ForEach(searchHistory, id: \.self) { item in
+                                Button {
+                                    query = item
+                                    isInputFocused = false
+                                    triggerSearch(reset: true)
+                                } label: {
+                                    Text(item)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity)
+                                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass.circle")
+                        .font(.system(size: 42))
+                        .foregroundStyle(.secondary)
+                    Text("输入书名或作者，点击右侧「搜索」或键盘回车")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("支持指定书源语法，如：十日终焉@番茄")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, searchHistory.isEmpty ? 70 : 28)
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
     private var sourcePickerStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -141,11 +301,11 @@ public struct SearchView: View {
                     let selected = selectedSource == src
                     Button {
                         selectedSource = src
-                        if src != "全部" {
+                        if src != "全部" && src != "导入书源" {
                             configStore.account.preferredSource = src
                         }
                         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Task { await performSearch() }
+                            triggerSearch(reset: true)
                         }
                     } label: {
                         Text(src)
@@ -163,27 +323,52 @@ public struct SearchView: View {
         }
     }
 
-    private func performSearch() async {
-        var keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { return }
+    private func triggerSearch(reset: Bool) {
+        activeSearchTask?.cancel()
+        activeSearchTask = Task {
+            await performSearch(reset: reset)
+        }
+    }
+
+    private func performSearch(reset: Bool) async {
+        let rawQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawQuery.isEmpty else { return }
+
+        var keyword = rawQuery
         var targetSource = selectedSource
         if keyword.contains("@") {
             let parts = keyword.split(separator: "@", maxSplits: 1)
-            keyword = String(parts[0])
+            keyword = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
             if parts.count > 1 {
-                targetSource = String(parts[1])
+                let explicitSource = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !explicitSource.isEmpty {
+                    targetSource = explicitSource
+                }
             }
         }
-        isSearching = true
-        errorMessage = nil
+        guard !keyword.isEmpty else { return }
+
+        let targetPage = reset ? 1 : (currentPage + 1)
+        if reset {
+            saveSearchHistory(rawQuery)
+            isSearching = true
+            errorMessage = nil
+            currentPage = 1
+            canLoadMore = false
+        } else {
+            guard !isLoadingMore else { return }
+            isLoadingMore = true
+        }
+        defer {
+            if reset { isSearching = false }
+            isLoadingMore = false
+        }
+
         do {
             var aggregated: [BookItem] = []
             if targetSource == "导入书源" {
                 let enabled = Array(bookSourceStore.enabledSources.prefix(8))
-                for src in enabled {
-                    let found = await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: 1)
-                    aggregated.append(contentsOf: found)
-                }
+                aggregated = await searchImportedSourcesConcurrently(sources: enabled, keyword: keyword, page: targetPage)
                 ReadLog.info(.source, "导入书源搜索「\(keyword)」命中 \(aggregated.count) 条")
             } else {
                 let acc = configStore.account
@@ -191,30 +376,90 @@ public struct SearchView: View {
                     keyword: keyword,
                     source: targetSource,
                     tab: "小说",
-                    page: 1,
+                    page: targetPage,
                     host: acc.effectiveHost,
                     token: acc.qtToken,
                     deviceId: acc.deviceId
                 )
+                guard !Task.isCancelled else { return }
                 if usedHost != acc.currentHost {
                     configStore.updateHost(usedHost)
                 }
                 aggregated.append(contentsOf: found)
-                if targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty {
-                    for src in bookSourceStore.enabledSources.prefix(4) {
-                        let extra = await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: 1)
-                        aggregated.append(contentsOf: extra)
-                    }
+                if reset && targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty {
+                    let extraSources = Array(bookSourceStore.enabledSources.prefix(4))
+                    let extra = await searchImportedSourcesConcurrently(sources: extraSources, keyword: keyword, page: 1)
+                    aggregated.append(contentsOf: extra)
                 }
             }
-            results = aggregated
-            if aggregated.isEmpty {
-                errorMessage = "未找到相关书籍，可尝试切换来源为「全部」或在「我的 → 书源管理」导入更多书源"
+
+            guard !Task.isCancelled else { return }
+
+            if reset {
+                results = Self.deduplicatedBooks(aggregated)
+            } else {
+                results = Self.deduplicatedBooks(results + aggregated)
+            }
+            currentPage = targetPage
+            canLoadMore = targetSource != "导入书源" && aggregated.count >= 8
+
+            if results.isEmpty {
+                errorMessage = "未在「\(targetSource)」找到「\(keyword)」，可尝试切换全源搜索或在「我的 → 线路测速」优选线路"
             }
         } catch {
-            errorMessage = error.localizedDescription
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return
+            }
+            if reset {
+                results = []
+                errorMessage = "搜索失败：\(error.localizedDescription)"
+            }
             ReadLog.error(.network, "搜索失败：\(keyword)", detail: error.localizedDescription)
         }
-        isSearching = false
+    }
+
+    private func searchImportedSourcesConcurrently(
+        sources: [LegadoBookSource],
+        keyword: String,
+        page: Int
+    ) async -> [BookItem] {
+        guard !sources.isEmpty else { return [] }
+        return await withTaskGroup(of: [BookItem].self, returning: [BookItem].self) { group in
+            for src in sources {
+                group.addTask {
+                    await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: page)
+                }
+            }
+            var combined: [BookItem] = []
+            for await items in group {
+                combined.append(contentsOf: items)
+            }
+            return combined
+        }
+    }
+
+    private static func deduplicatedBooks(_ books: [BookItem]) -> [BookItem] {
+        var seen: Set<String> = []
+        var unique: [BookItem] = []
+        for book in books {
+            if seen.insert(book.id).inserted {
+                unique.append(book)
+            }
+        }
+        return unique
+    }
+
+    private func loadSearchHistory() {
+        searchHistory = UserDefaults.standard.stringArray(forKey: historyStorageKey) ?? []
+    }
+
+    private func saveSearchHistory(_ term: String) {
+        var updated = searchHistory.filter { $0 != term }
+        updated.insert(term, at: 0)
+        if updated.count > 12 {
+            updated = Array(updated.prefix(12))
+        }
+        searchHistory = updated
+        UserDefaults.standard.set(updated, forKey: historyStorageKey)
     }
 }

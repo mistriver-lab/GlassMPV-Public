@@ -1,5 +1,22 @@
 import UIKit
 
+/// Custom UITextView that only claims touches hitting an actual comment/god-note link,
+/// letting all body taps and drags pass straight through to page-turn gesture recognizers.
+@MainActor
+private final class NonBlockingReaderTextView: UITextView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        guard let position = closestPosition(to: point),
+              let range = tokenizer.rangeEnclosingPosition(position, with: .character, inDirection: UITextDirection(rawValue: UITextStorageDirection.forward.rawValue))
+                ?? tokenizer.rangeEnclosingPosition(position, with: .character, inDirection: UITextDirection(rawValue: UITextStorageDirection.backward.rawValue)) else {
+            return false
+        }
+        let offset = self.offset(from: beginningOfDocument, to: range.start)
+        guard offset >= 0, offset < attributedText.length else { return false }
+        return attributedText.attribute(.link, at: offset, effectiveRange: nil) != nil
+    }
+}
+
 @MainActor
 public final class ReaderPageViewController: UIViewController, UITextViewDelegate {
     public let slice: ReaderPageSlice
@@ -8,7 +25,7 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
     private let onOpenChapterReview: (URL) -> Void
 
     private let headerLabel = UILabel()
-    private let textView = UITextView()
+    private let textView = NonBlockingReaderTextView()
     private let footerLeftLabel = UILabel()
     private let footerRightLabel = UILabel()
     private let reviewButton = UIButton(type: .system)

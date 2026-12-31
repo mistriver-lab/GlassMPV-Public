@@ -152,9 +152,9 @@ public actor DahuilangClient {
         token: String,
         deviceId: String
     ) async throws -> (books: [BookItem], usedHost: String) {
-        let qTitle = encodeQuery(keyword)
-        let qTab = encodeQuery(tab)
-        let qSource = encodeQuery(source)
+        let qTitle = Self.encodeQueryValue(keyword)
+        let qTab = Self.encodeQueryValue(tab)
+        let qSource = Self.encodeQueryValue(source)
         let path = "/search?title=\(qTitle)&tab=\(qTab)&source=\(qSource)&page=\(page)&disabled_sources=0"
         let cookie = makeQtCookie(token: token, deviceId: deviceId)
         let (dict, usedHost) = try await requestWithFailover(
@@ -164,7 +164,14 @@ public actor DahuilangClient {
             jsonBody: nil,
             cookie: cookie
         )
-        let list = Self.parseBookArray(dict["data"], defaultSource: source, defaultTab: tab)
+        let list = Self.parseBookArray(dict["data"] ?? dict["list"] ?? dict["books"], defaultSource: source == "全部" ? "番茄" : source, defaultTab: tab)
+        if list.isEmpty,
+           let code = intValue(dict["code"]),
+           code != 0 && code != 200,
+           let msg = stringValue(dict["msg"]),
+           !msg.isEmpty {
+            throw DahuilangError.serverMessage(msg)
+        }
         return (list, usedHost)
     }
 
@@ -376,35 +383,36 @@ public actor DahuilangClient {
             "last_read_time": Int(Date().timeIntervalSince1970)
         ]
         do {
-            let check = try? await requestJSON(
-                urlString: "\(base)/check_book_in_book_shelf",
+            let (check, activeHost) = (try? await requestWithFailover(
+                primaryHost: base,
+                path: "/check_book_in_book_shelf",
                 method: "POST",
                 jsonBody: body,
                 cookie: cookie
-            )
-            if let data = check?["data"] as? [String: Any],
+            )) ?? ([:], base)
+            if let data = check["data"] as? [String: Any],
                let existingId = data["id"] {
                 body["id"] = existingId
-                let resp = try await requestJSON(
-                    urlString: "\(base)/update_book_shelf",
+                let (resp, _) = try await requestWithFailover(
+                    primaryHost: activeHost,
+                    path: "/update_book_shelf",
                     method: "POST",
                     jsonBody: body,
                     cookie: cookie
                 )
-                let code = intValue(resp["code"]) ?? 0
-                if code == 0 || resp["data"] != nil {
+                if Self.isDahuilangSuccessResponse(resp) {
                     return (true, "已同步至大灰狼云端")
                 }
                 return (false, stringValue(resp["msg"]) ?? "大灰狼云端更新返回异常")
             } else {
-                let resp = try await requestJSON(
-                    urlString: "\(base)/add_book_to_book_shelf",
+                let (resp, _) = try await requestWithFailover(
+                    primaryHost: activeHost,
+                    path: "/add_book_to_book_shelf",
                     method: "POST",
                     jsonBody: body,
                     cookie: cookie
                 )
-                let code = intValue(resp["code"]) ?? 0
-                if code == 0 || resp["data"] != nil {
+                if Self.isDahuilangSuccessResponse(resp) {
                     return (true, "已加入大灰狼云端书架")
                 }
                 return (false, stringValue(resp["msg"]) ?? "大灰狼云端写入返回异常")
@@ -412,6 +420,21 @@ public actor DahuilangClient {
         } catch {
             return (false, "大灰狼云端同步失败：\(error.localizedDescription)")
         }
+    }
+
+    public nonisolated static func isDahuilangSuccessResponse(_ resp: [String: Any]) -> Bool {
+        if let code = firstIntValue(resp, keys: ["code", "status"]) {
+            if code == 0 || code == 200 {
+                return true
+            }
+        }
+        if let data = resp["data"], !(data is NSNull) {
+            return true
+        }
+        if let msg = staticStringValue(resp["msg"]), msg.contains("成功") {
+            return true
+        }
+        return false
     }
 
     public func fetchDahuilangShelf(
@@ -432,8 +455,9 @@ public actor DahuilangClient {
         var lastError: Error = DahuilangError.serverMessage("未拉取到大灰狼云端书架")
         for endpoint in candidateEndpoints {
             do {
-                let dict = try await requestJSON(
-                    urlString: "\(base)\(endpoint.path)",
+                let (dict, _) = try await requestWithFailover(
+                    primaryHost: base,
+                    path: endpoint.path,
                     method: endpoint.method,
                     jsonBody: endpoint.method == "POST" ? [:] : nil,
                     cookie: cookie
@@ -446,10 +470,44 @@ public actor DahuilangClient {
                     defaultTab: "小说",
                     origin: "dahuilang"
                 )
-                if !records.isEmpty || (code == 0 && hasData) {
+                if !records.isEmpty || ((code == 0 || code == 200) && hasData) {
                     return records
                 }
             } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    public func fetchRawDataWithFailover(
+        primaryHost: String,
+        path: String,
+        method: String = "GET",
+        jsonBodyData: Data? = nil,
+        cookie: String? = nil
+    ) async throws -> (data: Data, usedHost: String) {
+        let primary = normalize(primaryHost)
+        var candidates = [primary]
+        for h in DahuilangHosts.defaults where normalize(h) != primary {
+            candidates.append(normalize(h))
+        }
+        var lastError: Error = DahuilangError.networkFailure("所有线路均不可用")
+        for candidate in candidates.prefix(4) {
+            do {
+                let data = try await fetchRawData(
+                    urlString: "\(candidate)\(path)",
+                    method: method,
+                    jsonBodyData: jsonBodyData,
+                    cookie: cookie
+                )
+                if !data.isEmpty {
+                    return (data, candidate)
+                }
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    throw error
+                }
                 lastError = error
             }
         }
@@ -725,7 +783,13 @@ public actor DahuilangClient {
     }
 
     private func encodeQuery(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+        Self.encodeQueryValue(value)
+    }
+
+    public nonisolated static func encodeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+?#/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     private func stringValue(_ raw: Any?) -> String? {

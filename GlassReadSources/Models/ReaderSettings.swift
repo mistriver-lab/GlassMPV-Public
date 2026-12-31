@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import UIKit
 
@@ -32,6 +33,8 @@ public enum ReaderFontStyle: String, CaseIterable, Codable, Identifiable, Sendab
     case system = "system"
     case songti = "songti"
     case kaiti = "kaiti"
+    case hiragino = "hiragino"
+    case pingfangLight = "pingfangLight"
 
     public var id: String { rawValue }
 
@@ -40,26 +43,101 @@ public enum ReaderFontStyle: String, CaseIterable, Codable, Identifiable, Sendab
         case .system: return "系统黑体"
         case .songti: return "雅致宋体"
         case .kaiti: return "书卷楷体"
+        case .hiragino: return "冬青黑体"
+        case .pingfangLight: return "纤细苹方"
         }
     }
 
-    public func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+    /// Preferred PostScript font names ordered from best native/downloadable match to guaranteed iOS built-in CJK fallback.
+    public func candidatePostScriptNames(weight: UIFont.Weight = .regular) -> [String] {
+        let isHeavy = weight == .semibold || weight == .bold || weight == .heavy
         switch self {
         case .system:
-            return UIFont.systemFont(ofSize: size, weight: weight)
+            return isHeavy ? ["PingFangSC-Semibold", "PingFangSC-Medium"] : ["PingFangSC-Regular"]
         case .songti:
-            if let font = UIFont(name: weight == .semibold || weight == .bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size) {
-                return font
-            }
-            if let descriptor = UIFont.systemFont(ofSize: size, weight: weight).fontDescriptor.withDesign(.serif) {
-                return UIFont(descriptor: descriptor, size: size)
-            }
-            return UIFont.systemFont(ofSize: size, weight: weight)
+            return isHeavy
+                ? ["STSongti-SC-Bold", "STSongti-SC-Regular", "HiraMinProN-W6", "HiraMinProN-W3"]
+                : ["STSongti-SC-Regular", "STSongti-SC-Light", "HiraMinProN-W3"]
         case .kaiti:
-            if let font = UIFont(name: "STKaitiSC-Regular", size: size) {
+            return isHeavy
+                ? ["STKaitiSC-Bold", "STKaitiSC-Regular", "STFangsong", "HiraMinProN-W6", "HiraMinProN-W3"]
+                : ["STKaitiSC-Regular", "STFangsong", "HiraMinProN-W3"]
+        case .hiragino:
+            return isHeavy ? ["HiraginoSans-W6", "HiraginoSans-W5", "HiraginoSans-W3"] : ["HiraginoSans-W3", "HiraginoSans-W4"]
+        case .pingfangLight:
+            return isHeavy ? ["PingFangSC-Regular", "PingFangSC-Medium"] : ["PingFangSC-Light", "PingFangSC-Ultralight"]
+        }
+    }
+
+    /// Apple downloadable PostScript font name when this style benefits from on-demand iOS system font download.
+    public var downloadablePostScriptName: String? {
+        switch self {
+        case .songti: return "STSongti-SC-Regular"
+        case .kaiti: return "STKaitiSC-Regular"
+        default: return nil
+        }
+    }
+
+    public var isPreferredFontInstalled: Bool {
+        guard let psName = downloadablePostScriptName else { return true }
+        return UIFont(name: psName, size: 16) != nil
+    }
+
+    public func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        for name in candidatePostScriptNames(weight: weight) {
+            if let font = UIFont(name: name, size: size) {
                 return font
             }
-            return UIFont.systemFont(ofSize: size, weight: weight)
+        }
+        return UIFont.systemFont(ofSize: size, weight: weight)
+    }
+}
+
+/// Manages Apple official on-demand iOS system font downloads (e.g., STSongti-SC / STKaitiSC)
+/// via CoreText so Chinese serif/kaiti fonts work natively without bundling huge TTF files.
+@MainActor
+public final class ReaderDynamicFontDownloader: ObservableObject {
+    public static let shared = ReaderDynamicFontDownloader()
+    public static let didFinishDownloadingNotification = Notification.Name("GlassRead.DynamicFontDidFinishDownloading")
+
+    @Published public private(set) var downloadingStyles: Set<ReaderFontStyle> = []
+    @Published public private(set) var statusHint: String = ""
+
+    private init() {}
+
+    public func ensureFontAvailableIfNeeded(for style: ReaderFontStyle) {
+        guard let psName = style.downloadablePostScriptName else { return }
+        if UIFont(name: psName, size: 16) != nil { return }
+        guard !downloadingStyles.contains(style) else { return }
+
+        downloadingStyles.insert(style)
+        statusHint = "正在下载系统「\(style.displayName)」..."
+
+        let attrs: [CFString: Any] = [kCTFontNameAttribute: psName as CFString]
+        let descriptor = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
+        let descriptors = [descriptor] as CFArray
+
+        CTFontDescriptorMatchFontDescriptorsWithProgressHandler(descriptors, nil) { state, _ in
+            switch state {
+            case .didFinish:
+                Task { @MainActor in
+                    self.downloadingStyles.remove(style)
+                    if UIFont(name: psName, size: 16) != nil {
+                        self.statusHint = "「\(style.displayName)」已就绪"
+                        NotificationCenter.default.post(name: Self.didFinishDownloadingNotification, object: style)
+                    } else {
+                        self.statusHint = "已使用内置明朝体渲染「\(style.displayName)」"
+                    }
+                }
+            case .didFailWithError:
+                Task { @MainActor in
+                    self.downloadingStyles.remove(style)
+                    self.statusHint = "系统字体暂未下载，已使用内置衬线体替代"
+                }
+            default:
+                break
+            }
+            return true
         }
     }
 }
@@ -69,7 +147,9 @@ public enum ReaderTheme: String, CaseIterable, Codable, Identifiable, Sendable {
     case warmPaper = "warmPaper"
     case parchment = "parchment"
     case eyeGreen = "eyeGreen"
+    case oledCharcoal = "oledCharcoal"
     case midnight = "midnight"
+    case oledPureBlack = "oledPureBlack"
 
     public var id: String { rawValue }
 
@@ -79,29 +159,37 @@ public enum ReaderTheme: String, CaseIterable, Codable, Identifiable, Sendable {
         case .warmPaper: return "暖纸黄"
         case .parchment: return "羊皮纸"
         case .eyeGreen: return "护眼绿"
+        case .oledCharcoal: return "护眼炭灰"
         case .midnight: return "夜间黑"
+        case .oledPureBlack: return "OLED纯黑"
         }
     }
 
-    public var isDark: Bool { self == .midnight }
+    public var isDark: Bool {
+        self == .midnight || self == .oledCharcoal || self == .oledPureBlack
+    }
 
     public var backgroundHex: UInt32 {
         switch self {
-        case .pureWhite: return 0xFFFFFF
-        case .warmPaper: return 0xF6EFE1
-        case .parchment: return 0xEBE2CE
-        case .eyeGreen: return 0xCCE8CF
+        case .pureWhite: return 0xF8F8F6
+        case .warmPaper: return 0xF4ECDC
+        case .parchment: return 0xEAE0CA
+        case .eyeGreen: return 0xD2E6D5
+        case .oledCharcoal: return 0x16171A
         case .midnight: return 0x121316
+        case .oledPureBlack: return 0x000000
         }
     }
 
     public var textHex: UInt32 {
         switch self {
-        case .pureWhite: return 0x22252A
+        case .pureWhite: return 0x26292E
         case .warmPaper: return 0x332C22
         case .parchment: return 0x3A2F20
         case .eyeGreen: return 0x1F3523
+        case .oledCharcoal: return 0x9AA0A8
         case .midnight: return 0xB8BDC6
+        case .oledPureBlack: return 0x7D838C
         }
     }
 
@@ -111,13 +199,15 @@ public enum ReaderTheme: String, CaseIterable, Codable, Identifiable, Sendable {
         case .warmPaper: return 0x8C7E6A
         case .parchment: return 0x84745E
         case .eyeGreen: return 0x5B7B61
+        case .oledCharcoal: return 0x676D77
         case .midnight: return 0x6B7280
+        case .oledPureBlack: return 0x555B64
         }
     }
 
     public var accentHex: UInt32 {
         switch self {
-        case .midnight: return 0x5A9CF8
+        case .oledCharcoal, .midnight, .oledPureBlack: return 0x5A9CF8
         default: return 0x1B88EE
         }
     }
@@ -276,6 +366,19 @@ public struct ReaderSettings: Codable, Equatable, Sendable {
     public var followSystemBrightness: Bool = true
     public var customBrightness: CGFloat = 0.65
     public var keepScreenAwake: Bool = true
+    // OLED (iPhone 15 Pro Max) eye-care settings
+    public var oledAntiFlickerEnabled: Bool = false
+    public var oledHardwareBrightnessFloor: CGFloat = 0.45
+    public var oledWhitePointReduction: CGFloat = 0.28
+    public var warmColorFilterStrength: CGFloat = 0.0
+    public var followSystemAppearance: Bool = false
+    public var preferredDayTheme: ReaderTheme = .warmPaper
+    public var preferredNightTheme: ReaderTheme = .oledCharcoal
+    public var eyeRestReminderMinutes: Int = 45
+    // Reading polish settings
+    public var purifyContentEnabled: Bool = true
+    public var traditionalChineseEnabled: Bool = false
+    public var volumeKeyPageTurnEnabled: Bool = false
 
     public init() {}
 
@@ -297,6 +400,17 @@ public struct ReaderSettings: Codable, Equatable, Sendable {
         self.followSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .followSystemBrightness) ?? true
         self.customBrightness = Self.clampedBrightness(try c.decodeIfPresent(CGFloat.self, forKey: .customBrightness) ?? 0.65)
         self.keepScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? true
+        self.oledAntiFlickerEnabled = try c.decodeIfPresent(Bool.self, forKey: .oledAntiFlickerEnabled) ?? false
+        self.oledHardwareBrightnessFloor = min(0.75, max(0.35, try c.decodeIfPresent(CGFloat.self, forKey: .oledHardwareBrightnessFloor) ?? 0.45))
+        self.oledWhitePointReduction = min(0.75, max(0.0, try c.decodeIfPresent(CGFloat.self, forKey: .oledWhitePointReduction) ?? 0.28))
+        self.warmColorFilterStrength = min(0.35, max(0.0, try c.decodeIfPresent(CGFloat.self, forKey: .warmColorFilterStrength) ?? 0.0))
+        self.followSystemAppearance = try c.decodeIfPresent(Bool.self, forKey: .followSystemAppearance) ?? false
+        self.preferredDayTheme = try c.decodeIfPresent(ReaderTheme.self, forKey: .preferredDayTheme) ?? .warmPaper
+        self.preferredNightTheme = try c.decodeIfPresent(ReaderTheme.self, forKey: .preferredNightTheme) ?? .oledCharcoal
+        self.eyeRestReminderMinutes = max(0, try c.decodeIfPresent(Int.self, forKey: .eyeRestReminderMinutes) ?? 45)
+        self.purifyContentEnabled = try c.decodeIfPresent(Bool.self, forKey: .purifyContentEnabled) ?? true
+        self.traditionalChineseEnabled = try c.decodeIfPresent(Bool.self, forKey: .traditionalChineseEnabled) ?? false
+        self.volumeKeyPageTurnEnabled = try c.decodeIfPresent(Bool.self, forKey: .volumeKeyPageTurnEnabled) ?? false
     }
 
     public static func clampedFontSize(_ value: CGFloat) -> CGFloat {
@@ -307,11 +421,51 @@ public struct ReaderSettings: Codable, Equatable, Sendable {
         min(maxBrightness, max(minBrightness, value))
     }
 
-    /// Extra software dimming veil for ultra-low-light night reading when custom brightness is below 25%.
+    /// Target hardware brightness when OLED anti-flicker (DC-like white-point reduction) is active.
+    /// Keeps iPhone 15 Pro Max OLED above the harsh low-brightness 480Hz PWM zone.
+    public func resolvedHardwareBrightness(currentSystemBrightness: CGFloat) -> CGFloat? {
+        if oledAntiFlickerEnabled {
+            let base = followSystemBrightness ? currentSystemBrightness : customBrightness
+            return Self.clampedBrightness(max(oledHardwareBrightnessFloor, base))
+        }
+        if !followSystemBrightness {
+            return Self.clampedBrightness(customBrightness)
+        }
+        return nil
+    }
+
+    /// Extra software dimming veil:
+    /// - When OLED anti-flicker mode is enabled, applies smooth white-point reduction veil (0...0.75).
+    /// - Otherwise falls back to gentle low-light dimming when custom brightness < 25%.
     public var extraLowLightDimOpacity: Double {
+        if oledAntiFlickerEnabled {
+            return Double(min(0.75, max(0.0, oledWhitePointReduction)))
+        }
         guard !followSystemBrightness, customBrightness < 0.25 else { return 0 }
         let ratio = (0.25 - customBrightness) / 0.20
         return Double(min(0.45, max(0, ratio * 0.45)))
+    }
+
+    /// Warm amber overlay opacity (0...0.35) to attenuate OLED 450nm blue-light peak.
+    public var warmFilterOverlayOpacity: Double {
+        Double(min(0.35, max(0.0, warmColorFilterStrength)))
+    }
+
+    /// Resolves effective theme when followSystemAppearance is enabled.
+    public func resolvedTheme(for systemColorScheme: ColorScheme) -> ReaderTheme {
+        guard followSystemAppearance else { return theme }
+        return systemColorScheme == .dark ? preferredNightTheme : preferredDayTheme
+    }
+
+    /// One-tap OLED 15 Pro Max comfortable eye-care preset.
+    public mutating func applyOLEDEyeCarePreset(isDarkEnvironment: Bool) {
+        oledAntiFlickerEnabled = true
+        oledHardwareBrightnessFloor = 0.45
+        oledWhitePointReduction = isDarkEnvironment ? 0.42 : 0.18
+        warmColorFilterStrength = isDarkEnvironment ? 0.18 : 0.10
+        theme = isDarkEnvironment ? .oledCharcoal : .warmPaper
+        fontSize = max(fontSize, 20)
+        lineSpacing = max(lineSpacing, 12)
     }
 
     public mutating func stepFontSize(by delta: CGFloat) {
@@ -353,10 +507,12 @@ public final class ReaderSettingsStore: ObservableObject {
     }
 
     public func toggleNightMode() {
-        if settings.theme == .midnight {
-            settings.theme = .warmPaper
+        settings.followSystemAppearance = false
+        if settings.theme.isDark {
+            settings.theme = settings.preferredDayTheme.isDark ? .warmPaper : settings.preferredDayTheme
         } else {
-            settings.theme = .midnight
+            settings.preferredDayTheme = settings.theme
+            settings.theme = settings.preferredNightTheme.isDark ? settings.preferredNightTheme : .oledCharcoal
         }
     }
 
