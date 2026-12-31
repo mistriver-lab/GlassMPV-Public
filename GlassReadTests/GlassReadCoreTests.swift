@@ -152,8 +152,10 @@ final class GlassReadCoreTests: XCTestCase {
                 "book_name": "云端进度测试书",
                 "author": "测试作者",
                 "source": "番茄",
-                "last_chapter_item_id": "item_88",
-                "last_chapter_title": "第88章 决战",
+                "last_chapter_item_id": "latest_item_500",
+                "last_chapter_title": "第500章 全书最新更新",
+                "read_item_id": "item_88",
+                "read_chapter_title": "第88章 决战",
                 "chapter_index": 87,
                 "char_offset": 412,
                 "total_chapters": 500,
@@ -1089,5 +1091,119 @@ final class GlassReadCoreTests: XCTestCase {
         )
         XCTAssertFalse(removedState)
         XCTAssertTrue(reloaded.bookmarks(for: book).isEmpty)
+    }
+
+    func testFanqieResolveNumericIdDecodesBase64AndPreservesPlainNumbers() {
+        XCTAssertEqual(
+            FanqieSyncService.resolveFanqieNumericId("NzY1Njk5ODIzMzM4MTU1NTIyNQ"),
+            "7656998233381555225"
+        )
+        XCTAssertEqual(
+            FanqieSyncService.resolveFanqieNumericId("NzU5ODUwMDU2MTUwNzMyMjkwNA"),
+            "7598500561507322904"
+        )
+        XCTAssertEqual(
+            FanqieSyncService.resolveFanqieNumericId("7689704686835728921"),
+            "7689704686835728921"
+        )
+        XCTAssertEqual(
+            FanqieSyncService.resolveFanqieNumericId("plain_non_numeric"),
+            "plain_non_numeric"
+        )
+
+        let urls = FanqieSyncService.fanqieDeepLinkURLs(
+            bookId: "NzY1Njk5ODIzMzM4MTU1NTIyNQ",
+            itemId: "7689704686835728921"
+        )
+        XCTAssertTrue(urls.contains(where: { $0.absoluteString == "dragon1967://reader?book_id=7656998233381555225&item_id=7689704686835728921" }))
+        XCTAssertTrue(urls.contains(where: { $0.absoluteString == "https://fanqienovel.com/page/7656998233381555225" }))
+    }
+
+    @MainActor
+    func testParseCloudProgressIgnoresLatestChapterMetadataAndOfficialProgressCorrectsPollutedEntry() {
+        // 1. 仅含 last_chapter_title / last_chapter_item_id（全书最新章）的书架或历史数据绝不能被解析为阅读进度
+        let latestOnlyList: [[String: Any]] = [
+            [
+                "book_id": "NzY1Njk5ODIzMzM4MTU1NTIyNQ",
+                "book_name": "长篇连载测试",
+                "author": "作者",
+                "source": "番茄",
+                "last_chapter_item_id": "latest_999",
+                "last_chapter_title": "第500章 全书最新章"
+            ]
+        ]
+        let shelfRecords = DahuilangClient.parseSyncedBookArray(latestOnlyList, defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_shelf")
+        let histRecords = DahuilangClient.parseSyncedBookArray(latestOnlyList, defaultSource: "番茄", defaultTab: "小说", origin: "fanqie_history")
+        let dhlRecords = DahuilangClient.parseSyncedBookArray(latestOnlyList, defaultSource: "番茄", defaultTab: "小说", origin: "dahuilang")
+        XCTAssertNil(shelfRecords[0].progress)
+        XCTAssertNil(histRecords[0].progress)
+        XCTAssertNil(dhlRecords[0].progress)
+
+        // 2. 番茄官方 bookshelf/info 返回的真实阅读进度能够正确解析
+        let officialJSON = """
+        {
+            "code": 0,
+            "data": {
+                "book_shelf_info": [
+                    {
+                        "book_id": "7656998233381555225",
+                        "item_id": "7689704686835728921",
+                        "read_progress": 29,
+                        "last_read_time": 1760000123
+                    }
+                ]
+            }
+        }
+        """
+        let officialMap = FanqieSyncService.parseOfficialBookshelfProgress(data: Data(officialJSON.utf8))
+        let official = officialMap["7656998233381555225"]
+        XCTAssertNotNil(official)
+        XCTAssertEqual(official?.chapterItemId, "7689704686835728921")
+        XCTAssertEqual(official?.chapterIndex, 29)
+        XCTAssertEqual(official?.origin, "fanqie_official")
+
+        // 3. 本地已被旧版误写为「全书最新章」(第500章) 时，收到番茄官方真实进度(第30章) 能够自动纠偏回退
+        let store = BookshelfStore()
+        let book = BookItem(
+            bookId: "NzY1Njk5ODIzMzM4MTU1NTIyNQ",
+            name: "长篇连载测试",
+            author: "作者",
+            source: "番茄",
+            lastChapterTitle: "第500章 全书最新章"
+        )
+        store.updateProgress(
+            book: book,
+            chapterIndex: 499,
+            chapterItemId: "latest_999",
+            chapterTitle: "第500章 全书最新章",
+            charOffset: 0,
+            totalChapters: 500
+        )
+        let remapped = CloudReadingProgress(
+            bookId: book.bookId,
+            source: "番茄",
+            chapterIndex: 29,
+            chapterItemId: "7689704686835728921",
+            chapterTitle: "",
+            charOffset: 0,
+            totalChapters: 500,
+            updatedAt: Date().addingTimeInterval(-3600),
+            origin: "fanqie_official"
+        )
+        let updated = store.mergeCloudRecords([SyncedBookRecord(book: book, progress: remapped)], markFromFanqie: true)
+        XCTAssertEqual(updated, 1)
+        let fixed = store.entry(for: book)
+        XCTAssertEqual(fixed?.chapterIndex, 29)
+        XCTAssertEqual(fixed?.chapterItemId, "7689704686835728921")
+        XCTAssertEqual(fixed?.chapterTitle, "")
+        store.removeBook(book)
+    }
+
+    func testPageTurnModeIncludesInstantNoAnimationMode() throws {
+        XCTAssertTrue(PageTurnMode.allCases.contains(.none))
+        XCTAssertEqual(PageTurnMode.none.displayName, "无动画")
+        let encoded = try JSONEncoder().encode(PageTurnMode.none)
+        let decoded = try JSONDecoder().decode(PageTurnMode.self, from: encoded)
+        XCTAssertEqual(decoded, .none)
     }
 }

@@ -411,11 +411,16 @@ public struct BookshelfView: View {
                     page: 1,
                     host: acc.effectiveHost
                 )
+                async let officialProgressTask = FanqieSyncService.shared.fetchOfficialBookshelfProgress(
+                    sessionId: acc.fanqieSessionId,
+                    fullCookie: acc.effectiveFanqieCookie
+                )
                 let shelfRecords = try await shelfRecordsTask
                 let fetchedGroups = (try? await groupsTask) ?? []
                 let historyRecords = (try? await historyRecordsTask) ?? []
+                let officialProgressMap = await officialProgressTask
 
-                // 历史记录通常包含更准确的阅读章节，按 bookId 优先合并进度
+                // 优先级：番茄官方书架真实进度 > 番茄历史 > 番茄书架
                 var mergedMap: [String: SyncedBookRecord] = [:]
                 for rec in shelfRecords {
                     mergedMap[rec.book.bookId] = rec
@@ -426,6 +431,25 @@ public struct BookshelfView: View {
                         mergedMap[hist.book.bookId] = SyncedBookRecord(book: existing.book, progress: chosenProgress)
                     } else {
                         mergedMap[hist.book.bookId] = hist
+                    }
+                }
+                if !officialProgressMap.isEmpty {
+                    for (bookIdKey, rec) in mergedMap {
+                        let numericId = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                        if let official = officialProgressMap[numericId] {
+                            let remapped = CloudReadingProgress(
+                                bookId: rec.book.bookId,
+                                source: rec.book.source,
+                                chapterIndex: official.chapterIndex,
+                                chapterItemId: official.chapterItemId,
+                                chapterTitle: official.chapterTitle.isEmpty ? (rec.progress?.chapterTitle ?? "") : official.chapterTitle,
+                                charOffset: official.charOffset,
+                                totalChapters: max(official.totalChapters, rec.progress?.totalChapters ?? 0),
+                                updatedAt: official.updatedAt ?? rec.progress?.updatedAt,
+                                origin: "fanqie_official"
+                            )
+                            mergedMap[bookIdKey] = SyncedBookRecord(book: rec.book, progress: remapped)
+                        }
                     }
                 }
                 let updated = bookshelfStore.mergeCloudRecords(

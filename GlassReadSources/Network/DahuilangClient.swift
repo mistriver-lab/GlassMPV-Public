@@ -378,8 +378,8 @@ public actor DahuilangClient {
             "read_chapter_index": chapterIndex,
             "char_offset": charOffset,
             "total_chapters": totalChapters,
-            "last_chapter_item_id": chapterItemId,
-            "last_chapter_title": chapterTitle,
+            "read_item_id": chapterItemId,
+            "read_chapter_title": chapterTitle,
             "last_read_time": Int(Date().timeIntervalSince1970)
         ]
         do {
@@ -446,10 +446,10 @@ public actor DahuilangClient {
         let base = normalize(host)
         let cookie = makeQtCookie(token: token, deviceId: deviceId)
         let candidateEndpoints: [(path: String, method: String)] = [
-            ("/get_book_shelf", "POST"),
             ("/get_book_shelf", "GET"),
-            ("/book_shelf_list", "POST"),
+            ("/get_book_shelf", "POST"),
             ("/book_shelf_list", "GET"),
+            ("/book_shelf_list", "POST"),
             ("/user_book_shelf", "GET")
         ]
         var lastError: Error = DahuilangError.serverMessage("未拉取到大灰狼云端书架")
@@ -464,6 +464,10 @@ public actor DahuilangClient {
                 )
                 let code = intValue(dict["code"])
                 let hasData = dict["data"] != nil
+                let rawArray = Self.extractDictArray(dict["data"] ?? dict["list"] ?? dict["books"])
+                if let sampleKeys = rawArray.first?.keys.sorted() {
+                    ReadLog.debug(.sync, "大灰狼书架字段样本(\(rawArray.count)本)", detail: sampleKeys.joined(separator: ","))
+                }
                 let records = Self.parseSyncedBookArray(
                     dict["data"] ?? dict["list"] ?? dict["books"],
                     defaultSource: "番茄",
@@ -616,30 +620,29 @@ public actor DahuilangClient {
         book: BookItem,
         origin: String
     ) -> CloudReadingProgress? {
-        let itemId = firstNonEmptyString(dict, keys: [
+        // 注意：严禁使用 `last_chapter_item_id` / `last_chapter_title` / `last_chapter_index`！
+        // 这些字段在番茄及大灰狼书架/历史接口中代表「全书最新连载章节」，而非用户当前阅读进度。
+        var itemIdKeys = [
             "read_item_id",
             "last_read_item_id",
-            "last_chapter_item_id",
             "cur_item_id",
             "reading_item_id",
-            "dur_chapter_id",
-            "item_id",
-            "chapter_id"
-        ]) ?? ""
+            "dur_chapter_id"
+        ]
+        if origin == "fanqie_official" {
+            itemIdKeys.append(contentsOf: ["item_id", "chapter_id"])
+        }
+        let itemId = firstNonEmptyString(dict, keys: itemIdKeys) ?? ""
 
-        var titleKeys = [
+        let titleKeys = [
             "read_chapter_title",
             "last_read_chapter_title",
             "cur_chapter_title",
             "reading_chapter_title",
             "dur_chapter_title",
-            "read_title",
-            "chapter_title"
+            "read_title"
         ]
-        if origin == "dahuilang" || origin == "fanqie_history" {
-            titleKeys.append("last_chapter_title")
-        }
-        let chapterTitle = firstNonEmptyString(dict, keys: titleKeys) ?? ""
+        var chapterTitle = firstNonEmptyString(dict, keys: titleKeys) ?? ""
 
         let chapterIndex = firstIntValue(dict, keys: [
             "read_chapter_index",
@@ -647,7 +650,7 @@ public actor DahuilangClient {
             "dur_chapter_index",
             "cur_chapter_index",
             "read_index",
-            "last_chapter_index"
+            "read_progress"
         ])
 
         let charOffset = firstIntValue(dict, keys: [
@@ -667,9 +670,20 @@ public actor DahuilangClient {
             "last_read_time",
             "read_time",
             "read_timestamp",
+            "modify_time",
             "update_time",
             "updated_at"
         ])
+
+        // 兜底防误判：如果标题恰好等于书籍最新连载章节，且没有任何显式阅读 ID/索引佐证，则丢弃该标题。
+        if !chapterTitle.isEmpty,
+           !book.lastChapterTitle.isEmpty,
+           chapterTitle == book.lastChapterTitle,
+           itemId.isEmpty,
+           chapterIndex == nil,
+           charOffset == 0 {
+            chapterTitle = ""
+        }
 
         let progress = CloudReadingProgress(
             bookId: book.bookId,

@@ -6,6 +6,7 @@ public enum PageTurnMode: String, CaseIterable, Codable, Identifiable, Sendable 
     case curl = "curl"
     case cover = "cover"
     case slide = "slide"
+    case none = "none"
     case scroll = "scroll"
 
     public var id: String { rawValue }
@@ -15,6 +16,7 @@ public enum PageTurnMode: String, CaseIterable, Codable, Identifiable, Sendable 
         case .curl: return "仿真"
         case .cover: return "覆盖"
         case .slide: return "平移"
+        case .none: return "无动画"
         case .scroll: return "滚动"
         }
     }
@@ -24,6 +26,7 @@ public enum PageTurnMode: String, CaseIterable, Codable, Identifiable, Sendable 
         case .curl: return "book.pages"
         case .cover: return "square.on.square"
         case .slide: return "rectangle.split.2x1"
+        case .none: return "bolt.horizontal"
         case .scroll: return "arrow.up.and.down.text.horizontal"
         }
     }

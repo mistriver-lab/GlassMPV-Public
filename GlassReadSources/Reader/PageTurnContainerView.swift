@@ -249,7 +249,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             } else {
                 rebuildPresentationMode()
             }
-        case .cover, .scroll:
+        case .cover, .scroll, .none:
             mountCoverTopPage(at: currentIndex)
         }
     }
@@ -281,7 +281,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             }
             pageViewController = pvc
 
-        case .cover, .scroll:
+        case .cover, .scroll, .none:
             mountCoverTopPage(at: currentIndex)
         }
     }
@@ -437,9 +437,26 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             }
         } else if settings.pageTurnMode == .cover {
             animateCoverTransition(toViewController: nextVC, forward: forward, completion: completion)
+        } else if settings.pageTurnMode == .none {
+            replaceCoverTopImmediately(with: nextVC)
+            completion()
         } else {
             completion()
         }
+    }
+
+    private func replaceCoverTopImmediately(with nextVC: ReaderPageViewController) {
+        if let oldTop = coverTopVC {
+            oldTop.willMove(toParent: nil)
+            oldTop.view.removeFromSuperview()
+            oldTop.removeFromParent()
+        }
+        addChild(nextVC)
+        nextVC.view.frame = view.bounds
+        nextVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(nextVC.view)
+        nextVC.didMove(toParent: self)
+        coverTopVC = nextVC
     }
 
     // MARK: - Smooth Cover Page Turn (Seamless 3-Chapter Support)
@@ -513,6 +530,17 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     }
 
     @objc private func handleCoverPan(_ gesture: UIPanGestureRecognizer) {
+        if settings.pageTurnMode == .none {
+            guard !isAnimatingPageTurn, gesture.state == .ended else { return }
+            let translation = gesture.translation(in: view)
+            let velocity = gesture.velocity(in: view)
+            if translation.x < -36 || velocity.x < -320 {
+                stepPage(delta: 1)
+            } else if translation.x > 36 || velocity.x > 320 {
+                stepPage(delta: -1)
+            }
+            return
+        }
         guard settings.pageTurnMode == .cover, !isAnimatingPageTurn, let topVC = coverTopVC else { return }
         let translation = gesture.translation(in: view)
         let velocity = gesture.velocity(in: view)
@@ -715,7 +743,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer {
-            return settings.pageTurnMode == .cover
+            return settings.pageTurnMode == .cover || settings.pageTurnMode == .none
         }
         return true
     }

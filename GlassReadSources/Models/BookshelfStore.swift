@@ -256,9 +256,16 @@ public final class BookshelfStore: ObservableObject {
         let localHasProgress = entry.chapterIndex > 0 || !entry.chapterItemId.isEmpty || entry.charOffset > 0
         let localOnlyAtInitialChapter = entry.chapterIndex == 0 && entry.charOffset == 0
         let inferredRemoteIndex = progress.chapterIndex ?? Self.inferredChapterIndex(fromTitle: progress.chapterTitle)
+        let isAuthoritativeFanqie = progress.origin == "fanqie_official"
+        let localLooksPollutedByLatestChapter = !entry.book.lastChapterTitle.isEmpty
+            && entry.chapterTitle == entry.book.lastChapterTitle
+            && entry.charOffset == 0
 
         let shouldAdopt: Bool
         if !localHasProgress {
+            shouldAdopt = true
+        } else if isAuthoritativeFanqie && localLooksPollutedByLatestChapter {
+            // 纠偏：本地曾被旧版误同步为「全书最新章」，用番茄官方真实进度直接修正（允许回退章节号）。
             shouldAdopt = true
         } else if let remoteDate = progress.updatedAt, remoteDate.timeIntervalSince(entry.lastReadAt) > 5 {
             shouldAdopt = true
@@ -268,7 +275,7 @@ public final class BookshelfStore: ObservableObject {
             shouldAdopt = true
         } else if localOnlyAtInitialChapter
                     && (!progress.chapterItemId.isEmpty && progress.chapterItemId != entry.chapterItemId)
-                    && !progress.chapterTitle.isEmpty {
+                    && (!progress.chapterTitle.isEmpty || isAuthoritativeFanqie) {
             shouldAdopt = true
         } else {
             shouldAdopt = false
@@ -281,12 +288,17 @@ public final class BookshelfStore: ObservableObject {
 
         if let remoteIdx = inferredRemoteIndex, remoteIdx >= 0 {
             entry.chapterIndex = remoteIdx
+        } else if isAuthoritativeFanqie && localLooksPollutedByLatestChapter && chapterChanged {
+            entry.chapterIndex = 0
         }
         if !progress.chapterItemId.isEmpty {
             entry.chapterItemId = progress.chapterItemId
         }
         if !progress.chapterTitle.isEmpty {
             entry.chapterTitle = progress.chapterTitle
+        } else if chapterChanged && localLooksPollutedByLatestChapter {
+            // 清除旧的「最新章」标题，打开阅读器时由 ChapterLocator 按 chapterItemId 精准定位真实章节。
+            entry.chapterTitle = ""
         }
         if progress.charOffset > 0 || chapterChanged {
             entry.charOffset = max(0, progress.charOffset)

@@ -447,19 +447,22 @@ public struct ReaderAppearanceDock: View {
             }
 
             // Page turn mode row
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(PageTurnMode.allCases) { mode in
                     let selected = settingsStore.settings.pageTurnMode == mode
                     Button {
                         settingsStore.settings.pageTurnMode = mode
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Image(systemName: mode.iconName)
-                                .font(.caption)
+                                .font(.caption2)
                             Text(mode.displayName)
                                 .font(.caption.weight(selected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .frame(maxWidth: .infinity, minHeight: 34)
+                        .padding(.horizontal, 2)
                         .background(
                             selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
                             in: RoundedRectangle(cornerRadius: 10)
@@ -791,7 +794,7 @@ public struct ReaderAppearanceSheet: View {
             Text("翻页效果")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(PageTurnMode.allCases) { mode in
                     let selected = settingsStore.settings.pageTurnMode == mode
                     Button {
@@ -802,6 +805,8 @@ public struct ReaderAppearanceSheet: View {
                                 .font(.body)
                             Text(mode.displayName)
                                 .font(.caption)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(

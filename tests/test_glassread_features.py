@@ -298,6 +298,64 @@ def test_oled_eye_care_purifier_bookmarks_and_volume_turner():
 
     swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
     assert "testOLEDEyeCarePresetKeepsHardwareFloorAndAppliesSoftwareDimmingAndWarmFilter" in swift_tests
+
+
+def test_fanqie_base64_book_id_decoding_and_dahuilang_shelf_get_first():
+    fanqie_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    assert "func resolveFanqieNumericId(" in fanqie_code
+    assert "let resolvedBookId = Self.resolveFanqieNumericId(bookId)" in fanqie_code
+    assert "let resolvedItemId = Self.resolveFanqieNumericId(itemId)" in fanqie_code
+    assert "func isCancellationError(" in fanqie_code
+    assert "if Self.isCancellationError(error)" in fanqie_code
+
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    get_idx = dhl_code.index('("/get_book_shelf", "GET")')
+    post_idx = dhl_code.index('("/get_book_shelf", "POST")')
+    assert get_idx < post_idx, "GET /get_book_shelf must precede POST to avoid 404 failover storms"
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testFanqieResolveNumericIdDecodesBase64AndPreservesPlainNumbers" in swift_tests
+
+
+def test_cloud_progress_never_uses_latest_chapter_and_fetches_official_fanqie_progress():
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    # parseCloudProgress must not treat last_chapter_item_id / last_chapter_title as reading progress
+    progress_block = dhl_code[dhl_code.index("func parseCloudProgress("):dhl_code.index("private nonisolated static func extractDictArray")]
+    assert '"last_chapter_item_id"' not in progress_block
+    assert '"last_chapter_title"' not in progress_block
+    assert '"last_chapter_index"' not in progress_block
+
+    fanqie_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    assert "func fetchOfficialBookshelfProgress(" in fanqie_code
+    assert "func parseOfficialBookshelfProgress(" in fanqie_code
+    assert "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/" in fanqie_code
+
+    shelf_view = (GLASSREAD / "UI" / "BookshelfView.swift").read_text(encoding="utf-8")
+    assert "fetchOfficialBookshelfProgress(" in shelf_view
+    assert "resolveFanqieNumericId(" in shelf_view
+
+    shelf_store = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
+    assert "localLooksPollutedByLatestChapter" in shelf_store
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testParseCloudProgressIgnoresLatestChapterMetadataAndOfficialProgressCorrectsPollutedEntry" in swift_tests
+
+
+def test_instant_no_animation_page_turn_mode_wired():
+    settings_code = (GLASSREAD / "Models" / "ReaderSettings.swift").read_text(encoding="utf-8")
+    assert 'case none = "none"' in settings_code
+    assert 'case .none: return "无动画"' in settings_code
+
+    host_code = (GLASSREAD / "Reader" / "PageTurnContainerView.swift").read_text(encoding="utf-8")
+    assert "case .cover, .scroll, .none:" in host_code
+    assert "settings.pageTurnMode == .none" in host_code
+    assert "replaceCoverTopImmediately(" in host_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testPageTurnModeIncludesInstantNoAnimationMode" in swift_tests
+
+
+
     assert "testReaderContentPurifierStripsDuplicateTitleAdsAndConvertsTraditionalChinese" in swift_tests
     assert "testReaderBookmarkStoreTogglesAndPersistsBookmarks" in swift_tests
 
