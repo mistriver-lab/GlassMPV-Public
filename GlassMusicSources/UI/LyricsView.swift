@@ -66,6 +66,7 @@ struct AppleMusicLyricsContent: View {
     @State private var isTransportAutoHidden = false
     @State private var scrollVisibilityAccumulated: CGFloat = 0
     @State private var lastScrollOffsetY: CGFloat = 0
+    @State private var lastVisibilityToggleAt: TimeInterval = 0
     @State private var transportAutoHideTask: Task<Void, Never>?
 
     private var showsBottomControls: Bool {
@@ -557,14 +558,19 @@ struct AppleMusicLyricsContent: View {
                 }
                 let delta = newOffset - oldOffset
                 lastScrollOffsetY = newOffset
+                let now = ProcessInfo.processInfo.systemUptime
+                // 0.34s cooldown debounce (Coda 7obu Build 149): filter release jitter & rapid reversal flicker.
+                let cooldownElapsed = (now - lastVisibilityToggleAt) >= 0.34
                 if delta > 0 {
                     scrollVisibilityAccumulated = max(0, scrollVisibilityAccumulated) + delta
-                    if scrollVisibilityAccumulated >= 200, !isTransportAutoHidden {
+                    if scrollVisibilityAccumulated >= 180, !isTransportAutoHidden, cooldownElapsed {
+                        lastVisibilityToggleAt = now
                         hideTransportControls()
                     }
                 } else if delta < -2 {
                     scrollVisibilityAccumulated = min(0, scrollVisibilityAccumulated) + delta
-                    if scrollVisibilityAccumulated <= -36, isTransportAutoHidden {
+                    if scrollVisibilityAccumulated <= -28, isTransportAutoHidden, cooldownElapsed {
+                        lastVisibilityToggleAt = now
                         revealTransportControls(scheduleAutoHide: true)
                     }
                 }
@@ -585,6 +591,10 @@ struct AppleMusicLyricsContent: View {
                     break
                 }
             }
+            // Scroll masks only affect drawing; clip hit-testing so faded offscreen lyric rows
+            // never intercept taps on the bottom transport bar (Coda AppleMusicLyricsColumn parity).
+            .contentShape(Rectangle())
+            .clipped()
             .mask(
                 LinearGradient(
                     stops: [
@@ -780,6 +790,9 @@ struct AppleMusicLyricRow: View, Equatable {
         lhs.line.id == rhs.line.id
             && lhs.line.text == rhs.line.text
             && lhs.line.translation == rhs.line.translation
+            && lhs.line.romanization == rhs.line.romanization
+            && lhs.line.backgroundText == rhs.line.backgroundText
+            && lhs.line.isDuetRight == rhs.line.isDuetRight
             && lhs.line.words == rhs.line.words
             && abs(lhs.nextLineTime - rhs.nextLineTime) < 0.01
             && lhs.isCurrent == rhs.isCurrent
@@ -880,7 +893,13 @@ struct AppleMusicLyricRow: View, Equatable {
             .spring(response: isCurrent ? 0.42 : 0.48, dampingFraction: isCurrent ? 0.80 : 0.86)
             .delay(waveDelay)
 
-        VStack(alignment: .leading, spacing: 7) {
+        let isRight = line.isDuetRight
+        let stackAlignment: HorizontalAlignment = isRight ? .trailing : .leading
+        let frameAlignment: Alignment = isRight ? .trailing : .leading
+        let textAlignment: TextAlignment = isRight ? .trailing : .leading
+        let scaleAnchor: UnitPoint = isRight ? .trailing : .leading
+
+        VStack(alignment: stackAlignment, spacing: 7) {
             Group {
                 if useWordKaraoke {
                     ActiveLyricLineText(
@@ -901,23 +920,43 @@ struct AppleMusicLyricRow: View, Equatable {
                         )
                 }
             }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(textAlignment)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
             .transition(.identity)
+
+            if let bg = line.backgroundText, !bg.isEmpty {
+                Text(displayLyric(bg))
+                    .font(.system(size: max(16, mainFontSize * 0.62), weight: .semibold, design: .default))
+                    .tracking(-0.15)
+                    .lineSpacing(2)
+                    .multilineTextAlignment(textAlignment)
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.72 : 0.42))
+                    .frame(maxWidth: .infinity, alignment: frameAlignment)
+            }
+
+            if showTranslation, let roman = line.romanization, !roman.isEmpty {
+                Text(roman)
+                    .font(.system(size: max(14, translationFontSize - 2), weight: .medium, design: .default))
+                    .tracking(0.1)
+                    .lineSpacing(2)
+                    .multilineTextAlignment(textAlignment)
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.74 : 0.44))
+                    .frame(maxWidth: .infinity, alignment: frameAlignment)
+            }
 
             if showTranslation, let trans = line.translation, !trans.isEmpty {
                 Text(displayLyric(trans))
                     .font(.system(size: translationFontSize, weight: .semibold, design: .default))
                     .tracking(-0.2)
                     .lineSpacing(3)
-                    .multilineTextAlignment(.leading)
+                    .multilineTextAlignment(textAlignment)
                     .foregroundStyle(Color.white.opacity(isCurrent ? 0.88 : 0.56))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: frameAlignment)
             }
         }
-        // Frame BEFORE scaleEffect so short lines stay strictly pinned to the leading edge when scaling up.
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scaleEffect(isCurrent ? 1.035 : (isPast && isSynced && !isUserScrolling ? 0.985 : 1.0), anchor: .leading)
+        // Frame BEFORE scaleEffect so short lines stay strictly pinned to their alignment edge when scaling up.
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
+        .scaleEffect(isCurrent ? 1.035 : (isPast && isSynced && !isUserScrolling ? 0.985 : 1.0), anchor: scaleAnchor)
         .offset(y: (isCurrent && isSynced && !isUserScrolling) ? -2 : 0)
         .opacity(isPast && isSynced && !isUserScrolling ? targetOpacity * 0.78 : targetOpacity)
         .blur(radius: targetBlurRadius)

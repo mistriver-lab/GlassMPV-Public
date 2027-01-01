@@ -513,13 +513,25 @@ enum LyricsService {
     }
 
     private static func convertForDisplay(_ result: Result) -> Result {
-        guard TextDisplayConverter.isEnabled else { return result }
-        let converted = result.lines.map { line in
+        let baseLines = result.isSynced ? LyricParser.stripMetadataCredits(result.lines) : result.lines
+        guard TextDisplayConverter.isEnabled else {
+            return Result(
+                lines: baseLines,
+                isSynced: result.isSynced,
+                sourceName: result.sourceName,
+                hasTranslation: result.hasTranslation,
+                sourceDuration: result.sourceDuration
+            )
+        }
+        let converted = baseLines.map { line in
             LyricLine(
                 index: line.index,
                 time: line.time,
                 text: convertLineText(line.text),
                 translation: line.translation.map { convertLineText($0) },
+                romanization: line.romanization,
+                backgroundText: line.backgroundText.map { convertLineText($0) },
+                isDuetRight: line.isDuetRight,
                 words: line.words.map { w in
                     LyricWord(startTime: w.startTime, duration: w.duration, text: convertLineText(w.text))
                 }
@@ -529,13 +541,28 @@ enum LyricsService {
     }
 
     private static func convertOptionForDisplay(_ option: LyricsSearchOption) -> LyricsSearchOption {
-        guard TextDisplayConverter.isEnabled else { return option }
-        let converted = option.lines.map { line in
+        let baseLines = option.isSynced ? LyricParser.stripMetadataCredits(option.lines) : option.lines
+        guard TextDisplayConverter.isEnabled else {
+            return LyricsSearchOption(
+                id: option.id,
+                title: option.title,
+                artist: option.artist,
+                sourceName: option.sourceName,
+                lines: baseLines,
+                isSynced: option.isSynced,
+                hasTranslation: option.hasTranslation,
+                sourceDuration: option.sourceDuration
+            )
+        }
+        let converted = baseLines.map { line in
             LyricLine(
                 index: line.index,
                 time: line.time,
                 text: convertLineText(line.text),
                 translation: line.translation.map { convertLineText($0) },
+                romanization: line.romanization,
+                backgroundText: line.backgroundText.map { convertLineText($0) },
+                isDuetRight: line.isDuetRight,
                 words: line.words.map { w in
                     LyricWord(startTime: w.startTime, duration: w.duration, text: convertLineText(w.text))
                 }

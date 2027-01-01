@@ -20,8 +20,8 @@ actor LockScreenArtworkEngine {
         let videoFileURL: URL
     }
 
-    private let width = 540
-    private let height = 720
+    private let width = 720
+    private let height = 960
     private let fps: Int32 = 30
     private let durationSeconds: Int = 4
     private var inFlight: [String: Task<PosterAssets?, Never>] = [:]
@@ -29,9 +29,144 @@ actor LockScreenArtworkEngine {
     private var cacheDirectory: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let dir = base.appendingPathComponent("LockScreenPosters", isDirectory: true)
+        let dir = base.appendingPathComponent("LockScreenPostersV2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// Downloads and center-crops a real motion cover video (Apple Music / NetEase) into a 3:4 H.264
+    /// poster suitable for iOS 26 Lock Screen `MPNowPlayingInfoProperty3x4AnimatedArtwork`, falling back
+    /// cleanly to static Ken Burns synthesis when unavailable or not a direct MP4.
+    func preparePosterFromMotionVideo(
+        trackID: String,
+        motionVideoURL: URL,
+        fallbackImage: UIImage
+    ) async -> PosterAssets? {
+        let key = sanitizeID(trackID) + "_motion"
+        let videoURL = cacheDirectory.appendingPathComponent("\(key)_3x4.mp4")
+        let previewURL = cacheDirectory.appendingPathComponent("\(key)_3x4.jpg")
+
+        if FileManager.default.fileExists(atPath: videoURL.path),
+           FileManager.default.fileExists(atPath: previewURL.path) {
+            return PosterAssets(artworkID: "poster-\(key)", previewImageURL: previewURL, videoFileURL: videoURL)
+        }
+
+        // Only direct progressive MP4s can be downloaded and center-cropped reliably without HLS remuxing.
+        let pathExt = motionVideoURL.pathExtension.lowercased()
+        if pathExt == "mp4" || motionVideoURL.absoluteString.lowercased().contains(".mp4") {
+            let tmpDownload = cacheDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+            defer { try? FileManager.default.removeItem(at: tmpDownload) }
+            do {
+                var req = URLRequest(url: motionVideoURL)
+                req.timeoutInterval = 12
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count > 16_384 {
+                    try data.write(to: tmpDownload, options: .atomic)
+                    if await Self.cropVideoTo3x4(sourceURL: tmpDownload, outputURL: videoURL, previewURL: previewURL, fallbackImage: fallbackImage) {
+                        return PosterAssets(artworkID: "poster-\(key)", previewImageURL: previewURL, videoFileURL: videoURL)
+                    }
+                }
+            } catch {
+                // Fall back to high-res Ken Burns poster below.
+            }
+        }
+        return await preparePoster(trackID: trackID, sourceImage: fallbackImage)
+    }
+
+    nonisolated private static func cropVideoTo3x4(
+        sourceURL: URL,
+        outputURL: URL,
+        previewURL: URL,
+        fallbackImage: UIImage
+    ) async -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
+            return false
+        }
+        let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+        let transform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+        let duration = (try? await asset.load(.duration)) ?? .zero
+        guard naturalSize.width > 16, naturalSize.height > 16, duration.seconds >= 0.8 else {
+            return false
+        }
+        let transformed = naturalSize.applying(transform)
+        let srcW = abs(transformed.width)
+        let srcH = abs(transformed.height)
+        guard srcW > 16, srcH > 16 else { return false }
+
+        // Save first-frame preview image (fallback to cover image if generator fails).
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let previewImage: UIImage
+        if let cg = try? await generator.image(at: .zero).image {
+            previewImage = UIImage(cgImage: cg)
+        } else {
+            previewImage = fallbackImage
+        }
+        guard let jpg = previewImage.jpegData(compressionQuality: 0.88) else { return false }
+        try? jpg.write(to: previewURL, options: .atomic)
+
+        // If already ~3:4 aspect ratio (within 6%), reuse original MP4 directly without re-encoding.
+        let ratio = srcW / srcH
+        if abs(ratio - 0.75) < 0.045 {
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                try? FileManager.default.removeItem(at: outputURL)
+            }
+            if (try? FileManager.default.copyItem(at: sourceURL, to: outputURL)) != nil {
+                return true
+            }
+        }
+
+        // Center-crop video-only track to 3:4 using AVMutableComposition + AVMutableVideoComposition.
+        let composition = AVMutableComposition()
+        guard let compTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return false
+        }
+        let clippedDuration = CMTime(seconds: min(duration.seconds, 8.0), preferredTimescale: 600)
+        do {
+            try compTrack.insertTimeRange(CMTimeRange(start: .zero, duration: clippedDuration), of: videoTrack, at: .zero)
+        } catch {
+            return false
+        }
+
+        let targetW: CGFloat = 720
+        let targetH: CGFloat = 960
+        let scale = max(targetW / srcW, targetH / srcH)
+        let scaledW = srcW * scale
+        let scaledH = srcH * scale
+        let tx = (targetW - scaledW) * 0.5
+        let ty = (targetH - scaledH) * 0.5
+
+        let finalTransform = transform
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(translationX: tx, y: ty))
+
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compTrack)
+        layerInstruction.setTransform(finalTransform, at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: clippedDuration)
+        instruction.layerInstructions = [layerInstruction]
+
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = CGSize(width: targetW, height: targetH)
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+        videoComposition.instructions = [instruction]
+
+        let tmpOut = outputURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: tmpOut) }
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            return false
+        }
+        exporter.outputURL = tmpOut
+        exporter.outputFileType = .mp4
+        exporter.videoComposition = videoComposition
+        exporter.shouldOptimizeForNetworkUse = true
+        await exporter.export()
+        guard exporter.status == .completed else { return false }
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        return (try? FileManager.default.moveItem(at: tmpOut, to: outputURL)) != nil
     }
 
     func preparePoster(trackID: String, sourceImage: UIImage) async -> PosterAssets? {
@@ -78,9 +213,10 @@ actor LockScreenArtworkEngine {
     }
 
     /// Builds an iOS 26 MPMediaItemAnimatedArtwork using nonisolated @Sendable handlers.
+    /// Deliberately does NOT pre-filter via `supportedAnimatedArtworkKeys`, matching Coda/Lyra beta40+
+    /// where iOS 26 devices can transiently omit the 3:4 key before NowPlaying activates.
     nonisolated static func makeAnimatedArtwork(from assets: PosterAssets) -> Any? {
-        let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-        guard supported.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) else {
+        guard FileManager.default.fileExists(atPath: assets.videoFileURL.path) else {
             return nil
         }
         let previewURL = assets.previewImageURL
@@ -122,7 +258,7 @@ actor LockScreenArtworkEngine {
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 1_100_000,
+                AVVideoAverageBitRateKey: 2_200_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
             ],
         ]

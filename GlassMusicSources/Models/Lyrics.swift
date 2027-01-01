@@ -14,6 +14,9 @@ struct LyricLine: Identifiable, Hashable, Sendable {
     let time: TimeInterval
     let text: String
     var translation: String?
+    var romanization: String?
+    var backgroundText: String?
+    var isDuetRight: Bool
     var words: [LyricWord]
 
     init(
@@ -21,12 +24,18 @@ struct LyricLine: Identifiable, Hashable, Sendable {
         time: TimeInterval,
         text: String,
         translation: String? = nil,
+        romanization: String? = nil,
+        backgroundText: String? = nil,
+        isDuetRight: Bool = false,
         words: [LyricWord] = []
     ) {
         self.index = index
         self.time = time
         self.text = text
         self.translation = translation
+        self.romanization = romanization
+        self.backgroundText = backgroundText
+        self.isDuetRight = isDuetRight
         self.words = words
     }
 }
@@ -245,6 +254,70 @@ enum LyricParser {
         }
     }
 
+    /// Strips opening credit/metadata lines (作词/作曲/编曲/制作人/版权声明 etc.) from synced lyrics
+    /// so the user sees clean song lyrics immediately, matching Coda's lyric sanitation.
+    static func stripMetadataCredits(_ lines: [LyricLine]) -> [LyricLine] {
+        guard lines.count > 3 else { return lines }
+        var startIdx = 0
+        let maxInspect = min(lines.count - 1, 8)
+        while startIdx < maxInspect {
+            let line = lines[startIdx]
+            // Only strip opening credits within the first 28s of the track.
+            guard line.time >= 0, line.time <= 28.0 else { break }
+            if isMetadataCreditLine(line.text) {
+                startIdx += 1
+            } else {
+                break
+            }
+        }
+        guard startIdx > 0, startIdx < lines.count else { return lines }
+        return lines[startIdx...].enumerated().map { idx, item in
+            LyricLine(
+                index: idx,
+                time: item.time,
+                text: item.text,
+                translation: item.translation,
+                romanization: item.romanization,
+                backgroundText: item.backgroundText,
+                isDuetRight: item.isDuetRight,
+                words: item.words
+            )
+        }
+    }
+
+    static func isMetadataCreditLine(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 64 else { return false }
+        let lower = trimmed.lowercased()
+        let exactNoise = [
+            "纯音乐，请欣赏",
+            "此歌曲为没有填词的纯音乐",
+            "该歌曲为没有填词的纯音乐",
+            "腾讯音乐享有本翻译作品的著作权",
+            "版权所有",
+        ]
+        if exactNoise.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let creditKeys = [
+            "作词", "作曲", "编曲", "词", "曲", "填词", "谱曲",
+            "制作人", "制作", "监制", "混音", "母带", "录音", "和声", "吉他", "贝斯", "鼓", "弦乐",
+            "统筹", "策划", "出品", "发行", "演唱", "原唱", "翻唱", "企划", "op", "sp",
+            "lyrics by", "composed by", "arranged by", "produced by", "written by", "mixed by",
+        ]
+        let separators = ["：", ":", " - ", " – ", " — ", "/"]
+        for sep in separators {
+            if let range = lower.range(of: sep) {
+                let prefix = lower[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !prefix.isEmpty, prefix.count <= 14,
+                   creditKeys.contains(where: { prefix == $0 || prefix.hasPrefix($0) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     /// Index of the line active at `time`, or nil when there are no timed lines.
     static func lineIndex(at time: TimeInterval, in lines: [LyricLine]) -> Int? {
         guard !lines.isEmpty, lines[0].time >= 0 else { return nil }
@@ -289,15 +362,20 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
     private struct PendingLine {
         var startTime: TimeInterval
         var endTime: TimeInterval?
+        var agent: String?
         var directText: String = ""
         var words: [LyricWord] = []
         var translation: String?
+        var romanization: String?
+        var backgroundText: String?
     }
 
     private struct ActiveSpan {
         enum Role {
             case word(start: TimeInterval, end: TimeInterval?)
             case translation
+            case romanization
+            case background
             case ignored
         }
         let role: Role
@@ -319,8 +397,10 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         if localName == "p" {
             let begin = LyricParser.parseTTMLTimestamp(attributeDict["begin"])
             let end = LyricParser.parseTTMLTimestamp(attributeDict["end"])
+            let agent = (attributeDict["ttm:agent"] ?? attributeDict["agent"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if let begin {
-                currentLine = PendingLine(startTime: begin, endTime: end)
+                currentLine = PendingLine(startTime: begin, endTime: end, agent: agent?.isEmpty == true ? nil : agent)
                 spanStack.removeAll(keepingCapacity: true)
             }
             return
@@ -330,8 +410,13 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         let roleAttr = (attributeDict["ttm:role"] ?? attributeDict["role"] ?? "").lowercased()
         if roleAttr == "x-translation" {
             spanStack.append(ActiveSpan(role: .translation))
-        } else if roleAttr == "x-bg" || roleAttr == "x-roman" {
-            spanStack.append(ActiveSpan(role: .ignored))
+        } else if roleAttr == "x-roman" {
+            spanStack.append(ActiveSpan(role: .romanization))
+        } else if roleAttr == "x-bg" {
+            spanStack.append(ActiveSpan(role: .background))
+        } else if spanStack.contains(where: { if case .background = $0.role { return true }; return false }) {
+            // Nested word spans inside an `x-bg` container belong to the background vocal text.
+            spanStack.append(ActiveSpan(role: .background))
         } else if let begin = LyricParser.parseTTMLTimestamp(attributeDict["begin"]) {
             let end = LyricParser.parseTTMLTimestamp(attributeDict["end"])
             spanStack.append(ActiveSpan(role: .word(start: begin, end: end)))
@@ -343,7 +428,7 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard currentLine != nil else { return }
         if !spanStack.isEmpty {
-            // Preserve whitespace inside word/translation spans unless inside an ignored parent span.
+            // Preserve whitespace inside word/translation/roman/bg spans unless inside an ignored parent span.
             if spanStack.contains(where: { if case .ignored = $0.role { return true }; return false }) {
                 return
             }
@@ -401,6 +486,29 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
                         line.translation = cleaned
                     }
                 }
+            case .romanization:
+                let cleaned = finished.buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    if let existing = line.romanization, !existing.isEmpty {
+                        line.romanization = existing + " " + cleaned
+                    } else {
+                        line.romanization = cleaned
+                    }
+                }
+            case .background:
+                let chunk = finished.buffer
+                if !spanStack.isEmpty, case .background = spanStack[spanStack.count - 1].role {
+                    spanStack[spanStack.count - 1].buffer += chunk
+                } else {
+                    let cleaned = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty {
+                        if let existing = line.backgroundText, !existing.isEmpty {
+                            line.backgroundText = existing + " " + cleaned
+                        } else {
+                            line.backgroundText = cleaned
+                        }
+                    }
+                }
             case .ignored:
                 break
             }
@@ -417,6 +525,11 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
 
     func buildLines() -> [LyricLine] {
         let sorted = lines.sorted { $0.startTime < $1.startTime }
+        // Determine primary vocal agent so secondary duet agents align to trailing edge (Apple Music / Coda).
+        let primaryAgent = sorted.compactMap(\.agent).first
+        let distinctAgents = Set(sorted.compactMap(\.agent))
+        let hasDuet = distinctAgents.count >= 2
+
         var result: [LyricLine] = []
         for item in sorted {
             let text: String
@@ -430,11 +543,15 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
                 normalizedWords = []
             }
             guard !text.isEmpty else { continue }
+            let isDuetRight = hasDuet && item.agent != nil && item.agent != primaryAgent
             result.append(LyricLine(
                 index: result.count,
                 time: item.startTime,
                 text: text,
                 translation: item.translation,
+                romanization: item.romanization,
+                backgroundText: item.backgroundText,
+                isDuetRight: isDuetRight,
                 words: normalizedWords
             ))
         }

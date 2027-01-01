@@ -352,12 +352,16 @@ private struct FullPlayerContentView: View {
         }
     }
 
+    private var isLandscapeSplit: Bool {
+        screenSize.width > screenSize.height && screenSize.width >= 600
+    }
+
     var body: some View {
         let windowInsets = Self.hardwareSafeAreaInsets
         let safeTop = max(safeAreaInsets.top, windowInsets.top)
         let safeBottom = max(safeAreaInsets.bottom, windowInsets.bottom)
         let bottomInset = max(safeBottom, 16) + 4
-        let hideSharedBottomBar = showLyrics && !lyricsBottomControlsVisible
+        let hideSharedBottomBar = !isLandscapeSplit && showLyrics && !lyricsBottomControlsVisible
 
         ZStack(alignment: .bottom) {
             AmbientArtworkBackground(
@@ -367,102 +371,179 @@ private struct FullPlayerContentView: View {
             )
             .ignoresSafeArea()
 
-            // Keep the main player permanently mounted so rapid repeated lyrics <-> player toggles
-            // can never interrupt a SwiftUI removal transition and leave the view stuck at opacity 0 (black screen).
-            VStack(spacing: 12) {
-                ZStack {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onCollapseSmoothly()
-                    } label: {
-                        dragHandle
-                            .padding(.horizontal, 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if xiaomanCompanion.isPlayerBadgeActive {
-                        HStack {
-                            Spacer()
-                            XiaomanBeatBadge(isPlaying: player.isPlaying, size: 24) {
+            if isLandscapeSplit {
+                // Coda-aligned Landscape / iPad Split Layout: Artwork & Controls on the left, Live Lyrics on the right.
+                HStack(spacing: 28) {
+                    VStack(spacing: 12) {
+                        ZStack {
+                            Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showXiaomanSheet = true
+                                onCollapseSmoothly()
+                            } label: {
+                                dragHandle
+                                    .padding(.horizontal, 36)
+                                    .contentShape(Rectangle())
                             }
-                        }
-                    }
-                }
-                Spacer(minLength: 2)
-                artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
-                Spacer(minLength: 2)
-                titleRow
-                PlayerProgressTimelineSection(
-                    qualityBadgeText: qualityBadgeText,
-                    isPaused: showLyrics,
-                    onBadgeTap: { showSourcesSheet = true }
-                )
-                statusSection
-                controlsRow
-                volumeRow
-                // Reserve exact height for the shared persistent bottom mode bar so layout spacing stays unchanged.
-                Color.clear
-                    .frame(height: 28)
-            }
-            .padding(.horizontal, 26)
-            .padding(.top, safeTop + 4)
-            .padding(.bottom, bottomInset)
-            .frame(width: screenSize.width, height: screenSize.height)
-            .scaleEffect(showLyrics ? 0.96 : 1.0)
-            .offset(y: showLyrics ? -18 : 0)
-            .opacity(showLyrics ? 0.0 : 1.0)
-            .allowsHitTesting(!showLyrics)
-            .accessibilityHidden(showLyrics)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: showLyrics)
+                            .buttonStyle(.plain)
 
-            if showLyrics {
-                AppleMusicLyricsContent(
-                    onCloseLyrics: {
-                        setShowLyrics(false)
-                    },
-                    onShowQueue: { showQueue = true },
-                    showsQueueButton: true,
-                    showsBottomModeBar: false,
-                    onBottomControlsVisibilityChanged: { visible in
-                        guard lyricsBottomControlsVisible != visible else { return }
-                        if reduceMotion {
-                            lyricsBottomControlsVisible = visible
-                        } else {
-                            withAnimation(.easeInOut(duration: 0.24)) {
-                                lyricsBottomControlsVisible = visible
+                            if xiaomanCompanion.isPlayerBadgeActive {
+                                HStack {
+                                    Spacer()
+                                    XiaomanBeatBadge(isPlaying: player.isPlaying, size: 22) {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        showXiaomanSheet = true
+                                    }
+                                }
                             }
                         }
-                    },
-                    onCollapsePlayer: {
-                        onCollapseSmoothly()
-                    },
-                    onTapArtist: { artistName in
-                        onCollapseAndNavigate {
-                            router.openArtist(artistName, returnToPlayer: true)
+                        Spacer(minLength: 2)
+                        let artWidth = min(screenSize.width * 0.36, screenSize.height * 0.46)
+                        artwork(width: max(160, artWidth))
+                        Spacer(minLength: 2)
+                        titleRow
+                        PlayerProgressTimelineSection(
+                            qualityBadgeText: qualityBadgeText,
+                            isPaused: false,
+                            onBadgeTap: { showSourcesSheet = true }
+                        )
+                        statusSection
+                        controlsRow
+                        volumeRow
+                        bottomRow
+                            .padding(.horizontal, 12)
+                    }
+                    .frame(width: min(screenSize.width * 0.42, 420))
+                    .padding(.leading, max(safeAreaInsets.left, 24))
+                    .padding(.top, max(safeTop, 12))
+                    .padding(.bottom, max(safeBottom, 14))
+
+                    AppleMusicLyricsContent(
+                        onCloseLyrics: {},
+                        onShowQueue: { showQueue = true },
+                        showsQueueButton: false,
+                        showsBottomModeBar: false,
+                        onCollapsePlayer: { onCollapseSmoothly() },
+                        onTapArtist: { artistName in
+                            onCollapseAndNavigate {
+                                router.openArtist(artistName, returnToPlayer: true)
+                            }
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.trailing, max(safeAreaInsets.right, 20))
+                    .padding(.top, max(safeTop, 10))
+                    .padding(.bottom, max(safeBottom, 12))
+                }
+                .frame(width: screenSize.width, height: screenSize.height)
+            } else {
+                // Keep the main player permanently mounted so rapid repeated lyrics <-> player toggles
+                // can never interrupt a SwiftUI removal transition and leave the view stuck at opacity 0 (black screen).
+                VStack(spacing: 12) {
+                    ZStack {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onCollapseSmoothly()
+                        } label: {
+                            dragHandle
+                                .padding(.horizontal, 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if xiaomanCompanion.isPlayerBadgeActive {
+                            HStack {
+                                Spacer()
+                                XiaomanBeatBadge(isPlaying: player.isPlaying, size: 24) {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    showXiaomanSheet = true
+                                }
+                            }
                         }
                     }
-                )
-                .padding(.top, safeTop + 6)
+                    Spacer(minLength: 2)
+                    artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
+                    Spacer(minLength: 2)
+                    titleRow
+                    PlayerProgressTimelineSection(
+                        qualityBadgeText: qualityBadgeText,
+                        isPaused: showLyrics,
+                        onBadgeTap: { showSourcesSheet = true }
+                    )
+                    statusSection
+                    controlsRow
+                    volumeRow
+                    // Reserve exact height for the shared persistent bottom mode bar so layout spacing stays unchanged.
+                    Color.clear
+                        .frame(height: 28)
+                }
+                .padding(.horizontal, 26)
+                .padding(.top, safeTop + 4)
                 .padding(.bottom, bottomInset)
                 .frame(width: screenSize.width, height: screenSize.height)
-                .transition(.opacity)
-                .zIndex(1)
-            }
+                .scaleEffect(showLyrics ? 0.94 : 1.0, anchor: .top)
+                .offset(y: showLyrics ? -24 : 0)
+                .opacity(showLyrics ? 0.0 : 1.0)
+                .allowsHitTesting(!showLyrics)
+                .accessibilityHidden(showLyrics)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: showLyrics)
 
-            // Shared persistent 3-button bottom bar (Lyrics / AirPlay / Queue) anchored identically
-            // across cover and lyrics modes so toggling lyrics animates smoothly in place.
-            bottomRow
-                .padding(.horizontal, 42)
-                .padding(.bottom, bottomInset)
-                .offset(y: hideSharedBottomBar ? 28 : 0)
-                .opacity(hideSharedBottomBar ? 0.0 : 1.0)
-                .allowsHitTesting(!hideSharedBottomBar)
-                .accessibilityHidden(hideSharedBottomBar)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: hideSharedBottomBar)
-                .zIndex(2)
+                if showLyrics {
+                    AppleMusicLyricsContent(
+                        onCloseLyrics: {
+                            setShowLyrics(false)
+                        },
+                        onShowQueue: { showQueue = true },
+                        showsQueueButton: true,
+                        showsBottomModeBar: false,
+                        onBottomControlsVisibilityChanged: { visible in
+                            guard lyricsBottomControlsVisible != visible else { return }
+                            if reduceMotion {
+                                lyricsBottomControlsVisible = visible
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.24)) {
+                                    lyricsBottomControlsVisible = visible
+                                }
+                            }
+                        },
+                        onCollapsePlayer: {
+                            onCollapseSmoothly()
+                        },
+                        onTapArtist: { artistName in
+                            onCollapseAndNavigate {
+                                router.openArtist(artistName, returnToPlayer: true)
+                            }
+                        }
+                    )
+                    .padding(.top, safeTop + 6)
+                    .padding(.bottom, bottomInset)
+                    .frame(width: screenSize.width, height: screenSize.height)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: 22)),
+                                removal: .opacity.combined(with: .offset(y: 14))
+                            )
+                    )
+                    .animation(
+                        reduceMotion ? nil : .interpolatingSpring(mass: 1, stiffness: 350, damping: 40),
+                        value: showLyrics
+                    )
+                    .zIndex(1)
+                }
+
+                // Shared persistent 3-button bottom bar (Lyrics / AirPlay / Queue) anchored identically
+                // across cover and lyrics modes so toggling lyrics animates smoothly in place.
+                bottomRow
+                    .padding(.horizontal, 42)
+                    .padding(.bottom, bottomInset)
+                    .offset(y: hideSharedBottomBar ? 28 : 0)
+                    .opacity(hideSharedBottomBar ? 0.0 : 1.0)
+                    .allowsHitTesting(!hideSharedBottomBar)
+                    .accessibilityHidden(hideSharedBottomBar)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: hideSharedBottomBar)
+                    .zIndex(2)
+            }
         }
         .sheet(isPresented: $showQueue) {
             QueueSheet()
@@ -1183,36 +1264,52 @@ private struct QueueSheet: View {
                         .padding(.bottom, 6)
                 }
 
-                // 3. Queue / History Content (grouped transparent headers — no ugly sticky gray bar)
+                // 3. Queue / History Content (always-on drag reorder like Coda IOSPlaybackQueueView, soft edge mask)
                 if showHistory {
                     historyListView
                 } else {
                     upcomingQueueListView
-                        .environment(\.editMode, .constant(isEditingQueue ? .active : .inactive))
+                        .environment(\.editMode, .constant(.active))
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .black, location: 0.025),
+                                    .init(color: .black, location: 0.88),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
                 }
             }
 
-            // 4. Soft fade scrim + Compact Floating Liquid Glass Bottom Control Dock
+            // 4. Translucent Floating Liquid Glass Bottom Control Dock (no heavy opaque black slab)
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
+                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.24)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 22)
+                .frame(height: 20)
                 .allowsHitTesting(false)
 
                 bottomGlassControlBar
                     .padding(.horizontal, 16)
                     .padding(.top, 2)
                     .padding(.bottom, 14)
-                    .background(Color.black.opacity(0.62).ignoresSafeArea(edges: .bottom))
+                    .background(Color.black.opacity(0.18).ignoresSafeArea(edges: .bottom))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            Color.black.opacity(0.42)
-                .ignoresSafeArea()
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                Color.black.opacity(0.16)
+            }
+            .ignoresSafeArea()
         }
         .preferredColorScheme(.dark)
         .sheet(item: $trackForPlaylist) { track in
@@ -1521,13 +1618,16 @@ private struct QueueSheet: View {
                     } else {
                         ForEach(manualUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: false)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
+                                    } label: {
+                                        Label("移除", systemImage: "trash")
+                                    }
+                                }
                         }
                         .onMove { source, dest in
                             player.moveUpcomingTrack(entries: manualUpcoming, fromOffsets: source, toOffset: dest)
-                        }
-                        .onDelete { offsets in
-                            let indices = IndexSet(offsets.map { manualUpcoming[$0].queueIndex })
-                            player.removeFromQueue(at: indices)
                         }
                     }
                 } header: {
@@ -1593,13 +1693,16 @@ private struct QueueSheet: View {
                     } else {
                         ForEach(autoUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: true)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
+                                    } label: {
+                                        Label("移除", systemImage: "trash")
+                                    }
+                                }
                         }
                         .onMove { source, dest in
                             player.moveUpcomingTrack(entries: autoUpcoming, fromOffsets: source, toOffset: dest)
-                        }
-                        .onDelete { offsets in
-                            let indices = IndexSet(offsets.map { autoUpcoming[$0].queueIndex })
-                            player.removeFromQueue(at: indices)
                         }
                     }
                 } header: {

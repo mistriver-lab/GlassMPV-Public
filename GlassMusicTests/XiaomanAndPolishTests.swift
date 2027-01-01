@@ -214,4 +214,58 @@ final class XiaomanAndPolishTests: XCTestCase {
         XCTAssertEqual(store.displayName, "小满 · Xiaoman")
         XCTAssertFalse(store.hasCustomProfile)
     }
+
+    func testTTMLParsesDuetBackgroundVocalsAndRomanization() {
+        let ttml = """
+        <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <body>
+            <div>
+              <p begin="00:05.000" end="00:09.000" ttm:agent="v1">
+                <span begin="00:05.000" end="00:06.500">Hello </span>
+                <span begin="00:06.500" end="00:08.500">world</span>
+                <span ttm:role="x-bg"><span begin="00:07.000" end="00:08.500">(echo)</span></span>
+                <span ttm:role="x-roman">he-lo wor-ld</span>
+                <span ttm:role="x-translation">你好世界</span>
+              </p>
+              <p begin="00:10.000" end="00:14.000" ttm:agent="v2">
+                <span begin="00:10.000" end="00:13.000">Answer back</span>
+              </p>
+            </div>
+          </body>
+        </tt>
+        """
+        let lines = LyricParser.parseTTML(ttml)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0].text, "Hello world")
+        XCTAssertEqual(lines[0].backgroundText, "(echo)")
+        XCTAssertEqual(lines[0].romanization, "he-lo wor-ld")
+        XCTAssertEqual(lines[0].translation, "你好世界")
+        XCTAssertFalse(lines[0].isDuetRight)
+        XCTAssertTrue(lines[1].isDuetRight)
+    }
+
+    func testStripMetadataCreditsRemovesOpeningCreditsAndPreservesLyrics() {
+        let lines = [
+            LyricLine(index: 0, time: 0.5, text: "作词：方文山"),
+            LyricLine(index: 1, time: 1.5, text: "作曲：周杰伦"),
+            LyricLine(index: 2, time: 2.5, text: "编曲：林迈可"),
+            LyricLine(index: 3, time: 14.0, text: "窗外的麻雀在电线杆上多嘴"),
+            LyricLine(index: 4, time: 19.0, text: "你说这一句很有夏天的感觉"),
+        ]
+        let cleaned = LyricParser.stripMetadataCredits(lines)
+        XCTAssertEqual(cleaned.count, 2)
+        XCTAssertEqual(cleaned[0].index, 0)
+        XCTAssertEqual(cleaned[0].text, "窗外的麻雀在电线杆上多嘴")
+        XCTAssertEqual(cleaned[1].index, 1)
+    }
+
+    func testArtworkDetailPaletteAdaptsToBrightAndDarkCovers() {
+        let bright = ArtworkDetailPalette.fromAverageRGB(r: 0.92, g: 0.88, b: 0.82)
+        XCTAssertFalse(bright.isDark)
+        XCTAssertGreaterThan(bright.red, 0.8)
+
+        let dark = ArtworkDetailPalette.fromAverageRGB(r: 0.12, g: 0.18, b: 0.30)
+        XCTAssertTrue(dark.isDark)
+        XCTAssertLessThan(dark.red, 0.2)
+    }
 }

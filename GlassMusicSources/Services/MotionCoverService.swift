@@ -44,30 +44,16 @@ actor MotionCoverService {
         }
 
         let task = Task<URL?, Never> {
-            guard NetworkRegionDetector.canUseOverseas else { return nil }
-            let term = [cleanTitle, cleanArtist].filter { !$0.isEmpty }.joined(separator: " ")
-            guard !term.isEmpty,
-                  let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                  let searchURL = URL(string: "https://itunes.apple.com/search?term=\(encoded)&entity=song&limit=3") else {
-                return nil
+            // 1. Overseas Apple Music editorial motion cover (HLS / MP4)
+            if NetworkRegionDetector.canUseOverseas,
+               let appleURL = await Self.resolveAppleMusicMotionCover(cleanTitle: cleanTitle, cleanArtist: cleanArtist) {
+                return appleURL
             }
-            var searchReq = AudioService.request(url: searchURL, timeout: 4.0)
-            searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
-            guard let (data, _) = try? await URLSession.shared.data(for: searchReq),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let results = json["results"] as? [[String: Any]],
-                  let first = results.first,
-                  let collectionURLStr = first["collectionViewUrl"] as? String,
-                  let albumPageURL = URL(string: collectionURLStr) else {
-                return nil
+            // 2. Mainland China & universal fallback: NetEase Cloud Music dynamic cover (MP4)
+            if let neteaseURL = await Self.resolveNetEaseMotionCover(cleanTitle: cleanTitle, cleanArtist: cleanArtist) {
+                return neteaseURL
             }
-            var pageReq = AudioService.request(url: albumPageURL, timeout: 4.5)
-            pageReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-            guard let (pageData, _) = try? await URLSession.shared.data(for: pageReq),
-                  let html = String(data: pageData, encoding: .utf8) else {
-                return nil
-            }
-            return Self.extractMotionVideoURL(from: html)
+            return nil
         }
 
         inFlight[cacheKey] = task
@@ -76,6 +62,66 @@ actor MotionCoverService {
         if cache.count >= 64 { cache.removeAll() }
         cache[cacheKey] = resolved
         return resolved
+    }
+
+    private static func resolveAppleMusicMotionCover(cleanTitle: String, cleanArtist: String) async -> URL? {
+        let term = [cleanTitle, cleanArtist].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !term.isEmpty,
+              let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let searchURL = URL(string: "https://itunes.apple.com/search?term=\(encoded)&entity=song&limit=3") else {
+            return nil
+        }
+        var searchReq = AudioService.request(url: searchURL, timeout: 4.0)
+        searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: searchReq),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [[String: Any]],
+              let first = results.first,
+              let collectionURLStr = first["collectionViewUrl"] as? String,
+              let albumPageURL = URL(string: collectionURLStr) else {
+            return nil
+        }
+        var pageReq = AudioService.request(url: albumPageURL, timeout: 4.5)
+        pageReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        guard let (pageData, _) = try? await URLSession.shared.data(for: pageReq),
+              let html = String(data: pageData, encoding: .utf8) else {
+            return nil
+        }
+        return Self.extractMotionVideoURL(from: html)
+    }
+
+    /// Resolves NetEase Cloud Music dynamic cover video (`.mp4`) via public song search + dynamic cover endpoint.
+    private static func resolveNetEaseMotionCover(cleanTitle: String, cleanArtist: String) async -> URL? {
+        let keywords = [cleanTitle, cleanArtist].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !keywords.isEmpty,
+              let encoded = keywords.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let searchURL = URL(string: "https://music.163.com/api/cloudsearch/pc?s=\(encoded)&type=1&limit=3") else {
+            return nil
+        }
+        var searchReq = AudioService.request(url: searchURL, timeout: 4.0)
+        searchReq.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await URLSession.shared.data(for: searchReq),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = json["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]],
+              let firstSong = songs.first,
+              let songID = firstSong["id"] as? Int else {
+            return nil
+        }
+        guard let coverURL = URL(string: "https://music.163.com/api/song/dynamic/cover?songId=\(songID)") else {
+            return nil
+        }
+        var coverReq = AudioService.request(url: coverURL, timeout: 4.0)
+        coverReq.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+        guard let (cData, _) = try? await URLSession.shared.data(for: coverReq),
+              let cJSON = try? JSONSerialization.jsonObject(with: cData) as? [String: Any],
+              let cObj = cJSON["data"] as? [String: Any],
+              let rawVideo = cObj["videoPlayUrl"] as? String,
+              !rawVideo.isEmpty else {
+            return nil
+        }
+        let httpsURL = rawVideo.hasPrefix("http://") ? "https://" + rawVideo.dropFirst("http://".count) : rawVideo
+        return URL(string: httpsURL)
     }
 }
 

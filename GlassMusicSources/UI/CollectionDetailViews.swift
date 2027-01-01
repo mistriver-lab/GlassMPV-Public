@@ -112,8 +112,9 @@ struct AppleMusicAlbumDetailView: View {
     @EnvironmentObject private var spotify: SpotifyService
     @State private var tracks: [Track] = []
     @State private var isLoading = true
-    @State private var dominantColor: Color = Color(red: 0.24, green: 0.24, blue: 0.34)
+    @State private var palette: ArtworkDetailPalette = .fallback(dark: true)
     @State private var addSheetTrack: Track?
+    @Environment(\.colorScheme) private var systemScheme
 
     private var totalDurationText: String {
         let countText = "\(tracks.isEmpty ? album.trackCount : tracks.count) 首歌曲"
@@ -138,6 +139,7 @@ struct AppleMusicAlbumDetailView: View {
                 .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: tracks, proxy: scrollProxy) }
             }
         }
+        .environment(\.colorScheme, palette.isDark ? .dark : .light)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
@@ -145,7 +147,8 @@ struct AppleMusicAlbumDetailView: View {
         }
         .task {
             isLoading = true
-            async let colorTask = ArtworkDominantColor.extract(from: album.artworkURL)
+            palette = .fallback(dark: systemScheme == .dark)
+            async let paletteTask = ArtworkDominantColor.extractPalette(from: album.artworkURL)
             var loaded: [Track] = []
             if let spID = album.spotifyAlbumID {
                 loaded = await spotify.fetchAlbumTracks(spID)
@@ -171,9 +174,9 @@ struct AppleMusicAlbumDetailView: View {
                 )
             }
             tracks = loaded
-            if let extracted = await colorTask {
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    dominantColor = extracted
+            if let extracted = await paletteTask {
+                withAnimation(.timingCurve(0.25, 0, 0.2, 1, duration: 0.45)) {
+                    palette = extracted
                 }
             }
             isLoading = false
@@ -182,18 +185,33 @@ struct AppleMusicAlbumDetailView: View {
 
     @ViewBuilder
     private var albumBackground: some View {
-        // 动态封面弥散液态玻璃底衬，彻底告别纯黑背景
-        AmbientArtworkBackground(url: album.artworkURL, isPlaying: false)
-            .ignoresSafeArea()
-        LinearGradient(
-            stops: [
-                .init(color: dominantColor.opacity(0.32), location: 0.0),
-                .init(color: Color.black.opacity(0.26), location: 0.45),
-                .init(color: Color.black.opacity(0.48), location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        // Coda-aligned light/dark adaptive artwork background:
+        // dark covers stay serene with deep scrim; bright covers glow cleanly with dark foreground ink.
+        ZStack {
+            palette.backgroundColor
+            if palette.isDark {
+                AmbientArtworkBackground(url: album.artworkURL, isPlaying: false)
+                    .opacity(0.42)
+            } else {
+                AmbientArtworkBackground(url: album.artworkURL, isPlaying: false)
+                    .opacity(0.18)
+            }
+            LinearGradient(
+                stops: palette.isDark
+                    ? [
+                        .init(color: Color.black.opacity(0.08), location: 0.0),
+                        .init(color: Color.black.opacity(0.24), location: 0.50),
+                        .init(color: Color.black.opacity(0.42), location: 1.0)
+                    ]
+                    : [
+                        .init(color: Color.white.opacity(0.08), location: 0.0),
+                        .init(color: Color.white.opacity(0.20), location: 0.50),
+                        .init(color: Color.white.opacity(0.36), location: 1.0)
+                    ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
         .ignoresSafeArea()
     }
 
@@ -203,15 +221,15 @@ struct AppleMusicAlbumDetailView: View {
             ArtworkView(url: album.artworkURL, size: 232, cornerRadius: 18)
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                        .strokeBorder(Color.primary.opacity(palette.isDark ? 0.22 : 0.12), lineWidth: 0.8)
                 )
-                .shadow(color: .black.opacity(0.45), radius: 26, y: 14)
+                .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.22), radius: 24, y: 12)
                 .padding(.top, 108)
 
             VStack(spacing: 6) {
                 Text(album.name)
                     .font(.title2.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
 
@@ -240,7 +258,7 @@ struct AppleMusicAlbumDetailView: View {
                     Text(totalDurationText)
                 }
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(.secondary)
             }
 
             albumActionButtons
@@ -257,7 +275,7 @@ struct AppleMusicAlbumDetailView: View {
             } label: {
                 Label("播放", systemImage: "play.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
                     .liquidGlassCapsule(interactive: true)
@@ -276,7 +294,7 @@ struct AppleMusicAlbumDetailView: View {
             } label: {
                 Label("随机播放", systemImage: "shuffle")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : .white)
+                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : .primary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
                     .liquidGlassCapsule(interactive: true)
@@ -292,7 +310,7 @@ struct AppleMusicAlbumDetailView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
                     .liquidGlassCapsule(interactive: true)
             }
@@ -307,8 +325,8 @@ struct AppleMusicAlbumDetailView: View {
     private var albumTrackListSection: some View {
         if isLoading {
             ProgressView("正在加载专辑曲目…")
-                .tint(.white)
-                .foregroundStyle(.white.opacity(0.8))
+                .tint(.primary)
+                .foregroundStyle(.secondary)
                 .padding(.vertical, 36)
                 .frame(maxWidth: .infinity)
                 .liquidGlassCard(cornerRadius: 24)
@@ -328,11 +346,11 @@ struct AppleMusicAlbumDetailView: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(Color.black.opacity(0.28))
+                    .fill(palette.isDark ? Color.black.opacity(0.24) : Color.white.opacity(0.46))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                    .strokeBorder(Color.primary.opacity(palette.isDark ? 0.10 : 0.08), lineWidth: 0.75)
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .padding(.horizontal, 16)
@@ -358,18 +376,18 @@ struct AppleMusicAlbumDetailView: View {
                     } else {
                         Text("\(index + 1)")
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.secondary)
                             .frame(width: 24, alignment: .trailing)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.displayTitle)
                             .font(.body.weight(isActive ? .semibold : .regular))
-                            .foregroundStyle(isActive ? Color.nowPlayingAccent : .white)
+                            .foregroundStyle(isActive ? Color.nowPlayingAccent : .primary)
                             .lineLimit(1)
                         if track.displayArtist != ArtistNormalizer.normalize(album.artist) {
                             Text(track.displayArtist)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
@@ -390,7 +408,7 @@ struct AppleMusicAlbumDetailView: View {
             } label: {
                 Image(systemName: isLiked ? "checkmark.circle.fill" : "plus.circle")
                     .font(.system(size: 18))
-                    .foregroundStyle(isLiked ? Color.appleMusicPink : .white.opacity(0.55))
+                    .foregroundStyle(isLiked ? Color.appleMusicPink : .secondary)
             }
             .buttonStyle(.plain)
 
@@ -1087,9 +1105,66 @@ struct AppleMusicGenreDetailView: View {
     }
 }
 
-// MARK: - Dominant Color Extractor for Full-Bleed Playlist Gradient Header
+// MARK: - Dominant Color & Light/Dark Adaptive Palette (Coda DetailArtworkBackground parity)
+
+struct ArtworkDetailPalette: Equatable, Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+    let isDark: Bool
+
+    var backgroundColor: Color {
+        Color(.sRGB, red: red, green: green, blue: blue, opacity: 1.0)
+    }
+
+    static func fallback(dark: Bool) -> ArtworkDetailPalette {
+        let v = dark ? 0.14 : 0.90
+        return ArtworkDetailPalette(red: v, green: v, blue: v, isDark: dark)
+    }
+
+    /// Computes a harmonious light or dark page surface from average RGB using ITU-R BT.709 luminance.
+    static func fromAverageRGB(r: Double, g: Double, b: Double) -> ArtworkDetailPalette {
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let isDark = lum < 0.52
+        let sourceWeight = isDark ? 0.38 : 0.30
+        let neutral = isDark ? 0.055 * 0.62 : 0.94 * 0.70
+        return ArtworkDetailPalette(
+            red: min(max(r * sourceWeight + neutral, 0.0), 1.0),
+            green: min(max(g * sourceWeight + neutral, 0.0), 1.0),
+            blue: min(max(b * sourceWeight + neutral, 0.0), 1.0),
+            isDark: isDark
+        )
+    }
+}
 
 enum ArtworkDominantColor {
+    static func extractPalette(from url: URL?) async -> ArtworkDetailPalette? {
+        guard let url, let uiImage = await ArtworkImageCache.shared.image(for: url),
+              let ciImage = CIImage(image: uiImage) else {
+            return nil
+        }
+        let extent = ciImage.extent
+        let filter = CIFilter(name: "CIAreaAverage", parameters: [
+            kCIInputImageKey: ciImage,
+            kCIInputExtentKey: CIVector(cgRect: extent)
+        ])
+        guard let output = filter?.outputImage else { return nil }
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        let ctx = CIContext(options: [.workingColorSpace: kCFNull as Any])
+        ctx.render(
+            output,
+            toBitmap: &bitmap,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+        let r = Double(bitmap[0]) / 255.0
+        let g = Double(bitmap[1]) / 255.0
+        let b = Double(bitmap[2]) / 255.0
+        return ArtworkDetailPalette.fromAverageRGB(r: r, g: g, b: b)
+    }
+
     static func extract(from url: URL?) async -> Color? {
         guard let url, let uiImage = await ArtworkImageCache.shared.image(for: url),
               let ciImage = CIImage(image: uiImage) else {

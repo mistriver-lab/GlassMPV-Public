@@ -1601,17 +1601,34 @@ final class AudioPlayerManager: ObservableObject {
                         self.nowPlayingAnimatedArtwork = nil
                         self.updateNowPlaying()
 
-                        // Synthesize iOS 26 3:4 Lock Screen full-screen animated poster in background (cancellable)
+                        // Synthesize iOS 26 3:4 Lock Screen full-screen animated poster in background (cancellable):
+                        // prefer real Apple Music / NetEase motion cover MP4 cropped to 3:4, else HD 720x960 Ken Burns.
                         self.posterTask?.cancel()
+                        let trackTitle = track.displayTitle
+                        let trackArtist = track.displayArtist
+                        let trackAlbum = track.album
                         self.posterTask = Task { [weak self] in
                             // Small delay so rapid skipping never spawns heavy video poster encodes.
                             try? await Task.sleep(nanoseconds: 900_000_000)
                             guard !Task.isCancelled else { return }
-                            guard let assets = await LockScreenArtworkEngine.shared.preparePoster(
-                                trackID: track.id,
-                                sourceImage: loadedImg
-                            ) else { return }
-                            guard !Task.isCancelled else { return }
+                            let assets: LockScreenArtworkEngine.PosterAssets?
+                            if let motionURL = await MotionCoverService.shared.resolveMotionCoverURL(
+                                title: trackTitle,
+                                artist: trackArtist,
+                                album: trackAlbum
+                            ) {
+                                assets = await LockScreenArtworkEngine.shared.preparePosterFromMotionVideo(
+                                    trackID: track.id,
+                                    motionVideoURL: motionURL,
+                                    fallbackImage: loadedImg
+                                )
+                            } else {
+                                assets = await LockScreenArtworkEngine.shared.preparePoster(
+                                    trackID: track.id,
+                                    sourceImage: loadedImg
+                                )
+                            }
+                            guard let assets, !Task.isCancelled else { return }
                             await MainActor.run {
                                 guard let self, self.loadGeneration == generation, self.currentTrack?.id == track.id,
                                       let animated = LockScreenArtworkEngine.makeAnimatedArtwork(from: assets) else { return }
