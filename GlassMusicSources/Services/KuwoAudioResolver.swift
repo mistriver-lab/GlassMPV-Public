@@ -275,19 +275,29 @@ enum KuwoAudioResolver {
                 if BlockedCandidateStore.isBlocked(candidateID) { continue }
                 if let dur = item.duration, dur < 30 || dur > 900 { continue }
 
-                let nonOrig = AudioService.isLikelyNonOriginal(
+                let keywordNonOrig = AudioService.isLikelyNonOriginal(
                     candidateTitle: item.title,
                     expectedTitle: track.title
                 )
-                let match = RecordingMatcher.score(
+                let artistMatched = RealAudioService.matchesExpectedArtist(
                     candidateTitle: item.title,
-                    candidateArtist: item.artist,
-                    candidateDuration: item.duration,
+                    uploader: item.artist,
+                    expectedArtist: track.artist
+                )
+                let nonOrig = keywordNonOrig || (!track.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !artistMatched)
+                var conf = RealAudioService.score(
+                    candidateTitle: item.title,
+                    uploader: item.artist,
+                    duration: item.duration,
                     expectedTitle: track.title,
                     expectedArtist: track.artist,
+                    expectedAlbum: track.album,
                     expectedDuration: track.duration
                 )
-                var conf = match.confidence
+                conf += AudioService.originalityAdjustment(candidateTitle: item.title, expectedTitle: track.title)
+                if nonOrig && !keywordNonOrig {
+                    conf -= 0.30
+                }
                 if nonOrig {
                     conf = min(conf, 0.45)
                 }
