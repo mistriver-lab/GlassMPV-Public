@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 
 protocol AudioStreamAssetLoader: AnyObject, Sendable {
     func cancelAll()
+    var hasActiveTransfer: Bool { get }
+}
+
+extension AudioStreamAssetLoader {
+    var hasActiveTransfer: Bool { false }
 }
 
 // MARK: - Native AVAssetResourceLoaderDelegate for YouTube GoogleVideo Streams
@@ -70,6 +75,23 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
     private var activeByRequestID: [ObjectIdentifier: ActiveRequest] = [:]
     private var cachedTotalLength: Int64?
     private var isCancelled = false
+    private let transferLock = NSLock()
+    private var totalReceivedBytes: Int64 = 0
+    private var didLogFirstChunk = false
+    private var lastHTTPStatusCode: Int?
+
+    var hasActiveTransfer: Bool {
+        transferLock.lock()
+        defer { transferLock.unlock() }
+        return totalReceivedBytes > 0
+    }
+
+    var transferSummary: String {
+        transferLock.lock()
+        defer { transferLock.unlock() }
+        let status = lastHTTPStatusCode.map { "HTTP \($0)" } ?? "no-resp"
+        return "\(status), rx=\(totalReceivedBytes)B"
+    }
 
     static func shouldProxy(_ resolved: ResolvedAudio) -> Bool {
         resolved.source == .youtube && resolved.format != .hls
@@ -289,15 +311,22 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
         }
 
         if let http = response as? HTTPURLResponse {
+            transferLock.lock()
+            lastHTTPStatusCode = http.statusCode
+            transferLock.unlock()
             guard (200..<300).contains(http.statusCode) else {
                 activeByTaskID.removeValue(forKey: dataTask.taskIdentifier)
                 activeByRequestID.removeValue(forKey: reqKey)
                 let host = originURL.host?.split(separator: ".").first.map(String.init) ?? "googlevideo"
+                let offset = state.rangeStart + state.receivedBytes
+                Task {
+                    await AppLogger.shared.log(.audio, "YouTube loader HTTP \(http.statusCode) host=\(host) off=\(offset)")
+                }
                 state.loadingRequest.finishLoading(with: NSError(
                     domain: "YouTubeStreamAssetLoader",
                     code: http.statusCode,
                     userInfo: [
-                        NSLocalizedDescriptionKey: "YouTube 音频流返回 HTTP \(http.statusCode) (\(host), off=\(state.rangeStart + state.receivedBytes))"
+                        NSLocalizedDescriptionKey: "YouTube 音频流返回 HTTP \(http.statusCode) (\(host), off=\(offset))"
                     ]
                 ))
                 completionHandler(.cancel)
@@ -308,6 +337,9 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
             if requestedStart > 0 && http.statusCode == 200 {
                 activeByTaskID.removeValue(forKey: dataTask.taskIdentifier)
                 activeByRequestID.removeValue(forKey: reqKey)
+                Task {
+                    await AppLogger.shared.log(.audio, "YouTube loader non-206 range response (HTTP 200) off=\(requestedStart)")
+                }
                 state.loadingRequest.finishLoading(with: NSError(
                     domain: "YouTubeStreamAssetLoader",
                     code: 416,
@@ -340,6 +372,19 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
         guard !state.loadingRequest.isCancelled, !state.loadingRequest.isFinished else { return }
         state.receivedBytes += Int64(data.count)
         activeByRequestID[reqKey] = state
+        transferLock.lock()
+        totalReceivedBytes += Int64(data.count)
+        let shouldLogFirst = !didLogFirstChunk && totalReceivedBytes > 0
+        if shouldLogFirst { didLogFirstChunk = true }
+        let totalNow = totalReceivedBytes
+        let statusNow = lastHTTPStatusCode ?? 0
+        transferLock.unlock()
+        if shouldLogFirst {
+            let host = originURL.host?.split(separator: ".").first.map(String.init) ?? "googlevideo"
+            Task {
+                await AppLogger.shared.log(.audio, "YouTube loader first chunk HTTP \(statusNow) host=\(host) bytes=\(totalNow)")
+            }
+        }
         state.loadingRequest.dataRequest?.respond(with: data)
     }
 
@@ -371,6 +416,12 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
            state.retryCount < Self.maxTransientRetriesPerRequest,
            Self.isRetryableTransportError(error) {
             state.retryCount += 1
+            let retryNum = state.retryCount
+            let errCode = nsErr.code
+            let offset = state.rangeStart + state.receivedBytes
+            Task {
+                await AppLogger.shared.log(.audio, "YouTube loader retry \(retryNum)/\(Self.maxTransientRetriesPerRequest) err=\(errCode) off=\(offset)")
+            }
             state.task = nil
             activeByRequestID[reqKey] = state
             rotateSession()
@@ -381,6 +432,12 @@ final class YouTubeStreamAssetLoader: NSObject, AVAssetResourceLoaderDelegate, U
             return
         }
 
+        let finalCode = nsErr.code
+        let finalDesc = error.localizedDescription
+        let finalOffset = state.rangeStart + state.receivedBytes
+        Task {
+            await AppLogger.shared.log(.audio, "YouTube loader failed err=\(finalCode) off=\(finalOffset): \(finalDesc)")
+        }
         activeByRequestID.removeValue(forKey: reqKey)
         if !state.loadingRequest.isFinished && !state.loadingRequest.isCancelled {
             state.loadingRequest.finishLoading(with: error)

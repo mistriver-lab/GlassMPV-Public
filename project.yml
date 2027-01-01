@@ -3,6 +3,11 @@ options:
   bundleIdPrefix: com.glassmpv
   deploymentTarget:
     iOS: "26.0"
+  developmentLanguage: zh-Hans
+  knownRegions:
+    - zh-Hans
+    - zh-Hant
+    - en
   createIntermediateGroups: true
 
 packages:
@@ -64,6 +69,10 @@ targets:
         excludes:
           - Info.plist
       - path: GlassMusicResources/Assets.xcassets
+      - path: GlassMusicResources/Localizable.xcstrings
+        buildPhase: resources
+      - path: GlassMusicResources/InfoPlist.xcstrings
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.glassmpv.music

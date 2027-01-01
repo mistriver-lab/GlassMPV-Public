@@ -306,7 +306,7 @@ enum NetEaseSyncPlugin {
             }
         }
 
-        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(uin)")
+        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(QQMusicSyncPlugin.maskedUIN(uin))")
         return results
     }
 
@@ -475,9 +475,31 @@ enum NetEaseSyncPlugin {
         }
         return result
     }
-    /// Fetches NetEase Hot Songs chart (playlist 3778678) for multi-platform Home discovery.
+    private actor HotChartCache {
+        static let shared = HotChartCache()
+        private var tracks: [Track] = []
+        private var fetchedAt: Date = .distantPast
+        private let ttl: TimeInterval = 900
+
+        func cached() -> [Track]? {
+            guard !tracks.isEmpty, Date().timeIntervalSince(fetchedAt) < ttl else { return nil }
+            return tracks
+        }
+
+        func store(_ items: [Track]) {
+            guard !items.isEmpty else { return }
+            tracks = items
+            fetchedAt = Date()
+        }
+    }
+
+    /// Fetches NetEase Hot Songs chart (playlist 3778678) for multi-platform Home discovery (cached 15 min).
     static func fetchHotChartTracks(limit: Int = 20) async -> [Track] {
-        guard let detail = await fetchPlaylistTracks(playlistID: "3778678") else { return [] }
+        if let cached = await HotChartCache.shared.cached() {
+            return Array(cached.prefix(limit))
+        }
+        guard let detail = await fetchPlaylistTracks(playlistID: "3778678", maxTracks: max(limit, 60)) else { return [] }
+        await HotChartCache.shared.store(detail.tracks)
         return Array(detail.tracks.prefix(limit))
     }
 
@@ -535,16 +557,19 @@ enum NetEaseSyncPlugin {
         var ownedSummaries: [(id: String, name: String, subtitle: String, cover: URL?)] = []
         var seenIDs = Set<String>()
 
+        let enrichedCookie = cookie.contains("os=") ? cookie : "\(cookie); os=pc; appver=2.9.7"
         if let recURL = URL(string: "https://music.163.com/api/v1/discovery/recommend/resource") {
             var req = AudioService.request(url: recURL, timeout: 10)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            req.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(enrichedCookie, forHTTPHeaderField: "Cookie")
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                let apiCode = root["code"] as? Int ?? -1
                 let recs = root["recommend"] as? [[String: Any]] ?? []
-                await AppLogger.shared.log(.account, "NetEase recommend/resource: HTTP \(code) count=\(recs.count)")
+                await AppLogger.shared.log(.account, "NetEase recommend/resource: HTTP \(code) apiCode=\(apiCode) count=\(recs.count)")
                 for r in recs.prefix(6) {
                     guard let pid = r["id"].map({ "\($0)" }),
                           let name = r["name"] as? String, !name.isEmpty,
@@ -560,17 +585,25 @@ enum NetEaseSyncPlugin {
             var accReq = AudioService.request(url: accURL, timeout: 8)
             accReq.cachePolicy = .reloadIgnoringLocalCacheData
             accReq.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-            accReq.setValue(cookie, forHTTPHeaderField: "Cookie")
-            if let (accData, _) = try? await URLSession.shared.data(for: accReq),
-               let root = try? JSONSerialization.jsonObject(with: accData) as? [String: Any],
-               let profile = root["profile"] as? [String: Any],
-               let uidVal = profile["userId"] {
-                let uid = "\(uidVal)"
-                let userLists = await fetchUserPlaylists(uid: uid, cookie: cookie)
-                await AppLogger.shared.log(.account, "NetEase user/playlist uid=\(uid.prefix(4))*** count=\(userLists.count)")
-                for pl in userLists.prefix(6) {
-                    guard seenIDs.insert(pl.id).inserted else { continue }
-                    ownedSummaries.append((pl.id, pl.name, "我的网易云歌单 · \(pl.trackCount) 首", pl.coverURL))
+            accReq.setValue(BilibiliAudioResolver.desktopUA, forHTTPHeaderField: "User-Agent")
+            accReq.setValue(enrichedCookie, forHTTPHeaderField: "Cookie")
+            if let (accData, accResp) = try? await URLSession.shared.data(for: accReq),
+               let root = try? JSONSerialization.jsonObject(with: accData) as? [String: Any] {
+                let httpCode = (accResp as? HTTPURLResponse)?.statusCode ?? -1
+                let apiCode = root["code"] as? Int ?? -1
+                let profile = root["profile"] as? [String: Any]
+                let account = root["account"] as? [String: Any]
+                let uidVal = profile?["userId"] ?? account?["id"]
+                if let uidVal {
+                    let uid = "\(uidVal)"
+                    let userLists = await fetchUserPlaylists(uid: uid, cookie: enrichedCookie)
+                    await AppLogger.shared.log(.account, "NetEase user/playlist uid=\(uid.prefix(4))*** count=\(userLists.count)")
+                    for pl in userLists.prefix(6) {
+                        guard seenIDs.insert(pl.id).inserted else { continue }
+                        ownedSummaries.append((pl.id, pl.name, "我的网易云歌单 · \(pl.trackCount) 首", pl.coverURL))
+                    }
+                } else {
+                    await AppLogger.shared.log(.account, "NetEase account/get returned no uid (HTTP \(httpCode) apiCode=\(apiCode))")
                 }
             }
         }
@@ -956,7 +989,7 @@ enum QQMusicSyncPlugin {
             }
         }
 
-        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(uin)")
+        await AppLogger.shared.log(.metadata, "QQMusic fetched \(results.count) playlists for uin=\(QQMusicSyncPlugin.maskedUIN(uin))")
         return results
     }
 
@@ -1039,9 +1072,39 @@ enum QQMusicSyncPlugin {
         }
     }
 
-    /// Fetches QQ Music Hot Songs Top List (topId = 26) for multi-platform Home discovery.
+    /// Masks raw QQ UIN before writing to diagnostic logs (e.g. `2192093794` -> `219***`).
+    static func maskedUIN(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 3 else { return "***" }
+        return "\(trimmed.prefix(3))***"
+    }
+
+    private actor QQHotChartCache {
+        static let shared = QQHotChartCache()
+        private var tracks: [Track] = []
+        private var fetchedAt: Date = .distantPast
+        private let ttl: TimeInterval = 900
+
+        func cached() -> [Track]? {
+            guard !tracks.isEmpty, Date().timeIntervalSince(fetchedAt) < ttl else { return nil }
+            return tracks
+        }
+
+        func store(_ items: [Track]) {
+            guard !items.isEmpty else { return }
+            tracks = items
+            fetchedAt = Date()
+        }
+    }
+
+    /// Fetches QQ Music Hot Songs Top List (topId = 26) for multi-platform Home discovery (cached 15 min).
     static func fetchHotChartTracks(limit: Int = 20) async -> [Track] {
-        await fetchTopListTracks(topID: 26, limit: limit)
+        if let cached = await QQHotChartCache.shared.cached() {
+            return Array(cached.prefix(limit))
+        }
+        let fetched = await fetchTopListTracks(topID: 26, limit: max(limit, 30))
+        await QQHotChartCache.shared.store(fetched)
+        return Array(fetched.prefix(limit))
     }
 
     static func fetchTopListTracks(topID: Int, limit: Int = 30) async -> [Track] {

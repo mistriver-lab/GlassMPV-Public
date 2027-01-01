@@ -12,9 +12,9 @@ enum AppColorSchemeMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色（白天）"
-        case .dark: return "深色（夜间）"
+        case .system: return String(localized: "跟随系统")
+        case .light: return String(localized: "浅色（白天）")
+        case .dark: return String(localized: "深色（夜间）")
         }
     }
 
@@ -29,6 +29,7 @@ enum AppColorSchemeMode: String, CaseIterable, Identifiable {
 
 enum AppAccentPreset: String, CaseIterable, Identifiable {
     case monochrome
+    case xiaomanCaramel
     case systemBlue
     case applePink
     case emerald
@@ -38,11 +39,12 @@ enum AppAccentPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .monochrome: return "系统黑白（默认）"
-        case .systemBlue: return "系统蓝"
-        case .applePink: return "经典粉红"
-        case .emerald: return "翡翠绿"
-        case .amber: return "琥珀橙"
+        case .monochrome: return String(localized: "系统黑白（默认）")
+        case .xiaomanCaramel: return String(localized: "小满 · 焦糖奶油")
+        case .systemBlue: return String(localized: "系统蓝")
+        case .applePink: return String(localized: "经典粉红")
+        case .emerald: return String(localized: "翡翠绿")
+        case .amber: return String(localized: "琥珀橙")
         }
     }
 
@@ -51,6 +53,12 @@ enum AppAccentPreset: String, CaseIterable, Identifiable {
         case .monochrome:
             return UIColor { traits in
                 traits.userInterfaceStyle == .dark ? .white : .black
+            }
+        case .xiaomanCaramel:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.878, green: 0.651, blue: 0.424, alpha: 1.0)
+                    : UIColor(red: 0.698, green: 0.451, blue: 0.235, alpha: 1.0)
             }
         case .systemBlue:
             return .systemBlue
@@ -68,6 +76,12 @@ enum AppAccentPreset: String, CaseIterable, Identifiable {
         case .monochrome:
             return UIColor { traits in
                 traits.userInterfaceStyle == .dark ? .black : .white
+            }
+        case .xiaomanCaramel:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.145, green: 0.106, blue: 0.082, alpha: 1.0)
+                    : .white
             }
         case .systemBlue, .applePink, .emerald, .amber:
             return .white

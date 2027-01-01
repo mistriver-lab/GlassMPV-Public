@@ -40,7 +40,7 @@ enum GlassMusicIntentError: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .appNotReady:
-            return "请先打开 GlassMusic 后再重试。"
+            return "请先打开小满后再重试。"
         case .emptyQueue:
             return "当前没有正在播放的歌曲。"
         case .emptyLikedSongs:
@@ -52,8 +52,8 @@ enum GlassMusicIntentError: Error, CustomLocalizedStringResourceConvertible {
 }
 
 struct PlayPauseGlassMusicIntent: AppIntent {
-    static let title: LocalizedStringResource = "播放或暂停 GlassMusic"
-    static let description = IntentDescription("切换 GlassMusic 当前歌曲的播放或暂停状态。")
+    static let title: LocalizedStringResource = "播放或暂停小满"
+    static let description = IntentDescription("切换小满当前歌曲的播放或暂停状态。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
@@ -78,7 +78,7 @@ struct PlayPauseGlassMusicIntent: AppIntent {
 
 struct NextTrackGlassMusicIntent: AppIntent {
     static let title: LocalizedStringResource = "下一首"
-    static let description = IntentDescription("在 GlassMusic 中切换到下一首歌曲。")
+    static let description = IntentDescription("在小满中切换到下一首歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
@@ -97,7 +97,7 @@ struct NextTrackGlassMusicIntent: AppIntent {
 
 struct PreviousTrackGlassMusicIntent: AppIntent {
     static let title: LocalizedStringResource = "上一首"
-    static let description = IntentDescription("在 GlassMusic 中切换到上一首歌曲。")
+    static let description = IntentDescription("在小满中切换到上一首歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
@@ -116,7 +116,7 @@ struct PreviousTrackGlassMusicIntent: AppIntent {
 
 struct PlayLikedSongsIntent: AppIntent {
     static let title: LocalizedStringResource = "播放我喜欢的音乐"
-    static let description = IntentDescription("在 GlassMusic 中播放已收藏的红心歌单。")
+    static let description = IntentDescription("在小满中播放已收藏的红心歌单。")
     static let openAppWhenRun: Bool = true
 
     @MainActor
@@ -137,7 +137,7 @@ struct PlayLikedSongsIntent: AppIntent {
 
 struct LikeCurrentTrackIntent: AppIntent {
     static let title: LocalizedStringResource = "收藏当前歌曲"
-    static let description = IntentDescription("将 GlassMusic 当前播放的歌曲添加到「我喜欢的音乐」。")
+    static let description = IntentDescription("将小满当前播放的歌曲添加到「我喜欢的音乐」。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
@@ -157,12 +157,12 @@ struct LikeCurrentTrackIntent: AppIntent {
 
 struct SearchAndPlayGlassMusicIntent: AppIntent {
     static let title: LocalizedStringResource = "搜索并播放歌曲"
-    static let description = IntentDescription("在 GlassMusic 中按歌名或歌手搜索并立即播放。")
+    static let description = IntentDescription("在小满中按歌名或歌手搜索并立即播放。")
     static let openAppWhenRun: Bool = true
 
     @Parameter(
         title: "歌曲或歌手",
-        requestValueDialog: IntentDialog("想在 GlassMusic 里听哪首歌或哪位歌手？")
+        requestValueDialog: IntentDialog("想在小满里听哪首歌或哪位歌手？")
     )
     var query: String
 

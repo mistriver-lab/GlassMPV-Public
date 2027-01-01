@@ -328,12 +328,14 @@ private struct FullPlayerContentView: View {
     @EnvironmentObject private var router: AppNavigationRouter
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var xiaomanCompanion = XiaomanCompanionStore.shared
     @State private var showQueue = false
     @State private var showAddSheet = false
     @State private var showSourcesSheet = false
     @State private var showCreditsSheet = false
     @State private var showCommentsSheet = false
     @State private var showLyricPosterSheet = false
+    @State private var showXiaomanSheet = false
     @State private var lyricsBottomControlsVisible = true
 
     private func setShowLyrics(_ next: Bool) {
@@ -368,7 +370,28 @@ private struct FullPlayerContentView: View {
             // Keep the main player permanently mounted so rapid repeated lyrics <-> player toggles
             // can never interrupt a SwiftUI removal transition and leave the view stuck at opacity 0 (black screen).
             VStack(spacing: 12) {
-                Spacer(minLength: 6)
+                ZStack {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onCollapseSmoothly()
+                    } label: {
+                        dragHandle
+                            .padding(.horizontal, 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if xiaomanCompanion.companionBadgeEnabled {
+                        HStack {
+                            Spacer()
+                            XiaomanBeatBadge(isPlaying: player.isPlaying, size: 24) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showXiaomanSheet = true
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 2)
                 artwork(width: min(screenSize.width - 52, screenSize.height * 0.37))
                 Spacer(minLength: 2)
                 titleRow
@@ -504,6 +527,12 @@ private struct FullPlayerContentView: View {
                     .presentationCornerRadius(28)
                     .liquidGlassSheetPresentation()
             }
+        }
+        .sheet(isPresented: $showXiaomanSheet) {
+            XiaomanProfileCardSheet()
+                .presentationDetents([.large])
+                .presentationCornerRadius(28)
+                .liquidGlassSheetPresentation()
         }
     }
 
@@ -2301,7 +2330,7 @@ private struct SwipeableArtworkCard: View {
 /// Direction-locked UIKit horizontal pan overlay for the artwork card.
 /// Unlike SwiftUI `DragGesture`, `gestureRecognizerShouldBegin(_:)` rejects vertical drags
 /// up-front so pulling down on the album cover seamlessly drives iOS 26's native zoom dismiss.
-private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
+struct HorizontalArtworkPanOverlay: UIViewRepresentable {
     let isEnabled: Bool
     let onChanged: @MainActor (CGFloat) -> Void
     let onEnded: @MainActor (CGFloat, CGFloat) -> Void
@@ -2316,6 +2345,7 @@ private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
         view.addGestureRecognizer(pan)
         return view
     }
@@ -2324,6 +2354,26 @@ private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
         context.coordinator.isEnabled = isEnabled
         context.coordinator.onChanged = onChanged
         context.coordinator.onEnded = onEnded
+    }
+
+    /// Strict horizontal direction lock so thumb-arc downward pulls on the album art
+    /// always pass straight through to iOS 26's native `.navigationTransition(.zoom)` dismiss.
+    nonisolated static func shouldBeginHorizontalPan(velocity: CGPoint, translation: CGPoint) -> Bool {
+        // Any noticeable downward pull immediately yields to native zoom dismiss.
+        if velocity.y > 45 || translation.y > 14 {
+            return false
+        }
+        let absVX = abs(velocity.x)
+        let absVY = abs(velocity.y)
+        guard absVX > absVY * 2.0, absVX > 65 else {
+            return false
+        }
+        let absTX = abs(translation.x)
+        let absTY = abs(translation.y)
+        if absTX > 0 || absTY > 0 {
+            guard absTX >= absTY * 1.6 else { return false }
+        }
+        return true
     }
 
     @MainActor
@@ -2345,7 +2395,16 @@ private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let v = pan.velocity(in: pan.view)
-            return abs(v.x) > abs(v.y) * 1.25 && abs(v.x) > 12
+            let t = pan.translation(in: pan.view)
+            return HorizontalArtworkPanOverlay.shouldBeginHorizontalPan(velocity: v, translation: t)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Never make parent system zoom-dismiss pan wait for our horizontal card swipe to fail.
+            false
         }
 
         @objc func handlePan(_ pan: UIPanGestureRecognizer) {
@@ -2353,6 +2412,13 @@ private struct HorizontalArtworkPanOverlay: UIViewRepresentable {
             let velocity = pan.velocity(in: pan.view)
             switch pan.state {
             case .began, .changed:
+                // Bail out early if a slight horizontal jitter turns into a clear downward pull.
+                if abs(translation.x) < 28 && translation.y > 16 && translation.y > abs(translation.x) * 1.2 {
+                    pan.isEnabled = false
+                    pan.isEnabled = true
+                    onEnded(0, 0)
+                    return
+                }
                 onChanged(translation.x)
             case .ended, .cancelled, .failed:
                 onEnded(translation.x, velocity.x)
@@ -2381,6 +2447,7 @@ struct HorizontalSliderGestureOverlay: UIViewRepresentable {
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
         view.addGestureRecognizer(pan)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -2393,6 +2460,13 @@ struct HorizontalSliderGestureOverlay: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.onChanged = onChanged
         context.coordinator.onEnded = onEnded
+    }
+
+    nonisolated static func shouldBeginHorizontalScrub(velocity: CGPoint, translation: CGPoint) -> Bool {
+        if velocity.y > 55 || translation.y > 14 {
+            return false
+        }
+        return abs(velocity.x) > abs(velocity.y) * 1.35
     }
 
     @MainActor
@@ -2411,8 +2485,16 @@ struct HorizontalSliderGestureOverlay: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
             let v = pan.velocity(in: pan.view)
+            let t = pan.translation(in: pan.view)
             // Only claim horizontal scrubbing; let vertical pulls pass through to system zoom dismiss.
-            return abs(v.x) >= abs(v.y) * 0.9
+            return HorizontalSliderGestureOverlay.shouldBeginHorizontalScrub(velocity: v, translation: t)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
         }
 
         private func fraction(for gesture: UIGestureRecognizer) -> CGFloat {

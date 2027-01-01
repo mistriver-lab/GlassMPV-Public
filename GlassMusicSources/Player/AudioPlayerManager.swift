@@ -805,8 +805,8 @@ final class AudioPlayerManager: ObservableObject {
             isDashProxied: needsDashProxy
         )
         player.volume = targetVolume(for: resolved.source)
-        // 平衡起播延迟与前向缓冲：8 秒前向预缓冲保证快速起播且弱网不易卡顿
-        item.preferredForwardBufferDuration = 8.0
+        // 平衡起播延迟与前向缓冲：YouTube itag=18 包含视频轨，设较小前向缓冲加速首播起音
+        item.preferredForwardBufferDuration = resolved.source == .youtube ? 3.0 : 8.0
         player.automaticallyWaitsToMinimizeStalling = true
         pendingResumeAt = resumeAt
         stallDetector.resetForNewTrack(gracePeriod: 4.0)
@@ -1065,24 +1065,42 @@ final class AudioPlayerManager: ObservableObject {
         }
         updateNowPlaying()
 
-        // Startup watchdog: 5s for YouTube (fail-fast to Bilibili on proxy stalls), 8s for other online sources.
+        // Startup watchdog: 5s fail-fast when YouTube receives 0 bytes; if bytes are actively flowing
+        // (e.g. muxed itag=18 video/mp4 buffering), grant an extra 5s (10s total) before failing over.
         playbackWatchdogTask?.cancel()
         if resolved.source != .local && resolved.source != .demo {
             let watchdogSeconds: UInt64 = resolved.source == .youtube ? 5 : 8
             playbackWatchdogTask = Task<Void, Never> { [weak self] in
                 try? await Task.sleep(nanoseconds: watchdogSeconds * 1_000_000_000)
                 guard !Task.isCancelled else { return }
+                let shouldExtend: Bool = await MainActor.run { [weak self] in
+                    guard let self, self.loadGeneration == generation, self.isPlaying else { return false }
+                    guard resolved.source == .youtube else { return false }
+                    let currentItem = self.player.currentItem
+                    let stalled = (currentItem?.status != .readyToPlay)
+                        || (self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate && self.currentTime() < 0.2)
+                    guard stalled else { return false }
+                    return self.activeAssetLoader?.hasActiveTransfer == true
+                }
+                var finalTimeoutSeconds = watchdogSeconds
+                if shouldExtend {
+                    finalTimeoutSeconds = watchdogSeconds + 5
+                    try? await Task.sleep(nanoseconds: 5 * 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                }
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation, self.isPlaying else { return }
                     let currentItem = self.player.currentItem
                     let stalled = (currentItem?.status != .readyToPlay)
                         || (self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate && self.currentTime() < 0.2)
                     if stalled {
+                        let loaderDetail = (self.activeAssetLoader as? YouTubeStreamAssetLoader)?.transferSummary
+                        let suffix = loaderDetail.map { " [\($0)]" } ?? ""
                         Task {
                             await self.handleItemFailed(
                                 generation: generation,
                                 source: resolved.source,
-                                reason: "缓冲超时（\(watchdogSeconds)秒无音频流响应）",
+                                reason: "缓冲超时（\(finalTimeoutSeconds)秒无音频流响应）\(suffix)",
                                 allowAutoFallback: allowAutoFallback
                             )
                         }
@@ -1370,6 +1388,10 @@ final class AudioPlayerManager: ObservableObject {
                 self?.isPlaying = false
                 self?.sleepEndsAt = nil
                 self?.updateNowPlaying()
+                GlassToastCenter.shared.show(
+                    icon: "moon.stars.fill",
+                    title: XiaomanCompanionStore.sleepTimerEndedMessage
+                )
             }
         }
     }

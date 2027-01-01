@@ -263,10 +263,43 @@ enum AutoRecommendEngine {
         return nil
     }
 
+    private actor ArtistDiscoveryCache {
+        static let shared = ArtistDiscoveryCache()
+        private var cache: [String: (tracks: [Track], fetchedAt: Date)] = [:]
+        private let ttl: TimeInterval = 600
+
+        func get(_ key: String) -> [Track]? {
+            guard let entry = cache[key], Date().timeIntervalSince(entry.fetchedAt) < ttl else { return nil }
+            return entry.tracks
+        }
+
+        func set(_ key: String, tracks: [Track]) {
+            cache[key] = (tracks, Date())
+        }
+    }
+
+    /// Extracts primary artist for discovery search (e.g. `"Max李玄 / PanT"` -> `"Max李玄"`).
+    static func primaryArtistQuery(from rawArtist: String) -> String {
+        let separators = [" / ", "/", "、", " & ", ",", "，", " feat.", " ft."]
+        var candidate = rawArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in separators {
+            if let range = candidate.range(of: sep, options: .caseInsensitive) {
+                candidate = String(candidate[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return candidate
+    }
+
     private static func fetchArtistDiscovery(for seed: Track) async -> [Track] {
-        let artist = seed.displayArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = primaryArtistQuery(from: seed.displayArtist)
         guard !artist.isEmpty, artist != "未知艺人" else { return [] }
-        return await PublicMetadataService.searchTracks(query: artist, limit: 12, country: "cn")
+        let cacheKey = artist.lowercased()
+        if let cached = await ArtistDiscoveryCache.shared.get(cacheKey) {
+            return cached
+        }
+        let fetched = await PublicMetadataService.searchTracks(query: artist, limit: 12, country: "cn")
+        await ArtistDiscoveryCache.shared.set(cacheKey, tracks: fetched)
+        return fetched
     }
 }
 

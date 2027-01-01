@@ -150,6 +150,7 @@ struct ContentView: View {
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var router: AppNavigationRouter
     @ObservedObject private var appearance = AppAppearanceStore.shared
+    @ObservedObject private var xiaomanCompanion = XiaomanCompanionStore.shared
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
     @State private var showKeychainResidualAlert = false
@@ -219,7 +220,9 @@ struct ContentView: View {
                     showKeychainResidualAlert = true
                 }
             }
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            xiaomanCompanion.checkSeasonalCelebrationIfNeeded()
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
             await AccountSyncManager.shared.syncAllPlatformLikes(library: library, spotify: spotify)
             _ = await StorageBudgetManager.shared.enforceBudgetIfNeeded()
         }
@@ -241,6 +244,13 @@ struct ContentView: View {
             .presentationBackground(.clear)
             .navigationTransition(.zoom(sourceID: "miniPlayerZoom", in: playerNamespace))
         }
+        .sheet(item: $xiaomanCompanion.activeCelebrationSheet) { event in
+            XiaomanCelebrationSheet(celebration: event) {
+                xiaomanCompanion.dismissCelebration(event)
+            }
+            .presentationDetents([.medium])
+            .presentationCornerRadius(32)
+        }
         .overlay(alignment: .top) {
             GlassToastOverlay()
                 .zIndex(200)
@@ -258,6 +268,7 @@ struct SettingsView: View {
     @ObservedObject private var extensions = GlassExtensionManager.shared
     @ObservedObject private var regionStore = NetworkRegionStore.shared
     @ObservedObject private var appearance = AppAppearanceStore.shared
+    @ObservedObject private var xiaomanCompanion = XiaomanCompanionStore.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
     @AppStorage(CustomResolverConfig.tokenKey) private var customResolverToken = ""
@@ -268,6 +279,8 @@ struct SettingsView: View {
     @State private var showLogSheet = false
     @State private var copiedLogs = false
     @State private var showHomeCustomize = false
+    @State private var showXiaomanCard = false
+    @State private var versionTapCount = 0
 
     private var connectedPlatformNames: [String] {
         var names: [String] = []
@@ -404,6 +417,40 @@ struct SettingsView: View {
                         )
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
+
+                    ProfileRowDivider()
+
+                    Button {
+                        showXiaomanCard = true
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "pawprint.fill",
+                            tint: XiaomanPalette.caramelEar,
+                            title: String(localized: "小满陪听与彩蛋"),
+                            subtitle: String(localized: "焦糖奶油主题 · 三月生日月 · 节拍徽章"),
+                            badgeText: xiaomanCompanion.companionBadgeEnabled ? String(localized: "已开启") : nil,
+                            badgeTint: XiaomanPalette.caramelEar
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
+
+                    ProfileRowDivider()
+
+                    Button {
+                        if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(settingsURL)
+                        }
+                    } label: {
+                        ProfileModuleRow(
+                            icon: "globe",
+                            tint: .indigo,
+                            title: String(localized: "应用语言"),
+                            subtitle: String(localized: "支持简体中文 / 繁體中文 / English（前往系统设置切换）"),
+                            badgeText: Self.currentLanguageDisplayName,
+                            badgeTint: .indigo
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
                 // 4. 网络与诊断
@@ -447,17 +494,32 @@ struct SettingsView: View {
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
-                // 5. 底部极简版本栏
-                HStack(spacing: 10) {
-                    ProfileIconBadge(systemName: "sparkles", tint: Color.appleMusicPink, size: 28)
-                    Text("GlassMusic")
-                        .font(.footnote.weight(.semibold))
-                    Spacer()
-                    ProfileStatusPill(text: "v0.5.0 · 侧载原生版", tint: .secondary)
+                // 5. 底部极简版本栏（轻点打开小满名片，连点 5 次触发小满惊喜提示）
+                Button {
+                    versionTapCount += 1
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if versionTapCount >= 5 {
+                        versionTapCount = 0
+                        GlassToastCenter.shared.show(
+                            icon: "pawprint.fill",
+                            title: String(localized: "小满摇着尾巴向你打招呼啦")
+                        )
+                    }
+                    showXiaomanCard = true
+                } label: {
+                    HStack(spacing: 10) {
+                        XiaomanBeatBadge(isPlaying: player.isPlaying, size: 28)
+                        Text("小满")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        ProfileStatusPill(text: String(localized: "v0.5.0 · 侧载原生版"), tint: .secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .liquidGlassCard(cornerRadius: 18)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .liquidGlassCard(cornerRadius: 18)
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -489,6 +551,19 @@ struct SettingsView: View {
         .sheet(isPresented: $showHomeCustomize) {
             HomeCustomizationSheet()
         }
+        .sheet(isPresented: $showXiaomanCard) {
+            XiaomanProfileCardSheet()
+                .presentationDetents([.large])
+                .presentationCornerRadius(28)
+                .liquidGlassSheetPresentation()
+        }
+    }
+
+    private static var currentLanguageDisplayName: String {
+        let code = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "zh-Hans"
+        if code.hasPrefix("en") { return "English" }
+        if code.contains("Hant") || code.contains("TW") || code.contains("HK") { return "繁體中文" }
+        return "简体中文"
     }
 
     private var profileHeroCard: some View {
@@ -634,7 +709,7 @@ private struct PlaybackPreferencesView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Siri 与快捷指令已就绪", systemImage: "waveform.circle.fill")
                         .font(.subheadline.weight(.medium))
-                    Text("可直接对 Siri 说：“用 GlassMusic 播放下一首 / 暂停 / 播放我喜欢的音乐 / 收藏这首歌 / 点歌”，亦支持快捷指令与操作按钮。")
+                    Text("可直接对 Siri 说：“用小满播放下一首 / 暂停 / 播放我喜欢的音乐 / 收藏这首歌 / 点歌”，亦支持快捷指令与操作按钮。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

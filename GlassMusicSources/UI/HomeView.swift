@@ -2506,12 +2506,16 @@ struct HomeView: View {
         }
         let signedIn = isSignedIn(for: targetSource)
         let startedAt = Date()
+        // Use a 10-minute TTL for passive appear/foreground refreshes so switching tabs or returning
+        // from background doesn't re-sync 12–16 large playlists every 90 seconds. Pull-to-refresh
+        // (`forceRefresh: true`) always bypasses this cache.
+        let passiveCacheTTL: TimeInterval = 600
         if !forceRefresh,
            let last = lastLoadedAt[targetSource],
-           Date().timeIntervalSince(last) < 90,
+           Date().timeIntervalSince(last) < passiveCacheTTL,
            (targetSource == .spotify ? !spotifyHome.isEmpty : (!platformHome.isEmpty || !platformTracks.isEmpty)) {
             let ageSec = Int(Date().timeIntervalSince(last))
-            await AppLogger.shared.log(.home, "Skip load source=\(targetSource.rawValue) trigger=\(trigger) age=\(ageSec)s (<90s cache)")
+            await AppLogger.shared.log(.home, "Skip load source=\(targetSource.rawValue) trigger=\(trigger) age=\(ageSec)s (<600s cache)")
             return
         }
         await AppLogger.shared.log(.home, "Load start source=\(targetSource.rawValue) trigger=\(trigger) forceRefresh=\(forceRefresh) signedIn=\(signedIn)")

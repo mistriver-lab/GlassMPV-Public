@@ -351,8 +351,10 @@ struct SearchView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isCurrentScopeEmpty {
                 ContentUnavailableView(
-                    "未找到相关内容",
-                    systemImage: "magnifyingglass",
+                    XiaomanCompanionStore.isEasterEggEnabledNonisolated
+                        ? String(localized: "小满翻遍了曲库，没找到这首歌")
+                        : String(localized: "未找到相关内容"),
+                    systemImage: XiaomanCompanionStore.isEasterEggEnabledNonisolated ? "pawprint" : "magnifyingglass",
                     description: Text("试试换个关键词，或切换上方「歌曲 / 艺人 / 专辑 / 歌单」标签。")
                 )
             } else {
