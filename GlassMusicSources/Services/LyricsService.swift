@@ -551,7 +551,7 @@ enum LyricsService {
                 lines: baseLines,
                 isSynced: option.isSynced,
                 hasTranslation: option.hasTranslation,
-                sourceDuration: option.sourceDuration
+                duration: option.duration
             )
         }
         let converted = baseLines.map { line in
