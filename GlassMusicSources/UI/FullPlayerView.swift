@@ -413,7 +413,7 @@ private struct FullPlayerContentView: View {
                             .padding(.horizontal, 12)
                     }
                     .frame(width: min(screenSize.width * 0.42, 420))
-                    .padding(.leading, max(safeAreaInsets.left, 24))
+                    .padding(.leading, max(safeAreaInsets.leading, 24))
                     .padding(.top, max(safeTop, 12))
                     .padding(.bottom, max(safeBottom, 14))
 
@@ -430,7 +430,7 @@ private struct FullPlayerContentView: View {
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.trailing, max(safeAreaInsets.right, 20))
+                    .padding(.trailing, max(safeAreaInsets.trailing, 20))
                     .padding(.top, max(safeTop, 10))
                     .padding(.bottom, max(safeBottom, 12))
                 }
