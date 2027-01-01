@@ -371,7 +371,7 @@ enum AudioService {
                 slotsToProbe.append((id: "native:\(source.rawValue)", name: source.label, slot: slot))
             case .jsExtension(let extID):
                 let displayName = await MainActor.run {
-                    GlassExtensionManager.shared.extensions.first(where: { $0.id == extID })?.manifest.displayName ?? extID
+                    GlassExtensionManager.shared.installed.first(where: { $0.id == extID })?.manifest.displayName ?? extID
                 }
                 slotsToProbe.append((id: "ext:\(extID)", name: displayName, slot: slot))
             }
