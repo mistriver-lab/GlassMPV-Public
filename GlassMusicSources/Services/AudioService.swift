@@ -42,7 +42,7 @@ enum AudioService {
     }
 
     enum ResolvedSource: String, Hashable, Sendable {
-        case audioExtension, custom, demo, bilibili, piped, youtube, netease, meting, local
+        case audioExtension, custom, demo, bilibili, kuwo, piped, youtube, netease, meting, local
 
         var label: String {
             switch self {
@@ -50,6 +50,7 @@ enum AudioService {
             case .custom: return "自建解析器"
             case .demo: return "演示直链"
             case .bilibili: return "Bilibili"
+            case .kuwo: return "酷我音乐"
             case .piped: return "Piped"
             case .youtube: return "YouTube"
             case .netease: return "NetEase"
@@ -85,6 +86,7 @@ enum AudioService {
             let pinnedID: String = {
                 if let vid = pinned.videoID, !vid.isEmpty { return "yt:\(vid)" }
                 if let bvid = pinned.bvid, !bvid.isEmpty { return "bili:\(bvid)" }
+                if let krid = pinned.kuwoRid, !krid.isEmpty { return "kuwo:\(krid)" }
                 if let sid = pinned.neteaseSongID { return "ne:\(sid)" }
                 return "pinned:\(pinned.sourceRaw)"
             }()
@@ -98,6 +100,7 @@ enum AudioService {
                 videoID: pinned.videoID,
                 neteaseSongID: pinned.neteaseSongID,
                 bvid: pinned.bvid,
+                kuwoRid: pinned.kuwoRid,
                 isLikelyNonOriginal: false
             )
             // resolveCandidate already runs probePlayable internally — avoid double network probing.
@@ -246,6 +249,12 @@ enum AudioService {
             guard !query.isEmpty else { return nil }
             return await withTimeout(seconds: 10.0, operation: {
                 await BilibiliAudioResolver.resolve(track: track, query: query)
+            }) ?? nil
+
+        case .kuwo:
+            guard !query.isEmpty else { return nil }
+            return await withTimeout(seconds: 9.0, operation: {
+                await KuwoAudioResolver.resolve(track: track, query: query)
             }) ?? nil
 
         case .netease:
@@ -579,6 +588,7 @@ enum AudioService {
         let videoID: String?
         let neteaseSongID: Int?
         let bvid: String?
+        let kuwoRid: String?
         let isLikelyNonOriginal: Bool
         let isYouTubeMusicSong: Bool
 
@@ -592,6 +602,7 @@ enum AudioService {
             videoID: String?,
             neteaseSongID: Int?,
             bvid: String? = nil,
+            kuwoRid: String? = nil,
             isLikelyNonOriginal: Bool = false,
             isYouTubeMusicSong: Bool = false
         ) {
@@ -604,6 +615,7 @@ enum AudioService {
             self.videoID = videoID
             self.neteaseSongID = neteaseSongID
             self.bvid = bvid
+            self.kuwoRid = kuwoRid
             self.isLikelyNonOriginal = isLikelyNonOriginal
             self.isYouTubeMusicSong = isYouTubeMusicSong
         }
@@ -658,6 +670,13 @@ enum AudioService {
                         group.addTask {
                             await withTimeout(seconds: 9.0) {
                                 await BilibiliAudioResolver.searchCandidates(track: track, query: query)
+                            } ?? []
+                        }
+                    }
+                    if enabledNativeSources.contains(.kuwo) {
+                        group.addTask {
+                            await withTimeout(seconds: 7.5) {
+                                await KuwoAudioResolver.searchCandidates(track: track, query: query)
                             } ?? []
                         }
                     }
@@ -730,6 +749,11 @@ enum AudioService {
             guard let bvid = candidate.bvid else { return (nil, "缺少 Bilibili BVID") }
             resolved = await withTimeout(seconds: 6.0) {
                 await BilibiliAudioResolver.resolveBvid(bvid)
+            } ?? nil
+        case .kuwo:
+            guard let rid = candidate.kuwoRid else { return (nil, "缺少酷我曲目 ID") }
+            resolved = await withTimeout(seconds: 7.0) {
+                await KuwoAudioResolver.resolveRid(rid, expectedDuration: expectedDuration ?? candidate.duration)
             } ?? nil
         case .youtube:
             guard let vid = candidate.videoID else { return (nil, "缺少 YouTube 视频 ID") }

@@ -227,15 +227,31 @@ enum BilibiliAudioResolver {
             }
         }
 
-        // 2. If title has embedded artist prefix separated by '-' (e.g. "Cubi/Fi9江澈/Younglife-病变Remix"),
-        // extract the song segment after the last '-'.
+        // 2. If title has a '-' separator:
+        //    - Version/variant suffixes (e.g. "为你心动 - 加速版", "Hours - 氛围版", "Butterflies. - Sped Up")
+        //      put the real song title BEFORE the dash -> extract head first.
+        //    - Artist-prefixed uploads (e.g. "Cubi/Fi9江澈/Younglife-病变Remix")
+        //      put the song title AFTER the dash -> extract tail as secondary fallback.
         if let dashRange = strippedTitle.range(of: "-", options: .backwards) {
+            let head = String(strippedTitle[..<dashRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             let tail = String(strippedTitle[dashRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if tail.count >= 2 {
+            if head.count >= 2 {
                 if !cleanArtist.isEmpty {
-                    appendIfNew("\(tail) \(cleanArtist)")
+                    appendIfNew("\(head) \(cleanArtist)")
                 }
-                appendIfNew(tail)
+                if !rawPrimary.isEmpty && rawPrimary != "未知艺人" {
+                    appendIfNew("\(head) \(rawPrimary)")
+                }
+            }
+            if tail.count >= 2 {
+                let tailLower = tail.lowercased()
+                let isPureVariantTag = ["加速版", "氛围版", "降调版", "升调版", "完整版", "原版", "live", "sped up", "speed up", "slowed", "remix", "dj版", "中英文版"].contains(where: { tailLower == $0 })
+                if !isPureVariantTag {
+                    if !cleanArtist.isEmpty {
+                        appendIfNew("\(tail) \(cleanArtist)")
+                    }
+                    appendIfNew(tail)
+                }
             }
         }
 

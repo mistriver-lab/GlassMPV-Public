@@ -1,0 +1,29 @@
+{
+  "id": "glassmusic-audio-kuwo",
+  "name": {
+    "zh-Hans": "酷我 320K 原生音源",
+    "en": "Kuwo 320K Native Audio"
+  },
+  "version": "1.0.0",
+  "author": "GlassMusic",
+  "description": {
+    "zh-Hans": "启用 GlassMusic 原生 Swift 酷我音乐 320K 官方 CDN 直链引擎：免登录、零 Cookie、支持 HTTPS Range 206 秒开与 6 秒试听强拦截，专补 B 站缺失的华语独立、氛围电子与加速版原唱曲库。",
+    "en": "Enables GlassMusic's native Swift Kuwo 320K official CDN audio engine with zero-login HTTPS streaming and trial-clip filtering, complementing Bilibili."
+  },
+  "main": "index.js",
+  "permissions": [
+    "net"
+  ],
+  "sources": [
+    {
+      "id": "glassmusic-audio-kuwo",
+      "name": {
+        "zh-Hans": "酷我 320K 原生音源",
+        "en": "Kuwo 320K Native Audio"
+      },
+      "requires": [
+        "playback.audio@1"
+      ]
+    }
+  ]
+}

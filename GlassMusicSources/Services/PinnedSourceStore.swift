@@ -7,6 +7,7 @@ import Foundation
 struct PinnedAudioSource: Codable, Equatable, Sendable {
     var sourceRaw: String
     var bvid: String?
+    var kuwoRid: String?
     var neteaseSongID: Int?
     var videoID: String?
     var title: String
@@ -39,6 +40,7 @@ enum PinnedSourceStore {
         map[trackKey(for: track)] = PinnedAudioSource(
             sourceRaw: candidate.source.rawValue,
             bvid: candidate.bvid,
+            kuwoRid: candidate.kuwoRid,
             neteaseSongID: candidate.neteaseSongID,
             videoID: candidate.videoID,
             title: candidate.title,

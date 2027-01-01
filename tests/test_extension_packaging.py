@@ -74,10 +74,11 @@ def test_build_extensions_packages_zero_login_aggregator():
             assert "auth@1" in reqs
             assert "playback.audio@1" not in reqs
 
-    # Verify all 5 native-backed standalone audio extensions are packaged with valid SHA-256
+    # Verify all 6 native-backed standalone audio extensions are packaged with valid SHA-256
     expected_native_audio = [
-        "glassmusic-audio-youtube",
         "glassmusic-audio-bilibili",
+        "glassmusic-audio-kuwo",
+        "glassmusic-audio-youtube",
         "glassmusic-audio-netease",
         "glassmusic-audio-meting",
         "glassmusic-audio-piped",
@@ -106,6 +107,7 @@ def test_build_extensions_packages_zero_login_aggregator():
         i for i, c in enumerate(categories) if c == "audio"
     )
     assert entries["glassmusic-audio-bilibili"]["recommended"] is True
-    assert entries["glassmusic-audio-youtube"]["recommended"] is True
+    assert entries["glassmusic-audio-kuwo"]["recommended"] is True
+    assert entries["glassmusic-audio-youtube"]["recommended"] is False
     assert entries["glassmusic-audio-piped"]["deprecated"] is True
     assert entries["glassmusic-aggregator"]["tag"] == "轻量聚合兜底"

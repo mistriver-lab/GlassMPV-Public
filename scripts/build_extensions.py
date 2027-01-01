@@ -23,8 +23,9 @@ def resolve_zh(val: object) -> str:
 
 AUDIO_SORT_ORDER = [
     "glassmusic-audio-bilibili",
-    "glassmusic-audio-youtube",
+    "glassmusic-audio-kuwo",
     "glassmusic-audio-netease",
+    "glassmusic-audio-youtube",
     "glassmusic-audio-meting",
     "glassmusic-aggregator",
     "glassmusic-audio-piped",
@@ -41,7 +42,7 @@ PLATFORM_SORT_ORDER = [
 
 RECOMMENDED_AUDIO_IDS = {
     "glassmusic-audio-bilibili",
-    "glassmusic-audio-youtube",
+    "glassmusic-audio-kuwo",
 }
 
 EXPERIMENTAL_IDS = {

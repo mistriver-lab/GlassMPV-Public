@@ -1804,8 +1804,19 @@ final class AudioPlayerManager: ObservableObject {
                     ? AVURLAsset(url: resolved.url)
                     : AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
             }
-            _ = try? await asset.load(.isPlayable, .duration)
-            guard !Task.isCancelled else { return }
+            let prewarmPlayable: Bool
+            do {
+                let (playable, _) = try await asset.load(.isPlayable, .duration)
+                prewarmPlayable = playable
+            } catch {
+                loader?.cancelAll()
+                await AppLogger.shared.log(.player, "Pre-buffer skipped for '\(targetTrack.displayTitle)' (\(resolved.source.label)): \(error.localizedDescription)")
+                return
+            }
+            guard prewarmPlayable, !Task.isCancelled else {
+                loader?.cancelAll()
+                return
+            }
 
             guard let self, self.loadGeneration == generationAtStart,
                   self.upcomingNextTrack()?.id == targetTrack.id else { return }

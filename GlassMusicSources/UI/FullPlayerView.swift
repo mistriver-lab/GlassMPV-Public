@@ -652,6 +652,7 @@ private struct FullPlayerContentView: View {
                 return resolvedAggregatorBadgeLabel
             case .local: return "离线无损"
             case .bilibili: return "Bilibili · HQ"
+            case .kuwo: return "酷我 · 320K"
             case .netease: return "网易云 · HQ"
             case .meting: return "Meting · HQ"
             case .custom: return "自建高码率"
@@ -1713,8 +1714,25 @@ private struct AlternativeSourcesSheet: View {
     let track: Track
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var candidates: [AudioService.AudioCandidate] = []
     @State private var isLoading = true
+
+    private var pillBackground: Color {
+        colorScheme == .dark ? Color.white.opacity(0.16) : Color.primary.opacity(0.08)
+    }
+
+    private var emphasisPillBackground: Color {
+        colorScheme == .dark ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.14)
+    }
+
+    private var activeRowHighlight: Color {
+        colorScheme == .dark ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
+    }
+
+    private var highConfidenceColor: Color {
+        colorScheme == .dark ? Color(red: 0.34, green: 0.88, blue: 0.56) : Color(red: 0.08, green: 0.56, blue: 0.28)
+    }
 
     private func isCurrentlyPlaying(_ item: AudioService.AudioCandidate) -> Bool {
         guard player.currentTrack?.id == track.id else { return false }
@@ -1724,9 +1742,13 @@ private struct AlternativeSourcesSheet: View {
                (activeID == "yt:\(vid)" || activeID == "ytm:\(vid)" || activeID.hasSuffix(":\(vid)")) {
                 return true
             }
+            if let rid = item.kuwoRid, !rid.isEmpty, activeID == "kuwo:\(rid)" {
+                return true
+            }
         }
         if let detail = player.resolvedProviderDetail?.lowercased() {
             if let bvid = item.bvid?.lowercased(), detail.contains(bvid) { return true }
+            if let rid = item.kuwoRid?.lowercased(), detail.contains("kuwo:\(rid)") { return true }
             if let sid = item.neteaseSongID, detail.contains("\(sid)") { return true }
             if let vid = item.videoID?.lowercased(), detail.contains(vid) { return true }
         }
@@ -1734,6 +1756,7 @@ private struct AlternativeSourcesSheet: View {
            pinned.sourceRaw == item.source.rawValue,
            player.resolvedSource == item.source {
             if let b = item.bvid, b == pinned.bvid { return true }
+            if let r = item.kuwoRid, r == pinned.kuwoRid { return true }
             if let s = item.neteaseSongID, s == pinned.neteaseSongID { return true }
             if let v = item.videoID, v == pinned.videoID { return true }
         }
@@ -1747,14 +1770,15 @@ private struct AlternativeSourcesSheet: View {
                     HStack(spacing: 12) {
                         Image(systemName: "waveform.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(player.resolvedSource != nil ? Color.white : Color.secondary)
+                            .foregroundStyle(player.resolvedSource != nil ? Color.accentColor : Color.secondary)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(player.resolvedSource?.label ?? (player.isResolving ? "正在自动匹配最优音源…" : "尚未解析"))
                                 .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
                             if let title = player.currentSourceTitle, !title.isEmpty {
                                 Text("\(title)\(player.currentSourceArtist.map { " · \($0)" } ?? "")")
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.9))
+                                    .foregroundStyle(.primary.opacity(0.82))
                                     .lineLimit(2)
                             }
                             Text(player.resolvedProviderDetail ?? "按已启用扩展优先级自动解析，异常时无缝回退")
@@ -1776,8 +1800,8 @@ private struct AlternativeSourcesSheet: View {
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Color.white, in: Capsule())
-                                .foregroundStyle(Color.black)
+                                .background(Color.primary, in: Capsule())
+                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
                             }
                             .buttonStyle(.plain)
                         } else {
@@ -1789,8 +1813,8 @@ private struct AlternativeSourcesSheet: View {
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(Color.white.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(Color.white)
+                                    .background(pillBackground, in: Capsule())
+                                    .foregroundStyle(.primary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1809,7 +1833,7 @@ private struct AlternativeSourcesSheet: View {
                     Section("候选音源") {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("正在并发搜索 Bilibili / 网易云 / YouTube 候选音源…")
+                            Text("正在并发搜索 Bilibili / 酷我 / 网易云 / YouTube 候选音源…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1846,7 +1870,7 @@ private struct AlternativeSourcesSheet: View {
                                             if active {
                                                 Image(systemName: "checkmark.circle.fill")
                                                     .font(.caption.bold())
-                                                    .foregroundStyle(Color.white)
+                                                    .foregroundStyle(Color.accentColor)
                                             }
                                             Text(item.title)
                                                 .font(.subheadline.bold())
@@ -1857,26 +1881,26 @@ private struct AlternativeSourcesSheet: View {
                                             Text(item.source.label)
                                                 .font(.caption2.bold())
                                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                                .background(Color.white.opacity(0.16), in: Capsule())
-                                                .foregroundStyle(Color.white)
+                                                .background(pillBackground, in: Capsule())
+                                                .foregroundStyle(.primary)
                                             if active {
                                                 Text("当前播放")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.white, in: Capsule())
-                                                    .foregroundStyle(Color.black)
+                                                    .background(Color.primary, in: Capsule())
+                                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
                                             } else if item.id == bestOriginalID {
                                                 Text("推荐原唱")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.white.opacity(0.22), in: Capsule())
-                                                    .foregroundStyle(Color.white)
+                                                    .background(emphasisPillBackground, in: Capsule())
+                                                    .foregroundStyle(colorScheme == .dark ? Color.white : Color.accentColor)
                                             } else if item.isLikelyNonOriginal {
                                                 Text("翻唱/伴奏")
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.white.opacity(0.08), in: Capsule())
-                                                    .foregroundStyle(Color.secondary)
+                                                    .background(pillBackground.opacity(0.7), in: Capsule())
+                                                    .foregroundStyle(.secondary)
                                             }
                                             Text(item.artist)
                                                 .font(.caption)
@@ -1888,7 +1912,7 @@ private struct AlternativeSourcesSheet: View {
                                     VStack(alignment: .trailing, spacing: 4) {
                                         Text("匹配 \(Int(item.confidence * 100))%")
                                             .font(.caption2.bold())
-                                            .foregroundStyle(item.confidence >= 0.6 && !item.isLikelyNonOriginal ? Color.white : Color.secondary)
+                                            .foregroundStyle(item.confidence >= 0.6 && !item.isLikelyNonOriginal ? highConfidenceColor : Color.secondary)
                                         if let dur = item.duration, dur > 0 {
                                             Text(dur.mmss)
                                                 .font(.caption2)
@@ -1900,7 +1924,7 @@ private struct AlternativeSourcesSheet: View {
                                 .padding(.vertical, 6)
                                 .padding(.horizontal, 12)
                                 .background(
-                                    active ? Color.white.opacity(0.10) : Color.clear,
+                                    active ? activeRowHighlight : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 )
                             }

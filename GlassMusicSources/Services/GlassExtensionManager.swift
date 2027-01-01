@@ -171,6 +171,7 @@ actor GlassExtensionAudioRegistry {
     /// standalone audio extension is installed and enabled by the user.
     static let nativeEngineMap: [String: AudioService.ResolvedSource] = [
         "glassmusic-audio-bilibili": .bilibili,
+        "glassmusic-audio-kuwo": .kuwo,
         "glassmusic-audio-youtube": .youtube,
         "glassmusic-audio-netease": .netease,
         "glassmusic-audio-meting": .meting,
@@ -377,7 +378,7 @@ final class GlassExtensionManager: ObservableObject {
     nonisolated static let officialAggregatorExtensionID = "glassmusic-aggregator"
     nonisolated static let recommendedAudioExtensionIDs = [
         "glassmusic-audio-bilibili",
-        "glassmusic-audio-youtube"
+        "glassmusic-audio-kuwo"
     ]
 
     @Published private(set) var repositories: [GlassExtensionRepo] = []
@@ -462,7 +463,9 @@ final class GlassExtensionManager: ObservableObject {
     var hasOverlappingAggregatorAndNativeAudio: Bool {
         let enabledIDs = Set(audioSourceExtensions.filter(\.isAudioEnabled).map(\.id))
         guard enabledIDs.contains(Self.officialAggregatorExtensionID) else { return false }
-        return enabledIDs.contains("glassmusic-audio-bilibili") || enabledIDs.contains("glassmusic-audio-youtube")
+        return enabledIDs.contains("glassmusic-audio-bilibili")
+            || enabledIDs.contains("glassmusic-audio-kuwo")
+            || enabledIDs.contains("glassmusic-audio-youtube")
     }
 
     /// Resolves relative package URLs (e.g. `./glassmusic-aggregator.glassplugin`) against the repository index URL.

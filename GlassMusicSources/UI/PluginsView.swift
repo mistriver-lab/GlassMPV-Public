@@ -1054,6 +1054,7 @@ struct PluginsCenterView: View {
         switch source {
         case .audioExtension: return "已启用的独立播放音源扩展 · 零登录解耦出流，经宿主 4 层质检兜底"
         case .bilibili: return "B站 DASH 纯音频流 · 华语原唱主力，免代理直连最快，已自动过滤翻唱/伴奏/付费视频"
+        case .kuwo: return "酷我 320K 官方 CDN 直链 · 免登录零 Cookie，强拦截 6 秒试听占位，专补 B 站缺失的华语独立与氛围电子原唱"
         case .youtube: return "YouTube 双引擎直连 · 欧美/日韩与国际曲库，自动突破风控提取可播音频流"
         case .netease: return "网易云音乐 · 官方完整原唱流，已强拦截 30s/45s VIP 试听片段"
         default: return source.label

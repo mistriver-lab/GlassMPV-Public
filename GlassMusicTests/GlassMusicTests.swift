@@ -2060,4 +2060,70 @@ final class GlassMusicTests: XCTestCase {
         XCTAssertEqual(parsed.shelves.first?.title, "为你打造的合辑")
         XCTAssertEqual(parsed.shelves.first?.cards.first?.tracks.map(\.id), ["yt:vid_mix_1"])
     }
+
+    func testBilibiliFallbackSearchExtractsTitleBeforeDashVariantSuffix() {
+        let q1 = BilibiliAudioResolver.fallbackSearchQueries(
+            title: "为你心动 - 加速版",
+            artist: "Zyboy忠宇 / 芬芬",
+            primaryQuery: "为你心动 - 加速版 Zyboy忠宇"
+        )
+        XCTAssertTrue(q1.contains("为你心动 忠宇") || q1.contains("为你心动 Zyboy忠宇"))
+        XCTAssertFalse(q1.contains("加速版"))
+
+        let q2 = BilibiliAudioResolver.fallbackSearchQueries(
+            title: "Hours - 氛围版",
+            artist: "DLSS",
+            primaryQuery: "Hours - 氛围版 DLSS"
+        )
+        XCTAssertTrue(q2.contains("Hours DLSS"))
+        XCTAssertFalse(q2.contains("氛围版"))
+    }
+
+    func testKuwoParseSearchAndPlayURLWithTrialFiltering() throws {
+        let searchJSON = """
+        {
+          "abslist": [
+            {
+              "MUSICRID": "MUSIC_459647649",
+              "SONGNAME": "I&apos;ll wait for you",
+              "ARTIST": "菲菲公主&amp;陆绮菲",
+              "DURATION": "119"
+            }
+          ]
+        }
+        """
+        let items = KuwoAudioResolver.parseSearchResponse(from: Data(searchJSON.utf8))
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].rid, "459647649")
+        XCTAssertEqual(items[0].title, "I'll wait for you")
+        XCTAssertEqual(items[0].artist, "菲菲公主 / 陆绮菲")
+        XCTAssertEqual(items[0].duration, 119)
+
+        let fullJSON = """
+        {"code":200,"data":{"bitrate":320,"duration":119,"format":"mp3","url":"http://kw-er.kuwo.cn/test.mp3"}}
+        """
+        let fullInfo = try XCTUnwrap(KuwoAudioResolver.parsePlayURLResponse(from: Data(fullJSON.utf8)))
+        XCTAssertTrue(KuwoAudioResolver.isValidFullTrack(fullInfo, expectedDuration: 120))
+
+        let placeholderJSON = """
+        {"code":200,"data":{"bitrate":1,"duration":6,"format":"mp3","url":"http://kw-er.kuwo.cn/trial.mp3"}}
+        """
+        let placeholderInfo = try XCTUnwrap(KuwoAudioResolver.parsePlayURLResponse(from: Data(placeholderJSON.utf8)))
+        XCTAssertFalse(KuwoAudioResolver.isValidFullTrack(placeholderInfo, expectedDuration: 200))
+
+        let snippetInfo = KuwoAudioResolver.PlayURLInfo(
+            url: URL(string: "https://kw-er.kuwo.cn/snippet.mp3")!,
+            bitrate: 128,
+            duration: 30
+        )
+        XCTAssertFalse(KuwoAudioResolver.isValidFullTrack(snippetInfo, expectedDuration: 180))
+    }
+
+    func testRecommendedAudioExtensionsPreferBilibiliAndKuwo() {
+        XCTAssertEqual(GlassExtensionAudioRegistry.nativeEngineMap["glassmusic-audio-kuwo"], .kuwo)
+        XCTAssertEqual(
+            GlassExtensionManager.recommendedAudioExtensionIDs,
+            ["glassmusic-audio-bilibili", "glassmusic-audio-kuwo"]
+        )
+    }
 }
