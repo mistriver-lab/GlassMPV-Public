@@ -91,6 +91,205 @@ enum AppAccentPreset: String, CaseIterable, Identifiable {
     var previewColor: Color {
         Color(uiColor: dynamicUIColor)
     }
+
+    /// Safe tint color for native UISwitch so dark monochrome never paints white-on-white.
+    var safeNativeSwitchOnTintUIColor: UIColor {
+        switch self {
+        case .monochrome:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.28, green: 0.68, blue: 0.44, alpha: 1.0)
+                    : UIColor(white: 0.14, alpha: 1.0)
+            }
+        default:
+            return dynamicUIColor
+        }
+    }
+}
+
+// MARK: - Selectable iOS Home Screen App Icons (Primary Universal Note + Optional Xiaoman)
+
+enum AppIconOption: String, CaseIterable, Identifiable, Sendable {
+    case classicGlass
+    case obsidianGlass
+    case xiaomanCaramel
+
+    var id: String { rawValue }
+
+    /// Exact `CFBundleAlternateIcons` key; `nil` selects the primary universal `AppIcon`.
+    var alternateIconName: String? {
+        switch self {
+        case .classicGlass: return nil
+        case .obsidianGlass: return "AppIcon-Obsidian"
+        case .xiaomanCaramel: return "AppIcon-Xiaoman"
+        }
+    }
+
+    var previewAssetName: String {
+        switch self {
+        case .classicGlass: return "IconPreviewClassic"
+        case .obsidianGlass: return "IconPreviewObsidian"
+        case .xiaomanCaramel: return "XiaomanEmblem"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .classicGlass: return String(localized: "液态音符")
+        case .obsidianGlass: return String(localized: "深邃黑曜")
+        case .xiaomanCaramel: return String(localized: "小满专属")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .classicGlass: return String(localized: "通用默认")
+        case .obsidianGlass: return String(localized: "极简深色")
+        case .xiaomanCaramel: return String(localized: "焦糖奶油")
+        }
+    }
+
+    static func from(alternateIconName: String?) -> AppIconOption {
+        guard let alternateIconName, !alternateIconName.isEmpty else {
+            return .classicGlass
+        }
+        return allCases.first(where: { $0.alternateIconName == alternateIconName }) ?? .classicGlass
+    }
+}
+
+@MainActor
+final class AppIconManager: ObservableObject {
+    static let shared = AppIconManager()
+
+    @Published private(set) var currentOption: AppIconOption
+    @Published private(set) var isSwitching = false
+
+    private init() {
+        self.currentOption = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
+    }
+
+    func refreshFromSystem() {
+        currentOption = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
+    }
+
+    func select(_ option: AppIconOption) {
+        guard !isSwitching else { return }
+        refreshFromSystem()
+        guard currentOption != option else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+        guard UIApplication.shared.supportsAlternateIcons else {
+            GlassToastCenter.shared.show(
+                icon: "exclamationmark.triangle.fill",
+                title: String(localized: "当前设备不支持切换桌面图标")
+            )
+            return
+        }
+        isSwitching = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIApplication.shared.setAlternateIconName(option.alternateIconName) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isSwitching = false
+                if let error {
+                    GlassToastCenter.shared.show(
+                        icon: "exclamationmark.circle.fill",
+                        title: String(localized: "桌面图标切换失败"),
+                        subtitle: error.localizedDescription
+                    )
+                } else {
+                    self.currentOption = option
+                    GlassToastCenter.shared.show(
+                        icon: "app.badge.checkmark.fill",
+                        title: String(localized: "已切换桌面图标"),
+                        subtitle: option.title
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Visual 3-up selector for switching between universal Liquid Glass note icons and Xiaoman's custom icon.
+struct AppIconPickerStrip: View {
+    @ObservedObject private var iconManager = AppIconManager.shared
+    @ObservedObject private var appearance = AppAppearanceStore.shared
+    var highlightTint: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(AppIconOption.allCases) { option in
+                let isSelected = iconManager.currentOption == option
+                let ringTint = highlightTint ?? (option == .xiaomanCaramel ? XiaomanPalette.caramelEar : appearance.accentColor)
+                Button {
+                    iconManager.select(option)
+                } label: {
+                    VStack(spacing: 8) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(option.previewAssetName)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 64, height: 64)
+                                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? ringTint : Color.primary.opacity(0.14),
+                                            lineWidth: isSelected ? 2.2 : 0.8
+                                        )
+                                )
+                                .shadow(
+                                    color: isSelected ? ringTint.opacity(0.28) : Color.black.opacity(0.14),
+                                    radius: isSelected ? 8 : 4,
+                                    y: 3
+                                )
+
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundStyle(ringTint)
+                                    .background(Circle().fill(Color(.systemBackground)).padding(2))
+                                    .offset(x: 5, y: -5)
+                            }
+                        }
+                        .padding(.top, 4)
+
+                        VStack(spacing: 1) {
+                            Text(option.title)
+                                .font(.caption.weight(isSelected ? .bold : .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(option.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(isSelected ? ringTint.opacity(0.10) : Color.primary.opacity(0.03))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? ringTint.opacity(0.35) : Color.primary.opacity(0.06),
+                                lineWidth: 0.7
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(ScalePressButtonStyle(scale: 0.96))
+                .disabled(iconManager.isSwitching)
+            }
+        }
+        .onAppear {
+            iconManager.refreshFromSystem()
+        }
+    }
 }
 
 @MainActor
@@ -108,6 +307,7 @@ final class AppAppearanceStore: ObservableObject {
     @Published var accentPreset: AppAccentPreset {
         didSet {
             UserDefaults.standard.set(accentPreset.rawValue, forKey: Self.accentPresetKey)
+            syncGlobalUISwitchAppearance()
         }
     }
 
@@ -117,6 +317,11 @@ final class AppAppearanceStore: ObservableObject {
 
         let savedAccent = UserDefaults.standard.string(forKey: Self.accentPresetKey)
         self.accentPreset = savedAccent.flatMap(AppAccentPreset.init(rawValue:)) ?? .monochrome
+        syncGlobalUISwitchAppearance()
+    }
+
+    func syncGlobalUISwitchAppearance() {
+        UISwitch.appearance().onTintColor = accentPreset.safeNativeSwitchOnTintUIColor
     }
 
     var preferredColorScheme: ColorScheme? {
@@ -149,13 +354,70 @@ final class AppAppearanceStore: ObservableObject {
     }
 }
 
-/// iOS 26 Apple Music-style grouped card appearance & accent picker page.
+/// iOS 26 Apple Music-style grouped card appearance, icon & companion picker page.
 struct AppearanceSettingsView: View {
     @ObservedObject private var appearance = AppAppearanceStore.shared
+    @ObservedObject private var iconManager = AppIconManager.shared
+    @ObservedObject private var companion = XiaomanCompanionStore.shared
+    @State private var showCompanionSheet = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                ProfileModuleSection(
+                    title: String(localized: "桌面应用图标"),
+                    trailingNote: iconManager.currentOption.title
+                ) {
+                    AppIconPickerStrip()
+                        .padding(14)
+                }
+
+                ProfileModuleSection(
+                    title: String(localized: "陪听名片与小满模式"),
+                    trailingNote: companion.companionModeEnabled ? String(localized: "已开启") : String(localized: "纯净通用")
+                ) {
+                    Toggle(isOn: $companion.companionModeEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开启陪听名片与小满彩蛋")
+                                .font(.body)
+                            Text("默认关闭以保持通用纯净；开启后可自定义头像/昵称或使用小满专属陪听")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(MonochromeSwitchToggleStyle())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                    Divider().opacity(0.45).padding(.leading, 16)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showCompanionSheet = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            CompanionAvatarView(size: 30, cornerRadius: 9, isCircular: false)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(companion.companionModeEnabled ? companion.displayName : String(localized: "打开陪听名片 / 自定义头像"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("切换小满预设、上传宠物/个人头像或导出分享名片")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 ProfileModuleSection(title: "外观模式", trailingNote: "白天默认浅色白色") {
                     ForEach(Array(AppColorSchemeMode.allCases.enumerated()), id: \.element.id) { idx, mode in
                         if idx > 0 {
@@ -233,8 +495,14 @@ struct AppearanceSettingsView: View {
             .padding(.bottom, 110)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("外观与强调色")
+        .navigationTitle("外观与图标")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showCompanionSheet) {
+            XiaomanProfileCardSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
     }
 }
 

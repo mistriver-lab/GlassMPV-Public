@@ -128,4 +128,90 @@ final class XiaomanAndPolishTests: XCTestCase {
         XCTAssertNotEqual(lightColor, darkColor)
         XCTAssertTrue(AppAccentPreset.allCases.contains(.xiaomanCaramel))
     }
+
+    func testMonochromeSafeNativeSwitchTintNeverPaintsPureWhiteInDarkMode() {
+        let darkTint = AppAccentPreset.monochrome.safeNativeSwitchOnTintUIColor.resolvedColor(
+            with: UITraitCollection(userInterfaceStyle: .dark)
+        )
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        XCTAssertTrue(darkTint.getRed(&r, green: &g, blue: &b, alpha: &a))
+        XCTAssertFalse(r > 0.95 && g > 0.95 && b > 0.95, "Dark-mode switch tint must never be pure white-on-white")
+    }
+
+    func testAppIconOptionsMapUniversalDefaultAndOptionalXiaoman() {
+        XCTAssertNil(AppIconOption.classicGlass.alternateIconName)
+        XCTAssertEqual(AppIconOption.obsidianGlass.alternateIconName, "AppIcon-Obsidian")
+        XCTAssertEqual(AppIconOption.xiaomanCaramel.alternateIconName, "AppIcon-Xiaoman")
+        XCTAssertEqual(AppIconOption.from(alternateIconName: nil), .classicGlass)
+        XCTAssertEqual(AppIconOption.from(alternateIconName: "AppIcon-Obsidian"), .obsidianGlass)
+        XCTAssertEqual(AppIconOption.from(alternateIconName: "AppIcon-Xiaoman"), .xiaomanCaramel)
+        XCTAssertEqual(AppIconOption.from(alternateIconName: "Unknown"), .classicGlass)
+    }
+
+    func testCompanionMilestoneCountdownCalculatesExactDaysAndOngoingState() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+
+        // Feb 20 -> 9 days until March 1 birthday month
+        let feb20 = calendar.date(from: DateComponents(year: 2027, month: 2, day: 20))!
+        let c1 = XiaomanCompanionStore.nextMilestoneCountdown(from: feb20, calendar: calendar, anniversaryDay: 0)
+        XCTAssertFalse(c1.isOngoing)
+        XCTAssertEqual(c1.daysRemaining, 9)
+
+        // March 12 (whole March mode) -> ongoing
+        let mar12 = calendar.date(from: DateComponents(year: 2027, month: 3, day: 12))!
+        let c2 = XiaomanCompanionStore.nextMilestoneCountdown(from: mar12, calendar: calendar, anniversaryDay: 0)
+        XCTAssertTrue(c2.isOngoing)
+        XCTAssertEqual(c2.daysRemaining, 0)
+
+        // May 11 -> 10 days until May 21 Xiaoman solar term
+        let may11 = calendar.date(from: DateComponents(year: 2027, month: 5, day: 11))!
+        let c3 = XiaomanCompanionStore.nextMilestoneCountdown(from: may11, calendar: calendar, anniversaryDay: 0)
+        XCTAssertFalse(c3.isOngoing)
+        XCTAssertEqual(c3.daysRemaining, 10)
+
+        // May 21 -> ongoing today
+        let may21 = calendar.date(from: DateComponents(year: 2027, month: 5, day: 21))!
+        let c4 = XiaomanCompanionStore.nextMilestoneCountdown(from: may21, calendar: calendar, anniversaryDay: 0)
+        XCTAssertTrue(c4.isOngoing)
+        XCTAssertEqual(c4.daysRemaining, 0)
+    }
+
+    @MainActor
+    func testCompanionModeGatesEasterEggsAndCustomProfileResetsCleanly() {
+        let defaults = UserDefaults.standard
+        let prevMode = defaults.object(forKey: XiaomanCompanionStore.companionModeEnabledKey)
+        let prevEggs = defaults.object(forKey: XiaomanCompanionStore.easterEggsEnabledKey)
+        defer {
+            if let prevMode { defaults.set(prevMode, forKey: XiaomanCompanionStore.companionModeEnabledKey) }
+            else { defaults.removeObject(forKey: XiaomanCompanionStore.companionModeEnabledKey) }
+            if let prevEggs { defaults.set(prevEggs, forKey: XiaomanCompanionStore.easterEggsEnabledKey) }
+            else { defaults.removeObject(forKey: XiaomanCompanionStore.easterEggsEnabledKey) }
+        }
+
+        defaults.set(false, forKey: XiaomanCompanionStore.companionModeEnabledKey)
+        defaults.set(true, forKey: XiaomanCompanionStore.easterEggsEnabledKey)
+        XCTAssertFalse(XiaomanCompanionStore.isCompanionModeEnabledNonisolated)
+        XCTAssertFalse(XiaomanCompanionStore.isEasterEggEnabledNonisolated)
+
+        defaults.set(true, forKey: XiaomanCompanionStore.companionModeEnabledKey)
+        XCTAssertTrue(XiaomanCompanionStore.isEasterEggEnabledNonisolated)
+
+        let store = XiaomanCompanionStore.shared
+        let prevName = store.customName
+        let prevNote = store.customNote
+        defer {
+            store.customName = prevName
+            store.customNote = prevNote
+        }
+        store.customName = "Mochi"
+        store.customNote = "Hi-Fi cat"
+        XCTAssertEqual(store.displayName, "Mochi")
+        XCTAssertEqual(store.displayNote, "Hi-Fi cat")
+        XCTAssertTrue(store.hasCustomProfile)
+
+        store.resetToXiaomanPreset()
+        XCTAssertEqual(store.displayName, "小满 · Xiaoman")
+        XCTAssertFalse(store.hasCustomProfile)
+    }
 }

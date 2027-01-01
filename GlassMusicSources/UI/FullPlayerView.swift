@@ -381,7 +381,7 @@ private struct FullPlayerContentView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if xiaomanCompanion.companionBadgeEnabled {
+                    if xiaomanCompanion.isPlayerBadgeActive {
                         HStack {
                             Spacer()
                             XiaomanBeatBadge(isPlaying: player.isPlaying, size: 24) {
@@ -531,8 +531,8 @@ private struct FullPlayerContentView: View {
         .sheet(isPresented: $showXiaomanSheet) {
             XiaomanProfileCardSheet()
                 .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
-                .liquidGlassSheetPresentation()
         }
     }
 
@@ -1158,41 +1158,60 @@ private struct QueueSheet: View {
     @State private var isEditingQueue = false
     @State private var trackForPlaylist: Track?
 
-    private static let spotifyGreen = Color.white
+    private static let activeAccent = Color.white
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 1. Spotify iOS 26 Liquid Glass Queue Header ("队列" + "编辑" capsule)
-            queueTitleHeader
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 10)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                // Subtle centered sheet grabber
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 36, height: 4.5)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
 
-            // 2. Currently Playing Row with Circular White Play/Pause Button
-            if let current = player.currentTrack {
-                nowPlayingRow(current)
+                // 1. Clean iOS 26 Queue Header ("队列" + sleek glass pills)
+                queueTitleHeader
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, 12)
+
+                // 2. Currently Playing Glass Card
+                if let current = player.currentTrack {
+                    nowPlayingRow(current)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
+
+                // 3. Queue / History Content (grouped transparent headers — no ugly sticky gray bar)
+                if showHistory {
+                    historyListView
+                } else {
+                    upcomingQueueListView
+                        .environment(\.editMode, .constant(isEditingQueue ? .active : .inactive))
+                }
             }
 
-            // 3. Queue / History Content
-            if showHistory {
-                historyListView
-            } else {
-                upcomingQueueListView
-                    .environment(\.editMode, .constant(isEditingQueue ? .active : .inactive))
-            }
+            // 4. Soft fade scrim + Compact Floating Liquid Glass Bottom Control Dock
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 22)
+                .allowsHitTesting(false)
 
-            // 4. Bottom Docked 3-Tile Liquid Glass Control Bar (Shuffle / Repeat / Sleep Timer)
-            bottomGlassControlBar
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 14)
+                bottomGlassControlBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 14)
+                    .background(Color.black.opacity(0.62).ignoresSafeArea(edges: .bottom))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Subtle dark glass tint so the blurred FullPlayerView bleeds through like Spotify iOS 26
-            Color.black.opacity(0.32)
+            Color.black.opacity(0.42)
                 .ignoresSafeArea()
         }
         .preferredColorScheme(.dark)
@@ -1205,22 +1224,27 @@ private struct QueueSheet: View {
         }
     }
 
+    private func headerPillBackground(isActive: Bool) -> some View {
+        Capsule()
+            .fill(isActive ? Color.white.opacity(0.22) : Color.white.opacity(0.08))
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isActive ? Color.white.opacity(0.44) : Color.white.opacity(0.12),
+                        lineWidth: 0.7
+                    )
+            )
+    }
+
     private var queueTitleHeader: some View {
         HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(showHistory ? "播放历史" : "队列")
-                    .font(.title3.bold())
-                    .foregroundStyle(.white)
-                if let current = player.currentTrack {
-                    Text("正在播放 \(current.album.isEmpty ? current.displayArtist : current.album)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
-                }
-            }
+            Text(showHistory ? "播放历史" : "队列")
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+
             Spacer(minLength: 6)
 
-            // 历史播放切换按钮（带明确文字，清晰醒目）
+            // 历史播放切换胶囊
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
@@ -1230,23 +1254,19 @@ private struct QueueSheet: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: showHistory ? "list.bullet" : "clock.arrow.circlepath")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                     Text(showHistory ? "队列" : "历史")
                         .font(.caption.weight(.semibold))
                 }
-                .foregroundStyle(showHistory ? .black : .white.opacity(0.92))
+                .foregroundStyle(showHistory ? .white : .white.opacity(0.84))
                 .padding(.horizontal, 11)
                 .frame(height: 30)
-                .background(
-                    showHistory ? Color.white : Color.clear,
-                    in: Capsule()
-                )
+                .background(headerPillBackground(isActive: showHistory))
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .buttonStyle(ScalePressButtonStyle(scale: 0.95))
             .accessibilityLabel(showHistory ? "返回队列" : "播放历史")
 
-            // 自动续播开关（高对比度实心/暗态区分 + 明确文字）
+            // 自动续播开关胶囊（精致玻璃态，告别刺眼纯白块）
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
@@ -1260,20 +1280,16 @@ private struct QueueSheet: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "infinity")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 11.5, weight: .bold))
                     Text("续播")
                         .font(.caption.weight(.semibold))
                 }
-                .foregroundStyle(player.autoPlayEnabled ? .black : .white.opacity(0.62))
+                .foregroundStyle(player.autoPlayEnabled ? .white : .white.opacity(0.56))
                 .padding(.horizontal, 11)
                 .frame(height: 30)
-                .background(
-                    player.autoPlayEnabled ? Color.white : Color.clear,
-                    in: Capsule()
-                )
+                .background(headerPillBackground(isActive: player.autoPlayEnabled))
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .buttonStyle(ScalePressButtonStyle(scale: 0.95))
             .accessibilityLabel(player.autoPlayEnabled ? "关闭自动续播" : "开启自动续播")
 
             if !showHistory {
@@ -1285,56 +1301,90 @@ private struct QueueSheet: View {
                 } label: {
                     Text(isEditingQueue ? "完成" : "编辑")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isEditingQueue ? .black : .white.opacity(0.92))
+                        .foregroundStyle(isEditingQueue ? .white : .white.opacity(0.84))
                         .padding(.horizontal, 12)
                         .frame(height: 30)
-                        .background(
-                            isEditingQueue ? Color.white : Color.clear,
-                            in: Capsule()
-                        )
+                        .background(headerPillBackground(isActive: isEditingQueue))
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .buttonStyle(ScalePressButtonStyle(scale: 0.95))
             }
         }
     }
 
     private func nowPlayingRow(_ current: Track) -> some View {
         HStack(spacing: 12) {
-            ArtworkView(url: current.artworkURL, size: 48, cornerRadius: 8)
-                .shadow(color: .black.opacity(0.32), radius: 6, y: 3)
+            ArtworkView(url: current.artworkURL, size: 46, cornerRadius: 9)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                )
+                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    NowPlayingBars(isPlaying: player.isPlaying, color: Self.spotifyGreen, barWidth: 2.3, spacing: 1.8, maxHeight: 12)
+                    NowPlayingBars(isPlaying: player.isPlaying, color: Self.activeAccent, barWidth: 2.2, spacing: 1.7, maxHeight: 11)
                     Text(current.displayTitle)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Self.spotifyGreen)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 }
-                Text(current.displayArtist)
+                let subtitle = current.album.isEmpty
+                    ? current.displayArtist
+                    : "\(current.displayArtist) · \(current.album)"
+                Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.76))
+                    .foregroundStyle(.white.opacity(0.64))
                     .lineLimit(1)
             }
+
             Spacer(minLength: 8)
+
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.playPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 38, height: 38)
-                    .background(Color.white, in: Circle())
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(0.16))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7)
+                            )
+                    )
             }
             .buttonStyle(ScalePressButtonStyle(scale: 0.90))
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                )
+        )
+    }
+
+    private func dockPillBackground(isActive: Bool) -> some View {
+        Capsule()
+            .fill(isActive ? Color.white.opacity(0.22) : Color.white.opacity(0.09))
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isActive ? Color.white.opacity(0.42) : Color.white.opacity(0.14),
+                        lineWidth: 0.7
+                    )
+            )
     }
 
     private var bottomGlassControlBar: some View {
         HStack(spacing: 10) {
-            // Tile 1: Shuffle (tap toggles; long-press picks algorithm)
+            // Pill 1: Shuffle (tap toggles; long-press picks algorithm)
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.shuffleEnabled.toggle()
@@ -1344,23 +1394,19 @@ private struct QueueSheet: View {
                     subtitle: player.shuffleEnabled ? player.shuffleAlgorithm.title : nil
                 )
             } label: {
-                VStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "shuffle")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机播放")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(player.shuffleEnabled ? player.shuffleAlgorithm.shortLabel : "随机")
+                        .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(player.shuffleEnabled ? Self.spotifyGreen : .white.opacity(0.92))
+                .foregroundStyle(player.shuffleEnabled ? .white : .white.opacity(0.78))
                 .frame(maxWidth: .infinity)
-                .frame(height: 58)
-                .background(
-                    player.shuffleEnabled ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+                .frame(height: 42)
+                .background(dockPillBackground(isActive: player.shuffleEnabled))
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
             .contextMenu {
                 Section("随机算法") {
                     ForEach(ShuffleAlgorithm.allCases) { algo in
@@ -1380,7 +1426,7 @@ private struct QueueSheet: View {
                 }
             }
 
-            // Tile 2: Repeat
+            // Pill 2: Repeat
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 player.cycleRepeat()
@@ -1389,25 +1435,21 @@ private struct QueueSheet: View {
                     title: player.repeatMode == .off ? "已关闭循环" : "已切换：\(player.repeatMode.label)"
                 )
             } label: {
-                VStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text(player.repeatMode == .off ? "循环播放" : player.repeatMode.label)
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(player.repeatMode == .off ? "循环" : player.repeatMode.label)
+                        .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(player.repeatMode != .off ? Self.spotifyGreen : .white.opacity(0.92))
+                .foregroundStyle(player.repeatMode != .off ? .white : .white.opacity(0.78))
                 .frame(maxWidth: .infinity)
-                .frame(height: 58)
-                .background(
-                    player.repeatMode != .off ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+                .frame(height: 42)
+                .background(dockPillBackground(isActive: player.repeatMode != .off))
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+            .buttonStyle(ScalePressButtonStyle(scale: 0.96))
 
-            // Tile 3: Sleep Timer (1:1 Spotify QueueSheet)
+            // Pill 3: Sleep Timer
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 let remainingMins: Int? = player.sleepEndsAt.map {
                     max(1, Int(ceil($0.timeIntervalSince(context.date) / 60)))
@@ -1431,23 +1473,19 @@ private struct QueueSheet: View {
                         }
                     }
                 } label: {
-                    VStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: remainingMins != nil ? "moon.zzz.fill" : "moon.zzz")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text(remainingMins.map { "\($0) 分钟" } ?? "睡眠定时")
-                            .font(.caption2.weight(.semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text(remainingMins.map { "\($0)m" } ?? "定时")
+                            .font(.caption.weight(.semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(remainingMins != nil ? Self.spotifyGreen : .white.opacity(0.92))
+                    .foregroundStyle(remainingMins != nil ? .white : .white.opacity(0.78))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 58)
-                    .background(
-                        remainingMins != nil ? Self.spotifyGreen.opacity(0.18) : Color.white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
+                    .frame(height: 42)
+                    .background(dockPillBackground(isActive: remainingMins != nil))
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
+                .buttonStyle(ScalePressButtonStyle(scale: 0.96))
             }
         }
     }
@@ -1459,7 +1497,7 @@ private struct QueueSheet: View {
         let showManualSection = !manualUpcoming.isEmpty || (!player.autoPlayEnabled && autoUpcoming.isEmpty)
 
         return List {
-            // Section 1: Continue Playing (hidden when empty and auto-play recommendations are already seamlessly following)
+            // Section 1: Continue Playing (transparent grouped header — clean and breathable)
             if showManualSection {
                 Section {
                     if manualUpcoming.isEmpty {
@@ -1468,16 +1506,18 @@ private struct QueueSheet: View {
                                 ProgressView().tint(.white)
                                 Text("正在根据当前曲风延伸推荐相似歌曲…")
                                     .font(.footnote)
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(.white.opacity(0.72))
                             } else {
                                 Image(systemName: "music.note.list")
-                                    .foregroundStyle(Color.appleMusicPink)
+                                    .foregroundStyle(.white.opacity(0.62))
                                 Text("待播清单为空，开启上方「续播」可自动推荐相似好歌")
                                     .font(.footnote)
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(.white.opacity(0.68))
                             }
                         }
+                        .padding(.vertical, 6)
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else {
                         ForEach(manualUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: false)
@@ -1491,26 +1531,46 @@ private struct QueueSheet: View {
                         }
                     }
                 } header: {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(player.shuffleEnabled ? "继续播放 · \(player.shuffleAlgorithm.shortLabel)序" : "继续播放")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(.white.opacity(0.88))
                             .textCase(nil)
-                        Spacer()
+
                         if !manualUpcoming.isEmpty {
-                            Button("清除") {
+                            Text("\(manualUpcoming.count) 首")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.55))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.08), in: Capsule())
+                        }
+
+                        Spacer()
+
+                        if !manualUpcoming.isEmpty {
+                            Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 player.clearUpcomingQueue()
+                            } label: {
+                                Text("清除")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.76))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.09), in: Capsule())
                             }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.appleMusicPink)
+                            .buttonStyle(.plain)
                             .textCase(nil)
                         }
                     }
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
                 }
+                .listSectionSeparator(.hidden)
             }
 
-            // Section 2: ∞ AutoPlay Similar Music (seamlessly flows right below Now Playing when manual queue is empty)
+            // Section 2: ∞ AutoPlay Similar Music
             if player.autoPlayEnabled {
                 Section {
                     if autoUpcoming.isEmpty && player.isExtendingQueue {
@@ -1520,12 +1580,16 @@ private struct QueueSheet: View {
                                 .font(.footnote)
                                 .foregroundStyle(.white.opacity(0.72))
                         }
+                        .padding(.vertical, 6)
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else if autoUpcoming.isEmpty {
                         Text("当前歌单/队列播完后，将自动接续相似推荐")
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.6))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .padding(.vertical, 6)
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     } else {
                         ForEach(autoUpcoming, id: \.queueIndex) { entry in
                             queueTrackRow(entry: entry, isAutoRecommended: true)
@@ -1542,10 +1606,10 @@ private struct QueueSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: "infinity")
                             .font(.caption.bold())
-                            .foregroundStyle(Color.appleMusicPink)
+                            .foregroundStyle(.white.opacity(0.75))
                         Text(manualUpcoming.isEmpty ? "接下来自动续播 · 相似推荐" : "自动播放 · 相似推荐")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(.white.opacity(0.88))
                             .textCase(nil)
                         Spacer()
                         Button {
@@ -1553,17 +1617,27 @@ private struct QueueSheet: View {
                             Task { await player.refreshAutoPlayRecommendations() }
                         } label: {
                             Label("换一批", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.appleMusicPink)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.09), in: Capsule())
                                 .textCase(nil)
                         }
+                        .buttonStyle(.plain)
                         .disabled(player.isExtendingQueue)
                     }
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
                 }
+                .listSectionSeparator(.hidden)
             }
         }
-        .listStyle(.plain)
+        .listStyle(.grouped)
+        .listSectionSpacing(6)
         .scrollContentBackground(.hidden)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .contentMargins(.bottom, 76, for: .scrollContent)
     }
 
     private func queueTrackRow(entry: (queueIndex: Int, track: Track), isAutoRecommended: Bool) -> some View {
@@ -1576,7 +1650,7 @@ private struct QueueSheet: View {
                     }
                 } label: {
                     Image(systemName: "minus.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.system(size: 19))
                         .foregroundStyle(Color(red: 1.0, green: 0.28, blue: 0.28))
                 }
                 .buttonStyle(.plain)
@@ -1591,21 +1665,25 @@ private struct QueueSheet: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    ArtworkView(url: entry.track.artworkURL, size: 46, cornerRadius: 8)
-                    VStack(alignment: .leading, spacing: 3) {
+                    ArtworkView(url: entry.track.artworkURL, size: 46, cornerRadius: 9)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.5)
+                        )
+                    VStack(alignment: .leading, spacing: 2.5) {
                         Text(entry.track.displayTitle)
-                            .font(.body.weight(.medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         HStack(spacing: 5) {
                             if isAutoRecommended {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(Color.appleMusicPink)
+                                    .foregroundStyle(.white.opacity(0.65))
                             }
                             Text(entry.track.displayArtist)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.68))
+                                .foregroundStyle(.white.opacity(0.60))
                                 .lineLimit(1)
                         }
                     }
@@ -1643,15 +1721,17 @@ private struct QueueSheet: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .frame(width: 30, height: 30)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.50))
+                        .frame(width: 32, height: 32)
                         .contentShape(Rectangle())
                 }
             }
         }
+        .listRowInsets(EdgeInsets(top: 7, leading: 18, bottom: 7, trailing: 14))
         .listRowBackground(Color.clear)
-        .listRowSeparatorTint(.white.opacity(0.12))
+        .listRowSeparatorTint(.white.opacity(0.08))
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 58 }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
                 player.removeFromQueue(at: IndexSet(integer: entry.queueIndex))
@@ -1689,8 +1769,10 @@ private struct QueueSheet: View {
                 if library.recentTracks.isEmpty {
                     Text("暂无最近播放记录")
                         .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .padding(.vertical, 6)
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } else {
                     ForEach(library.recentTracks.prefix(30)) { track in
                         Button {
@@ -1700,23 +1782,29 @@ private struct QueueSheet: View {
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 8)
-                                VStack(alignment: .leading, spacing: 3) {
+                                ArtworkView(url: track.artworkURL, size: 46, cornerRadius: 9)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.5)
+                                    )
+                                VStack(alignment: .leading, spacing: 2.5) {
                                     Text(track.displayTitle)
-                                        .font(.body.weight(.medium))
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
                                     Text(track.displayArtist)
                                         .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.68))
+                                        .foregroundStyle(.white.opacity(0.60))
                                         .lineLimit(1)
                                 }
                                 Spacer()
                             }
                         }
                         .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 7, leading: 18, bottom: 7, trailing: 14))
                         .listRowBackground(Color.clear)
-                        .listRowSeparatorTint(.white.opacity(0.12))
+                        .listRowSeparatorTint(.white.opacity(0.08))
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 58 }
                         .contextMenu {
                             TrackMenuButtons(
                                 track: track,
@@ -1726,14 +1814,30 @@ private struct QueueSheet: View {
                     }
                 }
             } header: {
-                Text("最近播放历史")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .textCase(nil)
+                HStack(spacing: 8) {
+                    Text("最近播放历史")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .textCase(nil)
+                    if !library.recentTracks.isEmpty {
+                        Text("\(min(library.recentTracks.count, 30)) 首")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                }
+                .padding(.top, 2)
+                .padding(.bottom, 4)
             }
+            .listSectionSeparator(.hidden)
         }
-        .listStyle(.plain)
+        .listStyle(.grouped)
+        .listSectionSpacing(6)
         .scrollContentBackground(.hidden)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .contentMargins(.bottom, 76, for: .scrollContent)
     }
 }
 

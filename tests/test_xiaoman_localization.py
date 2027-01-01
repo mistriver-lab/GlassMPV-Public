@@ -65,16 +65,26 @@ def test_glassmusic_info_plist_and_project_yml_localization_wired():
 
 
 def test_xiaoman_app_icon_and_emblem_assets_valid():
-    icon_path = ROOT / "GlassMusicResources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon-1024.png"
-    assert icon_path.is_file()
-    with Image.open(icon_path) as img:
-        assert img.format == "PNG"
-        assert img.size == (1024, 1024)
+    assets = ROOT / "GlassMusicResources" / "Assets.xcassets"
+    for iconset in ("AppIcon", "AppIcon-Obsidian", "AppIcon-Xiaoman"):
+        icon_dir = assets / f"{iconset}.appiconset"
+        icon_path = icon_dir / "AppIcon-1024.png"
+        assert (icon_dir / "Contents.json").is_file(), f"Missing Contents.json for {iconset}"
+        assert icon_path.is_file(), f"Missing 1024px icon for {iconset}"
+        with Image.open(icon_path) as img:
+            assert img.format == "PNG"
+            assert img.size == (1024, 1024)
 
-    emblem_dir = ROOT / "GlassMusicResources" / "Assets.xcassets" / "XiaomanEmblem.imageset"
-    assert (emblem_dir / "Contents.json").is_file()
-    assert (emblem_dir / "XiaomanEmblem@2x.png").is_file()
-    assert (emblem_dir / "XiaomanEmblem@3x.png").is_file()
+    for preview in ("XiaomanEmblem", "IconPreviewClassic", "IconPreviewObsidian"):
+        img_dir = assets / f"{preview}.imageset"
+        assert (img_dir / "Contents.json").is_file(), f"Missing Contents.json for {preview}"
+        assert (img_dir / f"{preview}@2x.png").is_file(), f"Missing @2x PNG for {preview}"
+        assert (img_dir / f"{preview}@3x.png").is_file(), f"Missing @3x PNG for {preview}"
+
+    yml = (ROOT / "project.yml").read_text(encoding="utf-8")
+    assert "ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS" in yml
+    assert "AppIcon-Obsidian" in yml
+    assert "AppIcon-Xiaoman" in yml
 
 
 def test_no_unmasked_qq_uin_in_music_plugin_logs():

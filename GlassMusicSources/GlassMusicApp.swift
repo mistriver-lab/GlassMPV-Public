@@ -150,6 +150,7 @@ struct ContentView: View {
     @EnvironmentObject private var spotify: SpotifyService
     @EnvironmentObject private var router: AppNavigationRouter
     @ObservedObject private var appearance = AppAppearanceStore.shared
+    @ObservedObject private var iconManager = AppIconManager.shared
     @ObservedObject private var xiaomanCompanion = XiaomanCompanionStore.shared
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
@@ -268,6 +269,7 @@ struct SettingsView: View {
     @ObservedObject private var extensions = GlassExtensionManager.shared
     @ObservedObject private var regionStore = NetworkRegionStore.shared
     @ObservedObject private var appearance = AppAppearanceStore.shared
+    @ObservedObject private var iconManager = AppIconManager.shared
     @ObservedObject private var xiaomanCompanion = XiaomanCompanionStore.shared
     @Environment(\.openURL) private var openURL
     @AppStorage(CustomResolverConfig.baseURLKey) private var customResolverURL = ""
@@ -375,10 +377,10 @@ struct SettingsView: View {
                         AppearanceSettingsView()
                     } label: {
                         ProfileModuleRow(
-                            icon: "circle.lefthalf.filled",
+                            icon: "app.badge.checkmark",
                             tint: appearance.accentColor,
-                            title: "外观与强调色",
-                            subtitle: "\(appearance.colorSchemeMode.title) · \(appearance.accentPreset.title)",
+                            title: String(localized: "外观与图标"),
+                            subtitle: "\(appearance.colorSchemeMode.title) · \(iconManager.currentOption.title)",
                             badgeText: appearance.accentPreset == .monochrome ? "黑白" : appearance.accentPreset.title,
                             badgeTint: appearance.accentColor
                         )
@@ -418,21 +420,25 @@ struct SettingsView: View {
                     }
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
 
-                    ProfileRowDivider()
+                    if xiaomanCompanion.companionModeEnabled {
+                        ProfileRowDivider()
 
-                    Button {
-                        showXiaomanCard = true
-                    } label: {
-                        ProfileModuleRow(
-                            icon: "pawprint.fill",
-                            tint: XiaomanPalette.caramelEar,
-                            title: String(localized: "小满陪听与彩蛋"),
-                            subtitle: String(localized: "焦糖奶油主题 · 三月生日月 · 节拍徽章"),
-                            badgeText: xiaomanCompanion.companionBadgeEnabled ? String(localized: "已开启") : nil,
-                            badgeTint: XiaomanPalette.caramelEar
-                        )
+                        Button {
+                            showXiaomanCard = true
+                        } label: {
+                            ProfileModuleRow(
+                                icon: "pawprint.fill",
+                                tint: XiaomanPalette.caramelEar,
+                                title: xiaomanCompanion.hasCustomProfile
+                                    ? xiaomanCompanion.shortDisplayName
+                                    : String(localized: "小满陪听与彩蛋"),
+                                subtitle: String(localized: "陪听名片 · 桌面图标 · 节拍徽章"),
+                                badgeText: xiaomanCompanion.isPlayerBadgeActive ? String(localized: "已开启") : nil,
+                                badgeTint: XiaomanPalette.caramelEar
+                            )
+                        }
+                        .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                     }
-                    .buttonStyle(ScalePressButtonStyle(scale: 0.985))
 
                     ProfileRowDivider()
 
@@ -494,24 +500,43 @@ struct SettingsView: View {
                     .buttonStyle(ScalePressButtonStyle(scale: 0.985))
                 }
 
-                // 5. 底部极简版本栏（轻点打开小满名片，连点 5 次触发小满惊喜提示）
+                // 5. 底部极简版本栏（纯净模式下展示通用音符；开启陪听模式时展示陪听头像并轻点打开名片，连点 5 次可随时唤出名片）
                 Button {
                     versionTapCount += 1
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if versionTapCount >= 5 {
+                    if xiaomanCompanion.companionModeEnabled {
+                        if versionTapCount >= 5 {
+                            versionTapCount = 0
+                            GlassToastCenter.shared.show(
+                                icon: "pawprint.fill",
+                                title: String(localized: "小满摇着尾巴向你打招呼啦")
+                            )
+                        }
+                        showXiaomanCard = true
+                    } else if versionTapCount >= 5 {
                         versionTapCount = 0
-                        GlassToastCenter.shared.show(
-                            icon: "pawprint.fill",
-                            title: String(localized: "小满摇着尾巴向你打招呼啦")
-                        )
+                        showXiaomanCard = true
                     }
-                    showXiaomanCard = true
                 } label: {
                     HStack(spacing: 10) {
-                        XiaomanBeatBadge(isPlaying: player.isPlaying, size: 28)
-                        Text("小满")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
+                        if xiaomanCompanion.companionModeEnabled {
+                            XiaomanBeatBadge(isPlaying: player.isPlaying, size: 28)
+                            Text(xiaomanCompanion.shortDisplayName)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 28, height: 28)
+                                Image(systemName: "music.note")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("GlassMusic")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
                         Spacer()
                         ProfileStatusPill(text: String(localized: "v0.5.0 · 侧载原生版"), tint: .secondary)
                     }
@@ -554,8 +579,8 @@ struct SettingsView: View {
         .sheet(isPresented: $showXiaomanCard) {
             XiaomanProfileCardSheet()
                 .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
-                .liquidGlassSheetPresentation()
         }
     }
 
@@ -747,6 +772,7 @@ private struct PlaybackPreferencesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .toggleStyle(MonochromeSwitchToggleStyle())
         .navigationTitle("播放与显示设置")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1105,7 +1131,22 @@ private struct LogViewerSheet: View {
 }
 
 struct MonochromeSwitchToggleStyle: ToggleStyle {
+    var activeTint: Color? = nil
+    @ObservedObject private var appearance = AppAppearanceStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+
     func makeBody(configuration: Configuration) -> some View {
+        let onTrackColor: Color = activeTint ?? appearance.accentColor
+        let offTrackColor: Color = colorScheme == .dark
+            ? Color.white.opacity(0.18)
+            : Color(.systemGray4)
+        let onKnobColor: Color = {
+            if activeTint != nil {
+                return .white
+            }
+            return appearance.contrastColor
+        }()
+
         HStack {
             configuration.label
             Spacer(minLength: 12)
@@ -1116,20 +1157,24 @@ struct MonochromeSwitchToggleStyle: ToggleStyle {
                 }
             } label: {
                 Capsule()
-                    .fill(configuration.isOn ? Color.appleMusicPink : Color(.systemGray4))
+                    .fill(configuration.isOn ? onTrackColor : offTrackColor)
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                configuration.isOn ? Color.appleMusicPink.opacity(0.85) : Color.primary.opacity(0.12),
+                                configuration.isOn ? onTrackColor.opacity(0.85) : Color.primary.opacity(0.14),
                                 lineWidth: 0.8
                             )
                     )
                     .frame(width: 50, height: 30)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                         Circle()
-                            .fill(configuration.isOn ? Color.contrastOnAccent : Color.white)
+                            .fill(configuration.isOn ? onKnobColor : Color.white)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+                            )
                             .frame(width: 24, height: 24)
-                            .shadow(color: .black.opacity(0.20), radius: 2, y: 1)
+                            .shadow(color: .black.opacity(0.24), radius: 2.5, y: 1)
                             .padding(3)
                     }
             }
