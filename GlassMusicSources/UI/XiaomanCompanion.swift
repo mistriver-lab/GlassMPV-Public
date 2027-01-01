@@ -302,13 +302,14 @@ final class XiaomanCompanionStore: ObservableObject {
             ? String(localized: "3月\(anniversaryDay)日")
             : String(localized: "三月生日月")
 
-        let candidates: [(label: String, date: Date)] = [
+        let rawCandidates: [(String, Date?)] = [
             (marchLabel, calendar.date(from: DateComponents(year: year, month: 3, day: targetMarchDay))),
             (String(localized: "小满节气"), calendar.date(from: DateComponents(year: year, month: 5, day: 21))),
             (marchLabel, calendar.date(from: DateComponents(year: year + 1, month: 3, day: targetMarchDay))),
-        ].compactMap { item in
-            guard let d = item.1 else { return nil }
-            return (item.label, calendar.startOfDay(for: d))
+        ]
+        let candidates: [(label: String, date: Date)] = rawCandidates.compactMap { label, rawDate -> (label: String, date: Date)? in
+            guard let rawDate else { return nil }
+            return (label: label, date: calendar.startOfDay(for: rawDate))
         }
 
         let upcoming = candidates
