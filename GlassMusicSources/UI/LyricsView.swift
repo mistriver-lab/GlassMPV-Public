@@ -483,7 +483,7 @@ struct AppleMusicLyricsContent: View {
 
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                LazyVStack(alignment: .leading, spacing: 28) {
                     // Top breathing room so first line centers naturally
                     Color.clear.frame(height: 54)
 
@@ -599,23 +599,24 @@ struct AppleMusicLyricsContent: View {
             )
             .onChange(of: activeLineIndex) { _, newValue in
                 guard !isUserScrolling, let newValue else { return }
-                withAnimation(.smooth(duration: 0.48)) {
-                    proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: isImmersiveFullscreen ? 0.36 : 0.30))
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.84, blendDuration: 0.16)) {
+                    proxy.scrollTo(newValue, anchor: UnitPoint(x: 0.5, y: isImmersiveFullscreen ? 0.34 : 0.28))
                 }
             }
             .onAppear {
-                let idx = player.currentLineIndex()
+                let idx = player.currentLineIndex(lookahead: 0.08)
                 activeLineIndex = idx
                 if let idx {
-                    proxy.scrollTo(idx, anchor: UnitPoint(x: 0.5, y: 0.30))
+                    proxy.scrollTo(idx, anchor: UnitPoint(x: 0.5, y: 0.28))
                 }
             }
             .task(id: "\(player.currentTrack?.id ?? "")|\(player.lyricLines.count)|\(player.lyricsOffset)") {
-                activeLineIndex = player.currentLineIndex()
+                activeLineIndex = player.currentLineIndex(lookahead: 0.08)
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(100))
+                    // 30Hz rhythm-tight polling with 80ms visual lookahead so line transitions land on the vocal attack.
+                    try? await Task.sleep(for: .milliseconds(33))
                     guard !Task.isCancelled else { break }
-                    let idx = player.currentLineIndex()
+                    let idx = player.currentLineIndex(lookahead: 0.08)
                     if idx != activeLineIndex {
                         activeLineIndex = idx
                     }
@@ -792,11 +793,28 @@ struct AppleMusicLyricRow: View, Equatable {
     }
 
     private var mainFontSize: CGFloat {
-        useLargeFont ? 34 : 29
+        useLargeFont ? 35 : 30
     }
 
     private var translationFontSize: CGFloat {
-        useLargeFont ? 20 : 17
+        useLargeFont ? 21 : 18
+    }
+
+    /// Only engages syllable-by-syllable karaoke wiping when true per-word timestamps (AMLL-TTML / YRC / QRC)
+    /// exist. Line-only LRC uses clean Apple Music full-line luminous focus instead of robotic equal-speed sweeps.
+    nonisolated static func shouldUseWordKaraoke(
+        isCurrent: Bool,
+        isSynced: Bool,
+        enableWordGlow: Bool,
+        hasWordTiming: Bool
+    ) -> Bool {
+        isCurrent && isSynced && enableWordGlow && hasWordTiming
+    }
+
+    /// Apple Music staggered wave delay: active line lifts immediately, nearby lines ripple organically.
+    nonisolated static func staggeredSpringDelay(distance: Int, isCurrent: Bool, isUserScrolling: Bool) -> Double {
+        guard !isCurrent, !isUserScrolling, distance > 0 else { return 0 }
+        return Double(min(distance, 4)) * 0.032
     }
 
     private var targetOpacity: Double {
@@ -847,9 +865,24 @@ struct AppleMusicLyricRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let useWordKaraoke = Self.shouldUseWordKaraoke(
+            isCurrent: isCurrent,
+            isSynced: isSynced,
+            enableWordGlow: enableWordGlow,
+            hasWordTiming: !line.words.isEmpty
+        )
+        let waveDelay = Self.staggeredSpringDelay(
+            distance: distance,
+            isCurrent: isCurrent,
+            isUserScrolling: isUserScrolling
+        )
+        let rowSpring = Animation
+            .spring(response: isCurrent ? 0.42 : 0.48, dampingFraction: isCurrent ? 0.80 : 0.86)
+            .delay(waveDelay)
+
+        VStack(alignment: .leading, spacing: 7) {
             Group {
-                if isCurrent && isSynced && enableWordGlow {
+                if useWordKaraoke {
                     ActiveLyricLineText(
                         line: line,
                         nextLineTime: nextLineTime,
@@ -859,8 +892,13 @@ struct AppleMusicLyricRow: View, Equatable {
                 } else {
                     Text(displayLyric(line.text))
                         .font(.system(size: mainFontSize, weight: .bold, design: .default))
+                        .tracking(KaraokeLineCanvasUIView.lyricTracking)
                         .foregroundStyle(Color.white)
-                        .lineSpacing(4)
+                        .lineSpacing(KaraokeLineCanvasUIView.lyricLineSpacing)
+                        .shadow(
+                            color: (isCurrent && isSynced) ? Color.white.opacity(0.24) : .clear,
+                            radius: (isCurrent && isSynced) ? 10 : 0
+                        )
                 }
             }
             .multilineTextAlignment(.leading)
@@ -870,19 +908,22 @@ struct AppleMusicLyricRow: View, Equatable {
             if showTranslation, let trans = line.translation, !trans.isEmpty {
                 Text(displayLyric(trans))
                     .font(.system(size: translationFontSize, weight: .semibold, design: .default))
-                    .lineSpacing(2)
+                    .tracking(-0.2)
+                    .lineSpacing(3)
                     .multilineTextAlignment(.leading)
-                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.86 : 0.60))
+                    .foregroundStyle(Color.white.opacity(isCurrent ? 0.88 : 0.56))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         // Frame BEFORE scaleEffect so short lines stay strictly pinned to the leading edge when scaling up.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scaleEffect(isCurrent ? 1.03 : 1.0, anchor: .leading)
+        .scaleEffect(isCurrent ? 1.035 : (isPast && isSynced && !isUserScrolling ? 0.985 : 1.0), anchor: .leading)
+        .offset(y: (isCurrent && isSynced && !isUserScrolling) ? -2 : 0)
         .opacity(isPast && isSynced && !isUserScrolling ? targetOpacity * 0.78 : targetOpacity)
         .blur(radius: targetBlurRadius)
         .contentShape(Rectangle())
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isCurrent)
+        .animation(rowSpring, value: isCurrent)
+        .animation(rowSpring, value: distance)
         .animation(.easeOut(duration: 0.16), value: isUserScrolling)
     }
 

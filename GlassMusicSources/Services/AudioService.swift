@@ -333,6 +333,170 @@ enum AudioService {
         return result.candidates.map { $0.track }
     }
 
+    // MARK: - Active Audio Source Health Check (Diagnostics Panel)
+
+    struct AudioSourceHealthCheckResult: Identifiable, Equatable, Sendable {
+        enum Status: String, Equatable, Sendable {
+            case healthy
+            case degraded
+            case failed
+            case skipped
+        }
+
+        let id: String
+        let name: String
+        let status: Status
+        let latencyMs: Int
+        let detail: String
+    }
+
+    /// Runs a live concurrent connectivity & stream-resolution probe across every enabled audio source
+    /// (native resolvers, JS extensions, and optional custom resolver) using a well-known reference track.
+    static func runSourceHealthCheck(probeTrack: Track? = nil) async -> [AudioSourceHealthCheckResult] {
+        let target = probeTrack ?? Track(
+            id: "health-probe-qingtian",
+            title: "晴天",
+            artist: "周杰伦",
+            album: "叶惠美",
+            duration: 269
+        )
+        let query = ArtistNormalizer.audioSearchQuery(title: target.title, artist: target.artist)
+        let allowOverseas = NetworkRegionDetector.canUseOverseas
+        let installedSlots = await GlassExtensionAudioRegistry.shared.orderedExecutionSlots()
+
+        var slotsToProbe: [(id: String, name: String, slot: AudioExecutionSlot)] = []
+        for slot in installedSlots {
+            switch slot {
+            case .native(let source):
+                slotsToProbe.append((id: "native:\(source.rawValue)", name: source.label, slot: slot))
+            case .jsExtension(let extID):
+                let displayName = await MainActor.run {
+                    GlassExtensionManager.shared.extensions.first(where: { $0.id == extID })?.manifest.displayName ?? extID
+                }
+                slotsToProbe.append((id: "ext:\(extID)", name: displayName, slot: slot))
+            }
+        }
+        if CustomResolverConfig.isConfigured,
+           !slotsToProbe.contains(where: { $0.slot == .native(.custom) }) {
+            slotsToProbe.append((id: "native:custom", name: "自建解析器", slot: .native(.custom)))
+        }
+        guard !slotsToProbe.isEmpty else {
+            return [
+                AudioSourceHealthCheckResult(
+                    id: "empty",
+                    name: "未启用音源扩展",
+                    status: .skipped,
+                    latencyMs: 0,
+                    detail: "请先在「扩展中心」安装并启用 B站 / 酷我 320K 等音源扩展"
+                )
+            ]
+        }
+
+        let orderedResults: [AudioSourceHealthCheckResult] = await withTaskGroup(
+            of: (Int, AudioSourceHealthCheckResult).self
+        ) { group in
+            for (index, item) in slotsToProbe.enumerated() {
+                group.addTask {
+                    let source = item.slot.resolvedSource
+                    if !allowOverseas && (source == .youtube || source == .piped) {
+                        return (
+                            index,
+                            AudioSourceHealthCheckResult(
+                                id: item.id,
+                                name: item.name,
+                                status: .skipped,
+                                latencyMs: 0,
+                                detail: "当前为国内直连，已自动跳过海外音源"
+                            )
+                        )
+                    }
+
+                    let start = ContinuousClock.now
+                    let resolved: ResolvedAudio?
+                    switch item.slot {
+                    case .native(let nativeSource):
+                        resolved = await resolveSingleSource(
+                            nativeSource,
+                            track: target,
+                            query: query,
+                            resolvedVideoID: nil,
+                            isPrewarm: false
+                        )
+                    case .jsExtension(let extID):
+                        resolved = await withTimeout(seconds: 12.0, operation: {
+                            await GlassExtensionAudioRegistry.shared.resolveAudio(
+                                extensionID: extID,
+                                track: target,
+                                excludedChannels: []
+                            )
+                        }) ?? nil
+                    }
+                    let elapsed = ContinuousClock.now - start
+                    let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
+
+                    if let audio = resolved {
+                        let status: AudioSourceHealthCheckResult.Status = {
+                            if source == .youtube && YouTubeStreamCircuitBreaker.shared.isDemoted() {
+                                return .degraded
+                            }
+                            return ms > 6000 ? .degraded : .healthy
+                        }()
+                        let extra: String
+                        if source == .youtube, YouTubeStreamCircuitBreaker.shared.isDemoted() {
+                            let rem = YouTubeStreamCircuitBreaker.shared.remainingCooldownSeconds()
+                            extra = "（熔断冷却剩余 \(rem)s）"
+                        } else {
+                            extra = ""
+                        }
+                        return (
+                            index,
+                            AudioSourceHealthCheckResult(
+                                id: item.id,
+                                name: item.name,
+                                status: status,
+                                latencyMs: ms,
+                                detail: "可用 · \(audio.providerDetail)\(extra)"
+                            )
+                        )
+                    } else {
+                        let reason: String
+                        if source == .youtube && YouTubeStreamCircuitBreaker.shared.isDemoted() {
+                            let rem = YouTubeStreamCircuitBreaker.shared.remainingCooldownSeconds()
+                            reason = "解析失败或超时（YouTube 熔断降级中，剩余 \(rem)s）"
+                        } else {
+                            reason = "未解析出可用音频流（耗时 \(ms)ms）"
+                        }
+                        return (
+                            index,
+                            AudioSourceHealthCheckResult(
+                                id: item.id,
+                                name: item.name,
+                                status: .failed,
+                                latencyMs: ms,
+                                detail: reason
+                            )
+                        )
+                    }
+                }
+            }
+
+            var collected: [(Int, AudioSourceHealthCheckResult)] = []
+            for await entry in group {
+                collected.append(entry)
+            }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+
+        let summary = orderedResults
+            .map { "\($0.name)=\($0.status.rawValue)(\($0.latencyMs)ms)" }
+            .joined(separator: ", ")
+        await AppLogger.shared.log(
+            .audio,
+            "Source health check (probe='\(target.displayTitle)'): \(summary)"
+        )
+        return orderedResults
+    }
+
     // MARK: - 4-Layer Audio Quality & Validity Verification
 
     struct StreamValidationVerdict: Sendable {

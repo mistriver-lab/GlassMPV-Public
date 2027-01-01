@@ -102,14 +102,23 @@ extension View {
 
 @main
 struct GlassMusicApp: App {
-    @StateObject private var player = AudioPlayerManager()
+    @StateObject private var player: AudioPlayerManager
     @StateObject private var spotify = SpotifyService()
-    @StateObject private var library = LibraryStore()
+    @StateObject private var library: LibraryStore
     @StateObject private var downloads = DownloadManager()
     @StateObject private var plugins = PluginManager()
     @StateObject private var homeLayout = HomeLayoutStore()
     @StateObject private var router = AppNavigationRouter()
     @ObservedObject private var appearance = AppAppearanceStore.shared
+
+    init() {
+        let sharedPlayer = AudioPlayerManager()
+        let sharedLibrary = LibraryStore()
+        _player = StateObject(wrappedValue: sharedPlayer)
+        _library = StateObject(wrappedValue: sharedLibrary)
+        GlassMusicIntentBridge.shared.register(player: sharedPlayer, library: sharedLibrary)
+        GlassMusicAppShortcuts.updateAppShortcutParameters()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -247,7 +256,6 @@ struct SettingsView: View {
     @EnvironmentObject private var homeLayout: HomeLayoutStore
     @ObservedObject private var accounts = AccountSyncManager.shared
     @ObservedObject private var extensions = GlassExtensionManager.shared
-    @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
     @ObservedObject private var regionStore = NetworkRegionStore.shared
     @ObservedObject private var appearance = AppAppearanceStore.shared
     @Environment(\.openURL) private var openURL
@@ -576,7 +584,6 @@ struct SettingsView: View {
 private struct PlaybackPreferencesView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
-    @ObservedObject private var musicHaptics = MusicHapticsEngine.shared
     @AppStorage(TextDisplayConverter.storageKey) private var convertTraditionalToSimplified = true
 
     var body: some View {
@@ -614,7 +621,7 @@ private struct PlaybackPreferencesView: View {
                 }
             }
 
-            Section("界面与触感") {
+            Section("显示与语音控制") {
                 Toggle(isOn: $convertTraditionalToSimplified) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("繁体转简体显示")
@@ -624,33 +631,14 @@ private struct PlaybackPreferencesView: View {
                     }
                 }
 
-                Button {
-                    player.forceResyncNowPlayingForHaptics()
-                } label: {
-                    HStack {
-                        let hapticsStatus = musicHaptics.statusDisplay
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("iOS 系统音乐触感反馈", systemImage: "iphone.radiowaves.left.and.right")
-                                .foregroundStyle(.primary)
-                            Text(hapticsStatus.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        ProfileStatusPill(
-                            text: hapticsStatus.pillText,
-                            tint: {
-                                switch hapticsStatus.tone {
-                                case .streaming: return .green
-                                case .matchedWaiting: return .orange
-                                case .activeIdle: return .teal
-                                case .inactive: return .secondary
-                                }
-                            }()
-                        )
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Siri 与快捷指令已就绪", systemImage: "waveform.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                    Text("可直接对 Siri 说：“用 GlassMusic 播放下一首 / 暂停 / 播放我喜欢的音乐 / 收藏这首歌 / 点歌”，亦支持快捷指令与操作按钮。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .padding(.vertical, 2)
             }
 
             Section("屏蔽管理") {
@@ -702,6 +690,7 @@ private struct RegionSettingsPage: View {
 
 private struct AdvancedDiagnosticsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var regionStore = NetworkRegionStore.shared
     @Binding var customResolverURL: String
     @Binding var customResolverToken: String
     let diagnostics: AudioDiagnosticsStore.Snapshot
@@ -710,8 +699,107 @@ private struct AdvancedDiagnosticsView: View {
     @Binding var showLogSheet: Bool
     let onRefreshLogs: () async -> Void
 
+    @State private var isCheckingSources = false
+    @State private var healthResults: [AudioService.AudioSourceHealthCheckResult] = []
+    @State private var lastHealthCheckAt: Date?
+    @State private var circuitRefreshTick = 0
+
+    private var ytRemainingCooldown: Int {
+        _ = circuitRefreshTick
+        return YouTubeStreamCircuitBreaker.shared.remainingCooldownSeconds()
+    }
+
     var body: some View {
         List {
+            Section {
+                HStack {
+                    Text("当前网络出口")
+                    Spacer()
+                    Text(regionStore.isOverseasAvailable ? "海外 / 代理（\(regionStore.detectedCountryCode ?? "已放行")）" : "国内直连")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if ytRemainingCooldown > 0 {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("YouTube 流熔断降级中")
+                                .font(.subheadline)
+                            Text("剩余 \(ytRemainingCooldown)s，期间自动优先使用 B站 / 酷我")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("解除冷却") {
+                            YouTubeStreamCircuitBreaker.shared.reset()
+                            circuitRefreshTick += 1
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                Button {
+                    guard !isCheckingSources else { return }
+                    isCheckingSources = true
+                    Task {
+                        let results = await AudioService.runSourceHealthCheck(probeTrack: player.currentTrack)
+                        await onRefreshLogs()
+                        await MainActor.run {
+                            healthResults = results
+                            lastHealthCheckAt = Date()
+                            isCheckingSources = false
+                            circuitRefreshTick += 1
+                        }
+                    }
+                } label: {
+                    HStack {
+                        if isCheckingSources {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在并发检测全部已启用音源…")
+                        } else {
+                            Label("一键检测全部音源连通性", systemImage: "stethoscope")
+                        }
+                    }
+                }
+                .disabled(isCheckingSources)
+
+                ForEach(healthResults) { item in
+                    HStack(alignment: .top, spacing: 10) {
+                        Circle()
+                            .fill(statusColor(for: item.status))
+                            .frame(width: 9, height: 9)
+                            .padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                if item.latencyMs > 0 {
+                                    Text("\(item.latencyMs) ms")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(item.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("音源健康体检")
+            } footer: {
+                if let checkedAt = lastHealthCheckAt {
+                    Text("上次检测：\(checkedAt.formatted(date: .omitted, time: .standard)) · 结果已同步写入诊断日志。")
+                } else {
+                    Text("使用当前歌曲（或默认参考曲目）并发测试每个已启用音源的搜索与出流能力。")
+                }
+            }
+
             Section("诊断日志（\(logEntries.count) 条）") {
                 if let detail = diagnostics.lastProviderDetail {
                     HStack {
@@ -803,6 +891,15 @@ private struct AdvancedDiagnosticsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("诊断日志与高级设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func statusColor(for status: AudioService.AudioSourceHealthCheckResult.Status) -> Color {
+        switch status {
+        case .healthy: return .green
+        case .degraded: return .orange
+        case .failed: return .red
+        case .skipped: return .secondary
+        }
     }
 }
 

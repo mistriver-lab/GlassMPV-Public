@@ -77,31 +77,34 @@ final class KaraokeLineCanvasUIView: UIView {
             return CGFloat(min(max((time - startTime) / duration, 0), 1))
         }
 
-        /// Smooth rise offset (0...1) while the syllable is actively sung, with staggered long-tone swell.
+        /// Smooth spring-like rise offset (0...1) while the syllable is actively sung, with staggered long-tone swell.
         func riseProgress(at time: TimeInterval) -> CGFloat {
-            let tail: TimeInterval = isLongTone ? 0.34 : 0.26
+            let tail: TimeInterval = isLongTone ? 0.38 : 0.24
             if time <= emphasisStartTime || time >= emphasisEndTime + tail { return 0 }
             if time < emphasisEndTime {
-                let p = CGFloat((time - emphasisStartTime) / emphasisDuration)
-                return sin(min(p, 1.0) * .pi * 0.85)
+                let p = CGFloat(min(max((time - emphasisStartTime) / emphasisDuration, 0), 1))
+                // Fast organic attack + gentle hold at peak (Apple Music syllable lift feel)
+                let attack = 1.0 - pow(1.0 - min(p * 1.45, 1.0), 3.0)
+                let settle = p > 0.72 ? (1.0 - ((p - 0.72) / 0.28) * 0.22) : 1.0
+                return attack * settle
             }
             let decay = CGFloat(1.0 - (time - emphasisEndTime) / tail)
-            return max(0, decay * decay * 0.45)
+            return max(0, decay * decay * 0.78)
         }
 
         /// Subtle vertical-centered scale expansion (0...1) for Apple Music-style sustained long tones.
         func longToneExpansion(at time: TimeInterval) -> CGFloat {
             guard isLongTone else { return 0 }
-            let tail: TimeInterval = 0.36
+            let tail: TimeInterval = 0.40
             if time <= emphasisStartTime || time >= emphasisEndTime + tail { return 0 }
-            let strength = min(1.0, CGFloat((emphasisDuration - 0.50) / 0.95))
+            let strength = min(1.0, CGFloat((emphasisDuration - 0.48) / 0.90))
             guard strength > 0 else { return 0 }
             if time < emphasisEndTime {
-                let p = CGFloat((time - emphasisStartTime) / emphasisDuration)
-                return strength * sin(min(p, 1.0) * .pi)
+                let p = CGFloat(min(max((time - emphasisStartTime) / emphasisDuration, 0), 1))
+                return strength * sin(p * .pi)
             }
             let decay = CGFloat(1.0 - (time - emphasisEndTime) / tail)
-            return strength * 0.35 * decay * decay
+            return strength * 0.32 * decay * decay
         }
 
         /// Soft luminous glow envelope emphasized on sustained long-tone syllables (>= 0.65s).
@@ -317,8 +320,8 @@ final class KaraokeLineCanvasUIView: UIView {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         for tile in tiles where tile.rect.insetBy(dx: -10, dy: -10).intersects(clip) {
             let reveal = tile.reveal(at: now)
-            let rise: CGFloat = reduceMotion ? 0 : tile.riseProgress(at: now) * (tile.isLongTone ? 2.6 : 1.5)
-            let expansion: CGFloat = reduceMotion ? 0 : tile.longToneExpansion(at: now) * 0.055
+            let rise: CGFloat = reduceMotion ? 0 : tile.riseProgress(at: now) * (tile.isLongTone ? 3.4 : 1.8)
+            let expansion: CGFloat = reduceMotion ? 0 : tile.longToneExpansion(at: now) * 0.065
             let glow: CGFloat = reduceMotion ? 0 : tile.glowIntensity(at: now)
             let drawRect = tile.rect.offsetBy(dx: 0, dy: rise)
 
@@ -334,18 +337,18 @@ final class KaraokeLineCanvasUIView: UIView {
 
             // Unsung base ink
             ctx.saveGState()
-            ctx.setAlpha(0.42)
+            ctx.setAlpha(0.38)
             ctx.draw(tile.image, in: drawRect)
             ctx.restoreGState()
 
             if reveal >= 0.999 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                if glow > 0.05 {
+                if glow > 0.04 {
                     ctx.setShadow(
                         offset: .zero,
-                        blur: 2.5 + glow * 3.0,
-                        color: CGColor(gray: 1.0, alpha: min(0.32, 0.10 + glow * 0.22))
+                        blur: 3.0 + glow * 4.2,
+                        color: CGColor(gray: 1.0, alpha: min(0.38, 0.12 + glow * 0.26))
                     )
                 }
                 ctx.draw(tile.image, in: drawRect)
@@ -353,18 +356,18 @@ final class KaraokeLineCanvasUIView: UIView {
             } else if reveal > 0.001 {
                 ctx.saveGState()
                 ctx.setAlpha(1.0)
-                if glow > 0.05 {
+                if glow > 0.04 {
                     ctx.setShadow(
                         offset: .zero,
-                        blur: 2.0 + glow * 2.5,
-                        color: CGColor(gray: 1.0, alpha: min(0.28, 0.08 + glow * 0.20))
+                        blur: 2.4 + glow * 3.5,
+                        color: CGColor(gray: 1.0, alpha: min(0.32, 0.10 + glow * 0.22))
                     )
                 }
                 // Use generous transparency-layer bounds so subtle glow is never clipped into a visible box.
                 ctx.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
                 ctx.draw(tile.image, in: drawRect)
                 ctx.setBlendMode(.destinationIn)
-                let feather = min(drawRect.width * 0.45, fontSize * 0.24)
+                let feather = min(drawRect.width * 0.55, fontSize * 0.34)
                 let front = drawRect.minX - feather + (drawRect.width + 2 * feather) * reveal
                 ctx.drawLinearGradient(
                     Self.wipeGradient,
@@ -558,14 +561,20 @@ final class KaraokeLineCanvasUIView: UIView {
         return CGSize(width: width ?? ceil(suggested.width), height: ceil(suggested.height) + 2)
     }
 
+    /// Shared typographic metrics matching SwiftUI `AppleMusicLyricRow` 1:1 so activating/deactivating
+    /// a word-timed lyric line produces zero kerning, baseline, or line-wrap jump.
+    nonisolated static let lyricTracking: CGFloat = -0.45
+    nonisolated static let lyricLineSpacing: CGFloat = 5.0
+
     private static func makeAttributedString(_ text: String, fontSize: CGFloat) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
+        paragraph.lineSpacing = lyricLineSpacing
         paragraph.alignment = .left
         paragraph.lineBreakMode = .byWordWrapping
         let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
         return NSAttributedString(string: text, attributes: [
             .font: font,
+            .kern: lyricTracking,
             .foregroundColor: UIColor.white,
             .paragraphStyle: paragraph
         ])

@@ -381,6 +381,19 @@ final class YouTubeStreamCircuitBreaker: @unchecked Sendable {
         return now < demotedUntil
     }
 
+    func remainingCooldownSeconds(now: Date = Date()) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard now < demotedUntil else { return 0 }
+        return max(1, Int(ceil(demotedUntil.timeIntervalSince(now))))
+    }
+
+    func recentFailureCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return consecutiveFailures
+    }
+
     /// Reorders source priority during cooldown so `.bilibili` is tried before `.youtube`
     /// while keeping `.youtube` as a fallback if Bilibili has no candidates.
     static func effectiveSourceOrder(

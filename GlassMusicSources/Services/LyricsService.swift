@@ -721,8 +721,15 @@ enum LyricsService {
             ranked = pickSoftVariantFallback(pool: candidates, expectedTitle: title, expectedArtist: artist)
         }
 
+        var syncedFallback: Result?
         var plainFallback: Result?
-        for (song, _) in ranked.prefix(5) {
+        let topScore = ranked.first?.1 ?? 0
+        for (idx, (song, score)) in ranked.prefix(5).enumerated() {
+            // Once we already have a line-synced result, only inspect one additional near-top candidate
+            // to look for word-timed YRC/AMLL lyrics so latency stays tight.
+            if syncedFallback != nil && (idx >= 2 || (topScore - score) > 0.15) {
+                break
+            }
             guard let songID = song.id else { continue }
             if let option = await fetchNetEaseSongLyric(
                 id: songID,
@@ -738,15 +745,18 @@ enum LyricsService {
                     hasTranslation: option.hasTranslation,
                     sourceDuration: option.duration
                 )
-                if option.isSynced {
+                let hasWords = option.lines.contains { !$0.words.isEmpty }
+                if option.isSynced && hasWords {
                     return candidateResult
                 }
-                if plainFallback == nil {
+                if option.isSynced && syncedFallback == nil {
+                    syncedFallback = candidateResult
+                } else if plainFallback == nil {
                     plainFallback = candidateResult
                 }
             }
         }
-        return plainFallback
+        return syncedFallback ?? plainFallback
     }
 
     /// Fallback matcher for tracks where NetEase only hosts a DJ / Remix / Live variant with lyrics.
@@ -986,8 +996,40 @@ enum LyricsService {
         artist: String,
         expectedDuration: TimeInterval?
     ) async -> [LyricLine]? {
+        await fetchAMLLByPlatformID(
+            folder: "ncm-lyrics",
+            platformID: String(id),
+            title: title,
+            artist: artist,
+            expectedDuration: expectedDuration
+        )
+    }
+
+    /// Upgrades line-level QQ Music matches to syllable-synced Apple Music-style TTML via AMLL-TTML-DB `qq-lyrics/<songid>.ttml`.
+    private static func fetchAMLLByQQID(
+        id: Int,
+        title: String,
+        artist: String,
+        expectedDuration: TimeInterval?
+    ) async -> [LyricLine]? {
+        await fetchAMLLByPlatformID(
+            folder: "qq-lyrics",
+            platformID: String(id),
+            title: title,
+            artist: artist,
+            expectedDuration: expectedDuration
+        )
+    }
+
+    private static func fetchAMLLByPlatformID(
+        folder: String,
+        platformID: String,
+        title: String,
+        artist: String,
+        expectedDuration: TimeInterval?
+    ) async -> [LyricLine]? {
         for base in amllMirrors {
-            guard let url = URL(string: "\(base)ncm-lyrics/\(id).ttml") else { continue }
+            guard let url = URL(string: "\(base)\(folder)/\(platformID).ttml") else { continue }
             var req = URLRequest(url: url, timeoutInterval: 2.8)
             req.setValue("GlassMusic/0.5 (iOS)", forHTTPHeaderField: "User-Agent")
             do {
@@ -1029,6 +1071,7 @@ enum LyricsService {
 
     private struct QQMusicLyricsSong: Sendable {
         let mid: String
+        let songID: Int?
         let title: String
         let artist: String
         let duration: TimeInterval?
@@ -1071,10 +1114,16 @@ enum LyricsService {
         .filter { $0.score >= qqMusicMinCandidateScore }
         .sorted { $0.score > $1.score }
 
+        var syncedFallback: Result?
         var plainFallback: Result?
-        for entry in scored.prefix(5) {
+        let topScore = scored.first?.score ?? 0
+        for (idx, entry) in scored.prefix(5).enumerated() {
+            if syncedFallback != nil && (idx >= 2 || (topScore - entry.score) > 0.15) {
+                break
+            }
             if let option = await fetchQQMusicSongLyric(
                 mid: entry.song.mid,
+                songID: entry.song.songID,
                 title: entry.song.title,
                 artist: entry.song.artist,
                 duration: entry.song.duration
@@ -1087,15 +1136,18 @@ enum LyricsService {
                     hasTranslation: option.hasTranslation,
                     sourceDuration: entry.song.duration
                 )
-                if option.isSynced {
+                let hasWords = option.lines.contains { !$0.words.isEmpty }
+                if option.isSynced && hasWords {
                     return candidateResult
                 }
-                if plainFallback == nil {
+                if option.isSynced && syncedFallback == nil {
+                    syncedFallback = candidateResult
+                } else if plainFallback == nil {
                     plainFallback = candidateResult
                 }
             }
         }
-        return plainFallback
+        return syncedFallback ?? plainFallback
     }
 
     private static func searchQQMusicOptions(query: String, limit: Int = 5) async -> [LyricsSearchOption] {
@@ -1104,6 +1156,7 @@ enum LyricsService {
         for song in songs.prefix(limit) {
             if let option = await fetchQQMusicSongLyric(
                 mid: song.mid,
+                songID: song.songID,
                 title: song.title,
                 artist: song.artist,
                 duration: song.duration
@@ -1150,9 +1203,11 @@ enum LyricsService {
                         let singers = (item["singer"] as? [[String: Any]] ?? [])
                             .compactMap { $0["name"] as? String }
                             .joined(separator: " / ")
+                        let numericID = (item["id"] as? NSNumber)?.intValue
                         let interval = (item["interval"] as? NSNumber)?.doubleValue
                         return QQMusicLyricsSong(
                             mid: mid,
+                            songID: (numericID ?? 0) > 0 ? numericID : nil,
                             title: title,
                             artist: QQMusicSyncPlugin.decodeHTMLEntities(singers),
                             duration: (interval ?? 0) > 0 ? interval : nil
@@ -1167,6 +1222,7 @@ enum LyricsService {
 
     private static func fetchQQMusicSongLyric(
         mid: String,
+        songID: Int? = nil,
         title: String,
         artist: String,
         duration: TimeInterval?
@@ -1182,10 +1238,29 @@ enum LyricsService {
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
             let rawLyric = decodeQQMusicLyricField(json["lyric"] as? String)
             let rawTrans = decodeQQMusicLyricField(json["trans"] as? String)
+            let trans = rawTrans.isEmpty ? [] : LyricParser.parse(rawTrans)
+
+            // Upgrade line-level QQ Music lyrics to word-timed TTML via AMLL-TTML-DB `qq-lyrics/<songid>.ttml`.
+            if let qid = songID,
+               let amllLines = await fetchAMLLByQQID(id: qid, title: title, artist: artist, expectedDuration: duration) {
+                let amllHasTrans = amllLines.contains { !($0.translation ?? "").isEmpty }
+                let merged = (!amllHasTrans && !trans.isEmpty) ? mergeTranslations(into: amllLines, from: trans) : amllLines
+                let hasTrans = merged.contains { !($0.translation ?? "").isEmpty }
+                return LyricsSearchOption(
+                    id: "amll:qq:\(qid)",
+                    title: title,
+                    artist: artist,
+                    sourceName: hasTrans ? "AMLL 逐字双语" : "AMLL 逐字",
+                    lines: merged,
+                    isSynced: true,
+                    hasTranslation: hasTrans,
+                    duration: duration
+                )
+            }
+
             guard !rawLyric.isEmpty else { return nil }
 
             let orig = LyricParser.parse(rawLyric)
-            let trans = rawTrans.isEmpty ? [] : LyricParser.parse(rawTrans)
             if !orig.isEmpty, LyricSyncDetector.isValidSyncedLines(orig, expectedDuration: duration) {
                 let merged = trans.isEmpty ? orig : mergeTranslations(into: orig, from: trans)
                 let hasTrans = merged.contains { $0.translation != nil }

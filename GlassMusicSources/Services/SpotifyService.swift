@@ -419,6 +419,7 @@ final class SpotifyService: ObservableObject {
     private var lastWebAPIRequestAt: Date = .distantPast
     private var authRefreshCooldownUntil: Date = .distantPast
     private var lastHomeWebAPIExtrasAttemptAt: Date = .distantPast
+    private var recentlyPlayedRateLimitedUntil: Date = .distantPast
     private var playlistTracksCache: [String: [Track]] = [:]
 
     private struct CachedHomeWebAPIShelves {
@@ -515,8 +516,8 @@ final class SpotifyService: ObservableObject {
         return result
     }
 
-    private func authorizedGET<T: Decodable>(_ path: String) async throws -> T {
-        if isWebAPIRateLimited {
+    private func authorizedGET<T: Decodable>(_ path: String, isolateRateLimit: Bool = false) async throws -> T {
+        if !isolateRateLimit && isWebAPIRateLimited {
             throw URLError(.resourceUnavailable)
         }
         if Date() < authRefreshCooldownUntil {
@@ -528,7 +529,7 @@ final class SpotifyService: ObservableObject {
         if sinceLast < minInterval {
             let delayNs = UInt64((minInterval - sinceLast) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: delayNs)
-            if isWebAPIRateLimited {
+            if !isolateRateLimit && isWebAPIRateLimited {
                 throw URLError(.resourceUnavailable)
             }
         }
@@ -558,7 +559,9 @@ final class SpotifyService: ObservableObject {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 429 {
-            await recordWebAPIRateLimit(response: http, path: path)
+            if !isolateRateLimit {
+                await recordWebAPIRateLimit(response: http, path: path)
+            }
             throw URLError(.resourceUnavailable)
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
@@ -573,7 +576,7 @@ final class SpotifyService: ObservableObject {
                 throw URLError(.userAuthenticationRequired)
             }
             authRefreshCooldownUntil = .distantPast
-            if isWebAPIRateLimited {
+            if !isolateRateLimit && isWebAPIRateLimited {
                 throw URLError(.resourceUnavailable)
             }
             request.setValue("Bearer \(retryToken)", forHTTPHeaderField: "Authorization")
@@ -582,21 +585,27 @@ final class SpotifyService: ObservableObject {
             }
             let (retryData, retryResp) = try await URLSession.shared.data(for: request)
             if let retryHTTP = retryResp as? HTTPURLResponse, retryHTTP.statusCode == 429 {
-                await recordWebAPIRateLimit(response: retryHTTP, path: path, isRetry: true)
+                if !isolateRateLimit {
+                    await recordWebAPIRateLimit(response: retryHTTP, path: path, isRetry: true)
+                }
                 throw URLError(.resourceUnavailable)
             }
             if let retryHTTP = retryResp as? HTTPURLResponse, !(200..<300).contains(retryHTTP.statusCode) {
                 await AppLogger.shared.log(.spotify, "GET \(path) retry failed HTTP \(retryHTTP.statusCode)")
                 throw URLError(.badServerResponse)
             }
-            webAPIConsecutive429Count = 0
+            if !isolateRateLimit {
+                webAPIConsecutive429Count = 0
+            }
             return try JSONDecoder().decode(T.self, from: retryData)
         }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             await AppLogger.shared.log(.spotify, "GET \(path) failed HTTP \(http.statusCode)")
             throw URLError(.badServerResponse)
         }
-        webAPIConsecutive429Count = 0
+        if !isolateRateLimit {
+            webAPIConsecutive429Count = 0
+        }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -1307,8 +1316,14 @@ final class SpotifyService: ObservableObject {
     }
 
     func fetchRecentlyPlayed() async -> [Track] {
+        // `/me/player/recently-played` is frequently 429-throttled on WebPlayer tokens.
+        // Isolate its cooldown locally (30m) so it never poisons the global Web API limiter.
+        guard Date() >= recentlyPlayedRateLimitedUntil else { return [] }
         do {
-            let resp: SpotifyRecentlyPlayedResponse = try await authorizedGET("/me/player/recently-played?limit=20")
+            let resp: SpotifyRecentlyPlayedResponse = try await authorizedGET(
+                "/me/player/recently-played?limit=20",
+                isolateRateLimit: true
+            )
             var seen = Set<String>()
             var result: [Track] = []
             for item in (resp.items ?? []) {
@@ -1317,6 +1332,10 @@ final class SpotifyService: ObservableObject {
                 }
             }
             return result
+        } catch let err as URLError where err.code == .resourceUnavailable {
+            recentlyPlayedRateLimitedUntil = Date().addingTimeInterval(1800)
+            await AppLogger.shared.log(.spotify, "GET /me/player/recently-played isolated 429 — local cooldown 30m (global Web API unaffected)")
+            return []
         } catch {
             return []
         }

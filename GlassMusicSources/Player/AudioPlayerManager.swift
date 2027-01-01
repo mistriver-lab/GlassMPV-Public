@@ -69,7 +69,8 @@ final class AudioPlayerManager: ObservableObject {
         let createdAt: Date
     }
     private var prewarmedNext: PrewarmedTrack?
-    private var prewarmTask: Task<Void, Never>?
+    private var prewarmTask: Task<PrewarmedTrack?, Never>?
+    private var prewarmTargetTrackID: String?
 
     /// 从 AVAsset 读到的真实时长（流式 MP3 的 item.duration 一开始常为不定值）。
     @Published private(set) var assetDuration: TimeInterval = 0
@@ -337,8 +338,8 @@ final class AudioPlayerManager: ObservableObject {
         return seconds.isFinite && seconds >= 0 ? seconds : 0
     }
 
-    func currentLineIndex() -> Int? {
-        LyricParser.lineIndex(at: currentTime() + lyricsOffset, in: lyricLines)
+    func currentLineIndex(lookahead: TimeInterval = 0) -> Int? {
+        LyricParser.lineIndex(at: currentTime() + lyricsOffset + lookahead, in: lyricLines)
     }
 
     // MARK: - Queue / playback
@@ -1285,6 +1286,7 @@ final class AudioPlayerManager: ObservableObject {
         guard !queue.isEmpty else { return }
         prewarmTask?.cancel()
         prewarmTask = nil
+        prewarmTargetTrackID = nil
         prewarmedNext?.loader?.cancelAll()
         prewarmedNext = nil
         let removedIDs = Set(offsets.compactMap { queue.indices.contains($0) ? queue[$0].id : nil })
@@ -1601,59 +1603,78 @@ final class AudioPlayerManager: ObservableObject {
         }
 
         // Fast path: if the next track was already pre-resolved & pre-buffered in the background,
-        // swap directly into AVPlayer for near-0ms instant playback!
-        // For YouTube CDN streams older than 60s, the signed googlevideo URL/socket frequently resets
-        // with -1005 on track switch — keep the matched videoID (0ms search) and immediately refresh
-        // a fresh CDN stream URL instead of hitting a guaranteed -1005 failure first.
-        if excludingSources.isEmpty,
-           let prewarmed = prewarmedNext,
-           prewarmed.trackID == track.id,
-           Date().timeIntervalSince(prewarmed.createdAt) < 15 * 60 {
-            prewarmedNext = nil
-            let age = Date().timeIntervalSince(prewarmed.createdAt)
-            let reuseItem = Self.shouldReusePrewarmedPlayerItem(source: prewarmed.resolved.source, age: age)
-            if reuseItem {
-                await AppLogger.shared.log(
-                    .player,
-                    "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))"
-                )
-                attachAndPlay(
-                    resolved: prewarmed.resolved,
-                    generation: generation,
-                    resumeAt: resumeAt,
-                    allowAutoFallback: true,
-                    prewarmedItem: prewarmed.item,
-                    prewarmedLoader: prewarmed.loader
-                )
-                return
-            } else if prewarmed.resolved.source == .youtube {
-                await AppLogger.shared.log(
-                    .player,
-                    "Pre-warmed YouTube URL stale for '\(track.displayTitle)' (age=\(Int(age))s) — refreshing stream with matched videoID"
-                )
-                if let refreshed = await AudioService.refreshYouTubeStream(for: prewarmed.resolved) {
-                    guard generation == loadGeneration, !Task.isCancelled else { return }
+        // OR if a background prewarm for this exact track is already in-flight, coalesce onto it
+        // instead of firing a duplicate audio search + stream resolve!
+        if excludingSources.isEmpty {
+            var readyPrewarm: PrewarmedTrack?
+            if let prewarmed = prewarmedNext,
+               prewarmed.trackID == track.id,
+               Date().timeIntervalSince(prewarmed.createdAt) < 15 * 60 {
+                prewarmedNext = nil
+                readyPrewarm = prewarmed
+            } else if prewarmTargetTrackID == track.id, let inFlight = prewarmTask {
+                prewarmTask = nil
+                prewarmTargetTrackID = nil
+                await AppLogger.shared.log(.player, "Coalescing in-flight pre-buffer for '\(track.displayTitle)'")
+                let awaited = await inFlight.value
+                guard generation == loadGeneration, !Task.isCancelled else {
+                    awaited?.loader?.cancelAll()
+                    return
+                }
+                if let awaited, awaited.trackID == track.id {
+                    if prewarmedNext?.trackID == track.id {
+                        prewarmedNext = nil
+                    }
+                    readyPrewarm = awaited
+                }
+            }
+
+            if let prewarmed = readyPrewarm {
+                let age = Date().timeIntervalSince(prewarmed.createdAt)
+                let reuseItem = Self.shouldReusePrewarmedPlayerItem(source: prewarmed.resolved.source, age: age)
+                if reuseItem {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Instant pre-buffered hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label))"
+                    )
                     attachAndPlay(
-                        resolved: refreshed,
+                        resolved: prewarmed.resolved,
+                        generation: generation,
+                        resumeAt: resumeAt,
+                        allowAutoFallback: true,
+                        prewarmedItem: prewarmed.item,
+                        prewarmedLoader: prewarmed.loader
+                    )
+                    return
+                } else if prewarmed.resolved.source == .youtube {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Pre-warmed YouTube URL stale for '\(track.displayTitle)' (age=\(Int(age))s) — refreshing stream with matched videoID"
+                    )
+                    if let refreshed = await AudioService.refreshYouTubeStream(for: prewarmed.resolved) {
+                        guard generation == loadGeneration, !Task.isCancelled else { return }
+                        attachAndPlay(
+                            resolved: refreshed,
+                            generation: generation,
+                            resumeAt: resumeAt,
+                            allowAutoFallback: true
+                        )
+                        return
+                    }
+                    guard generation == loadGeneration, !Task.isCancelled else { return }
+                } else {
+                    await AppLogger.shared.log(
+                        .player,
+                        "Instant pre-resolved hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label), age=\(Int(age))s -> fresh connection)"
+                    )
+                    attachAndPlay(
+                        resolved: prewarmed.resolved,
                         generation: generation,
                         resumeAt: resumeAt,
                         allowAutoFallback: true
                     )
                     return
                 }
-                guard generation == loadGeneration, !Task.isCancelled else { return }
-            } else {
-                await AppLogger.shared.log(
-                    .player,
-                    "Instant pre-resolved hit for '\(track.displayTitle)' (\(prewarmed.resolved.source.label), age=\(Int(age))s -> fresh connection)"
-                )
-                attachAndPlay(
-                    resolved: prewarmed.resolved,
-                    generation: generation,
-                    resumeAt: resumeAt,
-                    allowAutoFallback: true
-                )
-                return
             }
         }
 
@@ -1768,13 +1789,18 @@ final class AudioPlayerManager: ObservableObject {
            Date().timeIntervalSince(existing.createdAt) < 15 * 60 {
             return
         }
+        if prewarmTargetTrackID == nextTrack.id, prewarmTask != nil {
+            return
+        }
         prewarmTask?.cancel()
+        prewarmTask = nil
+        prewarmTargetTrackID = nextTrack.id
         let targetTrack = nextTrack
         let generationAtStart = loadGeneration
-        prewarmTask = Task<Void, Never> { @MainActor [weak self] in
+        prewarmTask = Task<PrewarmedTrack?, Never> { @MainActor [weak self] in
             // 错峰 1.5s，避免与当前歌曲首包争抢带宽
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
 
             if let art = targetTrack.artworkURL {
                 ArtworkImageCache.shared.prefetch([art])
@@ -1785,7 +1811,13 @@ final class AudioPlayerManager: ObservableObject {
             } else {
                 resolved = await AudioService.resolve(targetTrack, isPrewarm: true)
             }
-            guard !Task.isCancelled, let resolved else { return }
+            guard !Task.isCancelled, let resolved else {
+                if self?.prewarmTargetTrackID == targetTrack.id {
+                    self?.prewarmTargetTrackID = nil
+                    self?.prewarmTask = nil
+                }
+                return nil
+            }
 
             // 预建 AVURLAsset 并触发 async load(.isPlayable, .duration) 提前完成握手与音轨头解析
             let asset: AVURLAsset
@@ -1811,25 +1843,42 @@ final class AudioPlayerManager: ObservableObject {
             } catch {
                 loader?.cancelAll()
                 await AppLogger.shared.log(.player, "Pre-buffer skipped for '\(targetTrack.displayTitle)' (\(resolved.source.label)): \(error.localizedDescription)")
-                return
+                if self?.prewarmTargetTrackID == targetTrack.id {
+                    self?.prewarmTargetTrackID = nil
+                    self?.prewarmTask = nil
+                }
+                return nil
             }
             guard prewarmPlayable, !Task.isCancelled else {
                 loader?.cancelAll()
-                return
+                if self?.prewarmTargetTrackID == targetTrack.id {
+                    self?.prewarmTargetTrackID = nil
+                    self?.prewarmTask = nil
+                }
+                return nil
             }
 
-            guard let self, self.loadGeneration == generationAtStart,
-                  self.upcomingNextTrack()?.id == targetTrack.id else { return }
             let prewarmedItem = AVPlayerItem(asset: asset)
             prewarmedItem.preferredForwardBufferDuration = 12.0
-            self.prewarmedNext = PrewarmedTrack(
+            let built = PrewarmedTrack(
                 trackID: targetTrack.id,
                 resolved: resolved,
                 item: prewarmedItem,
                 loader: loader,
                 createdAt: Date()
             )
-            await AppLogger.shared.log(.player, "Pre-buffered next track '\(targetTrack.displayTitle)' via \(resolved.source.label)")
+            if let self {
+                if self.prewarmTargetTrackID == targetTrack.id {
+                    self.prewarmTargetTrackID = nil
+                    self.prewarmTask = nil
+                }
+                if self.loadGeneration == generationAtStart,
+                   self.upcomingNextTrack()?.id == targetTrack.id {
+                    self.prewarmedNext = built
+                    await AppLogger.shared.log(.player, "Pre-buffered next track '\(targetTrack.displayTitle)' via \(resolved.source.label)")
+                }
+            }
+            return built
         }
     }
 

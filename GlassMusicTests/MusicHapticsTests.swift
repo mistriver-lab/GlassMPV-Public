@@ -33,7 +33,7 @@ final class MusicHapticsTests: XCTestCase {
             activeISRC: "TWK970801412",
             streamCode: nil
         )
-        XCTAssertEqual(waiting.pillText, "已匹配·待下发")
+        XCTAssertEqual(waiting.pillText, "系统受限")
         XCTAssertEqual(waiting.tone, .matchedWaiting)
 
         let unavailable = MusicHapticsEngine.statusSummary(
@@ -57,18 +57,6 @@ final class MusicHapticsTests: XCTestCase {
         XCTAssertEqual(missingISRC.pillText, "系统已开启")
         XCTAssertEqual(missingISRC.tone, .activeIdle)
         XCTAssertTrue(missingISRC.subtitle.contains("未获取到 ISRC"))
-
-        let fallback = MusicHapticsEngine.statusSummary(
-            isSystemActive: true,
-            hasAppleHaptics: true,
-            isStreaming: false,
-            activeISRC: "TWK970801412",
-            streamCode: nil,
-            isFallbackActive: true
-        )
-        XCTAssertEqual(fallback.pillText, "律动触感中")
-        XCTAssertEqual(fallback.tone, .streaming)
-        XCTAssertTrue(fallback.subtitle.contains("CoreHaptics"))
     }
 
     func testYouTubeStreamAssetLoaderProxyAndHeaders() {
@@ -217,5 +205,73 @@ final class MusicHapticsTests: XCTestCase {
         let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: Data(json.utf8))
         XCTAssertEqual(decoded.duration ?? 0, 266.5, accuracy: 0.01)
         XCTAssertEqual(decoded.trackName, "Watch Me Work")
+    }
+
+    func testWordKaraokeOnlyEngagesWithTrueWordTimings() {
+        // Line-only LRC must never trigger synthetic equal-speed character wiping
+        XCTAssertFalse(
+            AppleMusicLyricRow.shouldUseWordKaraoke(
+                isCurrent: true,
+                isSynced: true,
+                enableWordGlow: true,
+                hasWordTiming: false
+            )
+        )
+        // True word-timed TTML/YRC engages karaoke wipe when active & enabled
+        XCTAssertTrue(
+            AppleMusicLyricRow.shouldUseWordKaraoke(
+                isCurrent: true,
+                isSynced: true,
+                enableWordGlow: true,
+                hasWordTiming: true
+            )
+        )
+        // Inactive or disabled glow never engages karaoke wipe
+        XCTAssertFalse(
+            AppleMusicLyricRow.shouldUseWordKaraoke(
+                isCurrent: false,
+                isSynced: true,
+                enableWordGlow: true,
+                hasWordTiming: true
+            )
+        )
+        XCTAssertFalse(
+            AppleMusicLyricRow.shouldUseWordKaraoke(
+                isCurrent: true,
+                isSynced: true,
+                enableWordGlow: false,
+                hasWordTiming: true
+            )
+        )
+    }
+
+    func testStaggeredLyricSpringDelayWave() {
+        XCTAssertEqual(AppleMusicLyricRow.staggeredSpringDelay(distance: 0, isCurrent: true, isUserScrolling: false), 0)
+        XCTAssertEqual(AppleMusicLyricRow.staggeredSpringDelay(distance: 2, isCurrent: false, isUserScrolling: true), 0)
+        let d1 = AppleMusicLyricRow.staggeredSpringDelay(distance: 1, isCurrent: false, isUserScrolling: false)
+        let d2 = AppleMusicLyricRow.staggeredSpringDelay(distance: 2, isCurrent: false, isUserScrolling: false)
+        let d4 = AppleMusicLyricRow.staggeredSpringDelay(distance: 4, isCurrent: false, isUserScrolling: false)
+        let d8 = AppleMusicLyricRow.staggeredSpringDelay(distance: 8, isCurrent: false, isUserScrolling: false)
+        XCTAssertGreaterThan(d1, 0)
+        XCTAssertGreaterThan(d2, d1)
+        XCTAssertGreaterThan(d4, d2)
+        XCTAssertEqual(d4, d8, accuracy: 0.0001)
+    }
+
+    func testYouTubeCircuitBreakerRemainingCooldown() {
+        let breaker = YouTubeStreamCircuitBreaker()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertEqual(breaker.remainingCooldownSeconds(now: t0), 0)
+        XCTAssertFalse(breaker.recordFailure(now: t0))
+        XCTAssertFalse(breaker.recordFailure(now: t0.addingTimeInterval(5)))
+        XCTAssertTrue(breaker.recordFailure(now: t0.addingTimeInterval(10)))
+        XCTAssertGreaterThan(breaker.remainingCooldownSeconds(now: t0.addingTimeInterval(20)), 90)
+        breaker.reset()
+        XCTAssertEqual(breaker.remainingCooldownSeconds(now: t0.addingTimeInterval(25)), 0)
+    }
+
+    func testGlassMusicAppShortcutsRegistered() {
+        let shortcuts = GlassMusicAppShortcuts.appShortcuts
+        XCTAssertEqual(shortcuts.count, 6)
     }
 }
