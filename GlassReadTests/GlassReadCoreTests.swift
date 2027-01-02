@@ -1714,11 +1714,13 @@ final class GlassReadCoreTests: XCTestCase {
         let badgeStyle = fullText.attribute(.paragraphStyle, at: badgeRange.location, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertNotNil(badgeStyle)
 
-        // A true new paragraph on a subsequent page must preserve its 2em firstLineHeadIndent.
-        let secondParaPage = pages.first { $0.attributedText.string.contains(secondParagraph) }
+        // A true new paragraph on a subsequent page must preserve its 2em firstLineHeadIndent
+        // (search by leading prefix in case the second paragraph itself wraps across a page boundary).
+        let secondParaPrefix = "但水泥和石灰"
+        let secondParaPage = pages.first { $0.attributedText.string.contains(secondParaPrefix) }
         XCTAssertNotNil(secondParaPage)
         if let page = secondParaPage {
-            let loc = (page.attributedText.string as NSString).range(of: secondParagraph).location
+            let loc = (page.attributedText.string as NSString).range(of: secondParaPrefix).location
             XCTAssertNotEqual(loc, NSNotFound)
             let newParaStyle = page.attributedText.attribute(.paragraphStyle, at: loc, effectiveRange: nil) as? NSParagraphStyle
             XCTAssertGreaterThan(newParaStyle?.firstLineHeadIndent ?? 0, 20)
