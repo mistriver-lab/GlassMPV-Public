@@ -251,7 +251,7 @@ def test_typography_fonts_page_turn_animations_and_progress_sync_fixes():
     search_code = (GLASSREAD / "UI" / "SearchView.swift").read_text(encoding="utf-8")
     assert "alwaysVisibleSearchBar" in search_code
     assert "activeSearchTask" in search_code
-    assert "searchImportedSourcesConcurrently(" in search_code
+    assert "searchEnabledSources(" in search_code
     assert "切换全源搜索" in search_code
     assert "searchHistory" in search_code
 
@@ -292,7 +292,7 @@ def test_oled_eye_care_purifier_bookmarks_and_volume_turner():
 
     sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
     assert "OLED护眼" in sheets_code
-    assert "书签 (" in sheets_code
+    assert "书签(" in sheets_code
     assert "正文智能净化" in sheets_code
     assert "音量键翻页" in sheets_code
 
@@ -649,6 +649,108 @@ def test_cross_page_continuation_indent_zoom_transitions_edge_pop_and_discover_r
     assert "testPaginationClearsFirstLineIndentOnCrossPageContinuationAndBindsCommentBadges" in swift_tests
     assert "testReaderHostYieldsLeftEdgeTouchesForInteractiveSwipeBackAndRoutesLaunchTokensUniquely" in swift_tests
     assert "testUpstreamErrorTranslatorReplacesRawGoEOFAndPrioritizesHealthyBookstores" in swift_tests
+
+
+def test_comprehensive_reader_tts_shelf_discover_and_cache_optimizations():
+    settings_code = (GLASSREAD / "Models" / "ReaderSettings.swift").read_text(encoding="utf-8")
+    for marker in [
+        "struct ReaderPaginationSignature",
+        "var paginationSignature: ReaderPaginationSignature",
+        "var paperTextureEnabled: Bool",
+        "var autoTurnIntervalSeconds: Double",
+        "var autoScrollPointsPerSecond: Double",
+    ]:
+        assert marker in settings_code, f"Missing ReaderSettings optimization marker: {marker}"
+
+    pagination_code = (GLASSREAD / "Reader" / "TextPaginationEngine.swift").read_text(encoding="utf-8")
+    assert "func paginateAsync(" in pagination_code
+    assert "func buildChapterAttributedTextWithRanges(" in pagination_code
+    assert "var bookProgressPercent: Double" in pagination_code
+
+    page_vc_code = (GLASSREAD / "Reader" / "ReaderPageViewController.swift").read_text(encoding="utf-8")
+    for marker in [
+        "enum ReaderPaperTextureProvider",
+        "func applyVisualState(",
+        "func resolveSentenceRange(",
+        "batteryLevelDidChangeNotification",
+        "onLongPressSelection",
+    ]:
+        assert marker in page_vc_code, f"Missing ReaderPageViewController marker: {marker}"
+
+    host_code = (GLASSREAD / "Reader" / "PageTurnContainerView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "programmaticTurnToken",
+        "func stepPageAnimated(",
+        "func adaptiveCoverDuration(",
+        "applyVisualStateToVisiblePages()",
+    ]:
+        assert marker in host_code, f"Missing PageTurnContainerView marker: {marker}"
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "oldVal.paginationSignature != newVal.paginationSignature",
+        "selectionActionOverlay(",
+        "autoReadFloatingBar",
+        "syncTTSHighlightAndPage(",
+        "ReaderSourceProbeResult",
+        "purifiedScrollCache",
+    ]:
+        assert marker in reader_code, f"Missing ReaderView optimization marker: {marker}"
+
+    sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
+    assert "fullTextSearchTabBody" in sheets_code
+    assert "highlightsTabBody" in sheets_code
+
+    tts_code = (GLASSREAD / "Services" / "TTSService.swift").read_text(encoding="utf-8")
+    for marker in [
+        "activeUtteranceId",
+        "activeAudioPlayerId",
+        "handleSettingsChanged(",
+        "MPMediaItemPropertyArtwork",
+        "var activeBook: BookItem?",
+    ]:
+        assert marker in tts_code, f"Missing TTSService optimization marker: {marker}"
+
+    shelf_store = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
+    for marker in [
+        "scheduleDebouncedPersist()",
+        "func flushPendingPersistence()",
+        "func updateCatalogMeta(",
+        "func recordReadingDuration(",
+        "func mostRecentlyReadEntry()",
+        "func groupCounts()",
+    ]:
+        assert marker in shelf_store, f"Missing BookshelfStore optimization marker: {marker}"
+
+    cover_code = (GLASSREAD / "Services" / "CoverImageCache.swift").read_text(encoding="utf-8")
+    assert "import ImageIO" in cover_code
+    assert "func downsampleImage(" in cover_code
+    assert "failedCooldowns" in cover_code
+
+    offline_code = (GLASSREAD / "Services" / "OfflineCacheService.swift").read_text(encoding="utf-8")
+    assert "func searchCachedChapters(" in offline_code
+    assert "func resumePendingRecord(" in offline_code
+    assert "maxConcurrentChapters = 3" in offline_code
+
+    webdav_code = (GLASSREAD / "Services" / "BackupWebDAVService.swift").read_text(encoding="utf-8")
+    assert "addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)" in webdav_code
+    assert "func performAutoBackupIfDue(" in webdav_code
+    assert "public var bookmarks: [ReaderBookmark]?" in webdav_code
+
+    discover_code = (GLASSREAD / "UI" / "FanqieDiscoverView.swift").read_text(encoding="utf-8")
+    assert "activeLoadTask" in discover_code
+    assert "discoverCacheTTL" in discover_code
+    assert "hasMore" in discover_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    for name in [
+        "testPaginationSignatureIgnoresAppearanceAndBrightnessChangesAndAsyncPaginateComputesBookProgress",
+        "testReaderHighlightStoreSentenceSelectionAndFullTextSearchInOfflineCache",
+        "testBookshelfUpdateBadgeReadingDurationMostRecentlyReadAndWebDAVV2Backup",
+        "testChapterLocatorExtractsChapterNumberAdaptiveCoverDurationAndWordEstimate",
+    ]:
+        assert name in swift_tests, f"Missing Swift XCTest: {name}"
+
 
 
 

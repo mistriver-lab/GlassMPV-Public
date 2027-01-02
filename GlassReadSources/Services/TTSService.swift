@@ -147,7 +147,10 @@ public final class TTSPlayerService: NSObject, ObservableObject {
     public static let shared = TTSPlayerService()
 
     @Published public var settings: TTSSettings {
-        didSet { persistSettings() }
+        didSet {
+            persistSettings()
+            handleSettingsChanged(from: oldValue, to: settings)
+        }
     }
     @Published public private(set) var isActive: Bool = false
     @Published public private(set) var isPlaying: Bool = false
@@ -156,6 +159,9 @@ public final class TTSPlayerService: NSObject, ObservableObject {
     @Published public private(set) var currentSnippet: String = ""
     @Published public private(set) var remainingTimerSeconds: Int = 0
     @Published public private(set) var statusMessage: String = ""
+    @Published public private(set) var activeBook: BookItem? = nil
+    @Published public private(set) var activeChapterTitle: String = ""
+    @Published public private(set) var activeChapterIndex: Int = 0
 
     public var onChapterFinished: (() -> Void)?
     public var onSegmentChanged: ((Int, Int) -> Void)?
@@ -163,6 +169,10 @@ public final class TTSPlayerService: NSObject, ObservableObject {
     private let settingsKey = "glassread.tts.settings.v1"
     private let synthesizer = AVSpeechSynthesizer()
     private var audioPlayer: AVAudioPlayer?
+    private var activeUtteranceId: ObjectIdentifier?
+    private var activeAudioPlayerId: ObjectIdentifier?
+    private var settingsReloadTask: Task<Void, Never>?
+    private var currentArtwork: MPMediaItemArtwork?
     private var segments: [String] = []
     private var currentBookTitle: String = ""
     private var currentChapterTitle: String = ""
@@ -227,7 +237,9 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         bookTitle: String,
         chapterTitle: String,
         paragraphs: [ParagraphBlock],
-        startIndex: Int = 0
+        startIndex: Int = 0,
+        book: BookItem? = nil,
+        chapterIndex: Int = 0
     ) {
         let built = HttpTTSRequestBuilder.buildSpeakableSegments(
             chapterTitle: chapterTitle,
@@ -242,6 +254,9 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         stopCurrentAudioOnly()
         currentBookTitle = bookTitle
         currentChapterTitle = chapterTitle
+        activeBook = book ?? activeBook
+        activeChapterTitle = chapterTitle
+        activeChapterIndex = chapterIndex
         segments = built
         totalSegments = built.count
         currentSegmentIndex = max(0, min(startIndex, built.count - 1))
@@ -252,12 +267,55 @@ public final class TTSPlayerService: NSObject, ObservableObject {
 
         configureAudioSession()
         registerRemoteCommandsIfNeeded()
+        if let coverUrl = (book ?? activeBook)?.coverUrl, !coverUrl.isEmpty {
+            loadLockScreenArtworkIfNeeded(urlString: coverUrl)
+        }
         if remainingTimerSeconds == 0 && settings.defaultTimerMinutes > 0 {
             setSleepTimer(minutes: settings.defaultTimerMinutes)
         }
 
-        ReadLog.info(.reader, "启动听书：\(bookTitle) - \(chapterTitle)", detail: "模式=\(settings.mode.rawValue), 共 \(built.count) 段")
+        ReadLog.info(.reader, "启动听书：\(bookTitle) - \(chapterTitle)", detail: "模式=\(settings.mode.rawValue), 共 \(built.count) 段, start=\(currentSegmentIndex)")
         speakCurrentSegment()
+    }
+
+    public func currentSegmentText() -> String? {
+        guard segments.indices.contains(currentSegmentIndex) else { return nil }
+        return segments[currentSegmentIndex]
+    }
+
+    private func handleSettingsChanged(from oldVal: TTSSettings, to newVal: TTSSettings) {
+        let audioChanged = abs(oldVal.speechRate - newVal.speechRate) > 0.01
+            || oldVal.systemVoiceIdentifier != newVal.systemVoiceIdentifier
+            || oldVal.mode != newVal.mode
+            || oldVal.httpTTSUrlTemplate != newVal.httpTTSUrlTemplate
+            || oldVal.httpTTSHeadersJSON != newVal.httpTTSHeadersJSON
+        guard audioChanged else { return }
+        httpPrefetchCache.removeAll()
+        prefetchTask?.cancel()
+        guard isActive, isPlaying else { return }
+        settingsReloadTask?.cancel()
+        settingsReloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(260))
+            guard let self, !Task.isCancelled, self.isActive, self.isPlaying else { return }
+            self.stopCurrentAudioOnly()
+            self.speakCurrentSegment()
+        }
+    }
+
+    private func loadLockScreenArtworkIfNeeded(urlString: String) {
+        let key = CoverImageCache.cacheKey(for: urlString)
+        if let mem = CoverMemoryCache.shared.image(forKey: key) {
+            currentArtwork = MPMediaItemArtwork(boundsSize: mem.size) { _ in mem }
+            updateNowPlayingInfo()
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let img = await CoverImageCache.shared.loadImage(for: urlString, maxPixelSize: 320),
+                  let self, self.isActive else { return }
+            CoverMemoryCache.shared.store(img, forKey: key)
+            self.currentArtwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            self.updateNowPlayingInfo()
+        }
     }
 
     public func togglePlayPause() {
@@ -304,12 +362,18 @@ public final class TTSPlayerService: NSObject, ObservableObject {
     }
 
     public func stop() {
+        settingsReloadTask?.cancel()
+        settingsReloadTask = nil
         stopCurrentAudioOnly()
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
         remainingTimerSeconds = 0
         isActive = false
         isPlaying = false
+        activeBook = nil
+        activeChapterTitle = ""
+        activeChapterIndex = 0
+        currentArtwork = nil
         segments = []
         totalSegments = 0
         currentSegmentIndex = 0
@@ -389,6 +453,7 @@ public final class TTSPlayerService: NSObject, ObservableObject {
     }
 
     private func speakViaSystemVoice(text: String) {
+        activeUtteranceId = nil
         if synthesizer.isSpeaking || synthesizer.isPaused {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -403,6 +468,7 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, mappedRate))
         utterance.pitchMultiplier = 1.0
         utterance.postUtteranceDelay = 0.08
+        activeUtteranceId = ObjectIdentifier(utterance)
         synthesizer.speak(utterance)
     }
 
@@ -455,11 +521,14 @@ public final class TTSPlayerService: NSObject, ObservableObject {
             player.delegate = self
             player.prepareToPlay()
             audioPlayer = player
+            activeAudioPlayerId = ObjectIdentifier(player)
             if !player.play() {
+                activeAudioPlayerId = nil
                 statusMessage = "音频播放失败，回退系统语音"
                 speakViaSystemVoice(text: fallbackText)
             }
         } catch {
+            activeAudioPlayerId = nil
             statusMessage = "音频格式无法解码，回退系统语音"
             speakViaSystemVoice(text: fallbackText)
         }
@@ -510,6 +579,8 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         httpFetchTask = nil
         prefetchTask?.cancel()
         prefetchTask = nil
+        activeUtteranceId = nil
+        activeAudioPlayerId = nil
         if synthesizer.isSpeaking || synthesizer.isPaused {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -561,6 +632,9 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         if totalSegments > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = Double(totalSegments)
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(currentSegmentIndex + 1)
+        }
+        if let currentArtwork {
+            info[MPMediaItemPropertyArtwork] = currentArtwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -618,16 +692,22 @@ public final class TTSPlayerService: NSObject, ObservableObject {
 
 extension TTSPlayerService: AVSpeechSynthesizerDelegate {
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let finishedId = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
-            self?.handleSegmentFinished()
+            guard let self, self.activeUtteranceId == finishedId else { return }
+            self.activeUtteranceId = nil
+            self.handleSegmentFinished()
         }
     }
 }
 
 extension TTSPlayerService: AVAudioPlayerDelegate {
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedId = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            self?.handleSegmentFinished()
+            guard let self, self.activeAudioPlayerId == finishedId else { return }
+            self.activeAudioPlayerId = nil
+            self.handleSegmentFinished()
         }
     }
 }

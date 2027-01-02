@@ -387,6 +387,14 @@ public final class BookSourceStore: ObservableObject {
         sources.filter(\.enabled)
     }
 
+    public nonisolated static func loadEnabledSourcesFromDefaults() -> [LegadoBookSource] {
+        guard let data = UserDefaults.standard.data(forKey: "glassread.legado.booksources.v1"),
+              let decoded = try? JSONDecoder().decode([LegadoBookSource].self, from: data) else {
+            return []
+        }
+        return decoded.filter(\.enabled)
+    }
+
     public var availableGroups: [String] {
         var result: [String] = ["全部", "已启用", "已禁用", "失效源"]
         var custom: Set<String> = []

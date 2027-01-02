@@ -9,11 +9,16 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
     public let nextChapterFirstPage: ReaderPageSlice?
     public let settings: ReaderSettings
     public let isInteractionLocked: Bool
+    public let chapterHighlights: [ReaderHighlightNote]
+    public let activeSpeakingRange: NSRange?
+    public let programmaticTurnToken: UUID
+    public let programmaticTurnDelta: Int
     public let onPageChanged: (Int) -> Void
     public let onRequestNextChapter: () -> Void
     public let onRequestPrevChapter: () -> Void
     public let onToggleHUD: () -> Void
     public let onOpenCommentURL: (URL) -> Void
+    public let onLongPressSelection: ((ReaderTextSelectionPayload) -> Void)?
 
     public init(
         pages: [ReaderPageSlice],
@@ -23,11 +28,16 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         nextChapterFirstPage: ReaderPageSlice? = nil,
         settings: ReaderSettings,
         isInteractionLocked: Bool = false,
+        chapterHighlights: [ReaderHighlightNote] = [],
+        activeSpeakingRange: NSRange? = nil,
+        programmaticTurnToken: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
+        programmaticTurnDelta: Int = 0,
         onPageChanged: @escaping (Int) -> Void,
         onRequestNextChapter: @escaping () -> Void,
         onRequestPrevChapter: @escaping () -> Void,
         onToggleHUD: @escaping () -> Void,
-        onOpenCommentURL: @escaping (URL) -> Void
+        onOpenCommentURL: @escaping (URL) -> Void,
+        onLongPressSelection: ((ReaderTextSelectionPayload) -> Void)? = nil
     ) {
         self.pages = pages
         self.currentPageIndex = currentPageIndex
@@ -36,11 +46,16 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         self.nextChapterFirstPage = nextChapterFirstPage
         self.settings = settings
         self.isInteractionLocked = isInteractionLocked
+        self.chapterHighlights = chapterHighlights
+        self.activeSpeakingRange = activeSpeakingRange
+        self.programmaticTurnToken = programmaticTurnToken
+        self.programmaticTurnDelta = programmaticTurnDelta
         self.onPageChanged = onPageChanged
         self.onRequestNextChapter = onRequestNextChapter
         self.onRequestPrevChapter = onRequestPrevChapter
         self.onToggleHUD = onToggleHUD
         self.onOpenCommentURL = onOpenCommentURL
+        self.onLongPressSelection = onLongPressSelection
     }
 
     public func makeUIViewController(context: Context) -> ReaderHostViewController {
@@ -50,6 +65,7 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         vc.onRequestPrevChapter = onRequestPrevChapter
         vc.onToggleHUD = onToggleHUD
         vc.onOpenCommentURL = onOpenCommentURL
+        vc.onLongPressSelection = onLongPressSelection
         vc.update(
             pages: pages,
             currentIndex: currentPageIndex,
@@ -57,7 +73,11 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
             prevChapterLastPage: prevChapterLastPage,
             nextChapterFirstPage: nextChapterFirstPage,
             settings: settings,
-            isInteractionLocked: isInteractionLocked
+            isInteractionLocked: isInteractionLocked,
+            chapterHighlights: chapterHighlights,
+            activeSpeakingRange: activeSpeakingRange,
+            programmaticTurnToken: programmaticTurnToken,
+            programmaticTurnDelta: programmaticTurnDelta
         )
         return vc
     }
@@ -68,6 +88,7 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         uiViewController.onRequestPrevChapter = onRequestPrevChapter
         uiViewController.onToggleHUD = onToggleHUD
         uiViewController.onOpenCommentURL = onOpenCommentURL
+        uiViewController.onLongPressSelection = onLongPressSelection
         uiViewController.update(
             pages: pages,
             currentIndex: currentPageIndex,
@@ -75,7 +96,11 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
             prevChapterLastPage: prevChapterLastPage,
             nextChapterFirstPage: nextChapterFirstPage,
             settings: settings,
-            isInteractionLocked: isInteractionLocked
+            isInteractionLocked: isInteractionLocked,
+            chapterHighlights: chapterHighlights,
+            activeSpeakingRange: activeSpeakingRange,
+            programmaticTurnToken: programmaticTurnToken,
+            programmaticTurnDelta: programmaticTurnDelta
         )
     }
 }
@@ -109,6 +134,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     public var onRequestPrevChapter: (() -> Void)?
     public var onToggleHUD: (() -> Void)?
     public var onOpenCommentURL: ((URL) -> Void)?
+    public var onLongPressSelection: ((ReaderTextSelectionPayload) -> Void)?
 
     private var pages: [ReaderPageSlice] = []
     private var prevChapterLastPage: ReaderPageSlice?
@@ -117,6 +143,9 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     private var paginationRevision: UUID?
     private var settings: ReaderSettings
     private var activeMode: PageTurnMode?
+    private var chapterHighlights: [ReaderHighlightNote] = []
+    private var activeSpeakingRange: NSRange?
+    private var lastHandledProgrammaticTurnToken: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
     private var pageViewController: UIPageViewController?
     private var pageViewWrapperView: LeftEdgeYieldingContainerView?
@@ -255,16 +284,24 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         prevChapterLastPage: ReaderPageSlice? = nil,
         nextChapterFirstPage: ReaderPageSlice? = nil,
         settings: ReaderSettings,
-        isInteractionLocked: Bool = false
+        isInteractionLocked: Bool = false,
+        chapterHighlights: [ReaderHighlightNote] = [],
+        activeSpeakingRange: NSRange? = nil,
+        programmaticTurnToken: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
+        programmaticTurnDelta: Int = 0
     ) {
         let clampedIndex = pages.isEmpty ? 0 : min(max(0, currentIndex), pages.count - 1)
         let incomingSliceRevision = pages.first?.paginationRevision ?? paginationRevision
         let modeChanged = activeMode != settings.pageTurnMode
-        let contentChanged = self.paginationRevision != incomingSliceRevision
-            || self.settings != settings
+        let paginationChanged = self.paginationRevision != incomingSliceRevision
+            || self.settings.paginationSignature != settings.paginationSignature
             || self.pages.count != pages.count
             || self.pages.first?.chapterIndex != pages.first?.chapterIndex
             || self.pages.first?.chapterTitle != pages.first?.chapterTitle
+        let visualOnlyChanged = self.settings.theme != settings.theme
+            || self.settings.paperTextureEnabled != settings.paperTextureEnabled
+            || self.chapterHighlights != chapterHighlights
+            || self.activeSpeakingRange != activeSpeakingRange
         let prevEdgeUpdated = self.prevChapterLastPage?.chapterIndex != prevChapterLastPage?.chapterIndex
             || self.prevChapterLastPage?.paginationRevision != prevChapterLastPage?.paginationRevision
         let nextEdgeUpdated = self.nextChapterFirstPage?.chapterIndex != nextChapterFirstPage?.chapterIndex
@@ -276,6 +313,8 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         self.settings = settings
         self.paginationRevision = incomingSliceRevision
         self.isInteractionLocked = isInteractionLocked
+        self.chapterHighlights = chapterHighlights
+        self.activeSpeakingRange = activeSpeakingRange
         view.backgroundColor = settings.theme.uiBackgroundColor
 
         if modeChanged {
@@ -284,7 +323,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             pendingDataSourceReload = false
             self.currentIndex = clampedIndex
             rebuildPresentationMode()
-        } else if contentChanged {
+        } else if paginationChanged {
             self.currentIndex = clampedIndex
             if isAnimatingPageTurn {
                 pendingContentRefresh = true
@@ -299,19 +338,61 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             let forward = clampedIndex > self.currentIndex
             self.currentIndex = clampedIndex
             jumpToCurrentPage(animated: false, forward: forward)
-        } else if (prevEdgeUpdated || nextEdgeUpdated),
-                  coverPanDirection == 0,
-                  let pvc = pageViewController,
-                  (settings.pageTurnMode == .curl || settings.pageTurnMode == .slide) {
-            if isAnimatingPageTurn {
-                pendingDataSourceReload = true
-            } else {
-                // Refresh dataSource so UIPageViewController immediately sees newly prefetched neighbor chapters.
-                pvc.dataSource = nil
-                pvc.dataSource = self
+        } else {
+            if visualOnlyChanged {
+                applyVisualStateToVisiblePages()
+            }
+            if (prevEdgeUpdated || nextEdgeUpdated),
+               coverPanDirection == 0,
+               let pvc = pageViewController,
+               (settings.pageTurnMode == .curl || settings.pageTurnMode == .slide) {
+                if isAnimatingPageTurn {
+                    pendingDataSourceReload = true
+                } else {
+                    pvc.dataSource = nil
+                    pvc.dataSource = self
+                }
             }
         }
+
+        // Programmatic animated turn channel (volume button / auto-reading).
+        if programmaticTurnDelta != 0 && programmaticTurnToken != lastHandledProgrammaticTurnToken {
+            lastHandledProgrammaticTurnToken = programmaticTurnToken
+            if !isInteractionLocked && !isAnimatingPageTurn && coverPanDirection == 0 {
+                turnPage(delta: programmaticTurnDelta)
+            }
+        }
+
         applyInteractionLockState()
+    }
+
+    /// Triggers an animated page turn in the active page-turn mode (exposed for tests and external controls).
+    public func stepPageAnimated(delta: Int) {
+        guard !isInteractionLocked, !isAnimatingPageTurn, coverPanDirection == 0 else { return }
+        turnPage(delta: delta)
+    }
+
+    private func applyVisualStateToVisiblePages() {
+        pageViewController?.view.backgroundColor = settings.theme.uiBackgroundColor
+        if let pvc = pageViewController {
+            for vc in pvc.viewControllers ?? [] {
+                (vc as? ReaderPageViewController)?.applyVisualState(
+                    settings: settings,
+                    highlights: chapterHighlights,
+                    speakingRange: activeSpeakingRange
+                )
+            }
+        }
+        coverTopVC?.applyVisualState(
+            settings: settings,
+            highlights: chapterHighlights,
+            speakingRange: activeSpeakingRange
+        )
+        coverUnderVC?.applyVisualState(
+            settings: settings,
+            highlights: chapterHighlights,
+            speakingRange: activeSpeakingRange
+        )
     }
 
     public func setInteractionLocked(_ locked: Bool) {
@@ -380,10 +461,27 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             teardownChildren()
             return
         }
+        let targetSlice = pages.indices.contains(currentIndex) ? pages[currentIndex] : nil
         switch settings.pageTurnMode {
         case .curl, .slide:
             if let pvc = pageViewController {
                 pvc.view.backgroundColor = settings.theme.uiBackgroundColor
+                // Reuse already-mounted adjacent preview VC when promoting across a chapter boundary
+                // to eliminate flicker and prevent UIPageViewController stalls.
+                if let targetSlice,
+                   let activeVC = pvc.viewControllers?.first as? ReaderPageViewController,
+                   activeVC.slice.chapterIndex == targetSlice.chapterIndex,
+                   activeVC.slice.pageIndex == targetSlice.pageIndex,
+                   activeVC.slice.paginationRevision == targetSlice.paginationRevision {
+                    activeVC.applyVisualState(
+                        settings: settings,
+                        highlights: chapterHighlights,
+                        speakingRange: activeSpeakingRange
+                    )
+                    pvc.dataSource = nil
+                    pvc.dataSource = self
+                    return
+                }
                 pvc.dataSource = nil
                 pvc.dataSource = self
                 if let fresh = makePageVC(at: currentIndex) {
@@ -393,6 +491,19 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 rebuildPresentationMode()
             }
         case .cover, .scroll, .none:
+            if let targetSlice,
+               let topVC = coverTopVC,
+               coverUnderVC == nil,
+               topVC.slice.chapterIndex == targetSlice.chapterIndex,
+               topVC.slice.pageIndex == targetSlice.pageIndex,
+               topVC.slice.paginationRevision == targetSlice.paginationRevision {
+                topVC.applyVisualState(
+                    settings: settings,
+                    highlights: chapterHighlights,
+                    speakingRange: activeSpeakingRange
+                )
+                return
+            }
             mountCoverTopPage(at: currentIndex)
         }
     }
@@ -463,11 +574,15 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     }
 
     private func makePageVC(for slice: ReaderPageSlice) -> ReaderPageViewController {
-        ReaderPageViewController(
+        let isCurrentChapter = (slice.chapterIndex == currentChapterIndex)
+        return ReaderPageViewController(
             slice: slice,
             settings: settings,
+            chapterHighlights: isCurrentChapter ? chapterHighlights : [],
+            activeSpeakingRange: isCurrentChapter ? activeSpeakingRange : nil,
             onOpenCommentURL: { [weak self] url in self?.onOpenCommentURL?(url) },
-            onOpenChapterReview: { [weak self] url in self?.onOpenCommentURL?(url) }
+            onOpenChapterReview: { [weak self] url in self?.onOpenCommentURL?(url) },
+            onLongPressSelection: { [weak self] payload in self?.onLongPressSelection?(payload) }
         )
     }
 
@@ -738,21 +853,31 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 topVC.view.frame.origin.x = offsetX
                 let progress = min(1, max(0, -offsetX / width))
                 coverDimView?.alpha = 1.0 - progress
+            } else if coverPanDirection == 1, coverUnderVC == nil {
+                // Rubber-band resistance when next chapter is not yet prefetched or at end of book.
+                let damped = max(-width * 0.28, min(0, translation.x * 0.28))
+                topVC.view.frame.origin.x = damped
             } else if coverPanDirection == -1, let prevVC = coverUnderVC {
                 let offsetX = min(0, -width + max(0, translation.x))
                 prevVC.view.frame.origin.x = offsetX
                 let progress = min(1, max(0, (offsetX + width) / width))
                 coverDimView?.alpha = progress
+            } else if coverPanDirection == -1, coverUnderVC == nil {
+                let damped = min(width * 0.28, max(0, translation.x * 0.28))
+                topVC.view.frame.origin.x = damped
             }
         case .ended, .cancelled:
             let crossed = coverPanCrossesChapter
             if coverPanDirection == 1 {
                 if let under = coverUnderVC {
                     let shouldCommit = translation.x < -width * 0.22 || velocity.x < -360
+                    let targetX: CGFloat = shouldCommit ? -width : 0
+                    let remaining = abs(targetX - topVC.view.frame.origin.x)
+                    let duration = Self.adaptiveCoverDuration(remainingDistance: remaining, velocity: abs(velocity.x))
                     let dim = coverDimView
                     isAnimatingPageTurn = true
-                    UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
-                        topVC.view.frame.origin.x = shouldCommit ? -width : 0
+                    UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut]) {
+                        topVC.view.frame.origin.x = targetX
                         dim?.alpha = shouldCommit ? 0 : 1
                     } completion: { [weak self] _ in
                         guard let self else { return }
@@ -779,16 +904,25 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             self.flushDeferredUpdatesAfterAnimation()
                         }
                     }
-                } else if translation.x < -width * 0.22 {
-                    onRequestNextChapter?()
+                } else {
+                    let shouldAdvance = translation.x < -width * 0.20 || velocity.x < -420
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.3) {
+                        topVC.view.frame.origin.x = 0
+                    }
+                    if shouldAdvance {
+                        onRequestNextChapter?()
+                    }
                 }
             } else if coverPanDirection == -1 {
                 if let prev = coverUnderVC {
                     let shouldCommit = translation.x > width * 0.22 || velocity.x > 360
+                    let targetX: CGFloat = shouldCommit ? 0 : -width
+                    let remaining = abs(targetX - prev.view.frame.origin.x)
+                    let duration = Self.adaptiveCoverDuration(remainingDistance: remaining, velocity: abs(velocity.x))
                     let dim = coverDimView
                     isAnimatingPageTurn = true
-                    UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut]) {
-                        prev.view.frame.origin.x = shouldCommit ? 0 : -width
+                    UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut]) {
+                        prev.view.frame.origin.x = targetX
                         dim?.alpha = shouldCommit ? 1 : 0
                     } completion: { [weak self] _ in
                         guard let self else { return }
@@ -815,8 +949,14 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                             self.flushDeferredUpdatesAfterAnimation()
                         }
                     }
-                } else if translation.x > width * 0.22 {
-                    onRequestPrevChapter?()
+                } else {
+                    let shouldGoPrev = translation.x > width * 0.20 || velocity.x > 420
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.3) {
+                        topVC.view.frame.origin.x = 0
+                    }
+                    if shouldGoPrev {
+                        onRequestPrevChapter?()
+                    }
                 }
             }
             coverPanDirection = 0
@@ -824,6 +964,12 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         default:
             break
         }
+    }
+
+    public nonisolated static func adaptiveCoverDuration(remainingDistance: CGFloat, velocity: CGFloat) -> TimeInterval {
+        let speed = max(650.0, velocity)
+        let raw = TimeInterval(remainingDistance / speed)
+        return min(0.28, max(0.14, raw))
     }
 
     private func mountCoverUnder(_ under: ReaderPageViewController, below topVC: ReaderPageViewController) {

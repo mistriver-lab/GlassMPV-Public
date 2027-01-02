@@ -202,6 +202,10 @@ public actor OfflineChapterCache {
     private var memoryCache: [String: MemoryEntry] = [:]
     private let maxMemoryEntries = 60
     private var temporaryQuotaBytes: Int64 = 300 * 1024 * 1024
+    private var ephemeralWritesSinceQuotaCheck: Int = 0
+    private var lastQuotaCheckAt: Date = .distantPast
+    private let quotaCheckIntervalWrites: Int = 20
+    private let quotaCheckIntervalSeconds: TimeInterval = 60
 
     public init(
         baseDirectory: URL? = nil,
@@ -351,7 +355,13 @@ public actor OfflineChapterCache {
         if let data = try? encoder.encode(payload) {
             try? data.write(to: fileURL, options: .atomic)
             if tier == .ephemeral {
-                enforceTemporaryQuota()
+                ephemeralWritesSinceQuotaCheck += 1
+                let shouldForceSmallQuota = temporaryQuotaBytes <= 2 * 1024 * 1024
+                let dueByCount = ephemeralWritesSinceQuotaCheck >= quotaCheckIntervalWrites
+                let dueByTime = Date().timeIntervalSince(lastQuotaCheckAt) >= quotaCheckIntervalSeconds
+                if shouldForceSmallQuota || dueByCount || dueByTime {
+                    enforceTemporaryQuota()
+                }
             } else {
                 // Promote out of temp copy if promoted to permanent library to avoid duplicate bytes.
                 let tempCopy = chapterFileURL(root: tempDirectory, source: source, bookId: bookId, itemId: payload.itemId)
@@ -457,6 +467,8 @@ public actor OfflineChapterCache {
     }
 
     public func enforceTemporaryQuota() {
+        ephemeralWritesSinceQuotaCheck = 0
+        lastQuotaCheckAt = Date()
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: tempDirectory,
@@ -542,6 +554,78 @@ public actor OfflineChapterCache {
             }
         }
         return (bookKeys, chapters, bytes)
+    }
+
+    public struct CachedChapterSearchHit: Identifiable, Hashable, Sendable {
+        public let id: String
+        public let chapterIndex: Int
+        public let chapterItemId: String
+        public let chapterTitle: String
+        public let charOffset: Int
+        public let snippet: String
+
+        public init(
+            chapterIndex: Int,
+            chapterItemId: String,
+            chapterTitle: String,
+            charOffset: Int,
+            snippet: String
+        ) {
+            self.id = "\(chapterItemId)::\(charOffset)"
+            self.chapterIndex = chapterIndex
+            self.chapterItemId = chapterItemId
+            self.chapterTitle = chapterTitle
+            self.charOffset = charOffset
+            self.snippet = snippet
+        }
+    }
+
+    /// 在已缓存的章节正文中做离屏全文关键词检索（支持中文/忽略大小写），用于目录页「全文搜索」。
+    public func searchCachedChapters(
+        source: String,
+        bookId: String,
+        chapters: [ChapterItem],
+        query: String,
+        maxResults: Int = 60
+    ) -> [CachedChapterSearchHit] {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty, maxResults > 0 else { return [] }
+        var hits: [CachedChapterSearchHit] = []
+        hits.reserveCapacity(min(maxResults, 32))
+
+        for (idx, chapter) in chapters.enumerated() where !chapter.isVolume {
+            if hits.count >= maxResults { break }
+            guard let payload = loadChapter(source: source, bookId: bookId, itemId: chapter.itemId) else {
+                continue
+            }
+            let fullText = payload.paragraphs.map(\.text).joined(separator: "\n")
+            let nsFull = fullText as NSString
+            var searchLoc = 0
+            var perChapterHits = 0
+            while searchLoc < nsFull.length && perChapterHits < 3 && hits.count < maxResults {
+                let remaining = NSRange(location: searchLoc, length: nsFull.length - searchLoc)
+                let found = nsFull.range(of: keyword, options: [.caseInsensitive], range: remaining)
+                if found.location == NSNotFound { break }
+                let start = max(0, found.location - 20)
+                let end = min(nsFull.length, found.location + found.length + 34)
+                let snippet = nsFull
+                    .substring(with: NSRange(location: start, length: end - start))
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                hits.append(
+                    CachedChapterSearchHit(
+                        chapterIndex: idx,
+                        chapterItemId: chapter.itemId,
+                        chapterTitle: chapter.title,
+                        charOffset: found.location,
+                        snippet: snippet
+                    )
+                )
+                perChapterHits += 1
+                searchLoc = found.location + max(1, found.length)
+            }
+        }
+        return hits
     }
 
     public func clearBook(source: String, bookId: String) {
@@ -662,6 +746,7 @@ public final class OfflineDownloadManager: ObservableObject {
     public static let shared = OfflineDownloadManager()
 
     @Published public private(set) var downloads: [String: OfflineDownloadProgress] = [:]
+    @Published public private(set) var pendingRecords: [PersistedDownloadRecord] = []
     @Published public var policy: CachePolicySettings {
         didSet {
             persistPolicy()
@@ -673,6 +758,7 @@ public final class OfflineDownloadManager: ObservableObject {
     private var tasks: [String: Task<Void, Never>] = [:]
     private let policyKey = "glassread.cache.policy.v1"
     private let queueFileURL: URL
+    private let maxConcurrentChapters = 3
 
     public init() {
         if let data = UserDefaults.standard.data(forKey: policyKey),
@@ -686,14 +772,25 @@ public final class OfflineDownloadManager: ObservableObject {
         let dir = appSupport.appendingPathComponent("GlassReadOfflineBooks", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.queueFileURL = dir.appendingPathComponent("download_queue.json")
+        self.pendingRecords = Array(loadQueueRecords().values).sorted { $0.updatedAt > $1.updatedAt }
         let limitBytes = self.policy.temporaryCacheLimitBytes
         Task { await OfflineChapterCache.shared.updateTemporaryQuota(bytes: limitBytes) }
+    }
+
+    public func restorePolicy(_ incoming: CachePolicySettings) {
+        self.policy = incoming
     }
 
     private func persistPolicy() {
         if let data = try? JSONEncoder().encode(policy) {
             UserDefaults.standard.set(data, forKey: policyKey)
         }
+    }
+
+    private func refreshPendingRecords() {
+        pendingRecords = Array(loadQueueRecords().values)
+            .filter { !$0.remainingItemIds.isEmpty || !$0.failedItemIds.isEmpty }
+            .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func saveQueueRecord(_ record: PersistedDownloadRecord?) {
@@ -704,6 +801,7 @@ public final class OfflineDownloadManager: ObservableObject {
         if let data = try? JSONEncoder().encode(all) {
             try? data.write(to: queueFileURL, options: .atomic)
         }
+        refreshPendingRecords()
     }
 
     private func removeQueueRecord(bookKey: String) {
@@ -712,6 +810,13 @@ public final class OfflineDownloadManager: ObservableObject {
         if let data = try? JSONEncoder().encode(all) {
             try? data.write(to: queueFileURL, options: .atomic)
         }
+        refreshPendingRecords()
+    }
+
+    public func discardPendingRecord(bookKey: String) {
+        tasks[bookKey]?.cancel()
+        tasks[bookKey] = nil
+        removeQueueRecord(bookKey: bookKey)
     }
 
     public func loadQueueRecords() -> [String: PersistedDownloadRecord] {
@@ -752,6 +857,91 @@ public final class OfflineDownloadManager: ObservableObject {
         showChapterReview: Bool,
         onChapterCached: (@MainActor (String) -> Void)? = nil
     ) -> Bool {
+        let start = max(0, min(fromIndex, chapters.count))
+        let slice: ArraySlice<ChapterItem>
+        if let maxCount, maxCount > 0 {
+            let end = min(chapters.count, start + maxCount)
+            slice = chapters[start..<end]
+        } else {
+            slice = chapters[start..<chapters.count]
+        }
+        let targets = slice.filter { !$0.isVolume }
+        return startDownloadTargets(
+            book: book,
+            fullCatalog: chapters,
+            targets: targets,
+            account: account,
+            showParagraphComments: showParagraphComments,
+            showChapterReview: showChapterReview,
+            onChapterCached: onChapterCached
+        )
+    }
+
+    /// 恢复中断的离线任务或重试之前失败的章节（从本地目录缓存匹配目标 itemId）。
+    @discardableResult
+    public func resumePendingRecord(
+        _ record: PersistedDownloadRecord,
+        retryFailedOnly: Bool = false,
+        account: AccountState,
+        showParagraphComments: Bool = true,
+        showChapterReview: Bool = true
+    ) async -> Bool {
+        let targetIds = retryFailedOnly
+            ? record.failedItemIds
+            : (record.remainingItemIds + record.failedItemIds)
+        let idSet = Set(targetIds)
+        guard !idSet.isEmpty else {
+            removeQueueRecord(bookKey: record.bookKey)
+            return false
+        }
+        var catalog = await OfflineChapterCache.shared.loadCatalog(
+            source: record.source,
+            bookId: record.bookId,
+            maxAgeMinutes: nil
+        ) ?? []
+        if catalog.isEmpty {
+            if let (fetched, _) = try? await DahuilangClient.shared.fetchCatalog(
+                bookId: record.bookId,
+                source: record.source,
+                tab: "小说",
+                host: account.effectiveHost,
+                token: account.qtToken,
+                deviceId: account.deviceId
+            ) {
+                catalog = fetched
+            }
+        }
+        let targets = catalog.filter { !$0.isVolume && idSet.contains($0.itemId) }
+        guard !targets.isEmpty else {
+            removeQueueRecord(bookKey: record.bookKey)
+            return false
+        }
+        let book = BookItem(
+            bookId: record.bookId,
+            name: record.bookName,
+            author: "",
+            source: record.source
+        )
+        return startDownloadTargets(
+            book: book,
+            fullCatalog: catalog,
+            targets: targets,
+            account: account,
+            showParagraphComments: showParagraphComments,
+            showChapterReview: showChapterReview
+        )
+    }
+
+    @discardableResult
+    private func startDownloadTargets(
+        book: BookItem,
+        fullCatalog: [ChapterItem],
+        targets: [ChapterItem],
+        account: AccountState,
+        showParagraphComments: Bool,
+        showChapterReview: Bool,
+        onChapterCached: (@MainActor (String) -> Void)? = nil
+    ) -> Bool {
         if policy.wifiOnlyBatchDownload && !NetworkPathGuard.shared.isOnWiFiOrUnmetered {
             downloads[book.id] = OfflineDownloadProgress(
                 bookKey: book.id,
@@ -767,16 +957,6 @@ public final class OfflineDownloadManager: ObservableObject {
 
         let bookKey = book.id
         tasks[bookKey]?.cancel()
-
-        let start = max(0, min(fromIndex, chapters.count))
-        let slice: ArraySlice<ChapterItem>
-        if let maxCount, maxCount > 0 {
-            let end = min(chapters.count, start + maxCount)
-            slice = chapters[start..<end]
-        } else {
-            slice = chapters[start..<chapters.count]
-        }
-        let targets = slice.filter { !$0.isVolume }
         guard !targets.isEmpty else { return false }
 
         downloads[bookKey] = OfflineDownloadProgress(
@@ -786,10 +966,10 @@ public final class OfflineDownloadManager: ObservableObject {
             total: targets.count,
             failed: 0,
             isRunning: true,
-            statusText: "准备永久离线 \(targets.count) 章..."
+            statusText: "准备 3 路并发离线 \(targets.count) 章..."
         )
 
-        var remainingIds = targets.map(\.itemId)
+        var remainingSet = Set(targets.map(\.itemId))
         var failedIds: [String] = []
         saveQueueRecord(
             PersistedDownloadRecord(
@@ -797,126 +977,152 @@ public final class OfflineDownloadManager: ObservableObject {
                 bookName: book.cleanDisplayName,
                 source: book.source,
                 bookId: book.bookId,
-                remainingItemIds: remainingIds,
+                remainingItemIds: targets.map(\.itemId),
                 failedItemIds: [],
                 totalCount: targets.count,
                 updatedAt: Date()
             )
         )
 
-        ReadLog.info(.reader, "开始永久离线缓存(L3)：\(book.cleanDisplayName)", detail: "目标 \(targets.count) 章（起始 idx=\(start)）")
+        let concurrency = maxConcurrentChapters
+        ReadLog.info(.reader, "开始永久离线缓存(L3, \(concurrency)x并发)：\(book.cleanDisplayName)", detail: "目标 \(targets.count) 章")
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await OfflineChapterCache.shared.saveCatalog(chapters, source: book.source, bookId: book.bookId, tier: .permanent)
+            if !fullCatalog.isEmpty {
+                await OfflineChapterCache.shared.saveCatalog(fullCatalog, source: book.source, bookId: book.bookId, tier: .permanent)
+            }
 
             var completed = 0
             var failed = 0
+            var nextIndex = 0
+            let totalCount = targets.count
 
-            for chapter in targets {
-                if Task.isCancelled { break }
+            await withTaskGroup(of: (itemId: String, title: String, succeeded: Bool, skipped: Bool).self) { group in
+                func enqueueNext() {
+                    guard nextIndex < targets.count, !Task.isCancelled else { return }
+                    let chapter = targets[nextIndex]
+                    nextIndex += 1
+                    let bookSource = book.source
+                    let bookId = book.bookId
+                    group.addTask {
+                        if Task.isCancelled {
+                            return (chapter.itemId, chapter.title, false, false)
+                        }
+                        let alreadyPermanent = await OfflineChapterCache.shared.hasChapter(
+                            source: bookSource,
+                            bookId: bookId,
+                            itemId: chapter.itemId,
+                            permanentOnly: true
+                        )
+                        if alreadyPermanent {
+                            return (chapter.itemId, chapter.title, true, true)
+                        }
+                        for attempt in 0..<2 {
+                            if Task.isCancelled { break }
+                            do {
+                                let result = try await ChapterFetchCoordinator.shared.fetchChapter(
+                                    bookSource: bookSource,
+                                    bookId: bookId,
+                                    chapter: chapter,
+                                    account: account,
+                                    enableReview: showParagraphComments,
+                                    includeChapterReview: showChapterReview,
+                                    tier: .permanent,
+                                    forceRefresh: attempt > 0
+                                )
+                                if ChapterContentValidator.isCacheable(result.payload) {
+                                    try? await Task.sleep(for: .milliseconds(45))
+                                    return (chapter.itemId, chapter.title, true, false)
+                                }
+                            } catch {
+                                if attempt == 0 {
+                                    try? await Task.sleep(for: .milliseconds(260))
+                                } else {
+                                    ReadLog.warn(.reader, "离线缓存单章重试仍失败：\(chapter.title)", detail: error.localizedDescription)
+                                }
+                            }
+                        }
+                        return (chapter.itemId, chapter.title, false, false)
+                    }
+                }
 
-                let alreadyPermanent = await OfflineChapterCache.shared.hasChapter(
-                    source: book.source,
-                    bookId: book.bookId,
-                    itemId: chapter.itemId,
-                    permanentOnly: true
-                )
-                if alreadyPermanent {
-                    completed += 1
-                    remainingIds.removeAll { $0 == chapter.itemId }
+                for _ in 0..<min(concurrency, targets.count) {
+                    enqueueNext()
+                }
+
+                while let outcome = await group.next() {
+                    if Task.isCancelled { break }
+                    remainingSet.remove(outcome.itemId)
+                    if outcome.succeeded {
+                        completed += 1
+                        if !outcome.skipped {
+                            onChapterCached?(outcome.itemId)
+                        }
+                    } else {
+                        failed += 1
+                        failedIds.append(outcome.itemId)
+                    }
+
+                    let processed = completed + failed
+                    if processed % 10 == 0 || processed == totalCount {
+                        let orderedRemaining = targets.map(\.itemId).filter { remainingSet.contains($0) }
+                        self.saveQueueRecord(
+                            PersistedDownloadRecord(
+                                bookKey: bookKey,
+                                bookName: book.cleanDisplayName,
+                                source: book.source,
+                                bookId: book.bookId,
+                                remainingItemIds: orderedRemaining,
+                                failedItemIds: failedIds,
+                                totalCount: totalCount,
+                                updatedAt: Date()
+                            )
+                        )
+                    }
+
                     self.downloads[bookKey] = OfflineDownloadProgress(
                         bookKey: bookKey,
                         bookName: book.cleanDisplayName,
                         completed: completed,
-                        total: targets.count,
+                        total: totalCount,
                         failed: failed,
                         isRunning: true,
-                        statusText: "离线中 \(completed)/\(targets.count)（跳过已离线）"
+                        statusText: "离线中 \(completed)/\(totalCount)\(failed > 0 ? "（失败 \(failed)）" : "")"
                     )
-                    continue
+
+                    enqueueNext()
                 }
-
-                var succeeded = false
-                for attempt in 0..<2 {
-                    if Task.isCancelled { break }
-                    do {
-                        let result = try await ChapterFetchCoordinator.shared.fetchChapter(
-                            bookSource: book.source,
-                            bookId: book.bookId,
-                            chapter: chapter,
-                            account: account,
-                            enableReview: showParagraphComments,
-                            includeChapterReview: showChapterReview,
-                            tier: .permanent,
-                            forceRefresh: attempt > 0
-                        )
-                        if ChapterContentValidator.isCacheable(result.payload) {
-                            succeeded = true
-                            break
-                        }
-                    } catch {
-                        if attempt == 1 {
-                            ReadLog.warn(.reader, "离线缓存单章重试仍失败：\(chapter.title)", detail: error.localizedDescription)
-                        } else {
-                            try? await Task.sleep(for: .milliseconds(280))
-                        }
-                    }
-                }
-
-                remainingIds.removeAll { $0 == chapter.itemId }
-                if succeeded {
-                    completed += 1
-                    onChapterCached?(chapter.itemId)
-                } else {
-                    failed += 1
-                    failedIds.append(chapter.itemId)
-                }
-
-                if (completed + failed) % 5 == 0 {
-                    self.saveQueueRecord(
-                        PersistedDownloadRecord(
-                            bookKey: bookKey,
-                            bookName: book.cleanDisplayName,
-                            source: book.source,
-                            bookId: book.bookId,
-                            remainingItemIds: remainingIds,
-                            failedItemIds: failedIds,
-                            totalCount: targets.count,
-                            updatedAt: Date()
-                        )
-                    )
-                }
-
-                self.downloads[bookKey] = OfflineDownloadProgress(
-                    bookKey: bookKey,
-                    bookName: book.cleanDisplayName,
-                    completed: completed,
-                    total: targets.count,
-                    failed: failed,
-                    isRunning: true,
-                    statusText: "离线中 \(completed)/\(targets.count)\(failed > 0 ? "（失败 \(failed)）" : "")"
-                )
-
-                // 轻度节流，防止触发节点限流
-                try? await Task.sleep(for: .milliseconds(120))
             }
 
             if !Task.isCancelled {
                 let summary = failed == 0
                     ? "永久离线完成：共 \(completed) 章"
-                    : "离线结束：成功 \(completed) 章，失败 \(failed) 章"
+                    : "离线结束：成功 \(completed) 章，失败 \(failed) 章（可在缓存管理重试）"
                 self.downloads[bookKey] = OfflineDownloadProgress(
                     bookKey: bookKey,
                     bookName: book.cleanDisplayName,
                     completed: completed,
-                    total: targets.count,
+                    total: totalCount,
                     failed: failed,
                     isRunning: false,
                     statusText: summary
                 )
                 if failed == 0 {
                     self.removeQueueRecord(bookKey: bookKey)
+                } else {
+                    self.saveQueueRecord(
+                        PersistedDownloadRecord(
+                            bookKey: bookKey,
+                            bookName: book.cleanDisplayName,
+                            source: book.source,
+                            bookId: book.bookId,
+                            remainingItemIds: [],
+                            failedItemIds: failedIds,
+                            totalCount: totalCount,
+                            updatedAt: Date()
+                        )
+                    )
                 }
                 ReadLog.info(.reader, "离线缓存结束：\(book.cleanDisplayName)", detail: summary)
             }

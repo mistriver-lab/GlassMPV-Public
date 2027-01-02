@@ -154,8 +154,9 @@ public struct BookCoverView: View {
             loadedImage = memHit
             return
         }
-        if let data = await CoverImageCache.shared.loadImageData(for: trimmed),
-           let decoded = UIImage(data: data) {
+        let maxEdgePt = max(width ?? 116, height ?? 156)
+        let targetPixels = min(480, max(220, maxEdgePt * 3.0))
+        if let decoded = await CoverImageCache.shared.loadImage(for: trimmed, maxPixelSize: targetPixels) {
             CoverMemoryCache.shared.store(decoded, forKey: key)
             loadedImage = decoded
         }

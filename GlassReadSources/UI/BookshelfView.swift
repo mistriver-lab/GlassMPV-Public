@@ -4,6 +4,7 @@ public struct BookshelfView: View {
     @ObservedObject public var bookshelfStore: BookshelfStore
     @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject public var configStore: SourceConfigStore
+    @ObservedObject private var ttsService = TTSPlayerService.shared
     public var onTapAccount: () -> Void
 
     @Environment(\.openURL) private var openURL
@@ -183,6 +184,9 @@ public struct BookshelfView: View {
                     if isSelectionMode {
                         batchActionDock
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if ttsService.isActive, let playingBook = ttsService.activeBook {
+                        miniTTSDock(book: playingBook)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .overlay(alignment: .top) {
@@ -273,7 +277,7 @@ public struct BookshelfView: View {
                 if !isSelectionMode,
                    selectedGroup == "全部",
                    shelfSearchText.isEmpty,
-                   let heroEntry = items.first {
+                   let heroEntry = bookshelfStore.mostRecentlyReadEntry() {
                     continueReadingHeroCard(heroEntry)
                 }
 
@@ -458,6 +462,14 @@ public struct BookshelfView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if bookshelfStore.todayReadingSeconds >= 60 {
+                            Label("今日 \(bookshelfStore.formattedTodayReadingTime)", systemImage: "flame.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
+                        }
                     }
 
                     Text(entry.book.cleanDisplayName)
@@ -497,13 +509,12 @@ public struct BookshelfView: View {
     }
 
     private var groupTabsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let counts = bookshelfStore.groupCounts()
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(bookshelfStore.availableGroupNames, id: \.self) { group in
                     let selected = selectedGroup == group
-                    let count = group == "全部"
-                        ? bookshelfStore.entries.count
-                        : bookshelfStore.sortedEntries(for: group).count
+                    let count = counts[group] ?? 0
                     Button {
                         GlassHaptics.selection()
                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -629,6 +640,14 @@ public struct BookshelfView: View {
                     if isSelectionMode {
                         selectionBadge(isSelected: isSelected)
                             .padding(6)
+                    } else if entry.unreadUpdateCount > 0 {
+                        Text("+\(min(99, entry.unreadUpdateCount))新")
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                            .padding(5)
                     }
                 }
 
@@ -708,13 +727,23 @@ public struct BookshelfView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if entry.isFromFanqie {
-                    Text("番茄")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(GlassReadPalette.accent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(GlassReadPalette.accentSoft, in: Capsule())
+                VStack(alignment: .trailing, spacing: 4) {
+                    if entry.unreadUpdateCount > 0 {
+                        Text("+\(min(99, entry.unreadUpdateCount))章更新")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                    }
+                    if entry.isFromFanqie {
+                        Text("番茄")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(GlassReadPalette.accentSoft, in: Capsule())
+                    }
                 }
             }
             .glassCard(cornerRadius: 14, padding: 11)
@@ -745,6 +774,70 @@ public struct BookshelfView: View {
                     .foregroundStyle(.white)
             }
         }
+    }
+
+    private func miniTTSDock(book: BookItem) -> some View {
+        let transitionID = "tts::\(book.id)"
+        return HStack(spacing: 10) {
+            Button {
+                GlassHaptics.light()
+                readerLaunch = ReaderLaunchRoute(book: book, sourceID: transitionID)
+            } label: {
+                HStack(spacing: 10) {
+                    BookCoverView(
+                        urlString: book.coverUrl,
+                        title: book.cleanDisplayName,
+                        width: 30,
+                        height: 40,
+                        cornerRadius: 6
+                    )
+                    .matchedTransitionSource(id: transitionID, in: bookTransitionNamespace)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform")
+                                .font(.caption2)
+                                .foregroundStyle(GlassReadPalette.accent)
+                            Text(book.cleanDisplayName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        Text(ttsService.currentSnippet.isEmpty ? ttsService.activeChapterTitle : ttsService.currentSnippet)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                GlassHaptics.light()
+                ttsService.togglePlayPause()
+            } label: {
+                Image(systemName: ttsService.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(GlassReadPalette.accent)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                GlassHaptics.light()
+                ttsService.stop()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
     }
 
     private var batchActionDock: some View {
@@ -910,18 +1003,20 @@ public struct BookshelfView: View {
         } label: {
             Label("移动到分组...", systemImage: "folder")
         }
-        Button {
-            let urls = FanqieSyncService.fanqieDeepLinkURLs(
-                bookId: entry.book.bookId,
-                itemId: entry.chapterItemId.isEmpty ? nil : entry.chapterItemId
-            )
-            if let appUrl = urls.first(where: { $0.scheme == "dragon1967" && UIApplication.shared.canOpenURL($0) }) {
-                openURL(appUrl)
-            } else if let webUrl = urls.first(where: { $0.scheme == "https" }) {
-                openURL(webUrl)
+        if entry.isFromFanqie || entry.book.source == "番茄" {
+            Button {
+                let urls = FanqieSyncService.fanqieDeepLinkURLs(
+                    bookId: entry.book.bookId,
+                    itemId: entry.chapterItemId.isEmpty ? nil : entry.chapterItemId
+                )
+                if let appUrl = urls.first(where: { $0.scheme == "dragon1967" && UIApplication.shared.canOpenURL($0) }) {
+                    openURL(appUrl)
+                } else if let webUrl = urls.first(where: { $0.scheme == "https" }) {
+                    openURL(webUrl)
+                }
+            } label: {
+                Label("转回番茄打开", systemImage: "arrow.up.forward.app")
             }
-        } label: {
-            Label("转回番茄打开", systemImage: "arrow.up.forward.app")
         }
         Button {
             Task {
@@ -1048,51 +1143,50 @@ public struct BookshelfView: View {
     private func performBatchOfflineCache() async {
         let targets = selectedEntries
         guard !targets.isEmpty else { return }
+        if OfflineDownloadManager.shared.policy.wifiOnlyBatchDownload && !NetworkPathGuard.shared.isOnWiFiOrUnmetered {
+            showToast("已开启「仅 Wi-Fi 批量下载」，请连接 Wi-Fi 后重试")
+            return
+        }
         isBatchCaching = true
         defer { isBatchCaching = false }
         let acc = configStore.account
-        var cachedChapters = 0
+        var startedCount = 0
         for entry in targets {
             do {
-                let (chapters, _) = try await DahuilangClient.shared.fetchCatalog(
-                    bookId: entry.book.bookId,
+                var chapters = await OfflineChapterCache.shared.loadCatalog(
                     source: entry.book.source,
-                    tab: entry.book.tab,
-                    host: acc.effectiveHost,
-                    token: acc.qtToken,
-                    deviceId: acc.deviceId
-                )
-                await OfflineChapterCache.shared.saveCatalog(chapters, source: entry.book.source, bookId: entry.book.bookId)
-                let startIdx = max(0, min(entry.chapterIndex, max(0, chapters.count - 1)))
-                let slice = chapters.dropFirst(startIdx).filter { !$0.isVolume }.prefix(20)
-                for ch in slice {
-                    if await OfflineChapterCache.shared.hasChapter(source: entry.book.source, bookId: entry.book.bookId, itemId: ch.itemId) {
-                        continue
-                    }
-                    if let (payload, _) = try? await DahuilangClient.shared.fetchChapterContent(
+                    bookId: entry.book.bookId,
+                    maxAgeMinutes: 30
+                ) ?? []
+                if chapters.isEmpty {
+                    let (fetched, _) = try await DahuilangClient.shared.fetchCatalog(
                         bookId: entry.book.bookId,
-                        itemId: ch.itemId,
-                        title: ch.title,
                         source: entry.book.source,
                         tab: entry.book.tab,
-                        enableReview: false,
-                        includeChapterReview: false,
-                        fanqieSessionId: acc.fanqieSessionId,
                         host: acc.effectiveHost,
                         token: acc.qtToken,
                         deviceId: acc.deviceId
-                    ) {
-                        if await OfflineChapterCache.shared.saveChapter(payload, source: entry.book.source, bookId: entry.book.bookId, tier: .permanent) {
-                            cachedChapters += 1
-                        }
-                    }
+                    )
+                    chapters = fetched
+                    await OfflineChapterCache.shared.saveCatalog(chapters, source: entry.book.source, bookId: entry.book.bookId, tier: .permanent)
                 }
+                let startIdx = max(0, min(entry.chapterIndex, max(0, chapters.count - 1)))
+                let started = OfflineDownloadManager.shared.startDownload(
+                    book: entry.book,
+                    chapters: chapters,
+                    fromIndex: startIdx,
+                    maxCount: 50,
+                    account: acc,
+                    showParagraphComments: settingsStore.settings.showParagraphComments,
+                    showChapterReview: settingsStore.settings.showChapterReview
+                )
+                if started { startedCount += 1 }
             } catch {
                 ReadLog.warn(.network, "批量缓存跳过《\(entry.book.cleanDisplayName)》", detail: error.localizedDescription)
             }
         }
         GlassHaptics.success()
-        showToast("批量缓存完成：新增 \(cachedChapters) 章离线内容")
+        showToast("已提交 \(startedCount) 本书至 3 路并发离线下载（每本后续 50 章）")
         exitSelectionMode()
     }
 

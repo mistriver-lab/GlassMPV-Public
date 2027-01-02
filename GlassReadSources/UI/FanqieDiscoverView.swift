@@ -166,7 +166,13 @@ public struct FanqieDiscoverView: View {
     @State private var books: [BookItem] = []
     @State private var currentPage = 1
     @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var hasMore = true
     @State private var errorMessage: String?
+    @State private var activeLoadTask: Task<Void, Never>?
+    @State private var categoriesCache: [String: (savedAt: Date, items: [DiscoverCategory])] = [:]
+    @State private var booksCache: [String: (savedAt: Date, items: [BookItem])] = [:]
+    private let discoverCacheTTL: TimeInterval = 180
 
     private var activeDiscoverSource: String {
         GlassReadSourceCatalog.normalizedDiscoverSource(configStore.account.preferredSource)
@@ -387,7 +393,7 @@ public struct FanqieDiscoverView: View {
                         selectedSection = sec
                         let nextCats = categories.filter { ($0.section.isEmpty ? "精选" : $0.section) == sec }
                         selectedCategory = nextCats.first
-                        Task { await loadBooks(reset: true) }
+                        scheduleBooksLoad(reset: true)
                     } label: {
                         Text(sec)
                             .font(.caption.weight(selected ? .bold : .medium))
@@ -420,7 +426,7 @@ public struct FanqieDiscoverView: View {
                     Button {
                         GlassHaptics.selection()
                         selectedCategory = cat
-                        Task { await loadBooks(reset: true) }
+                        scheduleBooksLoad(reset: true)
                     } label: {
                         Text(cat.title)
                             .font(.caption.weight(selected ? .semibold : .medium))
@@ -450,15 +456,15 @@ public struct FanqieDiscoverView: View {
         HStack(spacing: 8) {
             filterMenu(title: "字数", current: filter.wordFilter, options: FanqieFilterState.wordOptions) { val in
                 filter.wordFilter = val
-                Task { await reloadChannel() }
+                scheduleChannelReload(forceRefresh: true)
             }
             filterMenu(title: "状态", current: filter.statusFilter, options: FanqieFilterState.statusOptions) { val in
                 filter.statusFilter = val
-                Task { await reloadChannel() }
+                scheduleChannelReload(forceRefresh: true)
             }
             filterMenu(title: "排序", current: filter.sortFilter, options: FanqieFilterState.sortOptions) { val in
                 filter.sortFilter = val
-                Task { await reloadChannel() }
+                scheduleChannelReload(forceRefresh: true)
             }
             Spacer()
         }
@@ -561,22 +567,31 @@ public struct FanqieDiscoverView: View {
                         }
 
                         if !books.isEmpty {
-                            Button {
-                                Task { await loadBooks(reset: false) }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if isLoading {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Text("加载更多推荐")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(storeProfile.accentColor)
+                            if hasMore {
+                                Button {
+                                    Task { await loadBooks(reset: false) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if isLoadingMore || isLoading {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Text("加载更多推荐")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(storeProfile.accentColor)
+                                        }
                                     }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
+                                .disabled(isLoadingMore || isLoading)
+                                .glassCard(cornerRadius: 14, padding: 0)
+                            } else {
+                                Text("— 已显示全部推荐 —")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
                             }
-                            .glassCard(cornerRadius: 14, padding: 0)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -584,7 +599,7 @@ public struct FanqieDiscoverView: View {
                     .padding(.bottom, 24)
                 }
                 .refreshable {
-                    await reloadChannel()
+                    await reloadChannel(forceRefresh: true)
                 }
             }
         }
@@ -775,8 +790,24 @@ public struct FanqieDiscoverView: View {
 
     // MARK: - Data Loading
 
-    private func reloadChannel() async {
+    private func scheduleChannelReload(forceRefresh: Bool = false) {
+        activeLoadTask?.cancel()
+        activeLoadTask = Task {
+            await reloadChannel(forceRefresh: forceRefresh)
+        }
+    }
+
+    private func scheduleBooksLoad(reset: Bool, forceRefresh: Bool = false) {
+        activeLoadTask?.cancel()
+        activeLoadTask = Task {
+            await loadBooks(reset: reset, forceRefresh: forceRefresh)
+        }
+    }
+
+    private func reloadChannel(forceRefresh: Bool = false) async {
         isLoading = true
+        isLoadingMore = false
+        hasMore = true
         errorMessage = nil
         currentPage = 1
         let acc = configStore.account
@@ -789,16 +820,31 @@ public struct FanqieDiscoverView: View {
 
         do {
             if currentSource == "番茄" && activeChannel == .recommend && acc.isFanqieLoggedIn {
+                let recKey = "fanqie-rec::\(acc.fanqieSessionId.prefix(8))"
+                if !forceRefresh,
+                   let hit = booksCache[recKey],
+                   Date().timeIntervalSince(hit.savedAt) < discoverCacheTTL {
+                    categories = []
+                    selectedSection = ""
+                    selectedCategory = nil
+                    books = hit.items
+                    hasMore = hit.items.count >= 8
+                    isLoading = false
+                    return
+                }
                 let rec = try await FanqieSyncService.shared.fetchRecommendations(
                     sessionId: acc.fanqieSessionId,
                     page: 1,
                     host: acc.effectiveHost
                 )
+                guard !Task.isCancelled else { return }
                 if !rec.isEmpty {
+                    booksCache[recKey] = (Date(), rec)
                     categories = []
                     selectedSection = ""
                     selectedCategory = nil
                     books = rec
+                    hasMore = rec.count >= 8
                     isLoading = false
                     return
                 }
@@ -810,15 +856,26 @@ public struct FanqieDiscoverView: View {
                 activeFilter.statusFilter = "完结"
             }
 
-            let (cats, usedHost) = try await DahuilangClient.shared.fetchDiscoverStyles(
-                source: currentSource,
-                sourceType: channelType,
-                tab: "小说",
-                filter: profile.supportsFanqieFilter ? activeFilter : FanqieFilterState(),
-                host: acc.effectiveHost
-            )
-            if usedHost != acc.currentHost {
-                configStore.updateHost(usedHost)
+            let catCacheKey = "\(currentSource)::\(channelType)::\(activeChannel.rawValue)::\(activeFilter.wordFilter)::\(activeFilter.statusFilter)::\(activeFilter.sortFilter)"
+            let cats: [DiscoverCategory]
+            if !forceRefresh,
+               let cachedCats = categoriesCache[catCacheKey],
+               Date().timeIntervalSince(cachedCats.savedAt) < discoverCacheTTL {
+                cats = cachedCats.items
+            } else {
+                let (fetchedCats, usedHost) = try await DahuilangClient.shared.fetchDiscoverStyles(
+                    source: currentSource,
+                    sourceType: channelType,
+                    tab: "小说",
+                    filter: profile.supportsFanqieFilter ? activeFilter : FanqieFilterState(),
+                    host: acc.effectiveHost
+                )
+                guard !Task.isCancelled else { return }
+                if usedHost != acc.currentHost {
+                    configStore.updateHost(usedHost)
+                }
+                cats = fetchedCats
+                categoriesCache[catCacheKey] = (Date(), fetchedCats)
             }
 
             let filteredCats = DiscoverStoreProfile.filterCategories(cats, source: currentSource, channel: activeChannel)
@@ -834,14 +891,14 @@ public struct FanqieDiscoverView: View {
                 sectionCats = filteredCats
             }
             selectedCategory = sectionCats.first ?? filteredCats.first
-            await loadBooks(reset: true)
+            await loadBooks(reset: true, forceRefresh: forceRefresh)
             // If the default category returned empty without an upstream error, probe up to 2 sibling categories
             // so transient empty buckets never leave the home screen blank when other genres are populated.
             if books.isEmpty && errorMessage == nil && sectionCats.count > 1 {
                 for fallbackCat in sectionCats.dropFirst().prefix(2) {
                     guard !Task.isCancelled else { break }
                     selectedCategory = fallbackCat
-                    await loadBooks(reset: true)
+                    await loadBooks(reset: true, forceRefresh: forceRefresh)
                     if !books.isEmpty || errorMessage != nil {
                         break
                     }
@@ -856,14 +913,31 @@ public struct FanqieDiscoverView: View {
         }
     }
 
-    private func loadBooks(reset: Bool) async {
-        isLoading = true
+    private func loadBooks(reset: Bool, forceRefresh: Bool = false) async {
         if reset {
+            isLoading = true
+            isLoadingMore = false
+            hasMore = true
             errorMessage = nil
+        } else {
+            guard !isLoadingMore, !isLoading, hasMore else { return }
+            isLoadingMore = true
         }
         let nextPage = reset ? 1 : currentPage + 1
         let acc = configStore.account
         let currentSource = activeDiscoverSource
+        let catKey = selectedCategory?.url ?? "rec"
+        let pageCacheKey = "\(currentSource)::\(catKey)::p\(nextPage)"
+
+        if reset && !forceRefresh,
+           let cached = booksCache[pageCacheKey],
+           Date().timeIntervalSince(cached.savedAt) < discoverCacheTTL {
+            books = cached.items
+            currentPage = 1
+            hasMore = cached.items.count >= 6
+            isLoading = false
+            return
+        }
 
         do {
             let fetched: [BookItem]
@@ -884,14 +958,22 @@ public struct FanqieDiscoverView: View {
             } else {
                 fetched = []
             }
+            guard !Task.isCancelled else { return }
             if reset {
                 books = fetched
+                if !fetched.isEmpty {
+                    booksCache[pageCacheKey] = (Date(), fetched)
+                }
+                hasMore = fetched.count >= 6
             } else {
                 let existing = Set(books.map(\.id))
-                books.append(contentsOf: fetched.filter { !existing.contains($0.id) })
+                let uniqueNew = fetched.filter { !existing.contains($0.id) }
+                books.append(contentsOf: uniqueNew)
+                hasMore = !uniqueNew.isEmpty
             }
             currentPage = nextPage
             isLoading = false
+            isLoadingMore = false
         } catch {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription
@@ -899,6 +981,7 @@ public struct FanqieDiscoverView: View {
                     books = []
                 }
                 isLoading = false
+                isLoadingMore = false
             }
         }
     }

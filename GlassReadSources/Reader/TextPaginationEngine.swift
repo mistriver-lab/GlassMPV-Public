@@ -83,8 +83,7 @@ public struct ReaderLayoutMetrics: Equatable, Sendable {
     }
 }
 
-@MainActor
-public struct ReaderPageSlice {
+public struct ReaderPageSlice: @unchecked Sendable {
     public let chapterIndex: Int
     public let pageIndex: Int
     public let totalPages: Int
@@ -94,6 +93,34 @@ public struct ReaderPageSlice {
     public let charLength: Int
     public let chapterReviewUrl: String?
     public let paginationRevision: UUID
+    public let bookTitle: String
+    public let totalBookChapters: Int
+
+    public init(
+        chapterIndex: Int,
+        pageIndex: Int,
+        totalPages: Int,
+        chapterTitle: String,
+        attributedText: NSAttributedString,
+        charLocation: Int,
+        charLength: Int,
+        chapterReviewUrl: String?,
+        paginationRevision: UUID,
+        bookTitle: String = "",
+        totalBookChapters: Int = 0
+    ) {
+        self.chapterIndex = chapterIndex
+        self.pageIndex = pageIndex
+        self.totalPages = totalPages
+        self.chapterTitle = chapterTitle
+        self.attributedText = attributedText
+        self.charLocation = charLocation
+        self.charLength = charLength
+        self.chapterReviewUrl = chapterReviewUrl
+        self.paginationRevision = paginationRevision
+        self.bookTitle = bookTitle
+        self.totalBookChapters = totalBookChapters
+    }
 
     public var isLastPageOfChapter: Bool {
         pageIndex == max(0, totalPages - 1)
@@ -101,6 +128,27 @@ public struct ReaderPageSlice {
 
     public var showsChapterReviewButton: Bool {
         isLastPageOfChapter && chapterReviewUrl != nil
+    }
+
+    /// Whole-book reading progress percentage (0...100), falling back to chapter percentage if totalBookChapters is unknown.
+    public var bookProgressPercent: Double {
+        let pageFrac = totalPages > 0 ? Double(pageIndex + 1) / Double(totalPages) : 1.0
+        if totalBookChapters > 0 {
+            let overall = (Double(max(0, chapterIndex)) + pageFrac) / Double(totalBookChapters)
+            return min(100.0, max(0.0, overall * 100.0))
+        }
+        return min(100.0, max(0.0, pageFrac * 100.0))
+    }
+}
+
+public struct ReaderParagraphCharRange: Equatable, Sendable {
+    public let paragraphIndex: Int
+    public let text: String
+    public let charLocation: Int
+    public let charLength: Int
+
+    public var nsRange: NSRange {
+        NSRange(location: charLocation, length: charLength)
     }
 }
 
@@ -194,14 +242,15 @@ public enum ReaderContentPurifier {
     }
 }
 
-@MainActor
 public enum TextPaginationEngine {
     public static let commentLinkScheme = "glassread-comment"
 
-    public static func buildChapterAttributedText(
+    /// Builds the full chapter attributed string alongside exact UTF-16 character ranges for the title
+    /// and every purified body paragraph (used by TTS active-paragraph highlighting and page-synced start).
+    public static func buildChapterAttributedTextWithRanges(
         payload: ChapterContentPayload,
         settings: ReaderSettings
-    ) -> NSAttributedString {
+    ) -> (attributedText: NSAttributedString, titleRange: NSRange, paragraphRanges: [ReaderParagraphCharRange]) {
         let effectivePayload = ReaderContentPurifier.purify(
             payload: payload,
             purifyEnabled: settings.purifyContentEnabled,
@@ -221,7 +270,9 @@ public enum TextPaginationEngine {
             .foregroundColor: settings.theme.uiTextColor,
             .paragraphStyle: titleStyle
         ]
+        let titleStart = result.length
         result.append(NSAttributedString(string: effectivePayload.title + "\n", attributes: titleAttrs))
+        let titleRange = NSRange(location: titleStart, length: max(0, result.length - titleStart - 1))
 
         let bodyFont = settings.fontStyle.uiFont(size: clampedFontSize, weight: .regular)
         let bodyStyle = NSMutableParagraphStyle()
@@ -247,9 +298,24 @@ public enum TextPaginationEngine {
         godStyle.headIndent = 8
         let godFont = UIFont.systemFont(ofSize: max(13, clampedFontSize - 4), weight: .regular)
 
+        var paragraphRanges: [ReaderParagraphCharRange] = []
+        paragraphRanges.reserveCapacity(effectivePayload.paragraphs.count)
+
         for (idx, block) in effectivePayload.paragraphs.enumerated() {
             if !block.text.isEmpty {
+                let pStart = result.length
                 result.append(NSAttributedString(string: block.text, attributes: bodyAttrs))
+                let pLen = result.length - pStart
+                if pLen > 0 {
+                    paragraphRanges.append(
+                        ReaderParagraphCharRange(
+                            paragraphIndex: paragraphRanges.count,
+                            text: block.text,
+                            charLocation: pStart,
+                            charLength: pLen
+                        )
+                    )
+                }
                 if settings.showParagraphComments, block.commentCount > 0, let urlStr = block.commentUrl,
                    let encoded = urlStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
                    let linkURL = URL(string: "\(commentLinkScheme)://open?u=\(encoded)") {
@@ -295,7 +361,14 @@ public enum TextPaginationEngine {
             result.append(NSAttributedString(string: effectivePayload.rawMessage ?? "本章暂无正文内容，请检查书源登录状态或切换线路。", attributes: emptyAttrs))
         }
 
-        return result
+        return (result, titleRange, paragraphRanges)
+    }
+
+    public static func buildChapterAttributedText(
+        payload: ChapterContentPayload,
+        settings: ReaderSettings
+    ) -> NSAttributedString {
+        buildChapterAttributedTextWithRanges(payload: payload, settings: settings).attributedText
     }
 
     public static func paginate(
@@ -303,7 +376,9 @@ public enum TextPaginationEngine {
         chapterIndex: Int,
         viewportSize: CGSize,
         settings: ReaderSettings,
-        revision: UUID = UUID()
+        revision: UUID = UUID(),
+        bookTitle: String = "",
+        totalBookChapters: Int = 0
     ) -> [ReaderPageSlice] {
         let metrics = ReaderLayoutMetrics(
             containerSize: viewportSize,
@@ -316,7 +391,9 @@ public enum TextPaginationEngine {
             chapterIndex: chapterIndex,
             metrics: metrics,
             settings: settings,
-            revision: revision
+            revision: revision,
+            bookTitle: bookTitle,
+            totalBookChapters: totalBookChapters
         )
     }
 
@@ -325,7 +402,9 @@ public enum TextPaginationEngine {
         chapterIndex: Int,
         metrics: ReaderLayoutMetrics,
         settings: ReaderSettings,
-        revision: UUID = UUID()
+        revision: UUID = UUID(),
+        bookTitle: String = "",
+        totalBookChapters: Int = 0
     ) -> [ReaderPageSlice] {
         let fullText = buildChapterAttributedText(payload: payload, settings: settings)
         let width = metrics.textWidth
@@ -367,9 +446,35 @@ public enum TextPaginationEngine {
                 charLocation: range.location,
                 charLength: range.length,
                 chapterReviewUrl: reviewUrl,
-                paginationRevision: revision
+                paginationRevision: revision,
+                bookTitle: bookTitle,
+                totalBookChapters: totalBookChapters
             )
         }
+    }
+
+    /// Offloads heavy TextKit 1 chapter pagination onto a background worker thread
+    /// so adjacent-chapter prefetching never drops frames on the main actor.
+    public static func paginateAsync(
+        payload: ChapterContentPayload,
+        chapterIndex: Int,
+        metrics: ReaderLayoutMetrics,
+        settings: ReaderSettings,
+        revision: UUID = UUID(),
+        bookTitle: String = "",
+        totalBookChapters: Int = 0
+    ) async -> [ReaderPageSlice] {
+        await Task.detached(priority: .userInitiated) {
+            paginate(
+                payload: payload,
+                chapterIndex: chapterIndex,
+                metrics: metrics,
+                settings: settings,
+                revision: revision,
+                bookTitle: bookTitle,
+                totalBookChapters: totalBookChapters
+            )
+        }.value
     }
 
     /// Slices a single page from the chapter's full `NSAttributedString` and clears `firstLineHeadIndent`

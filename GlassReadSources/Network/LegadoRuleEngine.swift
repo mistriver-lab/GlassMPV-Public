@@ -28,6 +28,26 @@ public actor LegadoRuleEngine {
         self.session = URLSession(configuration: cfg)
     }
 
+    public func searchEnabledSources(
+        _ sources: [LegadoBookSource],
+        keyword: String,
+        page: Int = 1
+    ) async -> [BookItem] {
+        guard !sources.isEmpty else { return [] }
+        return await withTaskGroup(of: [BookItem].self, returning: [BookItem].self) { group in
+            for src in sources {
+                group.addTask { [self] in
+                    await self.search(source: src, keyword: keyword, page: page)
+                }
+            }
+            var combined: [BookItem] = []
+            for await items in group {
+                combined.append(contentsOf: items)
+            }
+            return combined
+        }
+    }
+
     // MARK: - 网络导入书源 JSON
 
     public func fetchBookSources(from urlString: String) async throws -> (sources: [LegadoBookSource], warnings: [String]) {

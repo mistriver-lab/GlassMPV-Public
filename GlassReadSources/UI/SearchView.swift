@@ -461,11 +461,14 @@ public struct SearchView: View {
             var aggregated: [BookItem] = []
             if targetSource == "导入书源" {
                 let enabled = Array(bookSourceStore.enabledSources.prefix(8))
-                aggregated = await searchImportedSourcesConcurrently(sources: enabled, keyword: keyword, page: targetPage)
+                aggregated = await LegadoRuleEngine.shared.searchEnabledSources(enabled, keyword: keyword, page: targetPage)
                 ReadLog.info(.source, "导入书源搜索「\(keyword)」命中 \(aggregated.count) 条")
             } else {
                 let acc = configStore.account
-                let (found, usedHost) = try await DahuilangClient.shared.search(
+                let shouldAlsoSearchImported = reset && targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty
+                let extraSources = shouldAlsoSearchImported ? Array(bookSourceStore.enabledSources.prefix(4)) : []
+
+                async let primarySearch = DahuilangClient.shared.search(
                     keyword: keyword,
                     source: targetSource,
                     tab: "小说",
@@ -474,16 +477,18 @@ public struct SearchView: View {
                     token: acc.qtToken,
                     deviceId: acc.deviceId
                 )
+                async let importedSearch: [BookItem] = shouldAlsoSearchImported
+                    ? LegadoRuleEngine.shared.searchEnabledSources(extraSources, keyword: keyword, page: 1)
+                    : []
+
+                let (found, usedHost) = try await primarySearch
+                let extra = await importedSearch
                 guard !Task.isCancelled else { return }
                 if usedHost != acc.currentHost {
                     configStore.updateHost(usedHost)
                 }
                 aggregated.append(contentsOf: found)
-                if reset && targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty {
-                    let extraSources = Array(bookSourceStore.enabledSources.prefix(4))
-                    let extra = await searchImportedSourcesConcurrently(sources: extraSources, keyword: keyword, page: 1)
-                    aggregated.append(contentsOf: extra)
-                }
+                aggregated.append(contentsOf: extra)
             }
 
             guard !Task.isCancelled else { return }
@@ -508,26 +513,6 @@ public struct SearchView: View {
                 errorMessage = "搜索失败：\(error.localizedDescription)"
             }
             ReadLog.error(.network, "搜索失败：\(keyword)", detail: error.localizedDescription)
-        }
-    }
-
-    private func searchImportedSourcesConcurrently(
-        sources: [LegadoBookSource],
-        keyword: String,
-        page: Int
-    ) async -> [BookItem] {
-        guard !sources.isEmpty else { return [] }
-        return await withTaskGroup(of: [BookItem].self, returning: [BookItem].self) { group in
-            for src in sources {
-                group.addTask {
-                    await LegadoRuleEngine.shared.search(source: src, keyword: keyword, page: page)
-                }
-            }
-            var combined: [BookItem] = []
-            for await items in group {
-                combined.append(contentsOf: items)
-            }
-            return combined
         }
     }
 

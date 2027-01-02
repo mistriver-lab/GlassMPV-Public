@@ -3,37 +3,59 @@ import WebKit
 
 public struct ReaderCatalogSheet: View {
     public let bookTitle: String
+    public let bookSource: String
+    public let bookId: String
     public let chapters: [ChapterItem]
     public let currentChapterIndex: Int
     public let cachedItemIds: Set<String>
     public let bookmarks: [ReaderBookmark]
+    public let highlights: [ReaderHighlightNote]
     public let onSelectChapter: (Int) -> Void
     public let onSelectBookmark: ((ReaderBookmark) -> Void)?
     public let onDeleteBookmark: ((ReaderBookmark) -> Void)?
+    public let onSelectHighlight: ((ReaderHighlightNote) -> Void)?
+    public let onDeleteHighlight: ((ReaderHighlightNote) -> Void)?
+    public let onSelectSearchHit: ((OfflineChapterCache.CachedChapterSearchHit) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: Int = 0
     @State private var reversed = false
     @State private var searchText = ""
+    @State private var fullTextQuery = ""
+    @State private var fullTextHits: [OfflineChapterCache.CachedChapterSearchHit] = []
+    @State private var isSearchingFullText = false
+    @State private var hasSearchedFullText = false
 
     public init(
         bookTitle: String,
+        bookSource: String = "",
+        bookId: String = "",
         chapters: [ChapterItem],
         currentChapterIndex: Int,
         cachedItemIds: Set<String> = [],
         bookmarks: [ReaderBookmark] = [],
+        highlights: [ReaderHighlightNote] = [],
         onSelectChapter: @escaping (Int) -> Void,
         onSelectBookmark: ((ReaderBookmark) -> Void)? = nil,
-        onDeleteBookmark: ((ReaderBookmark) -> Void)? = nil
+        onDeleteBookmark: ((ReaderBookmark) -> Void)? = nil,
+        onSelectHighlight: ((ReaderHighlightNote) -> Void)? = nil,
+        onDeleteHighlight: ((ReaderHighlightNote) -> Void)? = nil,
+        onSelectSearchHit: ((OfflineChapterCache.CachedChapterSearchHit) -> Void)? = nil
     ) {
         self.bookTitle = bookTitle
+        self.bookSource = bookSource
+        self.bookId = bookId
         self.chapters = chapters
         self.currentChapterIndex = currentChapterIndex
         self.cachedItemIds = cachedItemIds
         self.bookmarks = bookmarks
+        self.highlights = highlights
         self.onSelectChapter = onSelectChapter
         self.onSelectBookmark = onSelectBookmark
         self.onDeleteBookmark = onDeleteBookmark
+        self.onSelectHighlight = onSelectHighlight
+        self.onDeleteHighlight = onDeleteHighlight
+        self.onSelectSearchHit = onSelectSearchHit
     }
 
     private var filteredChapters: [ChapterItem] {
@@ -45,8 +67,10 @@ public struct ReaderCatalogSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("视图", selection: $selectedTab) {
-                    Text("目录 (\(chapters.count))").tag(0)
-                    Text("书签 (\(bookmarks.count))").tag(1)
+                    Text("目录(\(chapters.count))").tag(0)
+                    Text("书签(\(bookmarks.count))").tag(1)
+                    Text("笔记(\(highlights.count))").tag(2)
+                    Text("全文搜").tag(3)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
@@ -115,7 +139,7 @@ public struct ReaderCatalogSheet: View {
                             }
                         }
                     }
-                } else {
+                } else if selectedTab == 1 {
                     if bookmarks.isEmpty {
                         VStack(spacing: 10) {
                             Spacer()
@@ -174,11 +198,192 @@ public struct ReaderCatalogSheet: View {
                             }
                         }
                     }
+                } else if selectedTab == 2 {
+                    highlightsTabBody
+                } else {
+                    fullTextSearchTabBody
                 }
             }
             .navigationTitle("\(bookTitle)")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    @ViewBuilder
+    private var highlightsTabBody: some View {
+        if highlights.isEmpty {
+            VStack(spacing: 10) {
+                Spacer()
+                Image(systemName: "highlighter")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.secondary)
+                Text("还没有划线与笔记")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("在阅读页长按任意句子即可多色划线、复制或写想法")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+            }
+            .padding()
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        } else {
+            List {
+                ForEach(highlights) { hl in
+                    Button {
+                        onSelectHighlight?(hl)
+                        dismiss()
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color(uiColor: hl.color.uiColor))
+                                .frame(width: 4)
+                                .padding(.vertical, 2)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(hl.chapterTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text(hl.excerpt)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(3)
+                                if !hl.note.isEmpty {
+                                    Text("想法：\(hl.note)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                        .lineLimit(3)
+                                }
+                                Text(hl.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            onDeleteHighlight?(hl)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var fullTextSearchTabBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("检索已缓存章节正文关键词（人物/招式/情节）", text: $fullTextQuery)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        Task { await runFullTextSearch() }
+                    }
+                if !fullTextQuery.isEmpty {
+                    Button {
+                        fullTextQuery = ""
+                        fullTextHits = []
+                        hasSearchedFullText = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("搜索") {
+                    Task { await runFullTextSearch() }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(fullTextQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSearchingFullText)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            if isSearchingFullText {
+                VStack(spacing: 10) {
+                    Spacer()
+                    ProgressView()
+                    Text("正在检索 \(cachedItemIds.count) 个已缓存章节...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+            } else if fullTextHits.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.secondary)
+                    Text(hasSearchedFullText ? "未在已缓存章节中匹配到「\(fullTextQuery)」" : "全文检索已缓存正文")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("已缓存 \(cachedItemIds.count)/\(chapters.count) 章，建议先离线缓存更多章节以扩大检索范围")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Spacer()
+                }
+            } else {
+                List(fullTextHits) { hit in
+                    Button {
+                        onSelectSearchHit?(hit)
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hit.chapterTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .lineLimit(1)
+                            Text("…\(hit.snippet)…")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(3)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("关闭") { dismiss() }
+            }
+        }
+    }
+
+    private func runFullTextSearch() async {
+        let q = fullTextQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !bookId.isEmpty else { return }
+        isSearchingFullText = true
+        hasSearchedFullText = true
+        let hits = await OfflineChapterCache.shared.searchCachedChapters(
+            source: bookSource,
+            bookId: bookId,
+            chapters: chapters,
+            query: q
+        )
+        fullTextHits = hits
+        isSearchingFullText = false
     }
 }
 
@@ -701,6 +906,34 @@ public struct ReaderMoreSettingsSheet: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                    }
+                }
+
+                Section("纸感质感与自动阅读") {
+                    Toggle("日间微颗粒纸纹质感", isOn: $settingsStore.settings.paperTextureEnabled)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("分页自动翻页间隔")
+                            Spacer()
+                            Text("\(Int(settingsStore.settings.autoTurnIntervalSeconds)) 秒/页")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.autoTurnIntervalSeconds, in: 2...30, step: 1)
+                            .tint(GlassReadPalette.accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("滚动自动阅读速度")
+                            Spacer()
+                            Text("\(Int(settingsStore.settings.autoScrollPointsPerSecond)) pt/s")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.autoScrollPointsPerSecond, in: 15...160, step: 5)
+                            .tint(GlassReadPalette.accent)
                     }
                 }
 

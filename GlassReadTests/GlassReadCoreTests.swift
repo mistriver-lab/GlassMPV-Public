@@ -1757,4 +1757,200 @@ final class GlassReadCoreTests: XCTestCase {
         XCTAssertEqual(Array(GlassReadSourceCatalog.discoverSources.prefix(4)), ["番茄", "书旗", "塔读", "QQ阅读"])
         XCTAssertEqual(GlassReadSourceCatalog.healthyFallbackDiscoverSources, ["番茄", "书旗", "塔读", "QQ阅读"])
     }
+
+    func testPaginationSignatureIgnoresAppearanceAndBrightnessChangesAndAsyncPaginateComputesBookProgress() async {
+        var base = ReaderSettings()
+        var visualOnly = base
+        visualOnly.theme = .oledPureBlack
+        visualOnly.customBrightness = 0.2
+        visualOnly.oledAntiFlickerEnabled = true
+        visualOnly.oledWhitePointReduction = 0.5
+        visualOnly.warmColorFilterStrength = 0.25
+        visualOnly.paperTextureEnabled = false
+        visualOnly.tapZoneMode = .fanqieSingleHand
+        visualOnly.autoTurnIntervalSeconds = 12
+        XCTAssertEqual(base.paginationSignature, visualOnly.paginationSignature)
+
+        var layoutChanged = base
+        layoutChanged.fontSize = 24
+        XCTAssertNotEqual(base.paginationSignature, layoutChanged.paginationSignature)
+
+        let payload = ChapterContentPayload(
+            bookId: "b_async",
+            itemId: "c_async_10",
+            title: "第十章 破晓",
+            paragraphs: (0..<12).map { ParagraphBlock(id: $0, text: "这是用于验证后台异步分页引擎与全书总进度百分比计算的长段落内容，序号\($0)。") }
+        )
+        let metrics = ReaderLayoutMetrics(containerSize: CGSize(width: 393, height: 852), safeTop: 59, safeBottom: 34, horizontalMargin: 22)
+        let slices = await TextPaginationEngine.paginateAsync(
+            payload: payload,
+            chapterIndex: 9,
+            metrics: metrics,
+            settings: base,
+            bookTitle: "测试书名",
+            totalBookChapters: 100
+        )
+        XCTAssertFalse(slices.isEmpty)
+        XCTAssertEqual(slices[0].bookTitle, "测试书名")
+        XCTAssertEqual(slices[0].totalBookChapters, 100)
+        XCTAssertGreaterThan(slices[0].bookProgressPercent, 9.0)
+        XCTAssertLessThanOrEqual(slices.last?.bookProgressPercent ?? 0, 10.01)
+
+        let built = TextPaginationEngine.buildChapterAttributedTextWithRanges(payload: payload, settings: base)
+        XCTAssertEqual(built.paragraphRanges.count, 12)
+        XCTAssertGreaterThan(built.titleRange.length, 0)
+    }
+
+    @MainActor
+    func testReaderHighlightStoreSentenceSelectionAndFullTextSearchInOfflineCache() async {
+        let text = "第一句晨光微露。第二句剑气纵横三万里！第三句夜幕降临。"
+        let hitOffset = (text as NSString).range(of: "剑气").location
+        let sentenceRange = ReaderPageViewController.resolveSentenceRange(around: hitOffset, in: text)
+        let extracted = (text as NSString).substring(with: sentenceRange)
+        XCTAssertEqual(extracted, "第二句剑气纵横三万里！")
+
+        let storageKey = "glassread.test.highlights.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: storageKey) }
+        let store = ReaderHighlightStore(storageKey: storageKey)
+        let book = BookItem(bookId: "hl_01", name: "剑来", author: "烽火", source: "番茄")
+        let saved = store.addHighlight(
+            book: book,
+            chapterIndex: 2,
+            chapterItemId: "item_2",
+            chapterTitle: "第3章 问剑",
+            charStart: 10,
+            charLength: 12,
+            excerpt: extracted,
+            note: "名场面",
+            color: .sky
+        )
+        XCTAssertEqual(store.highlights(for: book).count, 1)
+        XCTAssertEqual(store.highlights(for: book).first?.note, "名场面")
+        store.updateNote(id: saved.id, note: "二刷依旧震撼", color: .mint)
+        XCTAssertEqual(store.highlights(for: book).first?.color, .mint)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("glassread_search_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let cache = OfflineChapterCache(baseDirectory: tmpDir)
+        let ch0 = ChapterItem(index: 0, itemId: "s0", title: "第1章 起步")
+        let ch1 = ChapterItem(index: 1, itemId: "s1", title: "第2章 破境")
+        let p0 = ChapterContentPayload(bookId: "hl_01", itemId: "s0", title: ch0.title, paragraphs: [
+            ParagraphBlock(id: 0, text: "少年背着木剑走出骊珠洞天，前方山路漫长，心中已有远方。")
+        ])
+        let p1 = ChapterContentPayload(bookId: "hl_01", itemId: "s1", title: ch1.title, paragraphs: [
+            ParagraphBlock(id: 0, text: "这一夜剑气冲霄，整座小镇的灯火都在微风里摇曳生姿。")
+        ])
+        _ = await cache.saveChapter(p0, source: "番茄", bookId: "hl_01", tier: .permanent)
+        _ = await cache.saveChapter(p1, source: "番茄", bookId: "hl_01", tier: .permanent)
+
+        let hits = await cache.searchCachedChapters(source: "番茄", bookId: "hl_01", chapters: [ch0, ch1], query: "剑气")
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertEqual(hits[0].chapterIndex, 1)
+        XCTAssertTrue(hits[0].snippet.contains("剑气"))
+    }
+
+    @MainActor
+    func testBookshelfUpdateBadgeReadingDurationMostRecentlyReadAndWebDAVV2Backup() throws {
+        let store = BookshelfStore()
+        let oldBook = BookItem(bookId: "u_old_\(UUID().uuidString)", name: "A置顶旧书", author: "甲", source: "番茄")
+        let recentBook = BookItem(bookId: "u_new_\(UUID().uuidString)", name: "Z最近在读", author: "乙", source: "起点")
+        defer {
+            store.removeBook(oldBook)
+            store.removeBook(recentBook)
+        }
+
+        store.addOrUpdateBook(oldBook, groupName: "追更")
+        store.togglePin(oldBook)
+        store.addOrUpdateBook(recentBook, groupName: "全部")
+        store.updateProgress(
+            book: recentBook,
+            chapterIndex: 5,
+            chapterItemId: "c5",
+            chapterTitle: "第6章",
+            charOffset: 120,
+            totalChapters: 20,
+            persistImmediately: true
+        )
+        store.updateCatalogMeta(for: recentBook, totalChapters: 25, latestTitle: "第25章 大捷")
+        XCTAssertEqual(store.entry(for: recentBook)?.unreadUpdateCount, 5)
+        store.recordReadingDuration(for: recentBook, seconds: 125)
+        XCTAssertGreaterThanOrEqual(store.entry(for: recentBook)?.readingSeconds ?? 0, 125)
+        XCTAssertEqual(BookshelfStore.formatReadingDuration(3720), "1小时2分")
+
+        // mostRecentlyReadEntry must ignore pin & title sort order and pick highest lastReadAt
+        XCTAssertEqual(store.mostRecentlyReadEntry()?.id, recentBook.id)
+
+        // Single-pass O(N) groupCounts matches expected count
+        let counts = store.groupCounts()
+        XCTAssertEqual(counts["全部"], store.entries.count)
+        XCTAssertGreaterThanOrEqual(counts["追更"] ?? 0, 1)
+
+        // removeBook must purge stale bookId from custom groups
+        store.moveBooks(ids: [oldBook.id], toGroup: "追更")
+        store.removeBook(oldBook)
+        let remainingInGroup = store.groups.first(where: { $0.name == "追更" })?.bookIds ?? []
+        XCTAssertFalse(remainingInGroup.contains(oldBook.bookId))
+
+        // WebDAV Chinese folder path must percent-encode cleanly
+        let cnURL = WebDAVClient.normalizeFolderURL(serverURL: "https://dav.jianguoyun.com/dav", folder: "我的小说备份/2027")
+        XCTAssertNotNil(cnURL)
+        XCTAssertTrue(cnURL?.absoluteString.contains("2027/") == true)
+
+        // Backup snapshot schema v2 includes bookmarks & highlights and round-trips cleanly
+        let bm = ReaderBookmark(bookKey: recentBook.id, chapterIndex: 5, chapterItemId: "c5", chapterTitle: "第6章", charOffset: 120, excerpt: "测试书签")
+        let hl = ReaderHighlightNote(bookKey: recentBook.id, chapterIndex: 5, chapterItemId: "c5", chapterTitle: "第6章", charStart: 10, charLength: 8, excerpt: "测试划线", note: "批注")
+        let snap = GlassReadBackupSnapshot(
+            bookshelfEntries: [store.entry(for: recentBook)!],
+            bookshelfGroups: [],
+            readerSettings: ReaderSettings(),
+            ttsSettings: TTSSettings(),
+            bookSources: [],
+            subscriptions: [],
+            bookmarks: [bm],
+            highlights: [hl],
+            cachePolicy: CachePolicySettings()
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let data = try enc.encode(snap)
+        let decoded = try BackupManager.decodeSnapshot(from: data)
+        XCTAssertEqual(decoded.schemaVersion, 2)
+        XCTAssertEqual(decoded.bookmarks?.count, 1)
+        XCTAssertEqual(decoded.highlights?.count, 1)
+        XCTAssertTrue(decoded.summaryText.contains("书签 1 条"))
+        XCTAssertTrue(decoded.summaryText.contains("笔记 1 条"))
+    }
+
+    func testChapterLocatorExtractsChapterNumberAdaptiveCoverDurationAndWordEstimate() {
+        XCTAssertEqual(ChapterLocator.extractChapterNumber("第128章 巅峰对决"), 128)
+        XCTAssertEqual(ChapterLocator.extractChapterNumber("128. 决战之巅"), 128)
+        let targetChapters = [
+            ChapterItem(index: 0, itemId: "a", title: "第1章 开始"),
+            ChapterItem(index: 1, itemId: "b", title: "128. 换源后新标题"),
+            ChapterItem(index: 2, itemId: "c", title: "第129章 尾声")
+        ]
+        let matched = ChapterLocator.resolveInitialChapterIndex(
+            chapters: targetChapters,
+            savedItemId: "",
+            savedTitle: "第128章 原书源完全不同标题",
+            savedIndex: 0
+        )
+        XCTAssertEqual(matched, 1)
+
+        let fastDur = ReaderHostViewController.adaptiveCoverDuration(remainingDistance: 200, velocity: 2400)
+        let slowDur = ReaderHostViewController.adaptiveCoverDuration(remainingDistance: 360, velocity: 100)
+        XCTAssertGreaterThanOrEqual(fastDur, 0.14)
+        XCTAssertLessThanOrEqual(slowDur, 0.28)
+        XCTAssertLessThan(fastDur, slowDur)
+
+        let payload = ChapterContentPayload(
+            bookId: "w1",
+            itemId: "i1",
+            title: "章",
+            paragraphs: [ParagraphBlock(id: 0, text: String(repeating: "字", count: 900))]
+        )
+        let stats = ReaderHUDMetrics.chapterWordCountAndMinutes(payload: payload)
+        XCTAssertEqual(stats.words, 900)
+        XCTAssertEqual(stats.minutes, 2)
+    }
 }

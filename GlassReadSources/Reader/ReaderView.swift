@@ -25,6 +25,16 @@ public enum ReaderHUDMetrics {
         }
         return parts.joined(separator: " · ")
     }
+
+    public static func chapterWordCountAndMinutes(payload: ChapterContentPayload?) -> (words: Int, minutes: Int) {
+        guard let payload else { return (0, 0) }
+        let words = payload.paragraphs.reduce(0) { acc, block in
+            acc + block.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+        }
+        guard words > 0 else { return (0, 0) }
+        let mins = max(1, Int(ceil(Double(words) / 450.0)))
+        return (words, mins)
+    }
 }
 
 public struct ReaderView: View {
@@ -35,6 +45,7 @@ public struct ReaderView: View {
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var ttsService = TTSPlayerService.shared
     @ObservedObject private var bookmarkStore = ReaderBookmarkStore.shared
+    @ObservedObject private var highlightStore = ReaderHighlightStore.shared
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -45,6 +56,7 @@ public struct ReaderView: View {
     @State private var currentChapterIndex: Int = 0
     @State private var currentPayload: ChapterContentPayload?
     @State private var chapterCache: [Int: ChapterContentPayload] = [:]
+    @State private var purifiedScrollCache: [Int: ChapterContentPayload] = [:]
     @State private var chapterPagesCache: [Int: [ReaderPageSlice]] = [:]
     @State private var cachedItemIds: Set<String> = []
     @State private var pages: [ReaderPageSlice] = []
@@ -54,6 +66,8 @@ public struct ReaderView: View {
     @State private var safeAreaInsets: EdgeInsets = EdgeInsets()
     @State private var scrollChapterIndices: [Int] = []
     @State private var loadingScrollChapters: Set<Int> = []
+    @State private var scrollVisibleCharOffset: Int = 0
+    @State private var scrollPendingRestoreParagraphID: String?
     @State private var isSwitchingChapter = false
     @State private var savedSystemBrightness: CGFloat?
 
@@ -64,10 +78,35 @@ public struct ReaderView: View {
     @State private var cloudSyncTask: Task<Void, Never>?
     @State private var adjacentRepaginateTask: Task<Void, Never>?
     @State private var eyeRestTask: Task<Void, Never>?
+    @State private var readingDurationTask: Task<Void, Never>?
+    @State private var sessionStartedAt: Date = Date()
+    @State private var lastDurationFlushedAt: Date = Date()
     @State private var showEyeRestBanner = false
     @State private var volumeTurner = VolumeButtonPageTurner()
     @State private var lastCloudSyncHint: String = ""
     @State private var scrubbingChapterIndex: Double?
+
+    // Programmatic animated turn trigger (volume button / auto-reading)
+    @State private var programmaticTurnToken: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    @State private var programmaticTurnDelta: Int = 0
+
+    // Long-press selection, highlight & note editor
+    @State private var activeSelection: ReaderTextSelectionPayload?
+    @State private var showNoteEditorSheet: Bool = false
+    @State private var draftNoteText: String = ""
+    @State private var draftNoteColor: ReaderHighlightColor = .amber
+
+    // Auto-reading state
+    @State private var isAutoReading: Bool = false
+    @State private var isAutoReadPaused: Bool = false
+    @State private var autoReadProgress: Double = 0.0
+    @State private var autoReadTask: Task<Void, Never>?
+    @State private var autoScrollAnchorTick: Int = 0
+
+    // TTS active paragraph tracking
+    @State private var currentParagraphRanges: [ReaderParagraphCharRange] = []
+    @State private var currentTitleCharRange: NSRange = NSRange(location: 0, length: 0)
+    @State private var activeTTSSpeakingRange: NSRange?
 
     private func sheetBinding(for sheet: ReaderModalSheet) -> Binding<Bool> {
         Binding(
@@ -147,6 +186,12 @@ public struct ReaderView: View {
                         .scrollDisabled(!interactionState.allowsPageInteraction)
                         .allowsHitTesting(interactionState.allowsPageInteraction)
                 } else {
+                    let currentChapterItemId = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].itemId : ""
+                    let activeHighlights = highlightStore.highlights(
+                        for: activeBook,
+                        chapterItemId: currentChapterItemId,
+                        chapterIndex: currentChapterIndex
+                    )
                     PageTurnContainerView(
                         pages: pages,
                         currentPageIndex: currentPageIndex,
@@ -155,20 +200,28 @@ public struct ReaderView: View {
                         nextChapterFirstPage: nextChapterFirstPage,
                         settings: settingsStore.settings,
                         isInteractionLocked: !interactionState.allowsPageInteraction,
+                        chapterHighlights: activeHighlights,
+                        activeSpeakingRange: activeTTSSpeakingRange,
+                        programmaticTurnToken: programmaticTurnToken,
+                        programmaticTurnDelta: programmaticTurnDelta,
                         onPageChanged: { newIdx in
                             currentPageIndex = newIdx
+                            activeSelection = nil
                             persistReadingProgress()
                         },
                         onRequestNextChapter: {
+                            activeSelection = nil
                             Task {
                                 if let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: currentChapterIndex, in: chapters) {
                                     await switchChapter(to: nextIdx, startAtLastPage: false)
                                 } else {
+                                    stopAutoReading()
                                     showToast("已经是最后一章了")
                                 }
                             }
                         },
                         onRequestPrevChapter: {
+                            activeSelection = nil
                             Task {
                                 if let prevIdx = ReaderChapterWindowNavigator.previousReadableIndex(before: currentChapterIndex, in: chapters) {
                                     await switchChapter(to: prevIdx, startAtLastPage: true)
@@ -178,6 +231,10 @@ public struct ReaderView: View {
                             }
                         },
                         onToggleHUD: {
+                            if activeSelection != nil {
+                                withAnimation(.easeOut(duration: 0.16)) { activeSelection = nil }
+                                return
+                            }
                             withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
                                 interactionState.toggleMenuFromBody()
                             }
@@ -185,10 +242,47 @@ public struct ReaderView: View {
                         onOpenCommentURL: { url in
                             guard interactionState.allowsPageInteraction else { return }
                             interactionState.presentSheet(.comment(url))
+                        },
+                        onLongPressSelection: { selection in
+                            guard interactionState.allowsPageInteraction else { return }
+                            GlassHaptics.light()
+                            withAnimation(.snappy(duration: 0.2)) {
+                                activeSelection = selection
+                            }
                         }
                     )
                     .ignoresSafeArea()
                     .allowsHitTesting(interactionState.allowsPageInteraction)
+                }
+
+                if isAutoReading && settingsStore.settings.pageTurnMode != .scroll {
+                    VStack {
+                        GeometryReader { barGeo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(settingsStore.settings.theme.secondaryColor.opacity(0.15))
+                                Rectangle()
+                                    .fill(GlassReadPalette.accent.opacity(0.85))
+                                    .frame(width: max(0, barGeo.size.width * min(1, max(0, autoReadProgress))))
+                            }
+                        }
+                        .frame(height: 2.5)
+                        Spacer()
+                    }
+                    .ignoresSafeArea(edges: .horizontal)
+                    .allowsHitTesting(false)
+                    .zIndex(12)
+                }
+
+                if let selection = activeSelection {
+                    selectionActionOverlay(selection)
+                        .zIndex(19)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
+                if isAutoReading && interactionState.allowsPageInteraction && !ttsService.isActive {
+                    autoReadFloatingBar
+                        .zIndex(16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
                 if settingsStore.settings.warmFilterOverlayOpacity > 0 {
@@ -325,17 +419,29 @@ public struct ReaderView: View {
                 applyReaderDisplayEnvironment()
                 configureVolumeButtonPageTurner()
                 restartEyeRestTimer()
+                startReadingDurationTracker()
                 ReaderDynamicFontDownloader.shared.ensureFontAvailableIfNeeded(for: settingsStore.settings.fontStyle)
+                if ttsService.isActive && ttsService.activeBook?.id == activeBook.id {
+                    bindTTSCallbacks()
+                }
             }
             .onChange(of: systemColorScheme) { _, _ in
                 syncThemeWithSystemAppearanceIfNeeded()
             }
-            .onChange(of: ttsService.isActive) { _, _ in
+            .onChange(of: ttsService.isActive) { _, active in
                 configureVolumeButtonPageTurner()
+                if !active {
+                    activeTTSSpeakingRange = nil
+                } else {
+                    stopAutoReading()
+                }
             }
             .onChange(of: interactionState) { _, newState in
                 if !newState.showsMainMenu {
                     scrubbingChapterIndex = nil
+                }
+                if !newState.allowsPageInteraction {
+                    activeSelection = nil
                 }
                 configureVolumeButtonPageTurner()
             }
@@ -363,14 +469,16 @@ public struct ReaderView: View {
         .onDisappear {
             restoreReaderDisplayEnvironment()
             volumeTurner.stop()
+            stopAutoReading()
+            flushReadingDuration()
+            readingDurationTask?.cancel()
             eyeRestTask?.cancel()
             adjacentRepaginateTask?.cancel()
             cloudSyncTask?.cancel()
+            bookshelfStore.flushPendingPersistence()
             flushCloudProgressSyncImmediately()
-            ttsService.onChapterFinished = nil
-            if ttsService.isActive {
-                ttsService.stop()
-            }
+            ttsService.onSegmentChanged = nil
+            // Keep TTS playing in the background when user exits to bookshelf (controllable via shelf mini-bar).
         }
         .onChange(of: settingsStore.settings) { oldVal, newVal in
             if newVal.followSystemAppearance && oldVal.followSystemAppearance != newVal.followSystemAppearance {
@@ -381,18 +489,29 @@ public struct ReaderView: View {
             if oldVal.eyeRestReminderMinutes != newVal.eyeRestReminderMinutes {
                 restartEyeRestTimer()
             }
+            if oldVal.purifyContentEnabled != newVal.purifyContentEnabled
+                || oldVal.traditionalChineseEnabled != newVal.traditionalChineseEnabled {
+                purifiedScrollCache.removeAll()
+            }
             if oldVal.pageTurnMode != .scroll && newVal.pageTurnMode == .scroll {
                 ensureScrollStreamSeeded(around: currentChapterIndex)
             }
-            repaginatePreservingOffset()
+            // Only repaginate when layout/geometry/content-affecting settings actually changed.
+            // Dragging brightness, OLED dimming, warm filter, or changing theme colors costs 0 repagination.
+            if oldVal.paginationSignature != newVal.paginationSignature {
+                repaginatePreservingOffset()
+            }
         }
         .sheet(isPresented: sheetBinding(for: .catalog)) {
             ReaderCatalogSheet(
                 bookTitle: activeBook.cleanDisplayName,
+                bookSource: activeBook.source,
+                bookId: activeBook.bookId,
                 chapters: chapters,
                 currentChapterIndex: currentChapterIndex,
                 cachedItemIds: cachedItemIds,
                 bookmarks: bookmarkStore.bookmarks(for: activeBook),
+                highlights: highlightStore.highlights(for: activeBook),
                 onSelectChapter: { targetIdx in
                     interactionState.finishNavigationToReading()
                     Task { await switchChapter(to: targetIdx, startAtLastPage: false) }
@@ -411,9 +530,34 @@ public struct ReaderView: View {
                 },
                 onDeleteBookmark: { bm in
                     bookmarkStore.remove(bm)
+                },
+                onSelectHighlight: { hl in
+                    interactionState.finishNavigationToReading()
+                    Task {
+                        let resolved = ChapterLocator.resolveInitialChapterIndex(
+                            chapters: chapters,
+                            savedItemId: hl.chapterItemId,
+                            savedTitle: hl.chapterTitle,
+                            savedIndex: hl.chapterIndex
+                        )
+                        await loadChapter(at: resolved, targetCharOffset: hl.charStart, startAtLastPage: false)
+                    }
+                },
+                onDeleteHighlight: { hl in
+                    highlightStore.remove(hl)
+                },
+                onSelectSearchHit: { hit in
+                    interactionState.finishNavigationToReading()
+                    Task {
+                        await loadChapter(at: hit.chapterIndex, targetCharOffset: hit.charOffset, startAtLastPage: false)
+                    }
                 }
             )
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showNoteEditorSheet) {
+            noteEditorSheetView
+                .presentationDetents([.medium])
         }
         .sheet(isPresented: sheetBinding(for: .moreSettings)) {
             ReaderMoreSettingsSheet(settingsStore: settingsStore)
@@ -471,81 +615,149 @@ public struct ReaderView: View {
         let titleFont = Font(settingsStore.settings.fontStyle.uiFont(size: clampedSize + 5, weight: .semibold))
         let bodyFont = Font(settingsStore.settings.fontStyle.uiFont(size: clampedSize, weight: .regular))
         let renderedIndices = scrollChapterIndices.isEmpty ? [currentChapterIndex] : scrollChapterIndices
+        let currentTitle = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].title : activeBook.cleanDisplayName
+        let overallPct = ReaderHUDMetrics.progressPercent(chapterIndex: currentChapterIndex, totalChapters: chapters.count)
+        let stats = ReaderHUDMetrics.chapterWordCountAndMinutes(payload: currentPayload)
 
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if let firstIdx = renderedIndices.first,
-                   let prevIdx = ReaderChapterWindowNavigator.previousReadableIndex(before: firstIdx, in: chapters) {
-                    Button {
-                        Task { await prependPreviousScrollChapter(prevIdx) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if loadingScrollChapters.contains(prevIdx) {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.up.circle")
-                            }
-                            Text("加载上一章 · \(chapters[prevIdx].title)")
-                                .lineLimit(1)
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(settingsStore.settings.theme.secondaryColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(loadingScrollChapters.contains(prevIdx))
-                }
-
-                ForEach(renderedIndices, id: \.self) { chIdx in
-                    scrollChapterSection(
-                        chapterIndex: chIdx,
-                        titleFont: titleFont,
-                        bodyFont: bodyFont,
-                        clampedSize: clampedSize
-                    )
-                }
-
-                if let lastIdx = renderedIndices.last {
-                    if let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: lastIdx, in: chapters) {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(settingsStore.settings.theme.accentColor)
-                            Text("正在无缝加载下一章：\(chapters[nextIdx].title)")
-                                .font(.caption)
+        return ZStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let firstIdx = renderedIndices.first,
+                           let prevIdx = ReaderChapterWindowNavigator.previousReadableIndex(before: firstIdx, in: chapters) {
+                            Button {
+                                Task { await prependPreviousScrollChapter(prevIdx) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if loadingScrollChapters.contains(prevIdx) {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "arrow.up.circle")
+                                    }
+                                    Text("加载上一章 · \(chapters[prevIdx].title)")
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(settingsStore.settings.theme.secondaryColor)
-                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(loadingScrollChapters.contains(prevIdx))
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .onAppear {
-                            Task { await appendNextScrollChapterIfNeeded(after: lastIdx) }
+
+                        ForEach(renderedIndices, id: \.self) { chIdx in
+                            scrollChapterSection(
+                                chapterIndex: chIdx,
+                                titleFont: titleFont,
+                                bodyFont: bodyFont,
+                                clampedSize: clampedSize
+                            )
                         }
-                    } else {
-                        Text("— 已读完全书最新章节 —")
-                            .font(.caption)
-                            .foregroundStyle(settingsStore.settings.theme.secondaryColor)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 36)
+
+                        if let lastIdx = renderedIndices.last {
+                            if let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: lastIdx, in: chapters) {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(settingsStore.settings.theme.accentColor)
+                                    Text("正在无缝加载下一章：\(chapters[nextIdx].title)")
+                                        .font(.caption)
+                                        .foregroundStyle(settingsStore.settings.theme.secondaryColor)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 28)
+                                .onAppear {
+                                    Task { await appendNextScrollChapterIfNeeded(after: lastIdx) }
+                                }
+                            } else {
+                                Text("— 已读完全书最新章节 —")
+                                    .font(.caption)
+                                    .foregroundStyle(settingsStore.settings.theme.secondaryColor)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 36)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, settingsStore.settings.horizontalMargin)
+                    .padding(.top, 34)
+                    .padding(.bottom, 54)
+                }
+                .onChange(of: scrollPendingRestoreParagraphID) { _, targetID in
+                    guard let targetID else { return }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(targetID, anchor: .top)
+                        scrollPendingRestoreParagraphID = nil
+                    }
+                }
+                .onChange(of: autoScrollAnchorTick) { _, _ in
+                    guard isAutoReading, !isAutoReadPaused, settingsStore.settings.pageTurnMode == .scroll else { return }
+                    if let nextID = nextScrollParagraphAnchorID() {
+                        withAnimation(.linear(duration: 1.4)) {
+                            proxy.scrollTo(nextID, anchor: .center)
+                        }
                     }
                 }
             }
-            .padding(.horizontal, settingsStore.settings.horizontalMargin)
-            .padding(.top, 20)
-            .padding(.bottom, 44)
-        }
-        .simultaneousGesture(
-            SpatialTapGesture()
-                .onEnded { value in
-                    guard interactionState.allowsPageInteraction else { return }
-                    guard ReaderInteractionState.shouldToggleMenuForScrollTap(at: value.location, in: viewportSize) else {
-                        return
+            .simultaneousGesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard interactionState.allowsPageInteraction else { return }
+                        guard ReaderInteractionState.shouldToggleMenuForScrollTap(at: value.location, in: viewportSize) else {
+                            return
+                        }
+                        withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
+                            interactionState.toggleMenuFromBody()
+                        }
                     }
-                    withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
-                        interactionState.toggleMenuFromBody()
+            )
+
+            // Lightweight sticky header & footer for scroll mode (matches paginated chrome)
+            VStack(spacing: 0) {
+                HStack {
+                    Text(currentTitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(settingsStore.settings.theme.secondaryColor)
+                        .lineLimit(1)
+                    Spacer()
+                    if stats.words > 0 {
+                        Text("\(stats.words)字 · 约\(stats.minutes)分")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(settingsStore.settings.theme.secondaryColor.opacity(0.85))
                     }
                 }
+                .padding(.horizontal, settingsStore.settings.horizontalMargin)
+                .padding(.vertical, 4)
+                .background(settingsStore.settings.theme.backgroundColor.opacity(0.92))
+
+                Spacer()
+
+                HStack {
+                    Text(chapters.isEmpty ? "" : "第 \(currentChapterIndex + 1)/\(chapters.count) 章 · 全书 \(overallPct)%")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(settingsStore.settings.theme.secondaryColor)
+                    Spacer()
+                    Text(Date.now.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(settingsStore.settings.theme.secondaryColor)
+                }
+                .padding(.horizontal, settingsStore.settings.horizontalMargin)
+                .padding(.vertical, 4)
+                .background(settingsStore.settings.theme.backgroundColor.opacity(0.92))
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func purifiedPayloadForScroll(chapterIndex chIdx: Int, rawPayload: ChapterContentPayload) -> ChapterContentPayload {
+        if let cached = purifiedScrollCache[chIdx] {
+            return cached
+        }
+        return ReaderContentPurifier.purify(
+            payload: rawPayload,
+            purifyEnabled: settingsStore.settings.purifyContentEnabled,
+            traditionalChinese: settingsStore.settings.traditionalChineseEnabled
         )
     }
 
@@ -557,28 +769,65 @@ public struct ReaderView: View {
         clampedSize: CGFloat
     ) -> some View {
         if let rawPayload = chapterCache[chIdx] ?? (chIdx == currentChapterIndex ? currentPayload : nil) {
-            let payload = ReaderContentPurifier.purify(
-                payload: rawPayload,
-                purifyEnabled: settingsStore.settings.purifyContentEnabled,
-                traditionalChinese: settingsStore.settings.traditionalChineseEnabled
-            )
+            let payload = purifiedPayloadForScroll(chapterIndex: chIdx, rawPayload: rawPayload)
             VStack(alignment: .leading, spacing: settingsStore.settings.paragraphSpacing) {
                 Text(payload.title)
                     .font(titleFont)
                     .foregroundStyle(settingsStore.settings.theme.textColor)
                     .padding(.top, 16)
                     .padding(.bottom, 6)
+                    .id("scroll-\(chIdx)-title")
                     .onAppear {
+                        if purifiedScrollCache[chIdx] == nil {
+                            purifiedScrollCache[chIdx] = payload
+                        }
                         markScrollChapterActive(chIdx, payload: payload)
                     }
 
-                ForEach(payload.paragraphs) { block in
+                ForEach(Array(payload.paragraphs.enumerated()), id: \.offset) { pIdx, block in
+                    let paraID = "scroll-\(chIdx)-p-\(pIdx)"
                     VStack(alignment: .leading, spacing: 6) {
                         if !block.text.isEmpty {
                             Text((settingsStore.settings.firstLineIndent ? "　　" : "") + block.text)
                                 .font(bodyFont)
                                 .lineSpacing(settingsStore.settings.lineSpacing)
                                 .foregroundStyle(settingsStore.settings.theme.textColor)
+                                .textSelection(.enabled)
+                                .contextMenu {
+                                    Button {
+                                        UIPasteboard.general.string = block.text
+                                        showToast("已复制段落")
+                                    } label: {
+                                        Label("复制段落", systemImage: "doc.on.doc")
+                                    }
+                                    Button {
+                                        let offset = approxCharOffsetForScrollParagraph(pIdx, in: payload)
+                                        let itemId = chapters.indices.contains(chIdx) ? chapters[chIdx].itemId : ""
+                                        _ = highlightStore.addHighlight(
+                                            book: activeBook,
+                                            chapterIndex: chIdx,
+                                            chapterItemId: itemId,
+                                            chapterTitle: payload.title,
+                                            charStart: offset,
+                                            charLength: block.text.utf16.count,
+                                            excerpt: block.text,
+                                            color: .amber
+                                        )
+                                        showToast("已划线收藏")
+                                    } label: {
+                                        Label("划线收藏", systemImage: "highlighter")
+                                    }
+                                    Button {
+                                        startTTSFromParagraphIndex(pIdx, payload: payload)
+                                    } label: {
+                                        Label("从此段开始听书", systemImage: "headphones")
+                                    }
+                                }
+                                .onAppear {
+                                    if chIdx == currentChapterIndex {
+                                        scrollVisibleCharOffset = approxCharOffsetForScrollParagraph(pIdx, in: payload)
+                                    }
+                                }
                         }
 
                         if settingsStore.settings.showParagraphComments, block.commentCount > 0,
@@ -601,6 +850,7 @@ public struct ReaderView: View {
                                 .foregroundStyle(settingsStore.settings.theme.secondaryColor)
                         }
                     }
+                    .id(paraID)
                 }
 
                 if settingsStore.settings.showChapterReview,
@@ -751,10 +1001,13 @@ public struct ReaderView: View {
                         interactionState.presentSheet(.catalog)
                     } label: {
                         let chapterTitle = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].title : nil
+                        let stats = ReaderHUDMetrics.chapterWordCountAndMinutes(payload: currentPayload)
+                        let statsHint = stats.words > 0 ? "\(stats.words)字 · 约\(stats.minutes)分" : ""
+                        let effectiveSyncHint = !lastCloudSyncHint.isEmpty ? lastCloudSyncHint : statsHint
                         let subtitle = ReaderHUDMetrics.compactSubtitle(
                             source: activeBook.source,
                             chapterTitle: chapterTitle,
-                            syncHint: lastCloudSyncHint
+                            syncHint: effectiveSyncHint
                         )
                         VStack(alignment: .leading, spacing: 1.5) {
                             Text(activeBook.cleanDisplayName)
@@ -810,6 +1063,27 @@ public struct ReaderView: View {
                                         .foregroundStyle(GlassReadPalette.emerald)
                                 }
                                 Text(downloadManager.isDownloading(activeBook) ? "缓存中" : "缓存")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
+
+                        Button {
+                            GlassHaptics.light()
+                            toggleAutoReading()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isAutoReading ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isAutoReading ? GlassReadPalette.emerald : settingsStore.settings.theme.accentColor)
+                                Text(isAutoReading ? "停自动" : "自动读")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -1152,44 +1426,485 @@ public struct ReaderView: View {
         }
     }
 
-    private func toggleTTSReading() {
-        if ttsService.isActive {
-            ttsService.stop()
-            showToast("已退出听书")
+    // MARK: - Selection, Highlights, Auto-Read & Reading Timer
+
+    private func selectionActionOverlay(_ selection: ReaderTextSelectionPayload) -> some View {
+        let placeNearTop = selection.anchorNormalizedY > 0.55
+        return ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.16)) { activeSelection = nil }
+                }
+                .ignoresSafeArea()
+
+            VStack {
+                if !placeNearTop { Spacer() }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(selection.selectedText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+
+                    HStack(spacing: 10) {
+                        ForEach(ReaderHighlightColor.allCases) { color in
+                            Button {
+                                GlassHaptics.light()
+                                saveSelectionHighlight(selection, color: color, note: "")
+                            } label: {
+                                Circle()
+                                    .fill(Color(uiColor: color.uiColor))
+                                    .frame(width: 24, height: 24)
+                                    .overlay(Circle().strokeBorder(.white.opacity(0.65), lineWidth: 1.5))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("划线：\(color.displayName)")
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            GlassHaptics.light()
+                            draftNoteText = ""
+                            draftNoteColor = .amber
+                            showNoteEditorSheet = true
+                        } label: {
+                            Label("笔记", systemImage: "square.and.pencil")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            GlassHaptics.light()
+                            UIPasteboard.general.string = selection.selectedText
+                            activeSelection = nil
+                            showToast("已复制选中句子")
+                        } label: {
+                            Label("复制", systemImage: "doc.on.doc")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            GlassHaptics.light()
+                            let offset = selection.charStart
+                            activeSelection = nil
+                            startTTSFromCharOffset(offset)
+                        } label: {
+                            Image(systemName: "headphones")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("从此段听书")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 16)
+                .padding(placeNearTop ? .top : .bottom, placeNearTop ? max(56, safeAreaInsets.top + 12) : max(26, safeAreaInsets.bottom + 14))
+
+                if placeNearTop { Spacer() }
+            }
+        }
+    }
+
+    private var noteEditorSheetView: some View {
+        NavigationStack {
+            Form {
+                if let sel = activeSelection {
+                    Section("摘录原文") {
+                        Text(sel.selectedText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("划线颜色") {
+                    HStack(spacing: 14) {
+                        ForEach(ReaderHighlightColor.allCases) { color in
+                            Button {
+                                draftNoteColor = color
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color(uiColor: color.uiColor))
+                                        .frame(width: 16, height: 16)
+                                    Text(color.displayName)
+                                        .font(.caption)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(draftNoteColor == color ? Color.accentColor.opacity(0.16) : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Section("我的想法") {
+                    TextField("写下读到这里的想法或批注...", text: $draftNoteText, axis: .vertical)
+                        .lineLimit(3...6)
+                }
+            }
+            .navigationTitle("添加划线笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { showNoteEditorSheet = false }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") {
+                        if let sel = activeSelection {
+                            saveSelectionHighlight(sel, color: draftNoteColor, note: draftNoteText)
+                        }
+                        showNoteEditorSheet = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    private func saveSelectionHighlight(_ selection: ReaderTextSelectionPayload, color: ReaderHighlightColor, note: String) {
+        let itemId = chapters.indices.contains(selection.chapterIndex) ? chapters[selection.chapterIndex].itemId : ""
+        let title = chapters.indices.contains(selection.chapterIndex) ? chapters[selection.chapterIndex].title : (currentPayload?.title ?? "")
+        _ = highlightStore.addHighlight(
+            book: activeBook,
+            chapterIndex: selection.chapterIndex,
+            chapterItemId: itemId,
+            chapterTitle: title,
+            charStart: selection.charStart,
+            charLength: selection.charLength,
+            excerpt: selection.selectedText,
+            note: note,
+            color: color
+        )
+        withAnimation(.easeOut(duration: 0.16)) { activeSelection = nil }
+        showToast(note.isEmpty ? "已添加「\(color.displayName)」划线" : "已保存划线与想法")
+    }
+
+    private var autoReadFloatingBar: some View {
+        let isScroll = settingsStore.settings.pageTurnMode == .scroll
+        let speedLabel = isScroll
+            ? "\(Int(settingsStore.settings.autoScrollPointsPerSecond)) pt/s"
+            : "\(Int(settingsStore.settings.autoTurnIntervalSeconds))秒/页"
+        return VStack {
+            Spacer()
+            HStack(spacing: 12) {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(GlassReadPalette.emerald)
+                Text("自动阅读 · \(speedLabel)")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    GlassHaptics.selection()
+                    adjustAutoReadSpeed(faster: false)
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .font(.body)
+                }
+                Button {
+                    GlassHaptics.light()
+                    isAutoReadPaused.toggle()
+                } label: {
+                    Image(systemName: isAutoReadPaused ? "play.circle.fill" : "pause.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(GlassReadPalette.accent)
+                }
+                Button {
+                    GlassHaptics.selection()
+                    adjustAutoReadSpeed(faster: true)
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.body)
+                }
+                Button {
+                    GlassHaptics.light()
+                    stopAutoReading()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .font(.body)
+                }
+            }
+            .buttonStyle(GlassReadPressButtonStyle())
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .glassEffect(.regular, in: .capsule)
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func toggleAutoReading() {
+        if isAutoReading {
+            stopAutoReading()
+            showToast("已关闭自动阅读")
             return
         }
+        if ttsService.isActive {
+            ttsService.stop()
+        }
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+            interactionState.finishNavigationToReading()
+        }
+        isAutoReading = true
+        isAutoReadPaused = false
+        autoReadProgress = 0
+        startAutoReadingLoop()
+        showToast("已开启自动阅读")
+    }
+
+    private func stopAutoReading() {
+        autoReadTask?.cancel()
+        autoReadTask = nil
+        isAutoReading = false
+        isAutoReadPaused = false
+        autoReadProgress = 0
+    }
+
+    private func adjustAutoReadSpeed(faster: Bool) {
+        if settingsStore.settings.pageTurnMode == .scroll {
+            let delta: Double = faster ? 10 : -10
+            settingsStore.settings.autoScrollPointsPerSecond = min(160, max(15, settingsStore.settings.autoScrollPointsPerSecond + delta))
+        } else {
+            let delta: Double = faster ? -1 : 1
+            settingsStore.settings.autoTurnIntervalSeconds = min(30, max(2, settingsStore.settings.autoTurnIntervalSeconds + delta))
+        }
+    }
+
+    private func startAutoReadingLoop() {
+        autoReadTask?.cancel()
+        autoReadTask = Task { @MainActor in
+            let tickMs: Double = 100
+            var elapsed: Double = 0
+            while !Task.isCancelled && isAutoReading {
+                try? await Task.sleep(for: .milliseconds(Int(tickMs)))
+                guard !Task.isCancelled, isAutoReading else { break }
+                if isAutoReadPaused || !interactionState.allowsPageInteraction || isLoading || isSwitchingChapter {
+                    continue
+                }
+                if settingsStore.settings.pageTurnMode == .scroll {
+                    let intervalSec = max(0.7, 90.0 / max(15.0, settingsStore.settings.autoScrollPointsPerSecond))
+                    elapsed += tickMs / 1000.0
+                    if elapsed >= intervalSec {
+                        elapsed = 0
+                        autoScrollAnchorTick &+= 1
+                    }
+                } else {
+                    let targetSec = max(2.0, settingsStore.settings.autoTurnIntervalSeconds)
+                    elapsed += tickMs / 1000.0
+                    autoReadProgress = min(1.0, elapsed / targetSec)
+                    if elapsed >= targetSec {
+                        elapsed = 0
+                        autoReadProgress = 0
+                        triggerAnimatedPageTurn(delta: 1)
+                    }
+                }
+            }
+        }
+    }
+
+    private func nextScrollParagraphAnchorID() -> String? {
+        guard let rawPayload = chapterCache[currentChapterIndex] ?? currentPayload else { return nil }
+        let payload = purifiedPayloadForScroll(chapterIndex: currentChapterIndex, rawPayload: rawPayload)
+        guard !payload.paragraphs.isEmpty else { return nil }
+        var acc = 0
+        var currentIdx = 0
+        for (i, block) in payload.paragraphs.enumerated() {
+            if acc >= scrollVisibleCharOffset {
+                currentIdx = i
+                break
+            }
+            acc += block.text.utf16.count + 1
+            currentIdx = i
+        }
+        let nextIdx = min(payload.paragraphs.count - 1, currentIdx + 1)
+        scrollVisibleCharOffset = approxCharOffsetForScrollParagraph(nextIdx, in: payload)
+        return "scroll-\(currentChapterIndex)-p-\(nextIdx)"
+    }
+
+    private func approxCharOffsetForScrollParagraph(_ paragraphIndex: Int, in payload: ChapterContentPayload) -> Int {
+        var total = payload.title.utf16.count + 1
+        for i in 0..<min(paragraphIndex, payload.paragraphs.count) {
+            total += payload.paragraphs[i].text.utf16.count + 1
+        }
+        return total
+    }
+
+    private func startReadingDurationTracker() {
+        sessionStartedAt = Date()
+        lastDurationFlushedAt = Date()
+        readingDurationTask?.cancel()
+        readingDurationTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                flushReadingDuration()
+            }
+        }
+    }
+
+    private func flushReadingDuration() {
+        let now = Date()
+        let delta = Int(now.timeIntervalSince(lastDurationFlushedAt))
+        guard delta >= 5 else { return }
+        lastDurationFlushedAt = now
+        bookshelfStore.recordReadingDuration(for: activeBook, seconds: delta)
+    }
+
+    private func rebuildParagraphRanges(for payload: ChapterContentPayload) {
+        let built = TextPaginationEngine.buildChapterAttributedTextWithRanges(
+            payload: payload,
+            settings: settingsStore.settings
+        )
+        currentTitleCharRange = built.titleRange
+        currentParagraphRanges = built.paragraphRanges
+    }
+
+    private func resolveStartTTSSegmentIndex(forCharOffset charOffset: Int, payload: ChapterContentPayload) -> Int {
+        let includeTitle = ttsService.settings.readChapterTitle
+        if charOffset <= currentTitleCharRange.length + 1 {
+            return 0
+        }
+        let effective = ReaderContentPurifier.purify(
+            payload: payload,
+            purifyEnabled: settingsStore.settings.purifyContentEnabled,
+            traditionalChinese: settingsStore.settings.traditionalChineseEnabled
+        )
+        let speakable = HttpTTSRequestBuilder.buildSpeakableSegments(
+            chapterTitle: effective.title,
+            paragraphs: effective.paragraphs,
+            includeTitle: includeTitle
+        )
+        let targetRange = currentParagraphRanges.first(where: { $0.charLocation + $0.charLength > charOffset })
+            ?? currentParagraphRanges.last
+        guard let targetRange else { return 0 }
+        let targetText = targetRange.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matchedIdx = speakable.firstIndex(where: { $0 == targetText }) {
+            return matchedIdx
+        }
+        return min(max(0, targetRange.paragraphIndex + (includeTitle ? 1 : 0)), max(0, speakable.count - 1))
+    }
+
+    private func syncTTSHighlightAndPage(segmentIndex: Int) {
+        guard ttsService.isActive,
+              ttsService.activeBook?.id == activeBook.id,
+              let currentText = ttsService.currentSegmentText() else {
+            activeTTSSpeakingRange = nil
+            return
+        }
+        let targetRange: NSRange?
+        if ttsService.settings.readChapterTitle && segmentIndex == 0 {
+            targetRange = currentTitleCharRange.length > 0 ? currentTitleCharRange : nil
+        } else if let matched = currentParagraphRanges.first(where: {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == currentText
+        }) {
+            targetRange = matched.nsRange
+        } else {
+            let pIdx = max(0, segmentIndex - (ttsService.settings.readChapterTitle ? 1 : 0))
+            targetRange = currentParagraphRanges.indices.contains(pIdx) ? currentParagraphRanges[pIdx].nsRange : nil
+        }
+        activeTTSSpeakingRange = targetRange
+
+        if let targetRange, settingsStore.settings.pageTurnMode != .scroll, !pages.isEmpty {
+            let targetPage = TextPaginationEngine.pageIndex(forCharOffset: targetRange.location, in: pages)
+            if targetPage != currentPageIndex && interactionState.allowsPageInteraction {
+                currentPageIndex = targetPage
+                persistReadingProgress()
+            }
+        }
+    }
+
+    private func bindTTSCallbacks() {
+        ttsService.onSegmentChanged = { segIdx, _ in
+            syncTTSHighlightAndPage(segmentIndex: segIdx)
+        }
+        ttsService.onChapterFinished = {
+            Task { @MainActor in
+                guard let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: currentChapterIndex, in: chapters) else {
+                    ttsService.stop()
+                    activeTTSSpeakingRange = nil
+                    showToast("全书已朗读完毕")
+                    return
+                }
+                let previousItemId = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].itemId : ""
+                await switchChapter(to: nextIdx, startAtLastPage: false)
+                // Guard against infinite loop if next chapter failed to load and currentPayload remained on old chapter.
+                guard currentChapterIndex == nextIdx,
+                      let nextPayload = currentPayload,
+                      nextPayload.itemId != previousItemId,
+                      ttsService.isActive else {
+                    ttsService.stop()
+                    activeTTSSpeakingRange = nil
+                    showToast("下一章加载失败，已停止自动连播")
+                    return
+                }
+                let effective = ReaderContentPurifier.purify(
+                    payload: nextPayload,
+                    purifyEnabled: settingsStore.settings.purifyContentEnabled,
+                    traditionalChinese: settingsStore.settings.traditionalChineseEnabled
+                )
+                rebuildParagraphRanges(for: nextPayload)
+                ttsService.start(
+                    bookTitle: activeBook.cleanDisplayName,
+                    chapterTitle: effective.title,
+                    paragraphs: effective.paragraphs,
+                    startIndex: 0,
+                    book: activeBook,
+                    chapterIndex: nextIdx
+                )
+            }
+        }
+    }
+
+    private func startTTSFromCharOffset(_ charOffset: Int) {
         guard let payload = currentPayload else {
             showToast("章节尚未加载完成")
             return
         }
-        ttsService.onChapterFinished = {
-            Task { @MainActor in
-                let nextIdx = currentChapterIndex + 1
-                if chapters.indices.contains(nextIdx) {
-                    await switchChapter(to: nextIdx, startAtLastPage: false)
-                    if let nextPayload = currentPayload, ttsService.isActive {
-                        ttsService.start(
-                            bookTitle: activeBook.cleanDisplayName,
-                            chapterTitle: nextPayload.title,
-                            paragraphs: nextPayload.paragraphs,
-                            startIndex: 0
-                        )
-                    }
-                } else {
-                    ttsService.stop()
-                    showToast("全书已朗读完毕")
-                }
-            }
-        }
+        stopAutoReading()
+        rebuildParagraphRanges(for: payload)
+        let effective = ReaderContentPurifier.purify(
+            payload: payload,
+            purifyEnabled: settingsStore.settings.purifyContentEnabled,
+            traditionalChinese: settingsStore.settings.traditionalChineseEnabled
+        )
+        let startSeg = resolveStartTTSSegmentIndex(forCharOffset: charOffset, payload: payload)
+        bindTTSCallbacks()
         withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
             interactionState.finishNavigationToReading()
         }
         ttsService.start(
             bookTitle: activeBook.cleanDisplayName,
-            chapterTitle: payload.title,
-            paragraphs: payload.paragraphs,
-            startIndex: 0
+            chapterTitle: effective.title,
+            paragraphs: effective.paragraphs,
+            startIndex: startSeg,
+            book: activeBook,
+            chapterIndex: currentChapterIndex
         )
+    }
+
+    private func startTTSFromParagraphIndex(_ paragraphIndex: Int, payload: ChapterContentPayload) {
+        let offset = approxCharOffsetForScrollParagraph(paragraphIndex, in: payload)
+        startTTSFromCharOffset(offset)
+    }
+
+    private func toggleTTSReading() {
+        if ttsService.isActive {
+            ttsService.stop()
+            activeTTSSpeakingRange = nil
+            showToast("已退出听书")
+            return
+        }
+        startTTSFromCharOffset(currentCharOffset)
     }
 
     private func startOfflineDownload(maxCount: Int?) {
@@ -1223,6 +1938,7 @@ public struct ReaderView: View {
             interactionState.finishNavigationToReading()
         }
         chapterCache.removeValue(forKey: idx)
+        purifiedScrollCache.removeValue(forKey: idx)
         chapterPagesCache.removeValue(forKey: idx)
         cachedItemIds.remove(itemId)
         showToast("正在重新拉取本章...")
@@ -1260,11 +1976,77 @@ public struct ReaderView: View {
     private func loadInitial() async {
         isLoading = true
         errorMessage = nil
+        bookshelfStore.clearUnreadUpdates(for: activeBook)
         let savedEntry = bookshelfStore.entry(for: activeBook)
         let savedChapter = savedEntry?.chapterIndex ?? 0
         let savedItemId = savedEntry?.chapterItemId ?? ""
         let savedTitle = savedEntry?.chapterTitle ?? ""
         let savedOffset = savedEntry?.charOffset ?? 0
+
+        // Cache-First instant open: if local catalog exists, render immediately and refresh catalog silently.
+        if let localCatalog = await OfflineChapterCache.shared.loadCatalog(
+            source: activeBook.source,
+            bookId: activeBook.bookId,
+            maxAgeMinutes: nil
+        ), !localCatalog.isEmpty {
+            chapters = localCatalog
+            cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
+                source: activeBook.source,
+                bookId: activeBook.bookId,
+                candidates: localCatalog
+            )
+            let targetIndex = ChapterLocator.resolveInitialChapterIndex(
+                chapters: localCatalog,
+                savedItemId: savedItemId,
+                savedTitle: savedTitle,
+                savedIndex: savedChapter
+            )
+            await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
+
+            // Silent background catalog refresh when TTL expired or to detect new chapters.
+            let freshEnough = await OfflineChapterCache.shared.loadCatalog(
+                source: activeBook.source,
+                bookId: activeBook.bookId,
+                maxAgeMinutes: 30
+            ) != nil
+            if !freshEnough {
+                let targetBook = activeBook
+                let acc = configStore.account
+                Task { @MainActor in
+                    guard let (remoteList, usedHost) = try? await DahuilangClient.shared.fetchCatalog(
+                        bookId: targetBook.bookId,
+                        source: targetBook.source,
+                        tab: targetBook.tab,
+                        host: acc.effectiveHost,
+                        token: acc.qtToken,
+                        deviceId: acc.deviceId
+                    ), !remoteList.isEmpty else { return }
+                    if usedHost != acc.currentHost {
+                        configStore.updateHost(usedHost)
+                    }
+                    await OfflineChapterCache.shared.saveCatalog(remoteList, source: targetBook.source, bookId: targetBook.bookId)
+                    guard activeBook.id == targetBook.id else { return }
+                    let oldCount = chapters.count
+                    if remoteList.count != oldCount {
+                        chapters = remoteList
+                        cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
+                            source: targetBook.source,
+                            bookId: targetBook.bookId,
+                            candidates: remoteList
+                        )
+                        bookshelfStore.updateCatalogMeta(
+                            for: targetBook,
+                            totalChapters: remoteList.count,
+                            latestTitle: remoteList.last?.title ?? ""
+                        )
+                        if remoteList.count > oldCount {
+                            showToast("目录已更新：新增 \(remoteList.count - oldCount) 章")
+                        }
+                    }
+                }
+            }
+            return
+        }
 
         do {
             let acc = configStore.account
@@ -1281,6 +2063,11 @@ public struct ReaderView: View {
             }
             chapters = list
             await OfflineChapterCache.shared.saveCatalog(list, source: activeBook.source, bookId: activeBook.bookId)
+            bookshelfStore.updateCatalogMeta(
+                for: activeBook,
+                totalChapters: list.count,
+                latestTitle: list.last?.title ?? ""
+            )
             cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
                 source: activeBook.source,
                 bookId: activeBook.bookId,
@@ -1299,26 +2086,8 @@ public struct ReaderView: View {
             )
             await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
         } catch {
-            if let offlineCatalog = await OfflineChapterCache.shared.loadCatalog(source: activeBook.source, bookId: activeBook.bookId),
-               !offlineCatalog.isEmpty {
-                chapters = offlineCatalog
-                cachedItemIds = await OfflineChapterCache.shared.cachedItemIds(
-                    source: activeBook.source,
-                    bookId: activeBook.bookId,
-                    candidates: offlineCatalog
-                )
-                let targetIndex = ChapterLocator.resolveInitialChapterIndex(
-                    chapters: offlineCatalog,
-                    savedItemId: savedItemId,
-                    savedTitle: savedTitle,
-                    savedIndex: savedChapter
-                )
-                showToast("网络不可用，已切至本地离线目录")
-                await loadChapter(at: targetIndex, targetCharOffset: savedOffset, startAtLastPage: false)
-            } else {
-                errorMessage = error.localizedDescription
-                isLoading = false
-            }
+            errorMessage = error.localizedDescription
+            isLoading = false
         }
     }
 
@@ -1359,7 +2128,9 @@ public struct ReaderView: View {
             )
             activeBook = newBook
             chapters = newChapters
+            await OfflineChapterCache.shared.saveCatalog(newChapters, source: newBook.source, bookId: newBook.bookId)
             chapterCache.removeAll()
+            purifiedScrollCache.removeAll()
             chapterPagesCache.removeAll()
             scrollChapterIndices = []
             let targetChapter = newChapters[targetIndex]
@@ -1418,9 +2189,11 @@ public struct ReaderView: View {
            !cachedPages.isEmpty {
             currentChapterIndex = resolved
             currentPayload = cachedPayload
+            rebuildParagraphRanges(for: cachedPayload)
             paginationRevision = cachedPages.first?.paginationRevision ?? UUID()
             pages = cachedPages
             currentPageIndex = startAtLastPage ? max(0, cachedPages.count - 1) : 0
+            scrollVisibleCharOffset = 0
             isLoading = false
             errorMessage = nil
             ensureScrollStreamSeeded(around: resolved)
@@ -1466,13 +2239,16 @@ public struct ReaderView: View {
         do {
             let payload = try await fetchPayloadIfNeeded(at: index, forceRefresh: forceRefresh)
             currentPayload = payload
+            rebuildParagraphRanges(for: payload)
             let revision = UUID()
-            let paginated = TextPaginationEngine.paginate(
+            let paginated = await TextPaginationEngine.paginateAsync(
                 payload: payload,
                 chapterIndex: index,
                 metrics: currentLayoutMetrics,
                 settings: settingsStore.settings,
-                revision: revision
+                revision: revision,
+                bookTitle: activeBook.cleanDisplayName,
+                totalBookChapters: chapters.count
             )
             chapterPagesCache[index] = paginated
             paginationRevision = revision
@@ -1483,6 +2259,22 @@ public struct ReaderView: View {
                 currentPageIndex = TextPaginationEngine.pageIndex(forCharOffset: targetCharOffset, in: paginated)
             } else {
                 currentPageIndex = 0
+            }
+            scrollVisibleCharOffset = targetCharOffset
+            if settingsStore.settings.pageTurnMode == .scroll && targetCharOffset > 0 {
+                let purified = purifiedPayloadForScroll(chapterIndex: index, rawPayload: payload)
+                purifiedScrollCache[index] = purified
+                var acc = purified.title.utf16.count + 1
+                var matchIdx = 0
+                for (pIdx, block) in purified.paragraphs.enumerated() {
+                    if acc >= targetCharOffset {
+                        matchIdx = pIdx
+                        break
+                    }
+                    acc += block.text.utf16.count + 1
+                    matchIdx = pIdx
+                }
+                scrollPendingRestoreParagraphID = "scroll-\(index)-p-\(matchIdx)"
             }
             isLoading = false
             ensureScrollStreamSeeded(around: index)
@@ -1522,11 +2314,13 @@ public struct ReaderView: View {
         defer { loadingScrollChapters.remove(nextIdx) }
         if let payload = try? await fetchPayloadIfNeeded(at: nextIdx) {
             if chapterPagesCache[nextIdx] == nil {
-                chapterPagesCache[nextIdx] = TextPaginationEngine.paginate(
+                chapterPagesCache[nextIdx] = await TextPaginationEngine.paginateAsync(
                     payload: payload,
                     chapterIndex: nextIdx,
                     metrics: currentLayoutMetrics,
-                    settings: settingsStore.settings
+                    settings: settingsStore.settings,
+                    bookTitle: activeBook.cleanDisplayName,
+                    totalBookChapters: chapters.count
                 )
             }
             if !scrollChapterIndices.contains(nextIdx) {
@@ -1544,11 +2338,13 @@ public struct ReaderView: View {
         defer { loadingScrollChapters.remove(prevIdx) }
         if let payload = try? await fetchPayloadIfNeeded(at: prevIdx) {
             if chapterPagesCache[prevIdx] == nil {
-                chapterPagesCache[prevIdx] = TextPaginationEngine.paginate(
+                chapterPagesCache[prevIdx] = await TextPaginationEngine.paginateAsync(
                     payload: payload,
                     chapterIndex: prevIdx,
                     metrics: currentLayoutMetrics,
-                    settings: settingsStore.settings
+                    settings: settingsStore.settings,
+                    bookTitle: activeBook.cleanDisplayName,
+                    totalBookChapters: chapters.count
                 )
             }
             if !scrollChapterIndices.contains(prevIdx) {
@@ -1560,6 +2356,7 @@ public struct ReaderView: View {
     private func pruneDistantChapterCaches(around center: Int) {
         let keepDistance = 12
         chapterCache = chapterCache.filter { abs($0.key - center) <= keepDistance }
+        purifiedScrollCache = purifiedScrollCache.filter { abs($0.key - center) <= keepDistance }
         chapterPagesCache = chapterPagesCache.filter { abs($0.key - center) <= 4 }
     }
 
@@ -1606,7 +2403,10 @@ public struct ReaderView: View {
     }
 
     private var currentCharOffset: Int {
-        pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
+        if settingsStore.settings.pageTurnMode == .scroll {
+            return scrollVisibleCharOffset
+        }
+        return pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
     }
 
     private var isCurrentPageBookmarked: Bool {
@@ -1656,29 +2456,14 @@ public struct ReaderView: View {
         }
     }
 
-    private func stepPageFromHardwareKey(delta: Int) {
+    private func triggerAnimatedPageTurn(delta: Int) {
         guard interactionState.allowsPageInteraction, !pages.isEmpty else { return }
-        let next = currentPageIndex + delta
-        if next < 0 {
-            Task {
-                if let prevIdx = ReaderChapterWindowNavigator.previousReadableIndex(before: currentChapterIndex, in: chapters) {
-                    await switchChapter(to: prevIdx, startAtLastPage: true)
-                } else {
-                    showToast("已经是第一章了")
-                }
-            }
-        } else if next >= pages.count {
-            Task {
-                if let nextIdx = ReaderChapterWindowNavigator.nextReadableIndex(after: currentChapterIndex, in: chapters) {
-                    await switchChapter(to: nextIdx, startAtLastPage: false)
-                } else {
-                    showToast("已经是最后一章了")
-                }
-            }
-        } else {
-            currentPageIndex = next
-            persistReadingProgress()
-        }
+        programmaticTurnDelta = delta
+        programmaticTurnToken = UUID()
+    }
+
+    private func stepPageFromHardwareKey(delta: Int) {
+        triggerAnimatedPageTurn(delta: delta)
     }
 
     private func restoreReaderDisplayEnvironment() {
@@ -1722,12 +2507,17 @@ public struct ReaderView: View {
         let metrics = currentLayoutMetrics
         let currentSettings = settingsStore.settings
         let revision = UUID()
+        let bookName = activeBook.cleanDisplayName
+        let totalChaps = chapters.count
+        rebuildParagraphRanges(for: payload)
         let newPages = TextPaginationEngine.paginate(
             payload: payload,
             chapterIndex: currentChapterIndex,
             metrics: metrics,
             settings: currentSettings,
-            revision: revision
+            revision: revision,
+            bookTitle: bookName,
+            totalBookChapters: totalChaps
         )
         chapterPagesCache.removeAll()
         chapterPagesCache[currentChapterIndex] = newPages
@@ -1736,7 +2526,7 @@ public struct ReaderView: View {
         pages = newPages
         currentPageIndex = TextPaginationEngine.pageIndex(forCharOffset: oldOffset, in: newPages)
 
-        // Debounce adjacent 3-chapter deck repagination so dragging font/spacing sliders stays 60/120fps smooth.
+        // Debounce and offload adjacent 3-chapter deck repagination onto a background worker thread.
         adjacentRepaginateTask?.cancel()
         let centerChapter = currentChapterIndex
         let adjacentIndices = [
@@ -1748,15 +2538,22 @@ public struct ReaderView: View {
             guard !Task.isCancelled, currentChapterIndex == centerChapter else { return }
             let latestMetrics = currentLayoutMetrics
             let latestSettings = settingsStore.settings
+            let latestTitle = activeBook.cleanDisplayName
+            let latestTotal = chapters.count
             for adjIdx in adjacentIndices {
                 if let adjPayload = chapterCache[adjIdx] {
-                    chapterPagesCache[adjIdx] = TextPaginationEngine.paginate(
+                    let slices = await TextPaginationEngine.paginateAsync(
                         payload: adjPayload,
                         chapterIndex: adjIdx,
                         metrics: latestMetrics,
                         settings: latestSettings,
-                        revision: UUID()
+                        revision: UUID(),
+                        bookTitle: latestTitle,
+                        totalBookChapters: latestTotal
                     )
+                    if !Task.isCancelled {
+                        chapterPagesCache[adjIdx] = slices
+                    }
                 }
             }
         }
@@ -1780,18 +2577,25 @@ public struct ReaderView: View {
             }
         }
 
-        // Immediate neighbors (prev & +1) paginate right away for zero-latency 3-chapter deck transitions.
+        // Immediate neighbors (prev & +1) paginate off-main-thread for zero-jank 3-chapter transitions.
         let deckNeighbors = immediateTargets + Array(forwardTargets.prefix(1))
+        let metricsSnapshot = currentLayoutMetrics
+        let settingsSnapshot = settingsStore.settings
+        let bookNameSnapshot = activeBook.cleanDisplayName
+        let totalChaptersSnapshot = chapters.count
         for idx in deckNeighbors {
             Task {
                 if let payload = try? await fetchPayloadIfNeeded(at: idx) {
                     if chapterPagesCache[idx] == nil {
-                        chapterPagesCache[idx] = TextPaginationEngine.paginate(
+                        let slices = await TextPaginationEngine.paginateAsync(
                             payload: payload,
                             chapterIndex: idx,
-                            metrics: currentLayoutMetrics,
-                            settings: settingsStore.settings
+                            metrics: metricsSnapshot,
+                            settings: settingsSnapshot,
+                            bookTitle: bookNameSnapshot,
+                            totalBookChapters: totalChaptersSnapshot
                         )
+                        chapterPagesCache[idx] = slices
                     }
                 }
             }
@@ -1814,7 +2618,7 @@ public struct ReaderView: View {
     private func persistReadingProgress() {
         guard chapters.indices.contains(currentChapterIndex) else { return }
         let chapter = chapters[currentChapterIndex]
-        let offset = pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].charLocation : 0
+        let offset = currentCharOffset
         bookshelfStore.updateProgress(
             book: activeBook,
             chapterIndex: currentChapterIndex,
@@ -1952,6 +2756,12 @@ extension URL: @retroactive Identifiable {
     public var id: String { absoluteString }
 }
 
+public struct ReaderSourceProbeResult: Equatable, Sendable {
+    public let elapsedMs: Int
+    public let chapterCount: Int
+    public let latestChapterTitle: String
+}
+
 public struct ReaderSourceSwitchSheet: View {
     public let currentBook: BookItem
     @ObservedObject public var configStore: SourceConfigStore
@@ -1959,6 +2769,7 @@ public struct ReaderSourceSwitchSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var candidates: [BookItem] = []
+    @State private var probeResults: [String: ReaderSourceProbeResult] = [:]
     @State private var isLoading = true
     @State private var errorMessage: String?
 
@@ -1968,7 +2779,7 @@ public struct ReaderSourceSwitchSheet: View {
                 if isLoading {
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("正在搜索「\(currentBook.cleanDisplayName)」的可用书源...")
+                        Text("正在并发检索全网与导入书源「\(currentBook.cleanDisplayName)」...")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1992,6 +2803,7 @@ public struct ReaderSourceSwitchSheet: View {
                 } else {
                     List(candidates) { item in
                         let isCurrent = item.id == currentBook.id
+                        let probe = probeResults[item.id]
                         Button {
                             dismiss()
                             if !isCurrent {
@@ -2012,11 +2824,21 @@ public struct ReaderSourceSwitchSheet: View {
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                     }
-                                    Text(item.author.isEmpty ? "佚名" : item.author)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !item.lastChapterTitle.isEmpty {
-                                        Text("最新：\(item.lastChapterTitle)")
+                                    HStack(spacing: 6) {
+                                        Text(item.author.isEmpty ? "佚名" : item.author)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if let probe {
+                                            Text("\(probe.chapterCount)章 · \(probe.elapsedMs)ms")
+                                                .font(.caption2.monospacedDigit().weight(.medium))
+                                                .foregroundStyle(probe.elapsedMs < 1200 ? .green : .orange)
+                                        }
+                                    }
+                                    let latestText = (probe?.latestChapterTitle.isEmpty == false)
+                                        ? probe!.latestChapterTitle
+                                        : item.lastChapterTitle
+                                    if !latestText.isEmpty {
+                                        Text("最新：\(latestText)")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -2062,37 +2884,87 @@ public struct ReaderSourceSwitchSheet: View {
     private func loadCandidates() async {
         isLoading = true
         errorMessage = nil
-        do {
-            let acc = configStore.account
-            let (found, usedHost) = try await DahuilangClient.shared.search(
-                keyword: currentBook.cleanDisplayName,
+        probeResults = [:]
+        let acc = configStore.account
+        let keyword = currentBook.cleanDisplayName
+        let importedSources = Array(BookSourceStore.loadEnabledSourcesFromDefaults().prefix(6))
+
+        async let primaryTask: ([BookItem], String?) = {
+            if let (found, host) = try? await DahuilangClient.shared.search(
+                keyword: keyword,
                 source: "全部",
                 tab: currentBook.tab,
                 page: 1,
                 host: acc.effectiveHost,
                 token: acc.qtToken,
                 deviceId: acc.deviceId
-            )
-            if usedHost != acc.currentHost {
-                configStore.updateHost(usedHost)
+            ) {
+                return (found, host)
             }
-            let targetName = ChapterLocator.normalizeTitle(currentBook.cleanDisplayName)
-            let sorted = found.sorted { lhs, rhs in
-                let lhsExact = ChapterLocator.normalizeTitle(lhs.cleanDisplayName) == targetName
-                let rhsExact = ChapterLocator.normalizeTitle(rhs.cleanDisplayName) == targetName
-                if lhsExact != rhsExact { return lhsExact }
-                let lhsAuthor = !currentBook.author.isEmpty && lhs.author == currentBook.author
-                let rhsAuthor = !currentBook.author.isEmpty && rhs.author == currentBook.author
-                if lhsAuthor != rhsAuthor { return lhsAuthor }
-                return lhs.source < rhs.source
+            return ([], nil)
+        }()
+
+        async let importedTask: [BookItem] = {
+            guard !importedSources.isEmpty else { return [] }
+            return await LegadoRuleEngine.shared.searchEnabledSources(importedSources, keyword: keyword)
+        }()
+
+        let ((primaryBooks, usedHost), importedBooks) = await (primaryTask, importedTask)
+        if let usedHost, usedHost != acc.currentHost {
+            configStore.updateHost(usedHost)
+        }
+
+        var merged: [BookItem] = []
+        var seen: Set<String> = []
+        for b in primaryBooks + importedBooks {
+            if seen.insert(b.id).inserted {
+                merged.append(b)
             }
-            candidates = sorted
-            if sorted.isEmpty {
-                errorMessage = "暂未搜索到其他书源的同名书籍"
-            }
-        } catch {
-            errorMessage = "搜索书源失败：\(error.localizedDescription)"
+        }
+
+        let targetName = ChapterLocator.normalizeTitle(currentBook.cleanDisplayName)
+        let sorted = merged.sorted { lhs, rhs in
+            let lhsExact = ChapterLocator.normalizeTitle(lhs.cleanDisplayName) == targetName
+            let rhsExact = ChapterLocator.normalizeTitle(rhs.cleanDisplayName) == targetName
+            if lhsExact != rhsExact { return lhsExact }
+            let lhsAuthor = !currentBook.author.isEmpty && lhs.author == currentBook.author
+            let rhsAuthor = !currentBook.author.isEmpty && rhs.author == currentBook.author
+            if lhsAuthor != rhsAuthor { return lhsAuthor }
+            return lhs.source < rhs.source
+        }
+        candidates = sorted
+        if sorted.isEmpty {
+            errorMessage = "暂未搜索到其他书源的同名书籍"
         }
         isLoading = false
+
+        // Concurrently probe top 6 candidates for catalog count & response latency.
+        let topTargets = Array(sorted.filter { !$0.source.hasPrefix("导入:") }.prefix(6))
+        guard !topTargets.isEmpty else { return }
+        await withTaskGroup(of: (String, ReaderSourceProbeResult?).self) { group in
+            for cand in topTargets {
+                group.addTask {
+                    let start = Date()
+                    guard let (list, _) = try? await DahuilangClient.shared.fetchCatalog(
+                        bookId: cand.bookId,
+                        source: cand.source,
+                        tab: cand.tab,
+                        host: acc.effectiveHost,
+                        token: acc.qtToken,
+                        deviceId: acc.deviceId
+                    ), !list.isEmpty else {
+                        return (cand.id, nil)
+                    }
+                    let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                    let latest = list.last(where: { !$0.isVolume })?.title ?? list.last?.title ?? ""
+                    return (cand.id, ReaderSourceProbeResult(elapsedMs: ms, chapterCount: list.count, latestChapterTitle: latest))
+                }
+            }
+            for await (id, res) in group {
+                if let res {
+                    probeResults[id] = res
+                }
+            }
+        }
     }
 }

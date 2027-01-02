@@ -8,6 +8,8 @@ public struct WebDAVConfig: Codable, Equatable, Sendable {
     public var backupFileName: String = "glassread_backup_latest.json"
     public var lastBackupAt: Date? = nil
     public var lastStatusMessage: String = ""
+    public var autoBackupEnabled: Bool = false
+    public var autoBackupIntervalHours: Int = 24
 
     public var isConfigured: Bool {
         !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -16,6 +18,19 @@ public struct WebDAVConfig: Codable, Equatable, Sendable {
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.serverURL = try c.decodeIfPresent(String.self, forKey: .serverURL) ?? "https://dav.jianguoyun.com/dav/"
+        self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        self.password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        self.remoteFolder = try c.decodeIfPresent(String.self, forKey: .remoteFolder) ?? "GlassReadBackup"
+        self.backupFileName = try c.decodeIfPresent(String.self, forKey: .backupFileName) ?? "glassread_backup_latest.json"
+        self.lastBackupAt = try c.decodeIfPresent(Date.self, forKey: .lastBackupAt)
+        self.lastStatusMessage = try c.decodeIfPresent(String.self, forKey: .lastStatusMessage) ?? ""
+        self.autoBackupEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoBackupEnabled) ?? false
+        self.autoBackupIntervalHours = max(1, try c.decodeIfPresent(Int.self, forKey: .autoBackupIntervalHours) ?? 24)
+    }
 }
 
 public struct GlassReadBackupSnapshot: Codable, Sendable {
@@ -28,9 +43,12 @@ public struct GlassReadBackupSnapshot: Codable, Sendable {
     public var ttsSettings: TTSSettings
     public var bookSources: [LegadoBookSource]
     public var subscriptions: [SourceSubscription]
+    public var bookmarks: [ReaderBookmark]?
+    public var highlights: [ReaderHighlightNote]?
+    public var cachePolicy: CachePolicySettings?
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
         exportedAt: Date = Date(),
         appVersion: String = "0.1.0",
         bookshelfEntries: [BookshelfEntry],
@@ -38,7 +56,10 @@ public struct GlassReadBackupSnapshot: Codable, Sendable {
         readerSettings: ReaderSettings,
         ttsSettings: TTSSettings,
         bookSources: [LegadoBookSource],
-        subscriptions: [SourceSubscription]
+        subscriptions: [SourceSubscription],
+        bookmarks: [ReaderBookmark]? = nil,
+        highlights: [ReaderHighlightNote]? = nil,
+        cachePolicy: CachePolicySettings? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -49,10 +70,18 @@ public struct GlassReadBackupSnapshot: Codable, Sendable {
         self.ttsSettings = ttsSettings
         self.bookSources = bookSources
         self.subscriptions = subscriptions
+        self.bookmarks = bookmarks
+        self.highlights = highlights
+        self.cachePolicy = cachePolicy
     }
 
     public var summaryText: String {
-        "书架 \(bookshelfEntries.count) 本 · 书源 \(bookSources.count) 条 · 订阅 \(subscriptions.count) 项"
+        let bmCount = bookmarks?.count ?? 0
+        let hlCount = highlights?.count ?? 0
+        var parts = ["书架 \(bookshelfEntries.count) 本", "书源 \(bookSources.count) 条", "订阅 \(subscriptions.count) 项"]
+        if bmCount > 0 { parts.append("书签 \(bmCount) 条") }
+        if hlCount > 0 { parts.append("笔记 \(hlCount) 条") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -107,8 +136,16 @@ public actor WebDAVClient {
         let cleanFolder = folder
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let full = cleanFolder.isEmpty ? "\(base)/" : "\(base)/\(cleanFolder)/"
-        return URL(string: full)
+        if cleanFolder.isEmpty {
+            return URL(string: "\(base)/")
+        }
+        let encodedSegments = cleanFolder
+            .split(separator: "/")
+            .map { seg -> String in
+                String(seg).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String(seg)
+            }
+            .joined(separator: "/")
+        return URL(string: "\(base)/\(encodedSegments)/")
     }
 
     public nonisolated static func normalizeFileURL(serverURL: String, folder: String, fileName: String) -> URL? {
@@ -253,10 +290,14 @@ public final class BackupManager: ObservableObject {
         settingsStore: ReaderSettingsStore,
         ttsService: TTSPlayerService,
         bookSourceStore: BookSourceStore,
-        subscriptionStore: SubscriptionStore
+        subscriptionStore: SubscriptionStore,
+        bookmarkStore: ReaderBookmarkStore = .shared,
+        highlightStore: ReaderHighlightStore = .shared,
+        downloadManager: OfflineDownloadManager = .shared
     ) throws -> (snapshot: GlassReadBackupSnapshot, data: Data) {
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let snapshot = GlassReadBackupSnapshot(
+            schemaVersion: 2,
             exportedAt: Date(),
             appVersion: ver,
             bookshelfEntries: bookshelfStore.entries,
@@ -264,7 +305,10 @@ public final class BackupManager: ObservableObject {
             readerSettings: settingsStore.settings,
             ttsSettings: ttsService.settings,
             bookSources: bookSourceStore.sources,
-            subscriptions: subscriptionStore.subscriptions
+            subscriptions: subscriptionStore.subscriptions,
+            bookmarks: bookmarkStore.bookmarks,
+            highlights: highlightStore.highlights,
+            cachePolicy: downloadManager.policy
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -291,20 +335,64 @@ public final class BackupManager: ObservableObject {
         settingsStore: ReaderSettingsStore,
         ttsService: TTSPlayerService,
         bookSourceStore: BookSourceStore,
-        subscriptionStore: SubscriptionStore
+        subscriptionStore: SubscriptionStore,
+        bookmarkStore: ReaderBookmarkStore = .shared,
+        highlightStore: ReaderHighlightStore = .shared,
+        downloadManager: OfflineDownloadManager = .shared
     ) -> String {
         bookshelfStore.restoreFromBackup(
             entries: snapshot.bookshelfEntries,
             groups: snapshot.bookshelfGroups,
             replaceExisting: replaceExisting
         )
-        settingsStore.settings = snapshot.readerSettings
-        ttsService.settings = snapshot.ttsSettings
+        if replaceExisting {
+            settingsStore.settings = snapshot.readerSettings
+            ttsService.settings = snapshot.ttsSettings
+            if let policy = snapshot.cachePolicy {
+                downloadManager.restorePolicy(policy)
+            }
+        }
         bookSourceStore.restoreFromBackup(snapshot.bookSources, replaceExisting: replaceExisting)
         subscriptionStore.restoreFromBackup(snapshot.subscriptions, replaceExisting: replaceExisting)
+        if let bookmarks = snapshot.bookmarks {
+            bookmarkStore.restoreFromBackup(bookmarks, replaceExisting: replaceExisting)
+        }
+        if let highlights = snapshot.highlights {
+            highlightStore.restoreFromBackup(highlights, replaceExisting: replaceExisting)
+        }
         let msg = "已恢复：\(snapshot.summaryText)"
         ReadLog.info(.sync, "备份恢复完成", detail: msg)
         return msg
+    }
+
+    /// App 退后台时按周期触发静默 WebDAV 自动备份（已配置且距上次备份超过间隔才执行）。
+    public func performAutoBackupIfDue(
+        bookshelfStore: BookshelfStore,
+        settingsStore: ReaderSettingsStore,
+        ttsService: TTSPlayerService,
+        bookSourceStore: BookSourceStore,
+        subscriptionStore: SubscriptionStore
+    ) async {
+        guard config.autoBackupEnabled, config.isConfigured else { return }
+        let interval = TimeInterval(max(1, config.autoBackupIntervalHours) * 3600)
+        if let last = config.lastBackupAt, Date().timeIntervalSince(last) < interval {
+            return
+        }
+        do {
+            let (snapshot, data) = try encodeSnapshot(
+                bookshelfStore: bookshelfStore,
+                settingsStore: settingsStore,
+                ttsService: ttsService,
+                bookSourceStore: bookSourceStore,
+                subscriptionStore: subscriptionStore
+            )
+            try await WebDAVClient.shared.uploadBackup(data, config: config)
+            config.lastBackupAt = Date()
+            config.lastStatusMessage = "自动备份成功：\(snapshot.summaryText)"
+            ReadLog.info(.sync, "WebDAV 自动备份成功", detail: snapshot.summaryText)
+        } catch {
+            ReadLog.warn(.sync, "WebDAV 自动备份跳过", detail: error.localizedDescription)
+        }
     }
 
     public func writeLocalExportFile(_ data: Data) throws -> URL {

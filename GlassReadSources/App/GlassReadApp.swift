@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 public struct GlassReadApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var bookshelfStore = BookshelfStore()
     @StateObject private var settingsStore = ReaderSettingsStore()
     @StateObject private var configStore = SourceConfigStore()
@@ -61,6 +62,22 @@ public struct GlassReadApp: App {
                 .tag(3)
             }
             .tint(GlassReadPalette.accent)
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background || newPhase == .inactive {
+                    bookshelfStore.flushPendingPersistence()
+                }
+                if newPhase == .background {
+                    Task {
+                        await BackupManager.shared.performAutoBackupIfDue(
+                            bookshelfStore: bookshelfStore,
+                            settingsStore: settingsStore,
+                            ttsService: TTSPlayerService.shared,
+                            bookSourceStore: bookSourceStore,
+                            subscriptionStore: subscriptionStore
+                        )
+                    }
+                }
+            }
         }
     }
 }

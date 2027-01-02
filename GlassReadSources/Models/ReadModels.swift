@@ -127,6 +127,9 @@ public struct BookshelfEntry: Identifiable, Codable, Hashable, Sendable {
     public var totalChapters: Int
     public var isPinned: Bool
     public var isFromFanqie: Bool
+    public var unreadUpdateCount: Int
+    public var readingSeconds: Int
+    public var lastKnownChapterTitle: String
 
     public var id: String { book.id }
 
@@ -146,7 +149,10 @@ public struct BookshelfEntry: Identifiable, Codable, Hashable, Sendable {
         charOffset: Int = 0,
         totalChapters: Int = 0,
         isPinned: Bool = false,
-        isFromFanqie: Bool = false
+        isFromFanqie: Bool = false,
+        unreadUpdateCount: Int = 0,
+        readingSeconds: Int = 0,
+        lastKnownChapterTitle: String = ""
     ) {
         self.book = book
         self.groupName = groupName
@@ -159,6 +165,27 @@ public struct BookshelfEntry: Identifiable, Codable, Hashable, Sendable {
         self.totalChapters = totalChapters
         self.isPinned = isPinned
         self.isFromFanqie = isFromFanqie
+        self.unreadUpdateCount = max(0, unreadUpdateCount)
+        self.readingSeconds = max(0, readingSeconds)
+        self.lastKnownChapterTitle = lastKnownChapterTitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.book = try c.decode(BookItem.self, forKey: .book)
+        self.groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? "全部"
+        self.addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        self.lastReadAt = try c.decodeIfPresent(Date.self, forKey: .lastReadAt) ?? Date()
+        self.chapterIndex = try c.decodeIfPresent(Int.self, forKey: .chapterIndex) ?? 0
+        self.chapterItemId = try c.decodeIfPresent(String.self, forKey: .chapterItemId) ?? ""
+        self.chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle) ?? ""
+        self.charOffset = try c.decodeIfPresent(Int.self, forKey: .charOffset) ?? 0
+        self.totalChapters = try c.decodeIfPresent(Int.self, forKey: .totalChapters) ?? 0
+        self.isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        self.isFromFanqie = try c.decodeIfPresent(Bool.self, forKey: .isFromFanqie) ?? false
+        self.unreadUpdateCount = max(0, try c.decodeIfPresent(Int.self, forKey: .unreadUpdateCount) ?? 0)
+        self.readingSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .readingSeconds) ?? 0)
+        self.lastKnownChapterTitle = try c.decodeIfPresent(String.self, forKey: .lastKnownChapterTitle) ?? ""
     }
 }
 
@@ -267,6 +294,10 @@ public enum ChapterLocator {
                 return fuzzy
             }
         }
+        if let targetNum = extractChapterNumber(savedTitle),
+           let numMatch = chapters.firstIndex(where: { !$0.isVolume && extractChapterNumber($0.title) == targetNum }) {
+            return numMatch
+        }
         var idx = min(max(0, savedIndex), chapters.count - 1)
         if chapters[idx].isVolume {
             var forward = idx + 1
@@ -278,6 +309,22 @@ public enum ChapterLocator {
             }
         }
         return idx
+    }
+
+    public static func extractChapterNumber(_ raw: String) -> Int? {
+        let pattern = #"(?:第\s*)(\d{1,5})\s*(?:[章回节话幕卷])|^(\d{1,5})[\.\、\s:：\-]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let ns = raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString
+        guard let match = regex.firstMatch(in: ns as String, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        for group in 1...2 {
+            let r = match.range(at: group)
+            if r.location != NSNotFound, let val = Int(ns.substring(with: r)) {
+                return val
+            }
+        }
+        return nil
     }
 
     public static func normalizeTitle(_ raw: String) -> String {

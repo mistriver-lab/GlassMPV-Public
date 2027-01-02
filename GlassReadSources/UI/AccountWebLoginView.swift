@@ -156,7 +156,8 @@ public struct AccountSettingsView: View {
                     bookshelfStore: bookshelfStore,
                     settingsStore: settingsStore,
                     bookSourceStore: bookSourceStore,
-                    subscriptionStore: subscriptionStore
+                    subscriptionStore: subscriptionStore,
+                    configStore: configStore
                 )
             } label: {
                 HStack(spacing: 12) {

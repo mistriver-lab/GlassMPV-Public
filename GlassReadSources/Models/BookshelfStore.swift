@@ -33,10 +33,15 @@ public final class BookshelfStore: ObservableObject {
     @Published public private(set) var groups: [BookshelfGroup] = []
     @Published public var lastSyncMessage: String = ""
     @Published public var lastSyncDate: Date? = nil
+    @Published public private(set) var todayReadingSeconds: Int = 0
 
     private let entriesKey = "glassread.bookshelf.entries.v1"
     private let groupsKey = "glassread.bookshelf.groups.v1"
     private let icloudProgressKey = "glassread.icloud.progress.v1"
+    private let readingStatsKey = "glassread.reading.todayStats.v1"
+    private var pendingPersistTask: Task<Void, Never>?
+    private var hasPendingPersist: Bool = false
+    private let persistDebounceNanoseconds: UInt64 = 1_500_000_000
     nonisolated(unsafe) private var icloudObserver: NSObjectProtocol?
 
     public init() {
@@ -93,7 +98,16 @@ public final class BookshelfStore: ObservableObject {
     }
 
     public func removeBook(_ book: BookItem) {
+        let removedBookIds = Set(entries.filter { $0.id == book.id }.map { $0.book.bookId })
         entries.removeAll(where: { $0.id == book.id })
+        if !removedBookIds.isEmpty {
+            groups = groups.map { group in
+                BookshelfGroup(
+                    name: group.name,
+                    bookIds: group.bookIds.filter { !removedBookIds.contains($0) }
+                )
+            }
+        }
         persist()
     }
 
@@ -184,7 +198,8 @@ public final class BookshelfStore: ObservableObject {
         chapterItemId: String,
         chapterTitle: String,
         charOffset: Int,
-        totalChapters: Int
+        totalChapters: Int,
+        persistImmediately: Bool = false
     ) {
         if let idx = entries.firstIndex(where: { $0.id == book.id }) {
             entries[idx].book = book
@@ -194,6 +209,9 @@ public final class BookshelfStore: ObservableObject {
             entries[idx].charOffset = charOffset
             entries[idx].totalChapters = max(totalChapters, entries[idx].totalChapters)
             entries[idx].lastReadAt = Date()
+            if entries[idx].unreadUpdateCount > 0 {
+                entries[idx].unreadUpdateCount = 0
+            }
         } else {
             entries.insert(
                 BookshelfEntry(
@@ -209,6 +227,114 @@ public final class BookshelfStore: ObservableObject {
                 at: 0
             )
         }
+        if persistImmediately {
+            persist()
+        } else {
+            scheduleDebouncedPersist()
+        }
+    }
+
+    /// 记录目录章数变动并自动计算连载未读新章红点。
+    public func updateCatalogMeta(for book: BookItem, totalChapters: Int, latestTitle: String = "") {
+        guard totalChapters > 0,
+              let idx = entries.firstIndex(where: { $0.id == book.id }) else { return }
+        let oldTotal = entries[idx].totalChapters
+        if oldTotal > 0 && totalChapters > oldTotal {
+            let delta = totalChapters - oldTotal
+            entries[idx].unreadUpdateCount = min(999, entries[idx].unreadUpdateCount + delta)
+        }
+        entries[idx].totalChapters = max(oldTotal, totalChapters)
+        let cleaned = latestTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty {
+            entries[idx].lastKnownChapterTitle = cleaned
+        }
+        scheduleDebouncedPersist()
+    }
+
+    public func clearUnreadUpdates(for book: BookItem) {
+        guard let idx = entries.firstIndex(where: { $0.id == book.id }),
+              entries[idx].unreadUpdateCount > 0 else { return }
+        entries[idx].unreadUpdateCount = 0
+        scheduleDebouncedPersist()
+    }
+
+    /// 累加单本书与今日总阅读时长（秒）。
+    public func recordReadingDuration(for book: BookItem, seconds: Int) {
+        guard seconds > 0 else { return }
+        refreshTodayReadingBucketIfNeeded()
+        todayReadingSeconds += seconds
+        persistTodayReadingStats()
+        if let idx = entries.firstIndex(where: { $0.id == book.id }) {
+            entries[idx].readingSeconds += seconds
+            scheduleDebouncedPersist()
+        }
+    }
+
+    public var formattedTodayReadingTime: String {
+        Self.formatReadingDuration(todayReadingSeconds)
+    }
+
+    public nonisolated static func formatReadingDuration(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 {
+            return clamped == 0 ? "0分钟" : "不足1分钟"
+        }
+        let minutes = clamped / 60
+        if minutes < 60 {
+            return "\(minutes)分钟"
+        }
+        let hours = minutes / 60
+        let remMinutes = minutes % 60
+        return remMinutes == 0 ? "\(hours)小时" : "\(hours)小时\(remMinutes)分"
+    }
+
+    /// 严格按最近阅读时间取「最近在读」Hero 卡书籍，不受书名排序或置顶影响。
+    public func mostRecentlyReadEntry() -> BookshelfEntry? {
+        entries.max { lhs, rhs in
+            if lhs.lastReadAt != rhs.lastReadAt {
+                return lhs.lastReadAt < rhs.lastReadAt
+            }
+            return lhs.addedAt < rhs.addedAt
+        }
+    }
+
+    /// 单次 O(N) 统计各分组书籍数，避免书架顶部胶囊逐项重排。
+    public func groupCounts() -> [String: Int] {
+        var counts: [String: Int] = ["全部": entries.count]
+        var groupSets: [String: Set<String>] = [:]
+        for group in groups {
+            var ids = Set(group.bookIds)
+            for bid in group.bookIds {
+                let norm = FanqieSyncService.resolveFanqieNumericId(bid)
+                if !norm.isEmpty { ids.insert(norm) }
+            }
+            groupSets[group.name] = ids
+            counts[group.name] = 0
+        }
+        for entry in entries {
+            let norm = FanqieSyncService.resolveFanqieNumericId(entry.book.bookId)
+            var matchedAnyNamedGroup = false
+            for (name, idSet) in groupSets {
+                if entry.groupName == name
+                    || idSet.contains(entry.book.bookId)
+                    || (!norm.isEmpty && idSet.contains(norm)) {
+                    counts[name, default: 0] += 1
+                    matchedAnyNamedGroup = true
+                }
+            }
+            if !matchedAnyNamedGroup && entry.groupName != "全部" && !entry.groupName.isEmpty {
+                counts[entry.groupName, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    /// 立即冲刷防抖队列中的进度到磁盘与 iCloud（退后台/关闭阅读器时调用）。
+    public func flushPendingPersistence() {
+        pendingPersistTask?.cancel()
+        pendingPersistTask = nil
+        guard hasPendingPersist else { return }
+        hasPendingPersist = false
         persist()
     }
 
@@ -708,9 +834,28 @@ public final class BookshelfStore: ObservableObject {
         }
         for item in incoming {
             if let idx = entries.firstIndex(where: { $0.id == item.id }) {
-                if item.lastReadAt > entries[idx].lastReadAt || item.chapterIndex > entries[idx].chapterIndex {
-                    entries[idx] = item
+                var merged = entries[idx]
+                let incomingIsNewer = item.lastReadAt > merged.lastReadAt
+                    || (item.chapterIndex > merged.chapterIndex && item.lastReadAt >= merged.lastReadAt.addingTimeInterval(-60))
+                    || (item.chapterIndex == merged.chapterIndex && item.charOffset > merged.charOffset)
+                if incomingIsNewer {
+                    merged.chapterIndex = item.chapterIndex
+                    merged.chapterItemId = item.chapterItemId
+                    merged.chapterTitle = item.chapterTitle
+                    merged.charOffset = item.charOffset
+                    merged.lastReadAt = max(merged.lastReadAt, item.lastReadAt)
                 }
+                merged.totalChapters = max(merged.totalChapters, item.totalChapters)
+                merged.readingSeconds = max(merged.readingSeconds, item.readingSeconds)
+                merged.isPinned = merged.isPinned || item.isPinned
+                merged.isFromFanqie = merged.isFromFanqie || item.isFromFanqie
+                if merged.groupName == "全部" && item.groupName != "全部" {
+                    merged.groupName = item.groupName
+                }
+                if merged.book.coverUrl.isEmpty && !item.book.coverUrl.isEmpty {
+                    merged.book = item.book
+                }
+                entries[idx] = merged
             } else {
                 entries.append(item)
             }
@@ -727,11 +872,80 @@ public final class BookshelfStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([BookshelfGroup].self, from: data) {
             self.groups = decoded
         }
+        loadTodayReadingStats()
     }
 
-    private func persist() {
-        persistLocalOnly()
-        let snapshots: [CloudReadingProgress] = entries.compactMap { entry in
+    private struct DailyReadingStats: Codable {
+        let dayKey: String
+        let seconds: Int
+    }
+
+    private static func currentDayKey() -> String {
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        return "\(comps.year ?? 2026)-\(comps.month ?? 1)-\(comps.day ?? 1)"
+    }
+
+    private func loadTodayReadingStats() {
+        guard let data = UserDefaults.standard.data(forKey: readingStatsKey),
+              let decoded = try? JSONDecoder().decode(DailyReadingStats.self, from: data),
+              decoded.dayKey == Self.currentDayKey() else {
+            todayReadingSeconds = 0
+            return
+        }
+        todayReadingSeconds = max(0, decoded.seconds)
+    }
+
+    private func refreshTodayReadingBucketIfNeeded() {
+        if let data = UserDefaults.standard.data(forKey: readingStatsKey),
+           let decoded = try? JSONDecoder().decode(DailyReadingStats.self, from: data),
+           decoded.dayKey != Self.currentDayKey() {
+            todayReadingSeconds = 0
+        }
+    }
+
+    private func persistTodayReadingStats() {
+        let payload = DailyReadingStats(dayKey: Self.currentDayKey(), seconds: todayReadingSeconds)
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: readingStatsKey)
+        }
+    }
+
+    private func scheduleDebouncedPersist() {
+        hasPendingPersist = true
+        pendingPersistTask?.cancel()
+        let delay = persistDebounceNanoseconds
+        pendingPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.hasPendingPersist = false
+            self.persistAsyncSnapshot()
+        }
+    }
+
+    /// 异步后台编码写盘，彻底避免翻页时主线程全量 JSONEncoder 卡顿。
+    private func persistAsyncSnapshot() {
+        let entriesSnapshot = self.entries
+        let groupsSnapshot = self.groups
+        let entriesKey = self.entriesKey
+        let groupsKey = self.groupsKey
+        let icloudKey = self.icloudProgressKey
+        let snapshots = Self.buildICloudSnapshots(from: entriesSnapshot)
+        Task.detached(priority: .utility) {
+            let encoder = JSONEncoder()
+            if let data = try? encoder.encode(entriesSnapshot) {
+                UserDefaults.standard.set(data, forKey: entriesKey)
+            }
+            if let data = try? encoder.encode(groupsSnapshot) {
+                UserDefaults.standard.set(data, forKey: groupsKey)
+            }
+            if let data = try? encoder.encode(snapshots), data.count < 900_000 {
+                NSUbiquitousKeyValueStore.default.set(data, forKey: icloudKey)
+            }
+        }
+    }
+
+    private nonisolated static func buildICloudSnapshots(from entries: [BookshelfEntry]) -> [CloudReadingProgress] {
+        entries.compactMap { entry in
             let snap = CloudReadingProgress(
                 bookId: entry.book.bookId,
                 source: entry.book.source,
@@ -745,7 +959,15 @@ public final class BookshelfStore: ObservableObject {
             )
             return snap.hasMeaningfulProgress ? snap : nil
         }
-        if let data = try? JSONEncoder().encode(snapshots) {
+    }
+
+    private func persist() {
+        pendingPersistTask?.cancel()
+        pendingPersistTask = nil
+        hasPendingPersist = false
+        persistLocalOnly()
+        let snapshots = Self.buildICloudSnapshots(from: entries)
+        if let data = try? JSONEncoder().encode(snapshots), data.count < 900_000 {
             NSUbiquitousKeyValueStore.default.set(data, forKey: icloudProgressKey)
         }
     }

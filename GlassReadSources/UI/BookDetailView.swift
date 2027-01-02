@@ -21,7 +21,9 @@ public struct BookDetailView: View {
                 heroHeader
                 metadataBar
                 abstractSection
-                fanqieActionCard
+                if activeBook.source == "番茄" || bookshelfStore.entry(for: activeBook)?.isFromFanqie == true {
+                    fanqieActionCard
+                }
             }
             .padding(18)
         }

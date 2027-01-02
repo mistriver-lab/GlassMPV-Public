@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import UIKit
 
 public struct CoverCacheStats: Equatable, Sendable {
@@ -50,6 +51,10 @@ public actor CoverImageCache {
     private let maxDiskBytes: Int64
     private let session: URLSession
     private var inFlightTasks: [String: Task<Data?, Never>] = [:]
+    private var failedCooldowns: [String: Date] = [:]
+    private var writesSinceLastQuotaCheck: Int = 0
+    private let quotaCheckIntervalWrites: Int = 16
+    private let failureCooldownSeconds: TimeInterval = 90
 
     public init(diskDirectory: URL? = nil, maxDiskBytes: Int64 = 100 * 1024 * 1024) {
         if let diskDirectory {
@@ -76,6 +81,31 @@ public actor CoverImageCache {
         diskDirectory.appendingPathComponent(key + ".img")
     }
 
+    public nonisolated static func downsampleImage(data: Data, maxPixelSize: CGFloat = 360) -> UIImage? {
+        guard !data.isEmpty else { return nil }
+        let clampedMax = max(80, min(1024, maxPixelSize))
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false
+        ]
+        if let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) {
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: clampedMax
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+        }
+        return UIImage(data: data)
+    }
+
+    public func loadImage(for urlString: String, maxPixelSize: CGFloat = 360) async -> UIImage? {
+        guard let data = await loadImageData(for: urlString) else { return nil }
+        return Self.downsampleImage(data: data, maxPixelSize: maxPixelSize)
+    }
+
     public func loadImageData(for urlString: String) async -> Data? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
@@ -84,8 +114,15 @@ public actor CoverImageCache {
         // L2 disk hit
         let diskURL = fileURL(for: key)
         if let diskData = try? Data(contentsOf: diskURL), !diskData.isEmpty {
+            failedCooldowns.removeValue(forKey: key)
             touchFile(at: diskURL)
             return diskData
+        }
+
+        // Negative cooldown to avoid hammering broken cover URLs while scrolling.
+        if let failedAt = failedCooldowns[key],
+           Date().timeIntervalSince(failedAt) < failureCooldownSeconds {
+            return nil
         }
 
         // Single-Flight deduplication
@@ -96,29 +133,42 @@ public actor CoverImageCache {
         let task = Task<Data?, Never> { [session] in
             var req = URLRequest(url: url)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            guard let (data, resp) = try? await session.data(for: req),
-                  let http = resp as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  !data.isEmpty else {
-                return nil
+            for attempt in 0..<2 {
+                if Task.isCancelled { return nil }
+                if let (data, resp) = try? await session.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   !data.isEmpty {
+                    return data
+                }
+                if attempt == 0 {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
             }
-            return data
+            return nil
         }
         inFlightTasks[key] = task
         let fetched = await task.value
         inFlightTasks[key] = nil
 
         if let fetched, !fetched.isEmpty {
+            failedCooldowns.removeValue(forKey: key)
             storeDiskData(fetched, forKey: key)
+        } else {
+            failedCooldowns[key] = Date()
         }
         return fetched
     }
 
-    public func storeDiskData(_ data: Data, forKey key: String) {
+    public func storeDiskData(_ data: Data, forKey key: String, forceQuotaCheck: Bool = false) {
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
         let target = fileURL(for: key)
         try? data.write(to: target, options: .atomic)
-        enforceQuotaIfNeeded()
+        writesSinceLastQuotaCheck += 1
+        if forceQuotaCheck || writesSinceLastQuotaCheck >= quotaCheckIntervalWrites {
+            writesSinceLastQuotaCheck = 0
+            enforceQuotaIfNeeded()
+        }
     }
 
     public func stats() -> CoverCacheStats {
@@ -144,6 +194,8 @@ public actor CoverImageCache {
     public func clearAll() async {
         inFlightTasks.values.forEach { $0.cancel() }
         inFlightTasks.removeAll()
+        failedCooldowns.removeAll()
+        writesSinceLastQuotaCheck = 0
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
         await MainActor.run {

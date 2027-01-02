@@ -8,6 +8,7 @@ public struct BackupAndCacheView: View {
     @ObservedObject public var subscriptionStore: SubscriptionStore
     @ObservedObject public var backupManager: BackupManager
     @ObservedObject public var ttsService: TTSPlayerService
+    @ObservedObject public var configStore: SourceConfigStore
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
 
     @State private var cacheStats = OfflineCacheStats()
@@ -29,7 +30,8 @@ public struct BackupAndCacheView: View {
         bookSourceStore: BookSourceStore,
         subscriptionStore: SubscriptionStore,
         backupManager: BackupManager = .shared,
-        ttsService: TTSPlayerService = .shared
+        ttsService: TTSPlayerService = .shared,
+        configStore: SourceConfigStore = SourceConfigStore()
     ) {
         self.bookshelfStore = bookshelfStore
         self.settingsStore = settingsStore
@@ -37,6 +39,7 @@ public struct BackupAndCacheView: View {
         self.subscriptionStore = subscriptionStore
         self.backupManager = backupManager
         self.ttsService = ttsService
+        self.configStore = configStore
     }
 
     public var body: some View {
@@ -50,6 +53,9 @@ public struct BackupAndCacheView: View {
             }
 
             offlineCacheSection
+            if !downloadManager.pendingRecords.isEmpty {
+                pendingDownloadsSection
+            }
             webdavSection
             localBackupSection
             ttsConfigSection
@@ -168,6 +174,53 @@ public struct BackupAndCacheView: View {
         }
     }
 
+    // MARK: - 断点续传与失败重试队列
+
+    private var pendingDownloadsSection: some View {
+        Section {
+            ForEach(downloadManager.pendingRecords, id: \.bookKey) { record in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(record.bookName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("待续 \(record.remainingItemIds.count) · 失败 \(record.failedItemIds.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Button(record.remainingItemIds.isEmpty ? "重试失败章" : "断点续传") {
+                            Task {
+                                let ok = await downloadManager.resumePendingRecord(
+                                    record,
+                                    retryFailedOnly: record.remainingItemIds.isEmpty,
+                                    account: configStore.account,
+                                    showParagraphComments: settingsStore.settings.showParagraphComments,
+                                    showChapterReview: settingsStore.settings.showChapterReview
+                                )
+                                statusBanner = ok ? "已启动《\(record.bookName)》断点续传" : "未能启动续传（请检查 Wi-Fi 策略或目录）"
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button("清除记录", role: .destructive) {
+                            downloadManager.discardPendingRecord(bookKey: record.bookKey)
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text("未完成与失败离线任务（断点续传）")
+        }
+    }
+
     // MARK: - WebDAV 备份
 
     private var webdavSection: some View {
@@ -186,6 +239,17 @@ public struct BackupAndCacheView: View {
             TextField("云端备份目录名", text: $backupManager.config.remoteFolder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+
+            Toggle("退后台自动静默备份", isOn: $backupManager.config.autoBackupEnabled)
+
+            if backupManager.config.autoBackupEnabled {
+                Picker("自动备份间隔", selection: $backupManager.config.autoBackupIntervalHours) {
+                    Text("每 6 小时").tag(6)
+                    Text("每 12 小时").tag(12)
+                    Text("每天 (24h)").tag(24)
+                    Text("每 3 天 (72h)").tag(72)
+                }
+            }
 
             if let lastDate = backupManager.config.lastBackupAt {
                 LabeledContent("上次云备份", value: lastDate.formatted(date: .abbreviated, time: .shortened))

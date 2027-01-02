@@ -399,6 +399,21 @@ public enum ReaderTapZoneMode: String, CaseIterable, Codable, Identifiable, Send
     }
 }
 
+public struct ReaderPaginationSignature: Equatable, Hashable, Sendable {
+    public let fontSize: CGFloat
+    public let lineSpacing: CGFloat
+    public let paragraphSpacing: CGFloat
+    public let horizontalMargin: CGFloat
+    public let topMargin: CGFloat
+    public let bottomMargin: CGFloat
+    public let firstLineIndent: Bool
+    public let fontStyle: ReaderFontStyle
+    public let showParagraphComments: Bool
+    public let showChapterReview: Bool
+    public let purifyContentEnabled: Bool
+    public let traditionalChineseEnabled: Bool
+}
+
 public struct ReaderSettings: Codable, Equatable, Sendable {
     public static let minFontSize: CGFloat = 12.0
     public static let maxFontSize: CGFloat = 36.0
@@ -434,6 +449,29 @@ public struct ReaderSettings: Codable, Equatable, Sendable {
     public var purifyContentEnabled: Bool = true
     public var traditionalChineseEnabled: Bool = false
     public var volumeKeyPageTurnEnabled: Bool = false
+    public var paperTextureEnabled: Bool = true
+    public var autoTurnIntervalSeconds: Double = 8.0
+    public var autoScrollPointsPerSecond: Double = 42.0
+
+    /// Signature of geometry/content-affecting settings only.
+    /// Brightness, OLED dimming, warm filter, tap zone, wake lock, theme color, or auto-read tweaks
+    /// do NOT change this signature and therefore never trigger expensive full-chapter repagination.
+    public var paginationSignature: ReaderPaginationSignature {
+        ReaderPaginationSignature(
+            fontSize: Self.clampedFontSize(fontSize),
+            lineSpacing: lineSpacing,
+            paragraphSpacing: paragraphSpacing,
+            horizontalMargin: horizontalMargin,
+            topMargin: topMargin,
+            bottomMargin: bottomMargin,
+            firstLineIndent: firstLineIndent,
+            fontStyle: fontStyle,
+            showParagraphComments: showParagraphComments,
+            showChapterReview: showChapterReview,
+            purifyContentEnabled: purifyContentEnabled,
+            traditionalChineseEnabled: traditionalChineseEnabled
+        )
+    }
 
     public init() {}
 
@@ -466,6 +504,9 @@ public struct ReaderSettings: Codable, Equatable, Sendable {
         self.purifyContentEnabled = try c.decodeIfPresent(Bool.self, forKey: .purifyContentEnabled) ?? true
         self.traditionalChineseEnabled = try c.decodeIfPresent(Bool.self, forKey: .traditionalChineseEnabled) ?? false
         self.volumeKeyPageTurnEnabled = try c.decodeIfPresent(Bool.self, forKey: .volumeKeyPageTurnEnabled) ?? false
+        self.paperTextureEnabled = try c.decodeIfPresent(Bool.self, forKey: .paperTextureEnabled) ?? true
+        self.autoTurnIntervalSeconds = min(30.0, max(2.0, try c.decodeIfPresent(Double.self, forKey: .autoTurnIntervalSeconds) ?? 8.0))
+        self.autoScrollPointsPerSecond = min(160.0, max(15.0, try c.decodeIfPresent(Double.self, forKey: .autoScrollPointsPerSecond) ?? 42.0))
     }
 
     public static func clampedFontSize(_ value: CGFloat) -> CGFloat {
