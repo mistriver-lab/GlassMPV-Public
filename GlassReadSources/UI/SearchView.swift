@@ -465,12 +465,14 @@ public struct SearchView: View {
                 ReadLog.info(.source, "导入书源搜索「\(keyword)」命中 \(aggregated.count) 条")
             } else {
                 let acc = configStore.account
-                let shouldAlsoSearchImported = reset && targetSource == "全部" && !bookSourceStore.enabledSources.isEmpty
+                let frozenKeyword = keyword
+                let frozenSource = targetSource
+                let shouldAlsoSearchImported = reset && frozenSource == "全部" && !bookSourceStore.enabledSources.isEmpty
                 let extraSources = shouldAlsoSearchImported ? Array(bookSourceStore.enabledSources.prefix(4)) : []
 
                 async let primarySearch = DahuilangClient.shared.search(
-                    keyword: keyword,
-                    source: targetSource,
+                    keyword: frozenKeyword,
+                    source: frozenSource,
                     tab: "小说",
                     page: targetPage,
                     host: acc.effectiveHost,
@@ -478,7 +480,7 @@ public struct SearchView: View {
                     deviceId: acc.deviceId
                 )
                 async let importedSearch: [BookItem] = shouldAlsoSearchImported
-                    ? LegadoRuleEngine.shared.searchEnabledSources(extraSources, keyword: keyword, page: 1)
+                    ? LegadoRuleEngine.shared.searchEnabledSources(extraSources, keyword: frozenKeyword, page: 1)
                     : []
 
                 let (found, usedHost) = try await primarySearch

@@ -96,8 +96,8 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
 
     private var textViewBottomToFooterConstraint: NSLayoutConstraint?
     private var textViewBottomToReviewConstraint: NSLayoutConstraint?
-    private var statusRefreshTimer: Timer?
-    private var batteryObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var statusRefreshTimer: Timer?
+    nonisolated(unsafe) private var batteryObservers: [NSObjectProtocol] = []
 
     private static let timeFormatter: DateFormatter = {
         let fmt = DateFormatter()
