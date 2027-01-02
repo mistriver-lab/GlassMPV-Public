@@ -296,11 +296,13 @@ public enum ChapterLocator {
 public struct DiscoverCategory: Identifiable, Codable, Hashable, Sendable {
     public let title: String
     public let url: String
-    public var id: String { "\(title)::\(url)" }
+    public let section: String
+    public var id: String { "\(section)::\(title)::\(url)" }
 
-    public init(title: String, url: String) {
+    public init(title: String, url: String, section: String = "") {
         self.title = title
         self.url = url
+        self.section = section
     }
 }
 

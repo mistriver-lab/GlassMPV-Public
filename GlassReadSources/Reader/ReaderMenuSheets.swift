@@ -186,17 +186,18 @@ public struct ReaderAppearanceDock: View {
     @ObservedObject public var settingsStore: ReaderSettingsStore
     @ObservedObject private var fontDownloader = ReaderDynamicFontDownloader.shared
     public let bottomSafeArea: CGFloat
+    public let onOpenMoreSettings: () -> Void
     public let onClose: () -> Void
-
-    @State private var showMoreOptions = false
 
     public init(
         settingsStore: ReaderSettingsStore,
         bottomSafeArea: CGFloat = 0,
+        onOpenMoreSettings: @escaping () -> Void = {},
         onClose: @escaping () -> Void
     ) {
         self.settingsStore = settingsStore
         self.bottomSafeArea = bottomSafeArea
+        self.onOpenMoreSettings = onOpenMoreSettings
         self.onClose = onClose
     }
 
@@ -213,7 +214,13 @@ public struct ReaderAppearanceDock: View {
     }
 
     public var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 13) {
+            // Subtle iOS sheet grabber indicating swipe-down dismissal
+            Capsule()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 36, height: 4)
+                .padding(.top, -2)
+
             HStack(spacing: 10) {
                 Text("排版与翻页")
                     .font(.subheadline.weight(.semibold))
@@ -222,48 +229,47 @@ public struct ReaderAppearanceDock: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
                 Spacer()
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button {
-                            GlassHaptics.light()
-                            withAnimation(.smooth(duration: 0.22)) {
-                                showMoreOptions.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: showMoreOptions ? "chevron.down" : "slider.horizontal.3")
-                                    .font(.caption2.weight(.semibold))
-                                Text(showMoreOptions ? "收起" : "更多")
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                        }
-                        .buttonStyle(GlassReadPressButtonStyle())
-
-                        Button {
-                            GlassHaptics.light()
-                            onClose()
-                        } label: {
-                            Text("完成")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(GlassReadPalette.accent)
+                HStack(spacing: 8) {
+                    Button {
+                        GlassHaptics.light()
+                        onOpenMoreSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption2.weight(.semibold))
+                            Text("更多")
+                                .font(.caption.weight(.medium))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .contentShape(Capsule())
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(GlassReadPressButtonStyle())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(Color.primary.opacity(0.09), in: Capsule())
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(GlassReadPressButtonStyle())
+
+                    Button {
+                        GlassHaptics.light()
+                        onClose()
+                    } label: {
+                        Text("完成")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6.5)
+                            .background(GlassReadPalette.accentSoft, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(GlassReadPressButtonStyle())
                 }
             }
 
@@ -284,6 +290,7 @@ public struct ReaderAppearanceDock: View {
                             ),
                             in: 0.25...1.0
                         )
+                        .tint(GlassReadPalette.accent)
                     } else {
                         Slider(
                             value: Binding(
@@ -295,12 +302,14 @@ public struct ReaderAppearanceDock: View {
                             ),
                             in: ReaderSettings.minBrightness...ReaderSettings.maxBrightness
                         )
+                        .tint(GlassReadPalette.accent)
                     }
                     Image(systemName: "sun.max")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
                     Button {
+                        GlassHaptics.light()
                         if settingsStore.settings.oledAntiFlickerEnabled {
                             settingsStore.settings.oledAntiFlickerEnabled = false
                         } else {
@@ -318,7 +327,7 @@ public struct ReaderAppearanceDock: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(
-                            settingsStore.settings.oledAntiFlickerEnabled ? Color.green.opacity(0.20) : Color.secondary.opacity(0.12),
+                            settingsStore.settings.oledAntiFlickerEnabled ? Color.green.opacity(0.20) : Color.secondary.opacity(0.14),
                             in: Capsule()
                         )
                         .foregroundStyle(settingsStore.settings.oledAntiFlickerEnabled ? .green : .secondary)
@@ -351,8 +360,8 @@ public struct ReaderAppearanceDock: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .frame(width: 48, height: 34)
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
                 }
                 .buttonStyle(GlassReadPressButtonStyle())
                 .disabled(settingsStore.settings.fontSize <= ReaderSettings.minFontSize)
@@ -372,8 +381,8 @@ public struct ReaderAppearanceDock: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .frame(width: 48, height: 34)
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                         .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
                 }
                 .buttonStyle(GlassReadPressButtonStyle())
                 .disabled(settingsStore.settings.fontSize >= ReaderSettings.maxFontSize)
@@ -384,20 +393,21 @@ public struct ReaderAppearanceDock: View {
                 ForEach(ReaderTypographyPreset.allCases) { preset in
                     let selected = settingsStore.settings.matchedPreset == preset
                     Button {
+                        GlassHaptics.selection()
                         settingsStore.settings.applyPreset(preset)
                     } label: {
                         Text(preset.displayName)
                             .font(.caption.weight(selected ? .semibold : .regular))
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .background(
-                                selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 9)
+                                selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 9)
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
                                     .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: 9))
+                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -409,6 +419,7 @@ public struct ReaderAppearanceDock: View {
                     ForEach(ReaderTheme.allCases) { theme in
                         let selected = settingsStore.settings.theme == theme
                         Button {
+                            GlassHaptics.selection()
                             settingsStore.settings.followSystemAppearance = false
                             settingsStore.settings.theme = theme
                             if theme.isDark {
@@ -436,6 +447,7 @@ public struct ReaderAppearanceDock: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 2)
             }
 
             // Font family selector (directly visible in main dock with real font preview + on-demand download)
@@ -446,6 +458,7 @@ public struct ReaderAppearanceDock: View {
                             let selected = settingsStore.settings.fontStyle == style
                             let isDownloading = fontDownloader.downloadingStyles.contains(style)
                             Button {
+                                GlassHaptics.selection()
                                 settingsStore.settings.fontStyle = style
                                 fontDownloader.ensureFontAvailableIfNeeded(for: style, forceRetry: true)
                             } label: {
@@ -456,22 +469,25 @@ public struct ReaderAppearanceDock: View {
                                     }
                                     Text(style.displayName)
                                         .font(Font(style.uiFont(size: 13, weight: selected ? .semibold : .regular)))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 32)
                                 .background(
-                                    selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
-                                    in: RoundedRectangle(cornerRadius: 9)
+                                    selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 9)
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                                         .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
                                 )
-                                .contentShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 2)
                 }
                 if !fontDownloader.statusHint.isEmpty {
                     Text(fontDownloader.statusHint)
@@ -486,6 +502,7 @@ public struct ReaderAppearanceDock: View {
                 ForEach(PageTurnMode.allCases) { mode in
                     let selected = settingsStore.settings.pageTurnMode == mode
                     Button {
+                        GlassHaptics.selection()
                         settingsStore.settings.pageTurnMode = mode
                     } label: {
                         HStack(spacing: 3) {
@@ -499,167 +516,212 @@ public struct ReaderAppearanceDock: View {
                         .frame(maxWidth: .infinity, minHeight: 34)
                         .padding(.horizontal, 2)
                         .background(
-                            selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 10)
+                            selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
-
-            if showMoreOptions {
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Text("行距")
-                                .font(.caption)
-                                .frame(width: 34, alignment: .leading)
-                            Slider(value: $settingsStore.settings.lineSpacing, in: 4...20, step: 1)
-                            Text("\(Int(settingsStore.settings.lineSpacing))")
-                                .font(.caption.monospacedDigit())
-                                .frame(width: 26, alignment: .trailing)
-                        }
-
-                        HStack {
-                            Text("段距")
-                                .font(.caption)
-                                .frame(width: 34, alignment: .leading)
-                            Slider(value: $settingsStore.settings.paragraphSpacing, in: 6...28, step: 2)
-                            Text("\(Int(settingsStore.settings.paragraphSpacing))")
-                                .font(.caption.monospacedDigit())
-                                .frame(width: 26, alignment: .trailing)
-                        }
-
-                        HStack {
-                            Text("边距")
-                                .font(.caption)
-                                .frame(width: 34, alignment: .leading)
-                            Slider(value: $settingsStore.settings.horizontalMargin, in: 12...36, step: 2)
-                            Text("\(Int(settingsStore.settings.horizontalMargin))")
-                                .font(.caption.monospacedDigit())
-                                .frame(width: 26, alignment: .trailing)
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("点击翻页热区")
-                                    .font(.caption.weight(.medium))
-                                Spacer()
-                                Text(settingsStore.settings.tapZoneMode.shortHint)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            HStack(spacing: 8) {
-                                ForEach(ReaderTapZoneMode.allCases) { zone in
-                                    let selected = settingsStore.settings.tapZoneMode == zone
-                                    Button {
-                                        settingsStore.settings.tapZoneMode = zone
-                                    } label: {
-                                        Text(zone.displayName)
-                                            .font(.caption.weight(selected ? .semibold : .regular))
-                                            .frame(maxWidth: .infinity, minHeight: 30)
-                                            .background(
-                                                selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
-                                                in: RoundedRectangle(cornerRadius: 9)
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 9)
-                                                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
-                                            )
-                                            .contentShape(RoundedRectangle(cornerRadius: 9))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("OLED 15 Pro Max 护眼微调")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-
-                            Toggle("OLED 防频闪（锁高硬件亮度+软件降白点）", isOn: $settingsStore.settings.oledAntiFlickerEnabled)
-                                .font(.caption)
-
-                            if settingsStore.settings.oledAntiFlickerEnabled {
-                                HStack {
-                                    Text("硬件下限")
-                                        .font(.caption)
-                                        .frame(width: 54, alignment: .leading)
-                                    Slider(value: $settingsStore.settings.oledHardwareBrightnessFloor, in: 0.35...0.70, step: 0.05)
-                                    Text("\(Int(round(settingsStore.settings.oledHardwareBrightnessFloor * 100)))%")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 34, alignment: .trailing)
-                                }
-                            } else {
-                                HStack {
-                                    Text("暖色温")
-                                        .font(.caption)
-                                        .frame(width: 54, alignment: .leading)
-                                    Slider(value: $settingsStore.settings.warmColorFilterStrength, in: 0...0.35, step: 0.02)
-                                        .tint(.orange)
-                                    Text("\(Int(round(settingsStore.settings.warmColorFilterStrength * 100)))%")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 34, alignment: .trailing)
-                                }
-                            }
-
-                            Toggle("跟随系统深浅色自动切换日/夜间", isOn: $settingsStore.settings.followSystemAppearance)
-                                .font(.caption)
-
-                            HStack {
-                                Text("护眼休息提醒")
-                                    .font(.caption)
-                                Spacer()
-                                ForEach([0, 30, 45, 60], id: \.self) { mins in
-                                    let active = settingsStore.settings.eyeRestReminderMinutes == mins
-                                    Button(mins == 0 ? "关" : "\(mins)分") {
-                                        settingsStore.settings.eyeRestReminderMinutes = mins
-                                    }
-                                    .font(.caption2.weight(active ? .semibold : .regular))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(active ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10), in: Capsule())
-                                    .foregroundStyle(active ? Color.accentColor : .secondary)
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-
-                        Divider()
-
-                        Toggle("正文智能净化（去重复标题与广告行）", isOn: $settingsStore.settings.purifyContentEnabled)
-                            .font(.caption)
-                        Toggle("繁体中文显示", isOn: $settingsStore.settings.traditionalChineseEnabled)
-                            .font(.caption)
-                        Toggle("音量键翻页（非听书时生效）", isOn: $settingsStore.settings.volumeKeyPageTurnEnabled)
-                            .font(.caption)
-                        Toggle("阅读常亮（防自动熄屏）", isOn: $settingsStore.settings.keepScreenAwake)
-                            .font(.caption)
-                        Toggle("段首缩进两字符", isOn: $settingsStore.settings.firstLineIndent)
-                            .font(.caption)
-                        Toggle("显示正文段评计数与神评", isOn: $settingsStore.settings.showParagraphComments)
-                            .font(.caption)
-                        Toggle("显示章末「本章说」入口", isOn: $settingsStore.settings.showChapterReview)
-                            .font(.caption)
-                    }
-                }
-                .frame(maxHeight: 240)
-            }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .padding(.top, 12)
         .padding(.bottom, 16)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         .frame(maxWidth: 640)
         .padding(.horizontal, 10)
         .padding(.bottom, max(18, bottomSafeArea + 10))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.translation.height > 56 && abs(value.translation.width) < 60 {
+                        GlassHaptics.light()
+                        onClose()
+                    }
+                }
+        )
+    }
+}
+
+/// Dedicated native modal sheet for granular typography, tap-zone, OLED eye-care, and text purification controls.
+/// Replaces the previous inline dock ScrollView that collapsed inside VStack height negotiation.
+public struct ReaderMoreSettingsSheet: View {
+    @ObservedObject public var settingsStore: ReaderSettingsStore
+    @Environment(\.dismiss) private var dismiss
+
+    public init(settingsStore: ReaderSettingsStore) {
+        self.settingsStore = settingsStore
+    }
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                Section("排版精调（实时预览）") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("行距")
+                            Spacer()
+                            Text("\(Int(settingsStore.settings.lineSpacing)) pt")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.lineSpacing, in: 4...20, step: 1)
+                            .tint(GlassReadPalette.accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("段距")
+                            Spacer()
+                            Text("\(Int(settingsStore.settings.paragraphSpacing)) pt")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.paragraphSpacing, in: 6...28, step: 2)
+                            .tint(GlassReadPalette.accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("左右页边距")
+                            Spacer()
+                            Text("\(Int(settingsStore.settings.horizontalMargin)) pt")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.horizontalMargin, in: 12...36, step: 2)
+                            .tint(GlassReadPalette.accent)
+                    }
+
+                    Toggle("段首缩进两字符", isOn: $settingsStore.settings.firstLineIndent)
+
+                    Button("恢复标准排版参数") {
+                        GlassHaptics.light()
+                        settingsStore.settings.applyPreset(.standard)
+                        settingsStore.settings.firstLineIndent = true
+                    }
+                    .foregroundStyle(GlassReadPalette.accent)
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("点击翻页热区")
+                            Spacer()
+                            Text(settingsStore.settings.tapZoneMode.shortHint)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        HStack(spacing: 8) {
+                            ForEach(ReaderTapZoneMode.allCases) { zone in
+                                let selected = settingsStore.settings.tapZoneMode == zone
+                                Button {
+                                    GlassHaptics.selection()
+                                    settingsStore.settings.tapZoneMode = zone
+                                } label: {
+                                    Text(zone.displayName)
+                                        .font(.caption.weight(selected ? .semibold : .regular))
+                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                        .background(
+                                            selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    Toggle("音量键翻页（非听书时生效）", isOn: $settingsStore.settings.volumeKeyPageTurnEnabled)
+                    Toggle("阅读常亮（防自动熄屏）", isOn: $settingsStore.settings.keepScreenAwake)
+                } header: {
+                    Text("翻页与手势")
+                } footer: {
+                    Text("菜单或排版面板展开时，自动锁定底层翻页、滚动与音量键，点击空白区任意位置即可快速返回沉浸阅读。")
+                }
+
+                Section("OLED 护眼与显示") {
+                    Toggle("OLED 防频闪（锁高硬件亮度+软件降白点）", isOn: $settingsStore.settings.oledAntiFlickerEnabled)
+
+                    if settingsStore.settings.oledAntiFlickerEnabled {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("硬件亮度下限")
+                                Spacer()
+                                Text("\(Int(round(settingsStore.settings.oledHardwareBrightnessFloor * 100)))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $settingsStore.settings.oledHardwareBrightnessFloor, in: 0.35...0.70, step: 0.05)
+                                .tint(GlassReadPalette.emerald)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("暖色温滤镜")
+                            Spacer()
+                            Text("\(Int(round(settingsStore.settings.warmColorFilterStrength * 100)))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settingsStore.settings.warmColorFilterStrength, in: 0...0.35, step: 0.02)
+                            .tint(.orange)
+                    }
+
+                    Toggle("跟随系统深浅色自动切换日/夜间", isOn: $settingsStore.settings.followSystemAppearance)
+
+                    HStack {
+                        Text("护眼休息提醒")
+                        Spacer()
+                        HStack(spacing: 6) {
+                            ForEach([0, 30, 45, 60], id: \.self) { mins in
+                                let active = settingsStore.settings.eyeRestReminderMinutes == mins
+                                Button(mins == 0 ? "关" : "\(mins)分") {
+                                    GlassHaptics.selection()
+                                    settingsStore.settings.eyeRestReminderMinutes = mins
+                                }
+                                .font(.caption2.weight(active ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(active ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
+                                .foregroundStyle(active ? Color.accentColor : .secondary)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                Section("正文净化与社区互动") {
+                    Toggle("正文智能净化（去重复标题与广告行）", isOn: $settingsStore.settings.purifyContentEnabled)
+                    Toggle("繁体中文显示", isOn: $settingsStore.settings.traditionalChineseEnabled)
+                    Toggle("显示正文段评计数与神评", isOn: $settingsStore.settings.showParagraphComments)
+                    Toggle("显示章末「本章说」入口", isOn: $settingsStore.settings.showChapterReview)
+                }
+            }
+            .navigationTitle("更多阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
     }
 }
 

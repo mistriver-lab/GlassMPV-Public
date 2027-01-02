@@ -59,13 +59,7 @@ public struct ReaderView: View {
 
     @State private var isLoading = true
     @State private var errorMessage: String?
-    @State private var showHUD = false
-    @State private var showCatalog = false
-    @State private var showAppearance = false
-    @State private var showSourceSwitch = false
-    @State private var showCacheMenu = false
-    @State private var showTTSSettings = false
-    @State private var activeCommentURL: URL?
+    @State private var interactionState = ReaderInteractionState()
     @State private var syncToast: String?
     @State private var cloudSyncTask: Task<Void, Never>?
     @State private var adjacentRepaginateTask: Task<Void, Never>?
@@ -74,6 +68,37 @@ public struct ReaderView: View {
     @State private var volumeTurner = VolumeButtonPageTurner()
     @State private var lastCloudSyncHint: String = ""
     @State private var scrubbingChapterIndex: Double?
+
+    private func sheetBinding(for sheet: ReaderModalSheet) -> Binding<Bool> {
+        Binding(
+            get: { interactionState.activeSheet == sheet },
+            set: { isPresented in
+                if isPresented {
+                    interactionState.presentSheet(sheet)
+                } else if interactionState.activeSheet == sheet {
+                    interactionState.dismissSheet()
+                }
+            }
+        )
+    }
+
+    private var commentURLBinding: Binding<URL?> {
+        Binding(
+            get: {
+                if case .comment(let url) = interactionState.activeSheet {
+                    return url
+                }
+                return nil
+            },
+            set: { newURL in
+                if let newURL {
+                    interactionState.presentSheet(.comment(newURL))
+                } else if case .comment = interactionState.activeSheet {
+                    interactionState.dismissSheet()
+                }
+            }
+        )
+    }
 
     public init(
         book: BookItem,
@@ -119,6 +144,8 @@ public struct ReaderView: View {
                     }
                 } else if settingsStore.settings.pageTurnMode == .scroll {
                     scrollModeReader
+                        .scrollDisabled(!interactionState.allowsPageInteraction)
+                        .allowsHitTesting(interactionState.allowsPageInteraction)
                 } else {
                     PageTurnContainerView(
                         pages: pages,
@@ -127,6 +154,7 @@ public struct ReaderView: View {
                         prevChapterLastPage: prevChapterLastPage,
                         nextChapterFirstPage: nextChapterFirstPage,
                         settings: settingsStore.settings,
+                        isInteractionLocked: !interactionState.allowsPageInteraction,
                         onPageChanged: { newIdx in
                             currentPageIndex = newIdx
                             persistReadingProgress()
@@ -150,20 +178,17 @@ public struct ReaderView: View {
                             }
                         },
                         onToggleHUD: {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                if showAppearance {
-                                    showAppearance = false
-                                } else {
-                                    showHUD.toggle()
-                                }
+                            withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
+                                interactionState.toggleMenuFromBody()
                             }
                         },
                         onOpenCommentURL: { url in
-                            activeCommentURL = url
+                            guard interactionState.allowsPageInteraction else { return }
+                            interactionState.presentSheet(.comment(url))
                         }
                     )
                     .ignoresSafeArea()
-                    .allowsHitTesting(!showAppearance)
+                    .allowsHitTesting(interactionState.allowsPageInteraction)
                 }
 
                 if settingsStore.settings.warmFilterOverlayOpacity > 0 {
@@ -219,37 +244,36 @@ public struct ReaderView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                if showHUD && !showAppearance {
-                    hudOverlay
-                        .zIndex(15)
-                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
-                }
+                // Persistent interruptible top/bottom Liquid Glass HUD with full backdrop touch/swipe lock
+                hudOverlay
+                    .zIndex(15)
 
-                if showAppearance {
-                    VStack(spacing: 0) {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                withAnimation(.smooth(duration: 0.22)) {
-                                    showAppearance = false
-                                }
-                            }
+                if interactionState.showsAppearanceDock {
+                    ZStack(alignment: .bottom) {
+                        readerOverlayDismissBackdrop
                         ReaderAppearanceDock(
                             settingsStore: settingsStore,
-                            bottomSafeArea: geo.safeAreaInsets.bottom
-                        ) {
-                            withAnimation(.smooth(duration: 0.22)) {
-                                showAppearance = false
+                            bottomSafeArea: geo.safeAreaInsets.bottom,
+                            onOpenMoreSettings: {
+                                withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+                                    interactionState.openMoreSettingsSheet()
+                                }
+                            },
+                            onClose: {
+                                withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+                                    interactionState.dismissOverlayToReading()
+                                }
                             }
-                        }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     .ignoresSafeArea(edges: .bottom)
                     .zIndex(20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if ttsService.isActive && !showHUD && !showAppearance {
+                if interactionState.showsTTSFloatingBar(isTTSActive: ttsService.isActive) {
                     ttsFloatingBar
+                        .zIndex(16)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -273,7 +297,7 @@ public struct ReaderView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .glassEffect(.regular, in: .capsule)
-                        .padding(.top, showHUD ? 104 : 12)
+                        .padding(.top, interactionState.showsMainMenu ? 104 : 12)
                         Spacer()
                     }
                     .zIndex(18)
@@ -288,7 +312,7 @@ public struct ReaderView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 9)
                             .glassEffect(.regular, in: .capsule)
-                            .padding(.bottom, showHUD ? 156 : 88)
+                            .padding(.bottom, interactionState.showsMainMenu ? 156 : 88)
                     }
                     .zIndex(22)
                     .allowsHitTesting(false)
@@ -309,10 +333,11 @@ public struct ReaderView: View {
             .onChange(of: ttsService.isActive) { _, _ in
                 configureVolumeButtonPageTurner()
             }
-            .onChange(of: showHUD) { _, visible in
-                if !visible {
+            .onChange(of: interactionState) { _, newState in
+                if !newState.showsMainMenu {
                     scrubbingChapterIndex = nil
                 }
+                configureVolumeButtonPageTurner()
             }
             .onReceive(NotificationCenter.default.publisher(for: ReaderDynamicFontDownloader.didFinishDownloadingNotification)) { _ in
                 repaginatePreservingOffset()
@@ -324,7 +349,9 @@ public struct ReaderView: View {
                 updateGeometry(size: geo.size, insets: newInsets)
             }
         }
-        .statusBarHidden(!showHUD)
+        .statusBarHidden(!interactionState.showsStatusBar)
+        .animation(.easeInOut(duration: 0.22), value: interactionState.showsStatusBar)
+        .persistentSystemOverlays(interactionState.hidesSystemHomeIndicator ? .hidden : .automatic)
         .preferredColorScheme(settingsStore.settings.theme.isDark ? .dark : .light)
         .task {
             await loadInitial()
@@ -355,7 +382,7 @@ public struct ReaderView: View {
             }
             repaginatePreservingOffset()
         }
-        .sheet(isPresented: $showCatalog) {
+        .sheet(isPresented: sheetBinding(for: .catalog)) {
             ReaderCatalogSheet(
                 bookTitle: activeBook.cleanDisplayName,
                 chapters: chapters,
@@ -363,9 +390,11 @@ public struct ReaderView: View {
                 cachedItemIds: cachedItemIds,
                 bookmarks: bookmarkStore.bookmarks(for: activeBook),
                 onSelectChapter: { targetIdx in
+                    interactionState.finishNavigationToReading()
                     Task { await switchChapter(to: targetIdx, startAtLastPage: false) }
                 },
                 onSelectBookmark: { bm in
+                    interactionState.finishNavigationToReading()
                     Task {
                         let resolved = ChapterLocator.resolveInitialChapterIndex(
                             chapters: chapters,
@@ -382,11 +411,17 @@ public struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showTTSSettings) {
+        .sheet(isPresented: sheetBinding(for: .moreSettings)) {
+            ReaderMoreSettingsSheet(settingsStore: settingsStore)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        .sheet(isPresented: sheetBinding(for: .ttsSettings)) {
             ReaderTTSSettingsSheet(ttsService: ttsService)
                 .presentationDetents([.medium, .large])
         }
-        .confirmationDialog("缓存与刷新 · \(activeBook.cleanDisplayName)", isPresented: $showCacheMenu, titleVisibility: .visible) {
+        .confirmationDialog("缓存与刷新 · \(activeBook.cleanDisplayName)", isPresented: sheetBinding(for: .cacheMenu), titleVisibility: .visible) {
             Button("刷新本章（击穿脏缓存重拉）") {
                 Task { await forceRefreshCurrentChapter() }
             }
@@ -412,7 +447,7 @@ public struct ReaderView: View {
         } message: {
             Text("当前已缓存 \(cachedItemIds.count) 章（共 \(chapters.count) 章）。永久离线存放在系统保护目录，断网可直读；若遇乱码或空章可点「刷新本章」。")
         }
-        .sheet(isPresented: $showSourceSwitch) {
+        .sheet(isPresented: sheetBinding(for: .sourceSwitch)) {
             ReaderSourceSwitchSheet(
                 currentBook: activeBook,
                 configStore: configStore
@@ -421,7 +456,7 @@ public struct ReaderView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $activeCommentURL) { url in
+        .sheet(item: commentURLBinding) { url in
             CommentWebSheet(url: url, title: "段评 / 本章说")
                 .presentationDetents([.medium, .large])
         }
@@ -496,15 +531,18 @@ public struct ReaderView: View {
             .padding(.top, 20)
             .padding(.bottom, 44)
         }
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                if showAppearance {
-                    showAppearance = false
-                } else {
-                    showHUD.toggle()
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    guard interactionState.allowsPageInteraction else { return }
+                    guard ReaderInteractionState.shouldToggleMenuForScrollTap(at: value.location, in: viewportSize) else {
+                        return
+                    }
+                    withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
+                        interactionState.toggleMenuFromBody()
+                    }
                 }
-            }
-        }
+        )
     }
 
     @ViewBuilder
@@ -542,7 +580,8 @@ public struct ReaderView: View {
                         if settingsStore.settings.showParagraphComments, block.commentCount > 0,
                            let urlStr = block.commentUrl, let url = URL(string: urlStr) {
                             Button {
-                                activeCommentURL = url
+                                guard interactionState.allowsPageInteraction else { return }
+                                interactionState.presentSheet(.comment(url))
                             } label: {
                                 Label("\(block.commentCount) 条段评", systemImage: "bubble.right")
                                     .font(.caption)
@@ -566,7 +605,8 @@ public struct ReaderView: View {
                     HStack {
                         Spacer()
                         Button {
-                            activeCommentURL = url
+                            guard interactionState.allowsPageInteraction else { return }
+                            interactionState.presentSheet(.comment(url))
                         } label: {
                             Label("查看本章说 · 参与书友讨论", systemImage: "bubble.left.and.bubble.right")
                                 .font(.caption.weight(.medium))
@@ -610,39 +650,77 @@ public struct ReaderView: View {
         }
     }
 
+    /// Full-viewport backdrop mounted beneath active overlays (HUD / Appearance Dock).
+    /// Tapping anywhere dismisses back to immersive reading; dragging is swallowed so underlying
+    /// page-turn or scroll gestures can never bleed through while a menu is visible.
+    private var readerOverlayDismissBackdrop: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+                    interactionState.dismissOverlayToReading()
+                }
+            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { _ in }
+                    .onEnded { _ in }
+            )
+            .ignoresSafeArea()
+    }
+
     private var hudOverlay: some View {
-        ZStack {
-            // Soft progressive paper scrim so status bar and floating glass never hard-clip text lines
+        let isVisible = interactionState.showsMainMenu
+        let topTravel = max(safeAreaInsets.top, 54) + 128
+        let bottomTravel = max(safeAreaInsets.bottom, 34) + 176
+
+        return ZStack {
+            if isVisible {
+                readerOverlayDismissBackdrop
+            }
+
+            // Soft progressive paper scrim so status bar and floating glass never clash with 36pt text or footer
             VStack(spacing: 0) {
                 GlassReadEdgeScrim(
                     color: settingsStore.settings.theme.backgroundColor,
                     edge: .top,
-                    height: max(116, safeAreaInsets.top + 100)
+                    height: max(132, safeAreaInsets.top + 114)
                 )
                 Spacer()
                 GlassReadEdgeScrim(
                     color: settingsStore.settings.theme.backgroundColor,
                     edge: .bottom,
-                    height: max(172, safeAreaInsets.bottom + 150)
+                    height: max(188, safeAreaInsets.bottom + 164)
                 )
             }
             .ignoresSafeArea()
+            .opacity(isVisible ? 1 : 0)
             .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.22), value: isVisible)
 
             VStack(spacing: 0) {
                 hudTopGlassCluster
                     .frame(maxWidth: 640)
                     .padding(.horizontal, 14)
                     .padding(.top, 6)
+                    .offset(y: isVisible ? 0 : -topTravel)
+                    .opacity(isVisible ? 1 : 0)
+                    .allowsHitTesting(isVisible)
+                    .animation(.snappy(duration: 0.26, extraBounce: 0.0), value: isVisible)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 hudBottomGlassCluster
                     .frame(maxWidth: 640)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 6)
+                    .offset(y: isVisible ? 0 : bottomTravel)
+                    .opacity(isVisible ? 1 : 0)
+                    .allowsHitTesting(isVisible)
+                    .animation(.snappy(duration: 0.26, extraBounce: 0.0), value: isVisible)
             }
         }
+        .accessibilityHidden(!isVisible)
     }
 
     private var hudTopGlassCluster: some View {
@@ -666,7 +744,7 @@ public struct ReaderView: View {
 
                     Button {
                         GlassHaptics.light()
-                        showCatalog = true
+                        interactionState.presentSheet(.catalog)
                     } label: {
                         let chapterTitle = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].title : nil
                         let subtitle = ReaderHUDMetrics.compactSubtitle(
@@ -715,7 +793,7 @@ public struct ReaderView: View {
                     HStack(spacing: 8) {
                         Button {
                             GlassHaptics.light()
-                            showCacheMenu = true
+                            interactionState.presentSheet(.cacheMenu)
                         } label: {
                             HStack(spacing: 5) {
                                 if downloadManager.isDownloading(activeBook) {
@@ -742,7 +820,7 @@ public struct ReaderView: View {
 
                         Button {
                             GlassHaptics.light()
-                            showSourceSwitch = true
+                            interactionState.presentSheet(.sourceSwitch)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.left.arrow.right")
@@ -911,7 +989,7 @@ public struct ReaderView: View {
                 // 5-action floating Liquid Glass dock capsule
                 HStack(spacing: 0) {
                     hudBottomButton(icon: "list.bullet", label: "目录") {
-                        showCatalog = true
+                        interactionState.presentSheet(.catalog)
                     }
                     hudBottomButton(
                         icon: ttsService.isActive ? "headphones.circle.fill" : "headphones",
@@ -927,9 +1005,8 @@ public struct ReaderView: View {
                         settingsStore.toggleNightMode()
                     }
                     hudBottomButton(icon: "textformat.size", label: "排版") {
-                        withAnimation(.smooth(duration: 0.22)) {
-                            showHUD = false
-                            showAppearance = true
+                        withAnimation(.snappy(duration: 0.26, extraBounce: 0.0)) {
+                            interactionState.openAppearanceDock()
                         }
                     }
                     hudBottomButton(
@@ -938,7 +1015,7 @@ public struct ReaderView: View {
                         isDimmed: currentPayload?.chapterReviewUrl == nil
                     ) {
                         if let str = currentPayload?.chapterReviewUrl, let url = URL(string: str) {
-                            activeCommentURL = url
+                            interactionState.presentSheet(.comment(url))
                         } else {
                             showToast("当前章节暂无本章说")
                         }
@@ -1033,7 +1110,7 @@ public struct ReaderView: View {
 
                     Button {
                         GlassHaptics.light()
-                        showTTSSettings = true
+                        interactionState.presentSheet(.ttsSettings)
                     } label: {
                         Label(ttsService.formattedRemainingTimer, systemImage: "timer")
                             .font(.caption.weight(.medium))
@@ -1043,7 +1120,7 @@ public struct ReaderView: View {
 
                     Button {
                         GlassHaptics.light()
-                        showTTSSettings = true
+                        interactionState.presentSheet(.ttsSettings)
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                             .frame(width: 30, height: 30)
@@ -1100,7 +1177,9 @@ public struct ReaderView: View {
                 }
             }
         }
-        showHUD = false
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+            interactionState.finishNavigationToReading()
+        }
         ttsService.start(
             bookTitle: activeBook.cleanDisplayName,
             chapterTitle: payload.title,
@@ -1136,7 +1215,9 @@ public struct ReaderView: View {
         guard chapters.indices.contains(currentChapterIndex) else { return }
         let idx = currentChapterIndex
         let itemId = chapters[idx].itemId
-        showHUD = false
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+            interactionState.finishNavigationToReading()
+        }
         chapterCache.removeValue(forKey: idx)
         chapterPagesCache.removeValue(forKey: idx)
         cachedItemIds.remove(itemId)
@@ -1244,7 +1325,9 @@ public struct ReaderView: View {
 
         isLoading = true
         errorMessage = nil
-        showHUD = false
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+            interactionState.finishNavigationToReading()
+        }
 
         do {
             let acc = configStore.account
@@ -1551,9 +1634,11 @@ public struct ReaderView: View {
     }
 
     private func configureVolumeButtonPageTurner() {
-        let shouldEnable = settingsStore.settings.volumeKeyPageTurnEnabled
-            && settingsStore.settings.pageTurnMode != .scroll
-            && !ttsService.isActive
+        let shouldEnable = interactionState.allowsVolumePageTurn(
+            settingEnabled: settingsStore.settings.volumeKeyPageTurnEnabled,
+            pageTurnMode: settingsStore.settings.pageTurnMode,
+            isTTSActive: ttsService.isActive
+        )
         if shouldEnable {
             volumeTurner.onVolumeUp = {
                 stepPageFromHardwareKey(delta: -1)
@@ -1568,7 +1653,7 @@ public struct ReaderView: View {
     }
 
     private func stepPageFromHardwareKey(delta: Int) {
-        guard !pages.isEmpty else { return }
+        guard interactionState.allowsPageInteraction, !pages.isEmpty else { return }
         let next = currentPageIndex + delta
         if next < 0 {
             Task {

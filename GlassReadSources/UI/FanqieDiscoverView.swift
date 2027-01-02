@@ -1,6 +1,6 @@
 import SwiftUI
 
-public enum FanqieHomeChannel: String, CaseIterable, Identifiable {
+public enum FanqieHomeChannel: String, CaseIterable, Identifiable, Sendable {
     case recommend = "推荐"
     case male = "男频"
     case female = "女频"
@@ -8,6 +8,148 @@ public enum FanqieHomeChannel: String, CaseIterable, Identifiable {
     case finished = "完结"
 
     public var id: String { rawValue }
+}
+
+/// Source-aware presentation & filtering profile so every supported bookstore
+/// (番茄 / 七猫 / 书旗 / 塔读 / QQ阅读 / 69书吧) gets tailored channels, accent palette, and grouping.
+public struct DiscoverStoreProfile: Sendable {
+    public let source: String
+    public let tagline: String
+    public let accentColor: Color
+    public let secondaryColor: Color
+    public let channels: [FanqieHomeChannel]
+    public let supportsFanqieFilter: Bool
+
+    public var gradient: LinearGradient {
+        LinearGradient(
+            colors: [accentColor, secondaryColor],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    public static func profile(for rawSource: String) -> DiscoverStoreProfile {
+        let src = GlassReadSourceCatalog.normalizedDiscoverSource(rawSource)
+        switch src {
+        case "七猫":
+            return DiscoverStoreProfile(
+                source: "七猫",
+                tagline: "七猫热门分类与出版图书",
+                accentColor: Color(red: 0.92, green: 0.62, blue: 0.14),
+                secondaryColor: Color(red: 0.80, green: 0.44, blue: 0.08),
+                channels: [.male, .female],
+                supportsFanqieFilter: false
+            )
+        case "书旗":
+            return DiscoverStoreProfile(
+                source: "书旗",
+                tagline: "书旗五大榜单 · 男女频精选",
+                accentColor: Color(red: 0.12, green: 0.68, blue: 0.56),
+                secondaryColor: Color(red: 0.08, green: 0.52, blue: 0.48),
+                channels: [.ranking, .finished, .male, .female],
+                supportsFanqieFilter: false
+            )
+        case "塔读":
+            return DiscoverStoreProfile(
+                source: "塔读",
+                tagline: "塔读全站热书 · 题材分类",
+                accentColor: Color(red: 0.18, green: 0.62, blue: 0.44),
+                secondaryColor: Color(red: 0.10, green: 0.46, blue: 0.34),
+                channels: [.male, .female, .ranking],
+                supportsFanqieFilter: false
+            )
+        case "QQ阅读":
+            return DiscoverStoreProfile(
+                source: "QQ阅读",
+                tagline: "阅文精选榜单 · 今日必读",
+                accentColor: Color(red: 0.16, green: 0.52, blue: 0.92),
+                secondaryColor: Color(red: 0.10, green: 0.36, blue: 0.78),
+                channels: [.recommend, .male, .female, .ranking, .finished],
+                supportsFanqieFilter: false
+            )
+        case "69书吧":
+            return DiscoverStoreProfile(
+                source: "69书吧",
+                tagline: "69书吧连载与完结分类",
+                accentColor: Color(red: 0.48, green: 0.36, blue: 0.86),
+                secondaryColor: Color(red: 0.34, green: 0.24, blue: 0.72),
+                channels: [.recommend, .male, .female, .finished],
+                supportsFanqieFilter: false
+            )
+        default:
+            return DiscoverStoreProfile(
+                source: "番茄",
+                tagline: "番茄精选 · 榜单与精准筛选",
+                accentColor: Color(red: 0.95, green: 0.40, blue: 0.24),
+                secondaryColor: Color(red: 0.85, green: 0.28, blue: 0.20),
+                channels: [.recommend, .male, .female, .ranking, .finished],
+                supportsFanqieFilter: true
+            )
+        }
+    }
+
+    public func resolvedChannel(_ current: FanqieHomeChannel) -> FanqieHomeChannel {
+        channels.contains(current) ? current : (channels.first ?? .male)
+    }
+
+    /// Filters raw `/discovestyle` categories according to both the active bookstore and channel,
+    /// using preserved `section` metadata so bookstores like 书旗 / QQ阅读 / 69书吧 route accurately.
+    public static func filterCategories(
+        _ categories: [DiscoverCategory],
+        source: String,
+        channel: FanqieHomeChannel
+    ) -> [DiscoverCategory] {
+        guard !categories.isEmpty else { return [] }
+        switch channel {
+        case .ranking:
+            let ranked = categories.filter { cat in
+                cat.section.contains("榜")
+                    || cat.title.contains("榜")
+                    || cat.url.contains("is_ranking=1")
+                    || cat.url.contains("bdtype=")
+                    || cat.url.contains("rankId=")
+            }
+            return ranked.isEmpty ? categories : ranked
+        case .finished:
+            if source == "番茄" {
+                return categories
+            }
+            let finished = categories.filter { cat in
+                cat.section.contains("完结")
+                    || cat.section.contains("完本")
+                    || cat.title.contains("完结")
+                    || cat.title.contains("完本")
+            }
+            return finished.isEmpty ? categories : finished
+        case .recommend:
+            if source == "QQ阅读" {
+                let featured = categories.filter { cat in
+                    cat.section.isEmpty || cat.title.contains("必读") || cat.title.contains("榜")
+                }
+                return featured.isEmpty ? categories : featured
+            }
+            return categories
+        case .male, .female:
+            if source == "QQ阅读" {
+                let genreOnly = categories.filter { !$0.section.isEmpty && !$0.title.contains("榜") && !$0.title.contains("必读") }
+                return genreOnly.isEmpty ? categories : genreOnly
+            }
+            return categories
+        }
+    }
+
+    /// Extracts ordered unique section titles from filtered categories.
+    public static func orderedSections(from categories: [DiscoverCategory]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for cat in categories {
+            let name = cat.section.isEmpty ? "精选" : cat.section
+            if seen.insert(name).inserted {
+                result.append(name)
+            }
+        }
+        return result
+    }
 }
 
 public struct FanqieDiscoverView: View {
@@ -18,6 +160,7 @@ public struct FanqieDiscoverView: View {
 
     @State private var selectedChannel: FanqieHomeChannel = .recommend
     @State private var categories: [DiscoverCategory] = []
+    @State private var selectedSection: String = ""
     @State private var selectedCategory: DiscoverCategory?
     @State private var filter = FanqieFilterState()
     @State private var books: [BookItem] = []
@@ -27,6 +170,21 @@ public struct FanqieDiscoverView: View {
 
     private var activeDiscoverSource: String {
         GlassReadSourceCatalog.normalizedDiscoverSource(configStore.account.preferredSource)
+    }
+
+    private var storeProfile: DiscoverStoreProfile {
+        DiscoverStoreProfile.profile(for: activeDiscoverSource)
+    }
+
+    private var availableSections: [String] {
+        DiscoverStoreProfile.orderedSections(from: categories)
+    }
+
+    private var visibleCategories: [DiscoverCategory] {
+        let sections = availableSections
+        guard sections.count > 1 else { return categories }
+        let activeSec = sections.contains(selectedSection) ? selectedSection : (sections.first ?? "")
+        return categories.filter { ($0.section.isEmpty ? "精选" : $0.section) == activeSec }
     }
 
     public init(
@@ -45,11 +203,15 @@ public struct FanqieDiscoverView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 discoverTopBar
+                sourceQuickSwitcherStrip
                 channelTabBar
-                if !(selectedChannel == .recommend && activeDiscoverSource == "番茄" && categories.isEmpty) && !categories.isEmpty {
+                if availableSections.count > 1 {
+                    sectionStrip
+                }
+                if !visibleCategories.isEmpty {
                     categoryStrip
                 }
-                if activeDiscoverSource == "番茄" && (selectedChannel == .male || selectedChannel == .female) {
+                if storeProfile.supportsFanqieFilter && (selectedChannel == .male || selectedChannel == .female) {
                     filterBar
                 }
                 feedContent
@@ -67,6 +229,15 @@ public struct FanqieDiscoverView: View {
                 )
             }
         }
+        .onChange(of: activeDiscoverSource) { _, newSource in
+            let nextProfile = DiscoverStoreProfile.profile(for: newSource)
+            let resolved = nextProfile.resolvedChannel(selectedChannel)
+            if selectedChannel != resolved {
+                selectedChannel = resolved
+            }
+            selectedSection = ""
+            selectedCategory = nil
+        }
         .task(id: "\(activeDiscoverSource)::\(selectedChannel.rawValue)") {
             await reloadChannel()
         }
@@ -78,7 +249,7 @@ public struct FanqieDiscoverView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(GlassReadPalette.accent)
+                        .foregroundStyle(storeProfile.accentColor)
                     Text("搜索\(activeDiscoverSource)好书、作者或书名@来源")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -118,25 +289,68 @@ public struct FanqieDiscoverView: View {
                     Text(activeDiscoverSource)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(GlassReadPalette.heroGradient, in: Capsule())
-                .shadow(color: GlassReadPalette.accent.opacity(0.25), radius: 6, y: 2)
+                .background(storeProfile.gradient, in: Capsule())
+                .shadow(color: storeProfile.accentColor.opacity(0.25), radius: 6, y: 2)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var sourceQuickSwitcherStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(GlassReadSourceCatalog.discoverSources, id: \.self) { src in
+                    let selected = src == activeDiscoverSource
+                    let profile = DiscoverStoreProfile.profile(for: src)
+                    Button {
+                        guard !selected else { return }
+                        GlassHaptics.selection()
+                        configStore.account.preferredSource = src
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(selected ? Color.white : profile.accentColor)
+                                .frame(width: 6, height: 6)
+                            Text(src)
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(selected ? .white : .primary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            selected
+                                ? AnyShapeStyle(profile.gradient)
+                                : AnyShapeStyle(GlassReadPalette.cardSurface),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(selected ? Color.clear : GlassReadPalette.hairlineBorder, lineWidth: 0.7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+        }
     }
 
     private var channelTabBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 22) {
-                ForEach(FanqieHomeChannel.allCases) { channel in
+                ForEach(storeProfile.channels) { channel in
                     let isSelected = channel == selectedChannel
                     Button {
                         GlassHaptics.selection()
@@ -147,9 +361,9 @@ public struct FanqieDiscoverView: View {
                         VStack(spacing: 6) {
                             Text(channel.rawValue)
                                 .font(.system(size: isSelected ? 17 : 15, weight: isSelected ? .bold : .medium))
-                                .foregroundStyle(isSelected ? GlassReadPalette.accent : .secondary)
+                                .foregroundStyle(isSelected ? storeProfile.accentColor : .secondary)
                             Capsule()
-                                .fill(isSelected ? GlassReadPalette.accent : Color.clear)
+                                .fill(isSelected ? storeProfile.accentColor : Color.clear)
                                 .frame(width: 22, height: 3)
                         }
                     }
@@ -157,15 +371,51 @@ public struct FanqieDiscoverView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 4)
             .padding(.bottom, 4)
+        }
+    }
+
+    private var sectionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(availableSections, id: \.self) { sec in
+                    let activeSec = availableSections.contains(selectedSection) ? selectedSection : (availableSections.first ?? "")
+                    let selected = sec == activeSec
+                    Button {
+                        GlassHaptics.selection()
+                        selectedSection = sec
+                        let nextCats = categories.filter { ($0.section.isEmpty ? "精选" : $0.section) == sec }
+                        selectedCategory = nextCats.first
+                        Task { await loadBooks(reset: true) }
+                    } label: {
+                        Text(sec)
+                            .font(.caption.weight(selected ? .bold : .medium))
+                            .foregroundStyle(selected ? storeProfile.accentColor : .secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                selected ? storeProfile.accentColor.opacity(0.14) : Color.clear,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(selected ? storeProfile.accentColor.opacity(0.32) : GlassReadPalette.hairlineBorder, lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 2)
         }
     }
 
     private var categoryStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(categories) { cat in
+                ForEach(visibleCategories) { cat in
                     let selected = cat.id == selectedCategory?.id
                     Button {
                         GlassHaptics.selection()
@@ -179,7 +429,7 @@ public struct FanqieDiscoverView: View {
                             .padding(.vertical, 6)
                             .background(
                                 selected
-                                    ? AnyShapeStyle(GlassReadPalette.heroGradient)
+                                    ? AnyShapeStyle(storeProfile.gradient)
                                     : AnyShapeStyle(GlassReadPalette.cardSurface),
                                 in: Capsule()
                             )
@@ -241,13 +491,13 @@ public struct FanqieDiscoverView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9))
             }
-            .foregroundStyle(current == "不限" ? .secondary : GlassReadPalette.accent)
+            .foregroundStyle(current == "不限" ? .secondary : storeProfile.accentColor)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(GlassReadPalette.cardSurface, in: Capsule())
             .overlay(
                 Capsule()
-                    .strokeBorder(current == "不限" ? GlassReadPalette.hairlineBorder : GlassReadPalette.accent.opacity(0.35), lineWidth: 0.75)
+                    .strokeBorder(current == "不限" ? GlassReadPalette.hairlineBorder : storeProfile.accentColor.opacity(0.35), lineWidth: 0.75)
             )
         }
     }
@@ -258,23 +508,38 @@ public struct FanqieDiscoverView: View {
                 VStack(spacing: 12) {
                     Spacer()
                     ProgressView()
-                        .tint(GlassReadPalette.accent)
+                        .tint(storeProfile.accentColor)
                     Text("正在拉取\(activeDiscoverSource)书城精选...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
             } else if let errorMessage, books.isEmpty {
-                Spacer()
-                GlassEmptyStateView(
-                    symbol: "wifi.exclamationmark",
-                    title: "书城加载失败",
-                    subtitle: errorMessage,
-                    actionTitle: "重新加载"
-                ) {
-                    Task { await reloadChannel() }
+                VStack {
+                    Spacer()
+                    GlassEmptyStateView(
+                        symbol: "wifi.exclamationmark",
+                        title: "\(activeDiscoverSource)书城加载失败",
+                        subtitle: errorMessage,
+                        actionTitle: "重新加载"
+                    ) {
+                        Task { await reloadChannel() }
+                    }
+                    Spacer()
                 }
-                Spacer()
+            } else if books.isEmpty {
+                VStack {
+                    Spacer()
+                    GlassEmptyStateView(
+                        symbol: "books.vertical",
+                        title: "\(activeDiscoverSource)当前分类暂无书目",
+                        subtitle: "该书源上游接口暂时返回为空，可尝试重新加载、切换上方其他分类或切换书城。",
+                        actionTitle: "重新加载"
+                    ) {
+                        Task { await reloadChannel() }
+                    }
+                    Spacer()
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -303,7 +568,7 @@ public struct FanqieDiscoverView: View {
                                     } else {
                                         Text("加载更多推荐")
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(GlassReadPalette.accent)
+                                            .foregroundStyle(storeProfile.accentColor)
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -326,7 +591,7 @@ public struct FanqieDiscoverView: View {
     private func featuredCarousel(_ featured: [BookItem]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("主编精选")
+                Text("\(activeDiscoverSource)主编精选")
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 Text(selectedCategory?.title ?? selectedChannel.rawValue)
@@ -400,10 +665,10 @@ public struct FanqieDiscoverView: View {
                     } label: {
                         Text(inShelf ? "已在书架" : "+ 书架")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(inShelf ? .secondary : GlassReadPalette.accent)
+                            .foregroundStyle(inShelf ? .secondary : storeProfile.accentColor)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(inShelf ? GlassReadPalette.subtleFill : GlassReadPalette.accentSoft, in: Capsule())
+                            .background(inShelf ? GlassReadPalette.subtleFill : storeProfile.accentColor.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -425,10 +690,10 @@ public struct FanqieDiscoverView: View {
                     ForEach(book.tagList.prefix(2), id: \.self) { tag in
                         Text(tag)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(GlassReadPalette.accent)
+                            .foregroundStyle(storeProfile.accentColor)
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
-                            .background(GlassReadPalette.accentSoft, in: Capsule())
+                            .background(storeProfile.accentColor.opacity(0.12), in: Capsule())
                     }
                 }
             }
@@ -461,9 +726,14 @@ public struct FanqieDiscoverView: View {
         currentPage = 1
         let acc = configStore.account
         let currentSource = activeDiscoverSource
+        let profile = DiscoverStoreProfile.profile(for: currentSource)
+        let activeChannel = profile.resolvedChannel(selectedChannel)
+        if activeChannel != selectedChannel {
+            selectedChannel = activeChannel
+        }
 
         do {
-            if currentSource == "番茄" && selectedChannel == .recommend && acc.isFanqieLoggedIn {
+            if currentSource == "番茄" && activeChannel == .recommend && acc.isFanqieLoggedIn {
                 let rec = try await FanqieSyncService.shared.fetchRecommendations(
                     sessionId: acc.fanqieSessionId,
                     page: 1,
@@ -471,6 +741,7 @@ public struct FanqieDiscoverView: View {
                 )
                 if !rec.isEmpty {
                     categories = []
+                    selectedSection = ""
                     selectedCategory = nil
                     books = rec
                     isLoading = false
@@ -478,9 +749,9 @@ public struct FanqieDiscoverView: View {
                 }
             }
 
-            let channelType = (selectedChannel == .female) ? "女频" : "男频"
+            let channelType = (activeChannel == .female) ? "女频" : "男频"
             var activeFilter = filter
-            if selectedChannel == .finished {
+            if activeChannel == .finished {
                 activeFilter.statusFilter = "完结"
             }
 
@@ -488,37 +759,48 @@ public struct FanqieDiscoverView: View {
                 source: currentSource,
                 sourceType: channelType,
                 tab: "小说",
-                filter: currentSource == "番茄" ? activeFilter : FanqieFilterState(),
+                filter: profile.supportsFanqieFilter ? activeFilter : FanqieFilterState(),
                 host: acc.effectiveHost
             )
             if usedHost != acc.currentHost {
                 configStore.updateHost(usedHost)
             }
 
-            let filteredCats: [DiscoverCategory]
-            if selectedChannel == .ranking {
-                let rankOnly = cats.filter { $0.title.contains("榜") || $0.url.contains("is_ranking=1") || $0.url.contains("bdtype=") }
-                filteredCats = rankOnly.isEmpty ? cats : rankOnly
-            } else {
-                filteredCats = cats
-            }
+            let filteredCats = DiscoverStoreProfile.filterCategories(cats, source: currentSource, channel: activeChannel)
             categories = filteredCats
-            selectedCategory = filteredCats.first
+            let sections = DiscoverStoreProfile.orderedSections(from: filteredCats)
+            if !sections.contains(selectedSection) {
+                selectedSection = sections.first ?? ""
+            }
+            let sectionCats: [DiscoverCategory]
+            if sections.count > 1, !selectedSection.isEmpty {
+                sectionCats = filteredCats.filter { ($0.section.isEmpty ? "精选" : $0.section) == selectedSection }
+            } else {
+                sectionCats = filteredCats
+            }
+            selectedCategory = sectionCats.first ?? filteredCats.first
             await loadBooks(reset: true)
         } catch {
-            errorMessage = error.localizedDescription
-            isLoading = false
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+                books = []
+                isLoading = false
+            }
         }
     }
 
     private func loadBooks(reset: Bool) async {
         isLoading = true
+        if reset {
+            errorMessage = nil
+        }
         let nextPage = reset ? 1 : currentPage + 1
         let acc = configStore.account
+        let currentSource = activeDiscoverSource
 
         do {
             let fetched: [BookItem]
-            if selectedChannel == .recommend && selectedCategory == nil && acc.isFanqieLoggedIn {
+            if currentSource == "番茄" && selectedChannel == .recommend && selectedCategory == nil && acc.isFanqieLoggedIn {
                 fetched = try await FanqieSyncService.shared.fetchRecommendations(
                     sessionId: acc.fanqieSessionId,
                     page: nextPage,
@@ -528,6 +810,8 @@ public struct FanqieDiscoverView: View {
                 fetched = try await DahuilangClient.shared.fetchDiscoverBooks(
                     categoryUrl: cat.url,
                     page: nextPage,
+                    source: currentSource,
+                    tab: "小说",
                     host: acc.effectiveHost
                 )
             } else {
@@ -542,8 +826,13 @@ public struct FanqieDiscoverView: View {
             currentPage = nextPage
             isLoading = false
         } catch {
-            errorMessage = error.localizedDescription
-            isLoading = false
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+                if reset {
+                    books = []
+                }
+                isLoading = false
+            }
         }
     }
 }

@@ -1495,4 +1495,171 @@ final class GlassReadCoreTests: XCTestCase {
             "番茄"
         )
     }
+
+    func testReaderInteractionStateLocksGesturesAcrossMenuAppearanceAndMoreSettings() {
+        var state = ReaderInteractionState()
+        XCTAssertTrue(state.allowsPageInteraction)
+        XCTAssertTrue(state.allowsVolumePageTurn(settingEnabled: true, pageTurnMode: .cover, isTTSActive: false))
+        XCTAssertFalse(state.showsMainMenu)
+        XCTAssertFalse(state.showsAppearanceDock)
+        XCTAssertFalse(state.showsStatusBar)
+        XCTAssertTrue(state.hidesSystemHomeIndicator)
+
+        // Open main menu -> underlying page & volume turn MUST be strictly locked
+        state.toggleMenuFromBody()
+        XCTAssertEqual(state.overlay, .menu)
+        XCTAssertTrue(state.showsMainMenu)
+        XCTAssertFalse(state.allowsPageInteraction)
+        XCTAssertFalse(state.allowsVolumePageTurn(settingEnabled: true, pageTurnMode: .cover, isTTSActive: false))
+        XCTAssertTrue(state.showsStatusBar)
+        XCTAssertFalse(state.hidesSystemHomeIndicator)
+
+        // Open appearance dock from menu -> menu closes, dock shows, page stays locked
+        state.openAppearanceDock()
+        XCTAssertEqual(state.overlay, .appearance)
+        XCTAssertFalse(state.showsMainMenu)
+        XCTAssertTrue(state.showsAppearanceDock)
+        XCTAssertFalse(state.allowsPageInteraction)
+        XCTAssertFalse(state.showsStatusBar)
+
+        // Open More Settings native sheet -> dock yields cleanly to sheet, page remains locked
+        state.openMoreSettingsSheet()
+        XCTAssertEqual(state.activeSheet, .moreSettings)
+        XCTAssertFalse(state.showsAppearanceDock)
+        XCTAssertFalse(state.allowsPageInteraction)
+        XCTAssertTrue(state.showsStatusBar)
+
+        // Dismiss More Settings -> returns smoothly to appearance dock
+        state.dismissSheet()
+        XCTAssertNil(state.activeSheet)
+        XCTAssertTrue(state.showsAppearanceDock)
+        XCTAssertFalse(state.allowsPageInteraction)
+
+        // Dismiss overlay by tapping anywhere on body -> back to immersive reading
+        state.dismissOverlayToReading()
+        XCTAssertEqual(state.overlay, .reading)
+        XCTAssertTrue(state.allowsPageInteraction)
+        XCTAssertTrue(state.hidesSystemHomeIndicator)
+
+        // Selecting a chapter from catalog finishes straight into immersive reading
+        state.toggleMenuFromBody()
+        state.presentSheet(.catalog)
+        XCTAssertFalse(state.allowsPageInteraction)
+        state.finishNavigationToReading()
+        XCTAssertEqual(state.overlay, .reading)
+        XCTAssertNil(state.activeSheet)
+        XCTAssertTrue(state.allowsPageInteraction)
+
+        // Scroll mode center-zone tap guard prevents edge accidental menu popups
+        let viewport = CGSize(width: 400, height: 800)
+        XCTAssertTrue(ReaderInteractionState.shouldToggleMenuForScrollTap(at: CGPoint(x: 200, y: 400), in: viewport))
+        XCTAssertFalse(ReaderInteractionState.shouldToggleMenuForScrollTap(at: CGPoint(x: 20, y: 400), in: viewport))
+        XCTAssertFalse(ReaderInteractionState.shouldToggleMenuForScrollTap(at: CGPoint(x: 200, y: 60), in: viewport))
+    }
+
+    @MainActor
+    func testPageTurnHostLocksAllTapPanAndPageViewGesturesWhenMenuIsOpen() {
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+        let payload = ChapterContentPayload(
+            bookId: "lock_test_01",
+            itemId: "ch_01",
+            title: "第1章 菜单锁屏测试",
+            paragraphs: (0..<12).map { ParagraphBlock(id: $0, text: "第\($0 + 1)段测试正文，用于验证菜单打开后底层滑动与点击翻页全部锁死。") }
+        )
+
+        for mode in [PageTurnMode.curl, .slide, .cover, .none] {
+            var settings = ReaderSettings()
+            settings.pageTurnMode = mode
+            let pages = TextPaginationEngine.paginate(
+                payload: payload,
+                chapterIndex: 0,
+                metrics: metrics,
+                settings: settings
+            )
+            let host = ReaderHostViewController(settings: settings)
+            host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            host.loadViewIfNeeded()
+
+            // Unlocked reading state
+            host.update(
+                pages: pages,
+                currentIndex: 0,
+                paginationRevision: pages[0].paginationRevision,
+                settings: settings,
+                isInteractionLocked: false
+            )
+            XCTAssertFalse(host.isInteractionLockedForTesting)
+            XCTAssertTrue(host.arePageTurnGesturesEnabledForTesting, "Gestures must be active in reading state for mode \(mode.rawValue)")
+
+            // Locked menu state -> every gesture & internal scrollView MUST be disabled
+            host.update(
+                pages: pages,
+                currentIndex: 0,
+                paginationRevision: pages[0].paginationRevision,
+                settings: settings,
+                isInteractionLocked: true
+            )
+            XCTAssertTrue(host.isInteractionLockedForTesting)
+            XCTAssertFalse(host.arePageTurnGesturesEnabledForTesting, "All page-turn gestures must lock while HUD is open for mode \(mode.rawValue)")
+
+            // Re-unlocked -> restored cleanly while keeping built-in UIPageViewController tap disabled
+            host.update(
+                pages: pages,
+                currentIndex: 0,
+                paginationRevision: pages[0].paginationRevision,
+                settings: settings,
+                isInteractionLocked: false
+            )
+            XCTAssertTrue(host.arePageTurnGesturesEnabledForTesting)
+            XCTAssertTrue(host.isBuiltInPageViewTapDisabledForTesting)
+        }
+    }
+
+    func testDiscoverStoreProfileSectionFilteringAndURLPathEncodingAcrossAllBookstores() {
+        for src in GlassReadSourceCatalog.discoverSources {
+            let profile = DiscoverStoreProfile.profile(for: src)
+            XCTAssertEqual(profile.source, src)
+            XCTAssertFalse(profile.channels.isEmpty)
+            let fallback = profile.resolvedChannel(.recommend)
+            XCTAssertTrue(profile.channels.contains(fallback))
+        }
+
+        XCTAssertEqual(DahuilangClient.cleanDiscoverSectionTitle("°・*.☆ 排行榜 ☆.*・°"), "排行榜")
+        XCTAssertEqual(DahuilangClient.cleanDiscoverSectionTitle("当前为: 书旗 [小说] 频道:男频"), "")
+        XCTAssertEqual(DahuilangClient.cleanDiscoverSectionTitle("--"), "")
+
+        let shuqiCats = [
+            DiscoverCategory(title: "全部", url: "https://v5.langge.uk/discovedata?type=4&rankId=40&page={{page}}&source=书旗", section: "完结榜"),
+            DiscoverCategory(title: "都市", url: "https://v5.langge.uk/discovedata?type=4&rankId=1&page={{page}}&source=书旗", section: "完结榜"),
+            DiscoverCategory(title: "全部", url: "https://v5.langge.uk/discovedata?type=1&rankId=40&page={{page}}&source=书旗", section: "推荐榜")
+        ]
+        let finishedOnly = DiscoverStoreProfile.filterCategories(shuqiCats, source: "书旗", channel: .finished)
+        XCTAssertEqual(finishedOnly.count, 2)
+        XCTAssertTrue(finishedOnly.allSatisfy { $0.section == "完结榜" })
+        XCTAssertEqual(DiscoverStoreProfile.orderedSections(from: shuqiCats), ["完结榜", "推荐榜"])
+
+        let encodedPath = DahuilangClient.resolvedDiscoverPath(
+            categoryUrl: "https://v5.langge.uk/discovedata?categoryid=今日必读&source_type=男频&page={{page}}&source=QQ阅读&tab=小说",
+            page: 2
+        )
+        XCTAssertTrue(encodedPath.hasPrefix("/discovedata?"))
+        XCTAssertTrue(encodedPath.contains("page=2"))
+        XCTAssertFalse(encodedPath.contains("今日必读"))
+        XCTAssertNotNil(URL(string: "https://v5.langge.uk\(encodedPath)"))
+    }
+
+    func testBookCoverScoreBadgeFormattingHandlesNumericPopularityAndRankText() {
+        XCTAssertEqual(BookCoverView.formattedScoreBadge("9.5"), "9.5分")
+        XCTAssertEqual(BookCoverView.formattedScoreBadge("8.8分"), "8.8分")
+        XCTAssertEqual(BookCoverView.formattedScoreBadge("55万热度"), "55万热度")
+        XCTAssertEqual(BookCoverView.formattedScoreBadge("分类完本榜第3名"), "TOP3")
+        XCTAssertNil(BookCoverView.formattedScoreBadge("0"))
+        XCTAssertNil(BookCoverView.formattedScoreBadge("0.0"))
+        XCTAssertNil(BookCoverView.formattedScoreBadge(""))
+    }
 }

@@ -192,11 +192,19 @@ public actor DahuilangClient {
         )
         let excluded: Set<String> = ["点击登录可切换来源", "切换后长按刷新即可"]
         var results: [DiscoverCategory] = []
+        var currentSection = ""
         if let arr = dict["data"] as? [[String: Any]] {
             for item in arr {
-                let title = stringValue(item["title"]) ?? ""
-                var url = stringValue(item["url"]) ?? ""
-                guard !title.isEmpty, !url.isEmpty, !excluded.contains(title) else { continue }
+                let rawTitle = (stringValue(item["title"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var url = (stringValue(item["url"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawTitle.isEmpty, !excluded.contains(rawTitle) else { continue }
+                if url.isEmpty {
+                    let cleanedSection = Self.cleanDiscoverSectionTitle(rawTitle)
+                    if !cleanedSection.isEmpty {
+                        currentSection = cleanedSection
+                    }
+                    continue
+                }
                 if source == "番茄" && tab == "小说" && filter.isActive {
                     let isCategory = url.contains("/get_discover?")
                         && url.contains("source=番茄")
@@ -207,27 +215,92 @@ public actor DahuilangClient {
                         url += "&selected_items=\(filter.selectedItemsQueryValue)"
                     }
                 }
-                results.append(DiscoverCategory(title: title, url: url))
+                results.append(DiscoverCategory(title: rawTitle, url: url, section: currentSection))
             }
         }
         return (results, usedHost)
     }
 
+    public nonisolated static func cleanDiscoverSectionTitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty
+            || trimmed == "--"
+            || trimmed.hasPrefix("点击登录")
+            || trimmed.hasPrefix("切换后")
+            || trimmed.hasPrefix("当前为") {
+            return ""
+        }
+        let decorative = CharacterSet(charactersIn: "°・*.☆★◆◇•-—_ ")
+        return trimmed.trimmingCharacters(in: decorative)
+    }
+
+    public nonisolated static func resolvedDiscoverPath(categoryUrl: String, page: Int) -> String {
+        let replaced = categoryUrl
+            .replacingOccurrences(of: "{{page}}", with: "\(page)")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPathAndQuery: String
+        if let range = replaced.range(of: "://") {
+            let afterScheme = replaced[range.upperBound...]
+            if let slashIdx = afterScheme.firstIndex(of: "/") {
+                rawPathAndQuery = String(afterScheme[slashIdx...])
+            } else {
+                rawPathAndQuery = "/"
+            }
+        } else if replaced.hasPrefix("/") {
+            rawPathAndQuery = replaced
+        } else {
+            rawPathAndQuery = "/\(replaced)"
+        }
+
+        // Safely percent-encode non-ASCII query values (e.g. source=七猫 / categoryid=今日必读)
+        guard let qIndex = rawPathAndQuery.firstIndex(of: "?") else {
+            return rawPathAndQuery.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rawPathAndQuery
+        }
+        let pathPart = String(rawPathAndQuery[..<qIndex])
+        let queryPart = String(rawPathAndQuery[rawPathAndQuery.index(after: qIndex)...])
+        let encodedPath = pathPart.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? pathPart
+        let encodedPairs = queryPart.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
+            let pairStr = String(pair)
+            guard let eqIdx = pairStr.firstIndex(of: "=") else {
+                return encodeQueryValue(pairStr)
+            }
+            let key = String(pairStr[..<eqIdx])
+            let val = String(pairStr[pairStr.index(after: eqIdx)...])
+            // Avoid double-encoding already percent-encoded values while ensuring raw CJK is encoded.
+            let decodedVal = val.removingPercentEncoding ?? val
+            return "\(key)=\(encodeQueryValue(decodedVal))"
+        }
+        return "\(encodedPath)?\(encodedPairs.joined(separator: "&"))"
+    }
+
     public func fetchDiscoverBooks(
         categoryUrl: String,
         page: Int,
+        source: String = "番茄",
+        tab: String = "小说",
         host: String
     ) async throws -> [BookItem] {
-        var resolved = categoryUrl
-            .replacingOccurrences(of: "{{page}}", with: "\(page)")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if resolved.hasPrefix("/") {
-            resolved = normalize(host) + resolved
-        } else if !resolved.hasPrefix("http") {
-            resolved = "\(normalize(host))/\(resolved)"
+        let path = Self.resolvedDiscoverPath(categoryUrl: categoryUrl, page: page)
+        let (dict, _) = try await requestWithFailover(
+            primaryHost: host,
+            path: path,
+            method: "GET",
+            jsonBody: nil,
+            cookie: nil
+        )
+        let books = Self.parseBookArray(
+            dict["data"] ?? dict["list"] ?? dict["books"],
+            defaultSource: source,
+            defaultTab: tab
+        )
+        if books.isEmpty,
+           let code = intValue(dict["code"]),
+           code != 0 && code != 200,
+           let msg = stringValue(dict["msg"]),
+           !msg.isEmpty {
+            throw DahuilangError.serverMessage(msg)
         }
-        let dict = try await requestJSON(urlString: resolved, method: "GET", jsonBody: nil, cookie: nil)
-        return Self.parseBookArray(dict["data"], defaultSource: "番茄", defaultTab: "小说")
+        return books
     }
 
     public func fetchBookDetail(

@@ -81,10 +81,12 @@ public struct BookCoverView: View {
                 }
                 .allowsHitTesting(false)
 
-                if !score.isEmpty && score != "0" && score != "0.0" {
-                    Text(score.contains("分") ? score : "\(score)分")
+                if let badge = Self.formattedScoreBadge(score) {
+                    Text(badge)
                         .font(.system(size: 9.5, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 2)
                         .background(
@@ -117,6 +119,28 @@ public struct BookCoverView: View {
                 }
             }
         }
+    }
+
+    /// Formats heterogeneous bookstore score/popularity strings cleanly so badges never overflow covers
+    /// (e.g. "9.5" -> "9.5分", "55万热度" -> "55万热度", "分类完本榜第3名" -> "完本榜#3").
+    public static func formattedScoreBadge(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "0", trimmed != "0.0", trimmed != "0.0分" else {
+            return nil
+        }
+        if Double(trimmed) != nil {
+            return "\(trimmed)分"
+        }
+        if trimmed.contains("分") || trimmed.contains("热度") || trimmed.contains("人气") || trimmed.contains("万") {
+            return trimmed.count <= 8 ? trimmed : String(trimmed.prefix(8))
+        }
+        if let rankMatch = trimmed.range(of: #"第(\d+)名"#, options: .regularExpression) {
+            let digits = trimmed[rankMatch].filter(\.isNumber)
+            if !digits.isEmpty {
+                return "TOP\(digits)"
+            }
+        }
+        return trimmed.count <= 6 ? trimmed : String(trimmed.prefix(6))
     }
 
     private func loadCoverImageIfNeeded() async {

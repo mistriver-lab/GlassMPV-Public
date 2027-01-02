@@ -103,9 +103,9 @@ public struct GlassReadEdgeScrim: View {
     public var body: some View {
         LinearGradient(
             stops: [
-                .init(color: color.opacity(0.76), location: 0.00),
-                .init(color: color.opacity(0.42), location: 0.48),
-                .init(color: color.opacity(0.12), location: 0.78),
+                .init(color: color.opacity(0.95), location: 0.00),
+                .init(color: color.opacity(0.76), location: 0.42),
+                .init(color: color.opacity(0.32), location: 0.74),
                 .init(color: color.opacity(0.00), location: 1.00),
             ],
             startPoint: edge == .top ? .top : .bottom,

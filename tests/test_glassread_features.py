@@ -226,7 +226,7 @@ def test_typography_fonts_page_turn_animations_and_progress_sync_fixes():
     assert "class NonBlockingReaderTextView" in page_vc_code
 
     reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
-    assert ".allowsHitTesting(!showAppearance)" in reader_code
+    assert ".allowsHitTesting(interactionState.allowsPageInteraction)" in reader_code
     assert "adjacentRepaginateTask" in reader_code
     assert "ReaderDynamicFontDownloader.didFinishDownloadingNotification" in reader_code
 
@@ -514,6 +514,95 @@ def test_reader_hud_liquid_glass_layout_and_non_wrapping_pills():
 
     swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
     assert "testReaderHUDMetricsClampingProgressAndSubtitleFormatting" in swift_tests
+
+
+def test_reader_interaction_contract_more_settings_sheet_and_edge_hud_animation():
+    spec_doc = ROOT / "docs" / "READER_INTERACTION_SPEC.md"
+    assert spec_doc.exists(), "Missing READER_INTERACTION_SPEC.md benchmark contract"
+    spec_text = spec_doc.read_text(encoding="utf-8")
+    for marker in ["微信读书", "番茄小说", "Apple Books", "ReaderInteractionState", "ReaderMoreSettingsSheet"]:
+        assert marker in spec_text
+
+    contract_file = GLASSREAD / "Reader" / "ReaderInteractionContract.swift"
+    assert contract_file.exists(), "Missing ReaderInteractionContract.swift"
+    contract_code = contract_file.read_text(encoding="utf-8")
+    for marker in [
+        "enum ReaderOverlayMode",
+        "enum ReaderModalSheet",
+        "struct ReaderInteractionState",
+        "var allowsPageInteraction: Bool",
+        "func allowsVolumePageTurn(",
+        "mutating func openMoreSettingsSheet()",
+        "mutating func finishNavigationToReading()",
+        "static func shouldToggleMenuForScrollTap(",
+    ]:
+        assert marker in contract_code, f"Missing interaction contract API: {marker}"
+
+    host_code = (GLASSREAD / "Reader" / "PageTurnContainerView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "public let isInteractionLocked: Bool",
+        "private func applyInteractionLockState()",
+        "private func cancelInFlightCoverPanIfNeeded()",
+        "guard !isInteractionLocked else { return false }",
+        "scrollView.isScrollEnabled = enabled",
+    ]:
+        assert marker in host_code, f"Missing UIKit interaction lock marker: {marker}"
+
+    sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
+    assert "struct ReaderMoreSettingsSheet" in sheets_code
+    assert "public let onOpenMoreSettings: () -> Void" in sheets_code
+    assert "showMoreOptions" not in sheets_code, "Inline collapsing showMoreOptions ScrollView must stay replaced by native sheet"
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "@State private var interactionState = ReaderInteractionState()",
+        "isInteractionLocked: !interactionState.allowsPageInteraction",
+        ".scrollDisabled(!interactionState.allowsPageInteraction)",
+        "readerOverlayDismissBackdrop",
+        "ReaderMoreSettingsSheet(settingsStore: settingsStore)",
+        ".presentationBackgroundInteraction(.enabled(upThrough: .medium))",
+        ".offset(y: isVisible ? 0 : -topTravel)",
+        ".offset(y: isVisible ? 0 : bottomTravel)",
+        ".persistentSystemOverlays(interactionState.hidesSystemHomeIndicator ? .hidden : .automatic)",
+    ]:
+        assert marker in reader_code, f"Missing ReaderView interaction/animation guard: {marker}"
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testReaderInteractionStateLocksGesturesAcrossMenuAppearanceAndMoreSettings" in swift_tests
+    assert "testPageTurnHostLocksAllTapPanAndPageViewGesturesWhenMenuIsOpen" in swift_tests
+
+
+def test_multi_bookstore_discover_home_adaptation():
+    models_code = (GLASSREAD / "Models" / "ReadModels.swift").read_text(encoding="utf-8")
+    assert "public let section: String" in models_code
+
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    for marker in [
+        "cleanDiscoverSectionTitle(",
+        "resolvedDiscoverPath(categoryUrl:",
+        "source: String = \"番茄\"",
+        "defaultSource: source",
+    ]:
+        assert marker in dhl_code, f"Missing multi-bookstore DahuilangClient marker: {marker}"
+
+    discover_code = (GLASSREAD / "UI" / "FanqieDiscoverView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "struct DiscoverStoreProfile",
+        "sourceQuickSwitcherStrip",
+        "sectionStrip",
+        "DiscoverStoreProfile.filterCategories(",
+        "DiscoverStoreProfile.orderedSections(",
+        "当前分类暂无书目",
+    ]:
+        assert marker in discover_code, f"Missing multi-bookstore discover UI marker: {marker}"
+
+    cover_code = (GLASSREAD / "UI" / "BookCoverView.swift").read_text(encoding="utf-8")
+    assert "static func formattedScoreBadge(" in cover_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testDiscoverStoreProfileSectionFilteringAndURLPathEncodingAcrossAllBookstores" in swift_tests
+    assert "testBookCoverScoreBadgeFormattingHandlesNumericPopularityAndRankText" in swift_tests
+
 
 
 

@@ -8,6 +8,7 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
     public let prevChapterLastPage: ReaderPageSlice?
     public let nextChapterFirstPage: ReaderPageSlice?
     public let settings: ReaderSettings
+    public let isInteractionLocked: Bool
     public let onPageChanged: (Int) -> Void
     public let onRequestNextChapter: () -> Void
     public let onRequestPrevChapter: () -> Void
@@ -21,6 +22,7 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         prevChapterLastPage: ReaderPageSlice? = nil,
         nextChapterFirstPage: ReaderPageSlice? = nil,
         settings: ReaderSettings,
+        isInteractionLocked: Bool = false,
         onPageChanged: @escaping (Int) -> Void,
         onRequestNextChapter: @escaping () -> Void,
         onRequestPrevChapter: @escaping () -> Void,
@@ -33,6 +35,7 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
         self.prevChapterLastPage = prevChapterLastPage
         self.nextChapterFirstPage = nextChapterFirstPage
         self.settings = settings
+        self.isInteractionLocked = isInteractionLocked
         self.onPageChanged = onPageChanged
         self.onRequestNextChapter = onRequestNextChapter
         self.onRequestPrevChapter = onRequestPrevChapter
@@ -53,7 +56,8 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
             paginationRevision: paginationRevision,
             prevChapterLastPage: prevChapterLastPage,
             nextChapterFirstPage: nextChapterFirstPage,
-            settings: settings
+            settings: settings,
+            isInteractionLocked: isInteractionLocked
         )
         return vc
     }
@@ -70,7 +74,8 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
             paginationRevision: paginationRevision,
             prevChapterLastPage: prevChapterLastPage,
             nextChapterFirstPage: nextChapterFirstPage,
-            settings: settings
+            settings: settings,
+            isInteractionLocked: isInteractionLocked
         )
     }
 }
@@ -100,6 +105,9 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     private var isAnimatingPageTurn: Bool = false
     private var pendingContentRefresh: Bool = false
     private var pendingDataSourceReload: Bool = false
+    private var isInteractionLocked: Bool = false
+    private var tapGesture: UITapGestureRecognizer?
+    private var panGesture: UIPanGestureRecognizer?
 
     private var currentChapterIndex: Int? {
         pages.first?.chapterIndex
@@ -117,6 +125,22 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         return pvc.gestureRecognizers
             .compactMap { $0 as? UITapGestureRecognizer }
             .allSatisfy { !$0.isEnabled }
+    }
+
+    var isInteractionLockedForTesting: Bool {
+        isInteractionLocked
+    }
+
+    var arePageTurnGesturesEnabledForTesting: Bool {
+        let hostTapEnabled = tapGesture?.isEnabled ?? false
+        let hostPanEnabled = panGesture?.isEnabled ?? false
+        let pvcPanEnabled = pageViewController?.gestureRecognizers
+            .filter { !($0 is UITapGestureRecognizer) }
+            .contains { $0.isEnabled } ?? false
+        let pvcScrollEnabled = pageViewController?.view.subviews
+            .compactMap { $0 as? UIScrollView }
+            .contains { $0.isScrollEnabled } ?? false
+        return hostTapEnabled || hostPanEnabled || pvcPanEnabled || pvcScrollEnabled
     }
 
     public init(settings: ReaderSettings) {
@@ -137,10 +161,14 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         tap.cancelsTouchesInView = false
         tap.delegate = self
         view.addGestureRecognizer(tap)
+        self.tapGesture = tap
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCoverPan(_:)))
         pan.delegate = self
         view.addGestureRecognizer(pan)
+        self.panGesture = pan
+
+        applyInteractionLockState()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -160,7 +188,8 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         paginationRevision: UUID = UUID(),
         prevChapterLastPage: ReaderPageSlice? = nil,
         nextChapterFirstPage: ReaderPageSlice? = nil,
-        settings: ReaderSettings
+        settings: ReaderSettings,
+        isInteractionLocked: Bool = false
     ) {
         let clampedIndex = pages.isEmpty ? 0 : min(max(0, currentIndex), pages.count - 1)
         let incomingSliceRevision = pages.first?.paginationRevision ?? paginationRevision
@@ -180,6 +209,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         self.nextChapterFirstPage = nextChapterFirstPage
         self.settings = settings
         self.paginationRevision = incomingSliceRevision
+        self.isInteractionLocked = isInteractionLocked
         view.backgroundColor = settings.theme.uiBackgroundColor
 
         if modeChanged {
@@ -197,6 +227,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             }
         } else if self.currentIndex != clampedIndex {
             if isAnimatingPageTurn {
+                applyInteractionLockState()
                 return
             }
             let forward = clampedIndex > self.currentIndex
@@ -213,6 +244,52 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 pvc.dataSource = nil
                 pvc.dataSource = self
             }
+        }
+        applyInteractionLockState()
+    }
+
+    public func setInteractionLocked(_ locked: Bool) {
+        isInteractionLocked = locked
+        applyInteractionLockState()
+    }
+
+    private func applyInteractionLockState() {
+        let enabled = !isInteractionLocked
+        tapGesture?.isEnabled = enabled
+        panGesture?.isEnabled = enabled
+        if let pvc = pageViewController {
+            for gesture in pvc.gestureRecognizers {
+                if gesture is UITapGestureRecognizer {
+                    gesture.isEnabled = false
+                } else {
+                    gesture.isEnabled = enabled
+                }
+            }
+            for subview in pvc.view.subviews {
+                if let scrollView = subview as? UIScrollView {
+                    scrollView.isScrollEnabled = enabled
+                }
+            }
+        }
+        if isInteractionLocked {
+            cancelInFlightCoverPanIfNeeded()
+        }
+    }
+
+    private func cancelInFlightCoverPanIfNeeded() {
+        guard coverPanDirection != 0 else { return }
+        coverPanDirection = 0
+        coverPanCrossesChapter = 0
+        coverDimView?.removeFromSuperview()
+        coverDimView = nil
+        if let under = coverUnderVC {
+            under.willMove(toParent: nil)
+            under.view.removeFromSuperview()
+            under.removeFromParent()
+            coverUnderVC = nil
+        }
+        if let top = coverTopVC {
+            top.view.frame = view.bounds
         }
     }
 
@@ -280,9 +357,11 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
                 pvc.setViewControllers([initial], direction: .forward, animated: false)
             }
             pageViewController = pvc
+            applyInteractionLockState()
 
         case .cover, .scroll, .none:
             mountCoverTopPage(at: currentIndex)
+            applyInteractionLockState()
         }
     }
 
@@ -366,7 +445,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     // MARK: - Configurable Tap Zones (Standard / Fanqie Single-Hand / Left-Hand)
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard coverPanDirection == 0, !isAnimatingPageTurn else { return }
+        guard !isInteractionLocked, coverPanDirection == 0, !isAnimatingPageTurn else { return }
         let loc = gesture.location(in: view)
         let action = settings.tapZoneMode.resolveAction(at: loc, in: view.bounds.size)
         switch action {
@@ -530,6 +609,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     }
 
     @objc private func handleCoverPan(_ gesture: UIPanGestureRecognizer) {
+        guard !isInteractionLocked else { return }
         if settings.pageTurnMode == .none {
             guard !isAnimatingPageTurn, gesture.state == .ended else { return }
             let translation = gesture.translation(in: view)
@@ -742,6 +822,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     // MARK: - UIGestureRecognizerDelegate
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard !isInteractionLocked else { return false }
         if gestureRecognizer is UIPanGestureRecognizer {
             return settings.pageTurnMode == .cover || settings.pageTurnMode == .none
         }
@@ -749,6 +830,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard !isInteractionLocked else { return false }
         if touch.view is UIControl { return false }
         return true
     }
