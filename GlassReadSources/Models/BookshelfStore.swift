@@ -250,10 +250,51 @@ public final class BookshelfStore: ObservableObject {
         }
 
         var progressUpdatedCount = 0
-        for record in records {
-            let book = record.book
+        let syncBaseDate = Date()
+
+        for (recordIndex, record) in records.enumerated() {
+            let isFanqieRecord = markFromFanqie || Self.normalizedSourceName(record.book.source) == "番茄"
+            let canonicalBookId = isFanqieRecord
+                ? FanqieSyncService.encodeDahuilangFanqieBookId(record.book.bookId)
+                : record.book.bookId
+            let book = canonicalBookId == record.book.bookId
+                ? record.book
+                : BookItem(
+                    bookId: canonicalBookId,
+                    name: record.book.name,
+                    author: record.book.author,
+                    coverUrl: record.book.coverUrl,
+                    abstract: record.book.abstract,
+                    category: record.book.category,
+                    score: record.book.score,
+                    status: record.book.status,
+                    wordCount: record.book.wordCount,
+                    tags: record.book.tags,
+                    source: record.book.source,
+                    tab: record.book.tab,
+                    tocUrl: record.book.tocUrl,
+                    lastChapterTitle: record.book.lastChapterTitle,
+                    lastUpdateTime: record.book.lastUpdateTime,
+                    role: record.book.role,
+                    copyrightInfo: record.book.copyrightInfo
+                )
+
             let normBookId = FanqieSyncService.resolveFanqieNumericId(book.bookId)
-            let groupName = bookGroupMap[book.bookId] ?? bookGroupMap[normBookId] ?? "全部"
+            let officialGroup = record.officialGroupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let groupName = (!officialGroup.isEmpty && officialGroup != "全部")
+                ? officialGroup
+                : (bookGroupMap[book.bookId] ?? bookGroupMap[normBookId] ?? "全部")
+
+            // 递减兜底时间：保证无时间戳记录严格保持云端原有正向顺序，绝不再出现 Date() 递增导致的整页倒序！
+            // 对于无时间戳的非番茄兜底源（如大灰狼云端旧书），使用较早基准时间，防止把真实番茄最近阅读顶出书架首位。
+            let fallbackAnchor = isFanqieRecord
+                ? syncBaseDate
+                : syncBaseDate.addingTimeInterval(-86400 * 30)
+            let fallbackOrderDate = fallbackAnchor.addingTimeInterval(-Double(recordIndex) * 0.001)
+            let remoteActivityDate = [record.progress?.updatedAt, record.lastOperateAt, record.addedAt]
+                .compactMap { $0 }
+                .max()
+
             let matchedIndex = entries.firstIndex(where: { $0.book.bookId == book.bookId && $0.book.source == book.source })
                 ?? entries.firstIndex(where: { existing in
                     let existingNorm = FanqieSyncService.resolveFanqieNumericId(existing.book.bookId)
@@ -264,9 +305,10 @@ public final class BookshelfStore: ObservableObject {
                         || existing.book.cleanDisplayName == book.cleanDisplayName
                 })
             if let idx = matchedIndex {
-                // 保留更完整的封面/简介元数据
+                // 保留更完整的封面/简介元数据，且番茄书统一采用大灰狼兼容编码 bookId
+                let mergedBookId = book.bookId.isEmpty ? entries[idx].book.bookId : book.bookId
                 let mergedBook = BookItem(
-                    bookId: book.bookId.isEmpty ? entries[idx].book.bookId : book.bookId,
+                    bookId: mergedBookId,
                     name: book.name.isEmpty ? entries[idx].book.name : book.name,
                     author: book.author.isEmpty ? entries[idx].book.author : book.author,
                     coverUrl: book.coverUrl.isEmpty ? entries[idx].book.coverUrl : book.coverUrl,
@@ -285,11 +327,26 @@ public final class BookshelfStore: ObservableObject {
                     copyrightInfo: book.copyrightInfo.isEmpty ? entries[idx].book.copyrightInfo : book.copyrightInfo
                 )
                 entries[idx].book = mergedBook
-                if markFromFanqie || book.source == "番茄" {
+                if isFanqieRecord {
                     entries[idx].isFromFanqie = true
+                }
+                if let pinned = record.isPinned, pinned {
+                    entries[idx].isPinned = true
                 }
                 if groupName != "全部" && entries[idx].groupName == "全部" {
                     entries[idx].groupName = groupName
+                }
+                if let added = record.addedAt {
+                    entries[idx].addedAt = added
+                }
+                // 自动纠偏旧版错乱时间戳：若本地尚未真实阅读，或云端活动时间更新，或强制覆盖，则对齐官方真实操作时间
+                let localHasRealRead = entries[idx].chapterIndex > 0
+                    || !entries[idx].chapterItemId.isEmpty
+                    || entries[idx].charOffset > 0
+                if let remoteOp = remoteActivityDate {
+                    if forceAdoptRemote || !localHasRealRead || remoteOp > entries[idx].lastReadAt {
+                        entries[idx].lastReadAt = remoteOp
+                    }
                 }
                 if let progress = record.progress,
                    applyCloudProgressIfNewer(progress, to: &entries[idx], forceAdoptRemote: forceAdoptRemote) {
@@ -299,9 +356,10 @@ public final class BookshelfStore: ObservableObject {
                 var newEntry = BookshelfEntry(
                     book: book,
                     groupName: groupName,
-                    addedAt: Date(),
-                    lastReadAt: record.progress?.updatedAt ?? Date(),
-                    isFromFanqie: markFromFanqie || book.source == "番茄"
+                    addedAt: record.addedAt ?? fallbackOrderDate,
+                    lastReadAt: remoteActivityDate ?? fallbackOrderDate,
+                    isPinned: record.isPinned ?? false,
+                    isFromFanqie: isFanqieRecord
                 )
                 if let progress = record.progress, progress.hasMeaningfulProgress {
                     newEntry.chapterIndex = max(0, progress.chapterIndex ?? Self.inferredChapterIndex(fromTitle: progress.chapterTitle) ?? 0)
@@ -314,8 +372,93 @@ public final class BookshelfStore: ObservableObject {
                 entries.append(newEntry)
             }
         }
+        _ = deduplicateEntriesInternal()
         persist()
         return progressUpdatedCount
+    }
+
+    /// 当番茄官方书架返回了完整书单时，清理此前因旧版同步混入的非书架历史幽灵条目：
+    /// 仅移除标记为番茄云端、不在官方书架 ID 集合内、且本地无任何阅读进度与置顶状态的条目，绝不误删用户正在读的书。
+    @discardableResult
+    public func pruneRemovedFanqieShelfEntries(validNumericBookIds: Set<String>) -> Int {
+        guard !validNumericBookIds.isEmpty else { return 0 }
+        let beforeCount = entries.count
+        entries.removeAll { entry in
+            guard entry.isFromFanqie || Self.normalizedSourceName(entry.book.source) == "番茄" else {
+                return false
+            }
+            let normId = FanqieSyncService.resolveFanqieNumericId(entry.book.bookId)
+            guard !normId.isEmpty else { return false }
+            if validNumericBookIds.contains(normId) { return false }
+            let localHasProgress = entry.chapterIndex > 0 || !entry.chapterItemId.isEmpty || entry.charOffset > 0
+            if localHasProgress || entry.isPinned {
+                return false
+            }
+            return true
+        }
+        let removed = beforeCount - entries.count
+        if removed > 0 {
+            persist()
+        }
+        return removed
+    }
+
+    /// 归并书架中因历史编码差异（纯数字 vs Base64）产生的同一本书重复条目，保留进度更深与时间更新的一份。
+    @discardableResult
+    public func deduplicateEntries() -> Int {
+        let removed = deduplicateEntriesInternal()
+        if removed > 0 {
+            persist()
+        }
+        return removed
+    }
+
+    @discardableResult
+    private func deduplicateEntriesInternal() -> Int {
+        guard entries.count > 1 else { return 0 }
+        var kept: [BookshelfEntry] = []
+        var indexByKey: [String: Int] = [:]
+        var removed = 0
+
+        for entry in entries {
+            let normSource = Self.normalizedSourceName(entry.book.source)
+            let normId = FanqieSyncService.resolveFanqieNumericId(entry.book.bookId)
+            let key = "\(normSource)::\(normId.isEmpty ? entry.book.bookId : normId)"
+            if let existingIdx = indexByKey[key] {
+                removed += 1
+                var primary = kept[existingIdx]
+                let candidate = entry
+                let candBetterProgress = candidate.chapterIndex > primary.chapterIndex
+                    || (candidate.chapterIndex == primary.chapterIndex && !candidate.chapterItemId.isEmpty && primary.chapterItemId.isEmpty)
+                    || (candidate.chapterIndex == primary.chapterIndex && candidate.charOffset > primary.charOffset)
+                if candBetterProgress {
+                    primary.chapterIndex = candidate.chapterIndex
+                    if !candidate.chapterItemId.isEmpty { primary.chapterItemId = candidate.chapterItemId }
+                    if !candidate.chapterTitle.isEmpty { primary.chapterTitle = candidate.chapterTitle }
+                    primary.charOffset = candidate.charOffset
+                }
+                primary.totalChapters = max(primary.totalChapters, candidate.totalChapters)
+                primary.isPinned = primary.isPinned || candidate.isPinned
+                primary.isFromFanqie = primary.isFromFanqie || candidate.isFromFanqie
+                if primary.groupName == "全部" && candidate.groupName != "全部" {
+                    primary.groupName = candidate.groupName
+                }
+                if candidate.lastReadAt > primary.lastReadAt {
+                    primary.lastReadAt = candidate.lastReadAt
+                }
+                if primary.book.coverUrl.isEmpty && !candidate.book.coverUrl.isEmpty {
+                    primary.book = candidate.book
+                }
+                kept[existingIdx] = primary
+            } else {
+                indexByKey[key] = kept.count
+                kept.append(entry)
+            }
+        }
+        if removed > 0 {
+            entries = kept
+        }
+        return removed
     }
 
     /// 换源后在书架中平滑迁移书籍并保留置顶、分组与当前进度。

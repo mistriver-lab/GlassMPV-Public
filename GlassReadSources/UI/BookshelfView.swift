@@ -944,20 +944,28 @@ public struct BookshelfView: View {
     }
 
     private func progressLabel(for entry: BookshelfEntry) -> String {
+        let hasReadProgress = entry.chapterIndex > 0
+            || !entry.chapterItemId.isEmpty
+            || entry.charOffset > 0
+            || !entry.chapterTitle.isEmpty
+        guard hasReadProgress else {
+            return "未开始阅读"
+        }
         if entry.totalChapters > 0 {
-            let pct = Int(round(entry.progressFraction * 100))
-            return "已读 \(pct)% · 第\(entry.chapterIndex + 1)章"
+            let currentChap = entry.chapterIndex + 1
+            if currentChap >= entry.totalChapters {
+                return "已读至最新章 · \(entry.totalChapters)章"
+            }
+            let unread = max(0, entry.totalChapters - currentChap)
+            return "第\(currentChap)/\(entry.totalChapters)章 · 剩\(unread)章"
         }
         if !entry.chapterTitle.isEmpty {
             return "读至 \(entry.chapterTitle)"
         }
         if entry.chapterIndex > 0 {
-            return "第\(entry.chapterIndex + 1)章"
+            return "读至 第\(entry.chapterIndex + 1)章"
         }
-        if !entry.chapterItemId.isEmpty {
-            return "已同步云端进度"
-        }
-        return "未开始阅读"
+        return "已同步云端进度"
     }
 
     // MARK: - Selection Helpers
@@ -1183,34 +1191,20 @@ public struct BookshelfView: View {
         var lastError: String?
 
         if acc.isFanqieLoggedIn {
-            async let shelfRecordsTask: Result<[SyncedBookRecord], Error> = {
-                do {
-                    return .success(try await FanqieSyncService.shared.fetchAllBookshelfPages(
-                        sessionId: acc.fanqieSessionId,
-                        host: acc.effectiveHost
-                    ))
-                } catch {
-                    return .failure(error)
-                }
-            }()
-            async let groupsTask = FanqieSyncService.shared.fetchGroups(
-                sessionId: acc.fanqieSessionId,
-                host: acc.effectiveHost
-            )
-            async let historyRecordsTask = FanqieSyncService.shared.fetchAllHistoryPages(
-                sessionId: acc.fanqieSessionId,
-                host: acc.effectiveHost
-            )
+            // 第一优先级：番茄官方全量书架协议（274+ 本完整书架、真实 last_operate_time 排序、置顶、分组、官方阅读进度与 multidetail 详情）
             async let officialResultTask = FanqieSyncService.shared.fetchOfficialBookshelfWithDiagnostics(
                 sessionId: acc.fanqieSessionId,
                 fullCookie: acc.effectiveFanqieCookie
             )
+            async let groupsTask = FanqieSyncService.shared.fetchGroups(
+                sessionId: acc.fanqieSessionId,
+                host: acc.effectiveHost
+            )
 
-            let shelfResult = await shelfRecordsTask
-            let fetchedGroups = (try? await groupsTask) ?? []
-            let historyRecords = (try? await historyRecordsTask) ?? []
             let officialResult = await officialResultTask
+            let dhlGroups = (try? await groupsTask) ?? []
             let officialProgressMap = officialResult.progressMap
+            let officialMetaMap = officialResult.shelfMetaMap
 
             if officialResult.isAuthExpired {
                 syncWarningBanner = officialResult.diagnosticHint
@@ -1218,70 +1212,168 @@ public struct BookshelfView: View {
                 ReadLog.warn(.sync, "番茄官方进度未命中", detail: officialResult.diagnosticHint)
             }
 
-            var shelfRecords: [SyncedBookRecord] = []
-            switch shelfResult {
-            case .success(let list):
-                shelfRecords = list
-            case .failure(let error):
-                if !isCancellationError(error) {
-                    lastError = "番茄书架拉取失败：\(error.localizedDescription)"
-                    ReadLog.error(.sync, "番茄书架同步失败", detail: error.localizedDescription)
-                }
-            }
+            // 按有序列表组装书架记录（严禁使用 Dictionary.values 破坏排序！）
+            var orderedRecords: [SyncedBookRecord] = []
+            var indexByNormKey: [String: Int] = [:]
 
-            // 如果大灰狼节点未返回书架，则使用番茄官方直连书目兜底
-            if shelfRecords.isEmpty && !officialResult.books.isEmpty {
-                shelfRecords = officialResult.books
-            }
-
-            // 按纯数字 bookId 规范化去重合并（彻底修复 Base64 vs 纯数字不匹配问题）
-            // 优先级：番茄官方书架真实进度 > 番茄历史 > 番茄书架
-            var mergedMap: [String: SyncedBookRecord] = [:]
-            for rec in shelfRecords {
+            for rec in officialResult.books {
                 let normKey = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
                 let key = normKey.isEmpty ? rec.book.bookId : normKey
-                mergedMap[key] = rec
+                guard indexByNormKey[key] == nil else { continue }
+                indexByNormKey[key] = orderedRecords.count
+                orderedRecords.append(rec)
             }
-            for hist in historyRecords {
-                let normKey = FanqieSyncService.resolveFanqieNumericId(hist.book.bookId)
-                let key = normKey.isEmpty ? hist.book.bookId : normKey
-                if let existing = mergedMap[key] {
-                    let chosenProgress = hist.progress ?? existing.progress
-                    mergedMap[key] = SyncedBookRecord(book: existing.book, progress: chosenProgress)
-                } else {
-                    mergedMap[key] = hist
-                }
-            }
-            if !officialProgressMap.isEmpty {
-                for (normKey, rec) in mergedMap {
-                    let numericId = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
-                    if let official = officialProgressMap[numericId] ?? officialProgressMap[normKey] {
-                        let remapped = CloudReadingProgress(
-                            bookId: rec.book.bookId,
-                            source: rec.book.source,
-                            chapterIndex: official.chapterIndex,
-                            chapterItemId: official.chapterItemId,
-                            chapterTitle: official.chapterTitle.isEmpty ? (rec.progress?.chapterTitle ?? "") : official.chapterTitle,
-                            charOffset: official.charOffset,
-                            totalChapters: max(official.totalChapters, rec.progress?.totalChapters ?? 0),
-                            updatedAt: official.updatedAt ?? rec.progress?.updatedAt,
-                            origin: "fanqie_official"
-                        )
-                        mergedMap[normKey] = SyncedBookRecord(book: rec.book, progress: remapped)
+
+            // 仅当官方未返回完整书目或存在缺失时，才调用大灰狼 /bookshelf 兜底补缺（节省大量无效分页请求）
+            let officialIncomplete = officialResult.orderedShelfBookIds.isEmpty
+                || orderedRecords.count < officialResult.orderedShelfBookIds.count
+            var fallbackShelfRecords: [SyncedBookRecord] = []
+            if officialIncomplete {
+                do {
+                    fallbackShelfRecords = try await FanqieSyncService.shared.fetchAllBookshelfPages(
+                        sessionId: acc.fanqieSessionId,
+                        host: acc.effectiveHost
+                    )
+                } catch {
+                    if !isCancellationError(error) && orderedRecords.isEmpty {
+                        lastError = "番茄书架拉取失败：\(error.localizedDescription)"
+                        ReadLog.error(.sync, "番茄书架同步失败", detail: error.localizedDescription)
                     }
                 }
             }
 
-            if !mergedMap.isEmpty || !fetchedGroups.isEmpty {
+            // 若有官方完整书架 ID 清单，则只补全清单内缺失的书并按官方 last_operate_time 排序；否则直接按大灰狼书架顺序接入
+            let officialIdSet = Set(officialResult.orderedShelfBookIds)
+            if !fallbackShelfRecords.isEmpty {
+                var fallbackByNormKey: [String: SyncedBookRecord] = [:]
+                for rec in fallbackShelfRecords {
+                    let normKey = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                    let key = normKey.isEmpty ? rec.book.bookId : normKey
+                    if fallbackByNormKey[key] == nil {
+                        fallbackByNormKey[key] = rec
+                    }
+                }
+
+                if !officialIdSet.isEmpty {
+                    // 按官方排序顺序补齐 multidetail 遗漏的书目，并回填官方时间/置顶/进度
+                    var rebuilt: [SyncedBookRecord] = []
+                    var rebuiltIndex: [String: Int] = [:]
+                    var existingByKey: [String: SyncedBookRecord] = [:]
+                    for rec in orderedRecords {
+                        let k = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                        let key = k.isEmpty ? rec.book.bookId : k
+                        if existingByKey[key] == nil {
+                            existingByKey[key] = rec
+                        }
+                    }
+                    for numericId in officialResult.orderedShelfBookIds {
+                        guard rebuiltIndex[numericId] == nil else { continue }
+                        if let rec = existingByKey[numericId] {
+                            rebuiltIndex[numericId] = rebuilt.count
+                            rebuilt.append(rec)
+                        } else if let fb = fallbackByNormKey[numericId] {
+                            let meta = officialMetaMap[numericId]
+                            let officialProg = officialProgressMap[numericId]
+                            let mergedProg: CloudReadingProgress?
+                            if let officialProg {
+                                mergedProg = CloudReadingProgress(
+                                    bookId: fb.book.bookId,
+                                    source: fb.book.source,
+                                    chapterIndex: officialProg.chapterIndex,
+                                    chapterItemId: officialProg.chapterItemId,
+                                    chapterTitle: officialProg.chapterTitle.isEmpty ? (fb.progress?.chapterTitle ?? "") : officialProg.chapterTitle,
+                                    charOffset: officialProg.charOffset,
+                                    totalChapters: max(officialProg.totalChapters, fb.progress?.totalChapters ?? 0),
+                                    updatedAt: officialProg.updatedAt ?? meta?.effectiveActivityTime ?? fb.progress?.updatedAt,
+                                    origin: "fanqie_official"
+                                )
+                            } else {
+                                mergedProg = fb.progress
+                            }
+                            let enriched = SyncedBookRecord(
+                                book: fb.book,
+                                progress: mergedProg,
+                                addedAt: meta?.addShelfTime,
+                                lastOperateAt: [mergedProg?.updatedAt, meta?.effectiveActivityTime].compactMap { $0 }.max(),
+                                isPinned: meta?.isPinned,
+                                officialGroupName: (meta?.groupName.isEmpty == false) ? meta?.groupName : nil
+                            )
+                            rebuiltIndex[numericId] = rebuilt.count
+                            rebuilt.append(enriched)
+                        }
+                    }
+                    orderedRecords = rebuilt
+                    indexByNormKey = rebuiltIndex
+                } else {
+                    // 官方完全未返回书架时，严格按大灰狼返回顺序接入，不打乱顺序
+                    for rec in fallbackShelfRecords {
+                        let normKey = FanqieSyncService.resolveFanqieNumericId(rec.book.bookId)
+                        let key = normKey.isEmpty ? rec.book.bookId : normKey
+                        guard indexByNormKey[key] == nil else { continue }
+                        let officialProg = officialProgressMap[key]
+                        let finalProg: CloudReadingProgress?
+                        if let officialProg {
+                            finalProg = CloudReadingProgress(
+                                bookId: rec.book.bookId,
+                                source: rec.book.source,
+                                chapterIndex: officialProg.chapterIndex,
+                                chapterItemId: officialProg.chapterItemId,
+                                chapterTitle: officialProg.chapterTitle.isEmpty ? (rec.progress?.chapterTitle ?? "") : officialProg.chapterTitle,
+                                charOffset: officialProg.charOffset,
+                                totalChapters: max(officialProg.totalChapters, rec.progress?.totalChapters ?? 0),
+                                updatedAt: officialProg.updatedAt ?? rec.progress?.updatedAt,
+                                origin: "fanqie_official"
+                            )
+                        } else {
+                            finalProg = rec.progress
+                        }
+                        indexByNormKey[key] = orderedRecords.count
+                        orderedRecords.append(SyncedBookRecord(book: rec.book, progress: finalProg))
+                    }
+                }
+            }
+
+            // 番茄阅读历史仅用于补充【已在书架中的书】的阅读进度，绝不再将非书架历史书混入书架！
+            if officialProgressMap.isEmpty && !orderedRecords.isEmpty {
+                let historyRecords = (try? await FanqieSyncService.shared.fetchAllHistoryPages(
+                    sessionId: acc.fanqieSessionId,
+                    host: acc.effectiveHost
+                )) ?? []
+                for hist in historyRecords {
+                    let normKey = FanqieSyncService.resolveFanqieNumericId(hist.book.bookId)
+                    let key = normKey.isEmpty ? hist.book.bookId : normKey
+                    if let idx = indexByNormKey[key], let histProg = hist.progress, orderedRecords[idx].progress == nil {
+                        let existing = orderedRecords[idx]
+                        orderedRecords[idx] = SyncedBookRecord(
+                            book: existing.book,
+                            progress: histProg,
+                            addedAt: existing.addedAt,
+                            lastOperateAt: [existing.lastOperateAt, histProg.updatedAt].compactMap { $0 }.max(),
+                            isPinned: existing.isPinned,
+                            officialGroupName: existing.officialGroupName
+                        )
+                    }
+                }
+            }
+
+            let combinedGroups = officialResult.officialGroups + dhlGroups
+            if !orderedRecords.isEmpty || !combinedGroups.isEmpty {
                 let updated = bookshelfStore.mergeCloudRecords(
-                    Array(mergedMap.values),
-                    groups: fetchedGroups,
+                    orderedRecords,
+                    groups: combinedGroups,
                     markFromFanqie: true,
                     forceAdoptRemote: forceAdoptRemote
                 )
                 totalProgressUpdated += updated
-                let officialTag = officialProgressMap.isEmpty ? "" : "/官方进度\(officialProgressMap.count)"
-                summaryParts.append("番茄 \(shelfRecords.count)书架/\(historyRecords.count)历史\(officialTag)")
+                if !officialIdSet.isEmpty {
+                    let pruned = bookshelfStore.pruneRemovedFanqieShelfEntries(validNumericBookIds: officialIdSet)
+                    if pruned > 0 {
+                        ReadLog.info(.sync, "已自动清理 \(pruned) 本旧版混入的非书架番茄历史条目")
+                    }
+                }
+                let matchedProgressCount = orderedRecords.filter { $0.progress?.hasMeaningfulProgress == true }.count
+                let progTag = matchedProgressCount > 0 ? "/含进度\(matchedProgressCount)" : ""
+                summaryParts.append("番茄 \(orderedRecords.count)本\(progTag)")
             }
         }
 

@@ -238,8 +238,11 @@ public actor DahuilangClient {
         token: String,
         deviceId: String
     ) async throws -> (book: BookItem, usedHost: String) {
+        let effectiveBookId = source.contains("番茄")
+            ? FanqieSyncService.encodeDahuilangFanqieBookId(bookId)
+            : bookId
         let variable = encodeQuery("{\"custom\":\"\"}")
-        let path = "/detail?book_id=\(encodeQuery(bookId))&source=\(encodeQuery(source))&tab=\(encodeQuery(tab))&variable=\(variable)"
+        let path = "/detail?book_id=\(encodeQuery(effectiveBookId))&source=\(encodeQuery(source))&tab=\(encodeQuery(tab))&variable=\(variable)"
         let cookie = makeQtCookie(token: token, deviceId: deviceId)
         let (dict, usedHost) = try await requestWithFailover(
             primaryHost: host,
@@ -262,8 +265,11 @@ public actor DahuilangClient {
         token: String,
         deviceId: String
     ) async throws -> (chapters: [ChapterItem], usedHost: String) {
+        let effectiveBookId = source.contains("番茄")
+            ? FanqieSyncService.encodeDahuilangFanqieBookId(bookId)
+            : bookId
         let variable = encodeQuery("{\"custom\":\"\"}")
-        let path = "/catalog?book_id=\(encodeQuery(bookId))&source=\(encodeQuery(source))&tab=\(encodeQuery(tab))&variable=\(variable)"
+        let path = "/catalog?book_id=\(encodeQuery(effectiveBookId))&source=\(encodeQuery(source))&tab=\(encodeQuery(tab))&variable=\(variable)"
         let cookie = makeQtCookie(token: token, deviceId: deviceId)
         let (dict, usedHost) = try await requestWithFailover(
             primaryHost: host,

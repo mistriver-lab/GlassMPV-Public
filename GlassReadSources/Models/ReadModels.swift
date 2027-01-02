@@ -217,10 +217,25 @@ public struct CloudReadingProgress: Codable, Hashable, Sendable {
 public struct SyncedBookRecord: Sendable {
     public let book: BookItem
     public let progress: CloudReadingProgress?
+    public let addedAt: Date?
+    public let lastOperateAt: Date?
+    public let isPinned: Bool?
+    public let officialGroupName: String?
 
-    public init(book: BookItem, progress: CloudReadingProgress? = nil) {
+    public init(
+        book: BookItem,
+        progress: CloudReadingProgress? = nil,
+        addedAt: Date? = nil,
+        lastOperateAt: Date? = nil,
+        isPinned: Bool? = nil,
+        officialGroupName: String? = nil
+    ) {
         self.book = book
         self.progress = progress
+        self.addedAt = addedAt
+        self.lastOperateAt = lastOperateAt
+        self.isPinned = isPinned
+        self.officialGroupName = officialGroupName
     }
 }
 

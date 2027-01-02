@@ -410,5 +410,48 @@ def test_bookshelf_batch_management_pagination_sync_and_design_system():
     assert "testCrossEncodingBookIdDeduplicationAndForceAdoptRemoteProgress" in swift_tests
 
 
+def test_fanqie_official_full_shelf_protocol_order_and_pruning():
+    fanqie_code = (GLASSREAD / "Network" / "FanqieSyncService.swift").read_text(encoding="utf-8")
+    for marker in [
+        "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/",
+        "https://fanqienovel.com/api/reader/book/progress",
+        "https://fanqienovel.com/reading/bookapi/read_history/list/v:version/",
+        "https://fanqienovel.com/api/bookshelf/multidetail",
+        "https://fanqienovel.com/api/book/simple/info",
+        "func encodeDahuilangFanqieBookId(",
+        "func parseOfficialShelfMetadata(",
+        "func parseOfficialReaderProgress(",
+        "func parseOfficialMultiDetailRecords(",
+        "real_chapter_order",
+    ]:
+        assert marker in fanqie_code, f"Missing official Fanqie shelf protocol marker: {marker}"
+
+    # Must not keep obsolete 404 endpoints
+    assert "https://fanqienovel.com/api/bookshelf/book_shelf_info/v1/" not in fanqie_code
+    assert "https://fanqienovel.com/api/user/bookshelf/v1/" not in fanqie_code
+
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    assert "FanqieSyncService.encodeDahuilangFanqieBookId(bookId)" in dhl_code
+
+    store_code = (GLASSREAD / "Models" / "BookshelfStore.swift").read_text(encoding="utf-8")
+    for marker in [
+        "fallbackOrderDate",
+        "func pruneRemovedFanqieShelfEntries(",
+        "func deduplicateEntries(",
+        "lastOperateAt",
+    ]:
+        assert marker in store_code, f"Missing BookshelfStore order/pruning guardrail: {marker}"
+
+    shelf_view = (GLASSREAD / "UI" / "BookshelfView.swift").read_text(encoding="utf-8")
+    assert "Array(mergedMap.values)" not in shelf_view, "Must never scramble shelf order via Dictionary.values"
+    assert "pruneRemovedFanqieShelfEntries(" in shelf_view
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testFanqieEncodeAndDecodeBookIdRoundTrip" in swift_tests
+    assert "testParseOfficialShelfMetadataProgressAndMultiDetail" in swift_tests
+    assert "testBookshelfPreservesCloudOrderCalibratesStaleTimestampsAndPrunesGhostHistory" in swift_tests
+
+
+
 
 

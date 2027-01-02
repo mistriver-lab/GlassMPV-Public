@@ -1277,4 +1277,146 @@ final class GlassReadCoreTests: XCTestCase {
         store.removeBooks(ids: Set(matched.map(\.id)))
         store.deleteCustomGroup("玄幻")
     }
+
+    func testFanqieEncodeAndDecodeBookIdRoundTrip() {
+        let numeric = "7143038691944959011"
+        let encoded = FanqieSyncService.encodeDahuilangFanqieBookId(numeric)
+        XCTAssertEqual(encoded, "NzE0MzAzODY5MTk0NDk1OTAxMQ")
+        XCTAssertEqual(FanqieSyncService.resolveFanqieNumericId(encoded), numeric)
+        // Idempotent when already encoded or non-numeric
+        XCTAssertEqual(FanqieSyncService.encodeDahuilangFanqieBookId(encoded), encoded)
+        XCTAssertEqual(FanqieSyncService.encodeDahuilangFanqieBookId("custom_slug"), "custom_slug")
+    }
+
+    func testParseOfficialShelfMetadataProgressAndMultiDetail() {
+        let shelfJSON = """
+        {
+            "code": 0,
+            "data": {
+                "group_data": [
+                    { "group_id": "g1", "group_name": "追更" }
+                ],
+                "book_shelf_info": [
+                    {
+                        "book_id": "7143038691944959011",
+                        "add_shelf_time": 1700000100,
+                        "last_operate_time": 1760000900,
+                        "modify_time": 1760000500,
+                        "asterisked": true,
+                        "group_id": "g1",
+                        "book_type": 0
+                    },
+                    {
+                        "book_id": "7656998233381555225",
+                        "add_shelf_time": 1700000200,
+                        "last_operate_time": 1760000200,
+                        "modify_time": 1760000200,
+                        "asterisked": false,
+                        "book_type": 0
+                    }
+                ]
+            }
+        }
+        """
+        let (metaItems, groups) = FanqieSyncService.parseOfficialShelfMetadata(data: Data(shelfJSON.utf8))
+        XCTAssertEqual(metaItems.count, 2)
+        XCTAssertTrue(metaItems[0].isPinned)
+        XCTAssertEqual(metaItems[0].groupName, "追更")
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].name, "追更")
+
+        let progressJSON = """
+        {
+            "code": 0,
+            "data": [
+                {
+                    "book_id": "7143038691944959011",
+                    "item_id": "7173216089122439711",
+                    "read_progress": 7,
+                    "read_timestamp": 1760001000
+                }
+            ]
+        }
+        """
+        let readerProg = FanqieSyncService.parseOfficialReaderProgress(data: Data(progressJSON.utf8))
+        XCTAssertEqual(readerProg["7143038691944959011"]?.chapterItemId, "7173216089122439711")
+        XCTAssertEqual(readerProg["7143038691944959011"]?.chapterIndex, 6)
+
+        let multiDetailJSON = """
+        {
+            "code": 0,
+            "data": {
+                "detail_list": [
+                    {
+                        "book_id": "7143038691944959011",
+                        "book_name": "大明亡国倒计时，先杀后抄再抢！",
+                        "author": "测试作者",
+                        "thumb_url": "https://example.com/c1.jpg",
+                        "serial_count": "733",
+                        "real_chapter_order": "7",
+                        "order": "7",
+                        "creation_status": "1"
+                    }
+                ]
+            }
+        }
+        """
+        let parsedDetail = FanqieSyncService.parseOfficialMultiDetailRecords(
+            data: Data(multiDetailJSON.utf8),
+            existingProgressMap: readerProg
+        )
+        let book = parsedDetail.books["7143038691944959011"]
+        XCTAssertEqual(book?.bookId, "NzE0MzAzODY5MTk0NDk1OTAxMQ")
+        XCTAssertEqual(book?.name, "大明亡国倒计时，先杀后抄再抢！")
+        XCTAssertEqual(book?.status, "连载中")
+        let enriched = parsedDetail.enrichedProgress["7143038691944959011"]
+        XCTAssertEqual(enriched?.chapterIndex, 6)
+        XCTAssertEqual(enriched?.totalChapters, 733)
+        XCTAssertEqual(enriched?.chapterItemId, "7173216089122439711")
+    }
+
+    @MainActor
+    func testBookshelfPreservesCloudOrderCalibratesStaleTimestampsAndPrunesGhostHistory() {
+        let store = BookshelfStore()
+        let baseTs = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1. 无时间戳批量合并必须严格保持正向顺序（不再倒序！）
+        let noTsBooks = [
+            SyncedBookRecord(book: BookItem(bookId: "7000000000000000001", name: "顺序第一本", author: "甲", source: "番茄")),
+            SyncedBookRecord(book: BookItem(bookId: "7000000000000000002", name: "顺序第二本", author: "乙", source: "番茄")),
+            SyncedBookRecord(book: BookItem(bookId: "7000000000000000003", name: "顺序第三本", author: "丙", source: "番茄"))
+        ]
+        _ = store.mergeCloudRecords(noTsBooks, markFromFanqie: true)
+        let orderedNames = store.sortedEntries(for: "全部", sortOrder: .recentRead)
+            .filter { $0.book.name.hasPrefix("顺序第") }
+            .map(\.book.name)
+        XCTAssertEqual(orderedNames, ["顺序第一本", "顺序第二本", "顺序第三本"])
+
+        // 2. 收到番茄官方真实 lastOperateAt 时，未读旧条目的错误 Date() 自动校准回官方真实顺序
+        let calibrated = [
+            SyncedBookRecord(
+                book: BookItem(bookId: "7000000000000000003", name: "顺序第三本", author: "丙", source: "番茄"),
+                addedAt: baseTs.addingTimeInterval(-5000),
+                lastOperateAt: baseTs.addingTimeInterval(300)
+            ),
+            SyncedBookRecord(
+                book: BookItem(bookId: "7000000000000000001", name: "顺序第一本", author: "甲", source: "番茄"),
+                addedAt: baseTs.addingTimeInterval(-5000),
+                lastOperateAt: baseTs.addingTimeInterval(100)
+            )
+        ]
+        _ = store.mergeCloudRecords(calibrated, markFromFanqie: true)
+        // 清理掉不在官方书架集合内的幽灵历史书（7000000000000000002）
+        let pruned = store.pruneRemovedFanqieShelfEntries(validNumericBookIds: Set(["7000000000000000001", "7000000000000000003"]))
+        XCTAssertEqual(pruned, 1)
+
+        let afterNames = store.sortedEntries(for: "全部", sortOrder: .recentRead)
+            .filter { $0.book.name.hasPrefix("顺序第") }
+            .map(\.book.name)
+        XCTAssertEqual(afterNames, ["顺序第三本", "顺序第一本"])
+
+        // 清理测试夹具
+        let testIds = Set(store.entries.filter { $0.book.name.hasPrefix("顺序第") }.map(\.id))
+        store.removeBooks(ids: testIds)
+    }
 }

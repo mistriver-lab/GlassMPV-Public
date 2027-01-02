@@ -10,20 +10,67 @@ public struct FanqieWriteBackResult: Sendable {
     public let statusSummary: String
 }
 
+public struct FanqieOfficialShelfMeta: Sendable {
+    public let bookId: String
+    public let addShelfTime: Date?
+    public let lastOperateTime: Date?
+    public let modifyTime: Date?
+    public let isPinned: Bool
+    public let groupId: String
+    public let groupName: String
+    public let bookType: Int
+    public let orderIndex: Int
+
+    public var effectiveActivityTime: Date? {
+        [lastOperateTime, modifyTime, addShelfTime].compactMap { $0 }.max()
+    }
+
+    public init(
+        bookId: String,
+        addShelfTime: Date? = nil,
+        lastOperateTime: Date? = nil,
+        modifyTime: Date? = nil,
+        isPinned: Bool = false,
+        groupId: String = "",
+        groupName: String = "",
+        bookType: Int = 0,
+        orderIndex: Int = 0
+    ) {
+        self.bookId = bookId
+        self.addShelfTime = addShelfTime
+        self.lastOperateTime = lastOperateTime
+        self.modifyTime = modifyTime
+        self.isPinned = isPinned
+        self.groupId = groupId
+        self.groupName = groupName
+        self.bookType = bookType
+        self.orderIndex = orderIndex
+    }
+}
+
 public struct FanqieOfficialShelfResult: Sendable {
     public let progressMap: [String: CloudReadingProgress]
     public let books: [SyncedBookRecord]
+    public let shelfMetaMap: [String: FanqieOfficialShelfMeta]
+    public let orderedShelfBookIds: [String]
+    public let officialGroups: [BookshelfGroup]
     public let diagnosticHint: String
     public let isAuthExpired: Bool
 
     public init(
         progressMap: [String: CloudReadingProgress] = [:],
         books: [SyncedBookRecord] = [],
+        shelfMetaMap: [String: FanqieOfficialShelfMeta] = [:],
+        orderedShelfBookIds: [String] = [],
+        officialGroups: [BookshelfGroup] = [],
         diagnosticHint: String = "",
         isAuthExpired: Bool = false
     ) {
         self.progressMap = progressMap
         self.books = books
+        self.shelfMetaMap = shelfMetaMap
+        self.orderedShelfBookIds = orderedShelfBookIds
+        self.officialGroups = officialGroups
         self.diagnosticHint = diagnosticHint
         self.isAuthExpired = isAuthExpired
     }
@@ -146,7 +193,7 @@ public actor FanqieSyncService {
     public func fetchAllBookshelfPages(
         sessionId: String,
         host: String,
-        maxPages: Int = 10
+        maxPages: Int = 35
     ) async throws -> [SyncedBookRecord] {
         var all: [SyncedBookRecord] = []
         var seenNumericIds: Set<String> = []
@@ -219,7 +266,10 @@ public actor FanqieSyncService {
         return res.progressMap
     }
 
-    /// 带完整诊断信息与兜底书目列表的番茄官方书架拉取（支持多端点回退，不再静默失败）。
+    /// 番茄官方直连完整书架协议（与 fanqienovel.com/bookshelf 官网保持 100% 一致）：
+    /// 1) GET `/reading/bookapi/bookshelf/info/v:version/` 获取全量书架 ID、真实 `last_operate_time`/`add_shelf_time`、置顶 `asterisked` 与分组；
+    /// 2) 并发拉取 GET `/api/reader/book/progress`（全量云端阅读进度）与 GET `/reading/bookapi/read_history/list/v:version/`（补充最近阅读历史进度）；
+    /// 3) 分批 POST `/api/bookshelf/multidetail`（失败回退 `/api/book/simple/info`）一次性补全全部书架书目、总章数 `serial_count` 与精确已读章序号 `real_chapter_order`/`order`。
     public func fetchOfficialBookshelfWithDiagnostics(
         sessionId: String,
         fullCookie: String = ""
@@ -229,75 +279,732 @@ public actor FanqieSyncService {
             return FanqieOfficialShelfResult(diagnosticHint: "未配置番茄登录态")
         }
 
-        let endpoints: [String] = [
-            "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700",
-            "https://fanqienovel.com/api/bookshelf/book_shelf_info/v1/",
-            "https://fanqienovel.com/api/user/bookshelf/v1/"
-        ]
+        let shelfEndpoint = "https://fanqienovel.com/reading/bookapi/bookshelf/info/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700"
+        let headers = Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu")
 
-        var lastDiagnostic = ""
+        var shelfMetaList: [FanqieOfficialShelfMeta] = []
+        var shelfGroups: [BookshelfGroup] = []
+        var mergedProgress: [String: CloudReadingProgress] = [:]
+        var inlineShelfBooks: [SyncedBookRecord] = []
         var sawAuthExpired = false
+        var lastDiagnostic = ""
 
-        for endpoint in endpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            var req = URLRequest(url: url)
+        // Step 1: 拉取全量官方书架元数据（含全部 200~300+ 本书的 book_id / last_operate_time / add_shelf_time / asterisked / group）
+        if let shelfURL = URL(string: shelfEndpoint) {
+            var req = URLRequest(url: shelfURL)
             req.httpMethod = "GET"
-            for (key, value) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
-                req.setValue(value, forHTTPHeaderField: key)
-            }
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             do {
                 let (data, response) = try await session.data(for: req)
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if code == 401 || code == 403 {
                     sawAuthExpired = true
                     lastDiagnostic = "番茄官网拒绝访问 (HTTP \(code))，请到「我的」网页重登"
-                    ReadLog.warn(.sync, lastDiagnostic, detail: endpoint)
-                    continue
-                }
-                guard code == 200 else {
-                    lastDiagnostic = "番茄官方接口 HTTP \(code)"
-                    ReadLog.debug(.sync, lastDiagnostic, detail: endpoint)
-                    continue
-                }
-                if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    let apiCode = (root["code"] as? Int) ?? (root["code"] as? NSNumber)?.intValue
-                    let apiMsg = (root["message"] as? String) ?? (root["msg"] as? String) ?? ""
-                    if let apiCode, apiCode != 0 {
-                        if apiMsg.contains("登录") || apiMsg.lowercased().contains("login") || apiCode == 10002 {
-                            sawAuthExpired = true
-                            lastDiagnostic = "番茄登录态已失效：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                    ReadLog.warn(.sync, lastDiagnostic, detail: shelfEndpoint)
+                } else if code == 200 {
+                    if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let apiCode = Self.intValue(root["code"])
+                        let apiMsg = (root["message"] as? String) ?? (root["msg"] as? String) ?? ""
+                        if let apiCode, apiCode != 0 {
+                            if apiMsg.contains("登录") || apiMsg.lowercased().contains("login") || apiCode == 10002 || apiCode == 101108 {
+                                sawAuthExpired = true
+                                lastDiagnostic = "番茄登录态已失效：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                            } else {
+                                lastDiagnostic = "番茄官方书架返回异常：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                            }
+                            ReadLog.warn(.sync, lastDiagnostic, detail: shelfEndpoint)
                         } else {
-                            lastDiagnostic = "番茄官方返回异常：\(apiMsg.isEmpty ? "code=\(apiCode)" : apiMsg)"
+                            let parsedMeta = Self.parseOfficialShelfMetadata(data: data)
+                            shelfMetaList = parsedMeta.items
+                            shelfGroups = parsedMeta.groups
+                            // 兼容旧响应若直接附带进度或完整书目
+                            let inlineProg = Self.parseOfficialBookshelfProgress(data: data)
+                            for (k, v) in inlineProg { mergedProgress[k] = v }
+                            inlineShelfBooks = Self.parseOfficialBookshelfRecords(data: data)
                         }
-                        ReadLog.warn(.sync, lastDiagnostic, detail: endpoint)
-                        continue
                     }
-                }
-                let parsedProgress = Self.parseOfficialBookshelfProgress(data: data)
-                let parsedBooks = Self.parseOfficialBookshelfRecords(data: data)
-                if !parsedProgress.isEmpty || !parsedBooks.isEmpty {
-                    ReadLog.info(.sync, "番茄官方书架拉取成功：进度 \(parsedProgress.count) 本 / 书目 \(parsedBooks.count) 本", detail: endpoint)
-                    return FanqieOfficialShelfResult(
-                        progressMap: parsedProgress,
-                        books: parsedBooks,
-                        diagnosticHint: "官方进度 \(parsedProgress.count) 本",
-                        isAuthExpired: false
-                    )
+                } else {
+                    lastDiagnostic = "番茄官方书架接口 HTTP \(code)"
+                    ReadLog.warn(.sync, lastDiagnostic, detail: shelfEndpoint)
                 }
             } catch {
                 if Self.isCancellationError(error) {
                     return FanqieOfficialShelfResult(diagnosticHint: "同步已取消")
                 }
-                lastDiagnostic = "番茄官方连接异常：\(error.localizedDescription)"
-                ReadLog.debug(.sync, lastDiagnostic, detail: endpoint)
+                lastDiagnostic = "番茄官方书架连接异常：\(error.localizedDescription)"
+                ReadLog.warn(.sync, lastDiagnostic, detail: shelfEndpoint)
             }
         }
+
+        // Step 2: 并发拉取官方真实阅读进度 (`/api/reader/book/progress`) 与阅读历史进度 (`/reading/bookapi/read_history/list/v:version/`)
+        async let readerProgressTask = fetchOfficialReaderProgress(cookieHeader: cookieHeader)
+        async let readHistoryTask = fetchOfficialReadHistoryProgress(cookieHeader: cookieHeader)
+        let (readerProgMap, readerAuthExpired, readerHint) = await readerProgressTask
+        let historyProgMap = await readHistoryTask
+
+        if readerAuthExpired {
+            sawAuthExpired = true
+            if lastDiagnostic.isEmpty { lastDiagnostic = readerHint }
+        }
+        for (bid, prog) in readerProgMap {
+            mergedProgress[bid] = Self.chooseNewerProgress(existing: mergedProgress[bid], incoming: prog)
+        }
+        for (bid, prog) in historyProgMap {
+            mergedProgress[bid] = Self.chooseNewerProgress(existing: mergedProgress[bid], incoming: prog)
+        }
+
+        // 构建官方书架元数据映射并按官方规则排序（置顶优先 -> max(阅读时间, 最后操作时间, 修改时间, 加书架时间) 降序）
+        var metaMap: [String: FanqieOfficialShelfMeta] = [:]
+        for meta in shelfMetaList {
+            metaMap[meta.bookId] = meta
+        }
+
+        let sortedMetaList = shelfMetaList.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            let lhsTime = Self.effectiveShelfSortDate(meta: lhs, progress: mergedProgress[lhs.bookId])
+            let rhsTime = Self.effectiveShelfSortDate(meta: rhs, progress: mergedProgress[rhs.bookId])
+            if let lt = lhsTime, let rt = rhsTime, lt != rt {
+                return lt > rt
+            }
+            if lhsTime != nil && rhsTime == nil { return true }
+            if lhsTime == nil && rhsTime != nil { return false }
+            return lhs.orderIndex < rhs.orderIndex
+        }
+        let orderedIds = sortedMetaList.map(\.bookId)
+
+        // Step 3: 批量通过 `/api/bookshelf/multidetail`（失败回退 `/api/book/simple/info`）拉取全部书架书目详情 + 真实已读章数 + 总章数
+        var officialBooks: [SyncedBookRecord] = []
+        if !orderedIds.isEmpty {
+            let detailResult = await fetchOfficialMultiDetails(
+                orderedBookIds: orderedIds,
+                progressMap: mergedProgress,
+                metaMap: metaMap,
+                cookieHeader: cookieHeader
+            )
+            // 将 multidetail 计算出的真实 real_chapter_order / serial_count 回填到 mergedProgress
+            for (bid, enrichedProg) in detailResult.enrichedProgressMap {
+                mergedProgress[bid] = Self.chooseNewerProgress(existing: mergedProgress[bid], incoming: enrichedProg)
+            }
+            // 按官方精确顺序组装最终 SyncedBookRecord 列表
+            for meta in sortedMetaList {
+                guard let baseBook = detailResult.booksByNumericId[meta.bookId] else { continue }
+                let prog = mergedProgress[meta.bookId].map { p in
+                    CloudReadingProgress(
+                        bookId: baseBook.bookId,
+                        source: baseBook.source,
+                        chapterIndex: p.chapterIndex,
+                        chapterItemId: p.chapterItemId,
+                        chapterTitle: p.chapterTitle,
+                        charOffset: p.charOffset,
+                        totalChapters: p.totalChapters,
+                        updatedAt: p.updatedAt ?? meta.effectiveActivityTime,
+                        origin: p.origin
+                    )
+                }
+                let effectiveOp = Self.effectiveShelfSortDate(meta: meta, progress: prog)
+                officialBooks.append(
+                    SyncedBookRecord(
+                        book: baseBook,
+                        progress: prog,
+                        addedAt: meta.addShelfTime,
+                        lastOperateAt: effectiveOp,
+                        isPinned: meta.isPinned,
+                        officialGroupName: meta.groupName.isEmpty ? nil : meta.groupName
+                    )
+                )
+            }
+        } else if !inlineShelfBooks.isEmpty {
+            officialBooks = inlineShelfBooks
+        }
+
+        if !orderedIds.isEmpty || !mergedProgress.isEmpty || !officialBooks.isEmpty {
+            let hint = "官方书架 \(orderedIds.count) 本 / 详情 \(officialBooks.count) 本 / 进度 \(mergedProgress.count) 本"
+            ReadLog.info(.sync, "番茄官方书架拉取成功：\(hint)", detail: "readerProg=\(readerProgMap.count), histProg=\(historyProgMap.count)")
+            return FanqieOfficialShelfResult(
+                progressMap: mergedProgress,
+                books: officialBooks,
+                shelfMetaMap: metaMap,
+                orderedShelfBookIds: orderedIds,
+                officialGroups: shelfGroups,
+                diagnosticHint: hint,
+                isAuthExpired: false
+            )
+        }
+
         return FanqieOfficialShelfResult(
             progressMap: [:],
             books: [],
-            diagnosticHint: lastDiagnostic.isEmpty ? "番茄官方未返回进度（可尝试网页重登刷新 Cookie）" : lastDiagnostic,
+            shelfMetaMap: [:],
+            orderedShelfBookIds: [],
+            officialGroups: [],
+            diagnosticHint: lastDiagnostic.isEmpty ? "番茄官方未返回书架或进度（可尝试网页重登刷新 Cookie）" : lastDiagnostic,
             isAuthExpired: sawAuthExpired
         )
+    }
+
+    private func fetchOfficialReaderProgress(
+        cookieHeader: String
+    ) async -> (map: [String: CloudReadingProgress], authExpired: Bool, hint: String) {
+        let endpoint = "https://fanqienovel.com/api/reader/book/progress"
+        guard let url = URL(string: endpoint) else { return ([:], false, "") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        for (k, v) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 || code == 403 {
+                return ([:], true, "番茄阅读进度接口拒绝访问 (HTTP \(code))")
+            }
+            guard code == 200 else {
+                ReadLog.debug(.sync, "番茄进度接口 HTTP \(code)", detail: endpoint)
+                return ([:], false, "番茄进度接口 HTTP \(code)")
+            }
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let apiCode = Self.intValue(root["code"]), apiCode != 0 {
+                let msg = (root["message"] as? String) ?? (root["msg"] as? String) ?? ""
+                let expired = msg.contains("登录") || msg.lowercased().contains("login") || apiCode == -1 || apiCode == 10002
+                ReadLog.warn(.sync, "番茄进度接口返回异常：\(msg.isEmpty ? "code=\(apiCode)" : msg)", detail: endpoint)
+                return ([:], expired, expired ? "番茄登录态已失效，请到「我的」网页重登" : msg)
+            }
+            let parsed = Self.parseOfficialReaderProgress(data: data)
+            ReadLog.debug(.sync, "番茄官方阅读进度命中 \(parsed.count) 本", detail: endpoint)
+            return (parsed, false, "")
+        } catch {
+            if !Self.isCancellationError(error) {
+                ReadLog.debug(.sync, "番茄进度接口请求异常：\(error.localizedDescription)", detail: endpoint)
+            }
+            return ([:], false, error.localizedDescription)
+        }
+    }
+
+    private func fetchOfficialReadHistoryProgress(
+        cookieHeader: String
+    ) async -> [String: CloudReadingProgress] {
+        let endpoint = "https://fanqienovel.com/reading/bookapi/read_history/list/v:version/?aid=1967&iid=0&version_code=57700&update_version_code=57700&full_field=true"
+        guard let url = URL(string: endpoint) else { return [:] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        for (k, v) in Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu") {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else { return [:] }
+            let parsed = Self.parseOfficialReadHistoryProgress(data: data)
+            if !parsed.isEmpty {
+                ReadLog.debug(.sync, "番茄官方阅读历史进度命中 \(parsed.count) 本", detail: endpoint)
+            }
+            return parsed
+        } catch {
+            return [:]
+        }
+    }
+
+    private func fetchOfficialMultiDetails(
+        orderedBookIds: [String],
+        progressMap: [String: CloudReadingProgress],
+        metaMap: [String: FanqieOfficialShelfMeta],
+        cookieHeader: String
+    ) async -> (booksByNumericId: [String: BookItem], enrichedProgressMap: [String: CloudReadingProgress]) {
+        let batchSize = 50
+        var batches: [[String]] = []
+        var cursor = 0
+        while cursor < orderedBookIds.count {
+            let end = min(cursor + batchSize, orderedBookIds.count)
+            batches.append(Array(orderedBookIds[cursor..<end]))
+            cursor = end
+        }
+
+        var booksById: [String: BookItem] = [:]
+        var enrichedProgress: [String: CloudReadingProgress] = [:]
+        let headers = Self.buildWebWriteHeaders(cookie: cookieHeader, referer: "https://fanqienovel.com/bookshelf?enter_from=menu")
+        var loggedSample = false
+
+        for batch in batches {
+            if Task.isCancelled { break }
+            var batchMatched = 0
+            // 优先 POST /api/bookshelf/multidetail（返回书目详情 + real_chapter_order + serial_count）
+            if let url = URL(string: "https://fanqienovel.com/api/bookshelf/multidetail") {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                let booksPayload: [[String: String]] = batch.map { bid in
+                    let itemId = progressMap[bid]?.chapterItemId ?? ""
+                    return ["book_id": bid, "item_id": itemId.isEmpty ? "0" : Self.resolveFanqieNumericId(itemId)]
+                }
+                req.httpBody = try? JSONSerialization.data(withJSONObject: ["books": booksPayload])
+                if let (data, response) = try? await session.data(for: req),
+                   (response as? HTTPURLResponse)?.statusCode == 200 {
+                    let parsed = Self.parseOfficialMultiDetailRecords(
+                        data: data,
+                        existingProgressMap: progressMap,
+                        logSample: !loggedSample
+                    )
+                    if !parsed.books.isEmpty {
+                        loggedSample = true
+                        for (bid, book) in parsed.books {
+                            booksById[bid] = book
+                            batchMatched += 1
+                        }
+                        for (bid, prog) in parsed.enrichedProgress {
+                            enrichedProgress[bid] = Self.chooseNewerProgress(existing: enrichedProgress[bid], incoming: prog)
+                        }
+                    }
+                }
+            }
+
+            // 若该批次 multidetail 未覆盖完整，使用 /api/book/simple/info 轻量补漏
+            let missingIds = batch.filter { booksById[$0] == nil }
+            if !missingIds.isEmpty, let simpleURL = URL(string: "https://fanqienovel.com/api/book/simple/info") {
+                var req = URLRequest(url: simpleURL)
+                req.httpMethod = "POST"
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                req.httpBody = try? JSONSerialization.data(withJSONObject: ["book_ids": missingIds])
+                if let (data, response) = try? await session.data(for: req),
+                   (response as? HTTPURLResponse)?.statusCode == 200 {
+                    let fallbackParsed = Self.parseOfficialMultiDetailRecords(
+                        data: data,
+                        existingProgressMap: progressMap,
+                        logSample: false
+                    )
+                    for (bid, book) in fallbackParsed.books where booksById[bid] == nil {
+                        booksById[bid] = book
+                        batchMatched += 1
+                    }
+                }
+            }
+
+            _ = batchMatched
+            _ = metaMap
+        }
+
+        return (booksById, enrichedProgress)
+    }
+
+    public nonisolated static func parseOfficialShelfMetadata(
+        data: Data
+    ) -> (items: [FanqieOfficialShelfMeta], groups: [BookshelfGroup]) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([], [])
+        }
+        let dataObj = (root["data"] as? [String: Any]) ?? root
+        let list: [[String: Any]] =
+            (dataObj["book_shelf_info"] as? [[String: Any]])
+            ?? (root["book_shelf_info"] as? [[String: Any]])
+            ?? []
+        if let firstKeys = list.first?.keys.sorted() {
+            ReadLog.debug(.sync, "番茄官方书架字段样本(\(list.count)本)", detail: firstKeys.joined(separator: ","))
+        }
+
+        var groupIdToName: [String: String] = [:]
+        if let groupData = dataObj["group_data"] as? [[String: Any]] {
+            for g in groupData {
+                if let gid = stringValue(g["group_id"]), !gid.isEmpty,
+                   let gname = stringValue(g["group_name"]), !gname.isEmpty {
+                    groupIdToName[gid] = gname
+                }
+            }
+        }
+
+        var items: [FanqieOfficialShelfMeta] = []
+        var seenIds: Set<String> = []
+        var groupBookMap: [String: [String]] = [:]
+        var groupOrder: [String] = []
+
+        for (idx, item) in list.enumerated() {
+            guard let rawId = stringValue(item["book_id"]) else { continue }
+            let numericId = resolveFanqieNumericId(rawId)
+            guard !numericId.isEmpty, seenIds.insert(numericId).inserted else { continue }
+
+            let bookType = intValue(item["book_type"]) ?? 0
+            // 仅保留正常阅读书籍（0=小说阅读）；其它如听书(1)若无阅读源也保留兼容，但默认按元数据透传
+            let addTime = parseUnixDate(item["add_shelf_time"])
+            let opTime = parseUnixDate(item["last_operate_time"])
+            let modTime = parseUnixDate(item["modify_time"])
+            let pinned = boolValue(item["asterisked"]) || boolValue(item["is_pin"])
+            let gid = stringValue(item["group_id"]) ?? ""
+            var gname = (stringValue(item["group_name"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if gname.isEmpty && !gid.isEmpty {
+                gname = groupIdToName[gid] ?? ""
+            }
+
+            items.append(
+                FanqieOfficialShelfMeta(
+                    bookId: numericId,
+                    addShelfTime: addTime,
+                    lastOperateTime: opTime,
+                    modifyTime: modTime,
+                    isPinned: pinned,
+                    groupId: gid,
+                    groupName: gname,
+                    bookType: bookType,
+                    orderIndex: idx
+                )
+            )
+            if !gname.isEmpty && gname != "全部" {
+                if groupBookMap[gname] == nil {
+                    groupOrder.append(gname)
+                    groupBookMap[gname] = []
+                }
+                groupBookMap[gname]?.append(encodeDahuilangFanqieBookId(numericId))
+            }
+        }
+
+        let groups = groupOrder.compactMap { name -> BookshelfGroup? in
+            guard let ids = groupBookMap[name], !ids.isEmpty else { return nil }
+            return BookshelfGroup(name: name, bookIds: ids)
+        }
+        return (items, groups)
+    }
+
+    public nonisolated static func parseOfficialReaderProgress(data: Data) -> [String: CloudReadingProgress] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        var items: [[String: Any]] = []
+        if let arr = root["data"] as? [[String: Any]] {
+            items = arr
+        } else if let dataObj = root["data"] as? [String: Any] {
+            if let arr = (dataObj["list"] as? [[String: Any]])
+                ?? (dataObj["progress_list"] as? [[String: Any]])
+                ?? (dataObj["data_list"] as? [[String: Any]])
+                ?? (dataObj["book_read_progress"] as? [[String: Any]]) {
+                items = arr
+            } else {
+                // 某些版本 data 直接是以 book_id 为 key 的字典
+                for (k, v) in dataObj {
+                    if var dict = v as? [String: Any] {
+                        if dict["book_id"] == nil { dict["book_id"] = k }
+                        items.append(dict)
+                    }
+                }
+            }
+        }
+        if let firstKeys = items.first?.keys.sorted() {
+            ReadLog.debug(.sync, "番茄进度字段样本(\(items.count)本)", detail: firstKeys.joined(separator: ","))
+        }
+
+        var result: [String: CloudReadingProgress] = [:]
+        for item in items {
+            guard let rawBookId = stringValue(item["book_id"]) else { continue }
+            let numericBookId = resolveFanqieNumericId(rawBookId)
+            guard !numericBookId.isEmpty else { continue }
+
+            let rawItemId = stringValue(item["item_id"])
+                ?? stringValue(item["read_item_id"])
+                ?? stringValue(item["chapter_id"])
+                ?? ""
+            let numericItemId = (rawItemId == "0") ? "" : resolveFanqieNumericId(rawItemId)
+            let chapterTitle = stringValue(item["read_chapter_title"])
+                ?? stringValue(item["chapter_title"])
+                ?? ""
+
+            // 番茄 Web `/api/reader/book/progress` 中 `index` / `read_progress` 在有值时可能是 1-based chapter order 或 0-based index
+            // 若 read_progress > 0 且无其它偏移，统一记录为 chapterIndex（后续 multidetail 会用 real_chapter_order 精准校正）
+            let rawOrder = intValue(item["real_chapter_order"]) ?? intValue(item["order"])
+            let rawIndex = intValue(item["index"]) ?? intValue(item["read_progress"])
+            let chapterIndex: Int?
+            if let ord = rawOrder, ord > 0 {
+                chapterIndex = ord - 1
+            } else if let idx = rawIndex, idx > 0 {
+                chapterIndex = idx - 1
+            } else if !numericItemId.isEmpty {
+                chapterIndex = nil
+            } else {
+                chapterIndex = nil
+            }
+
+            let updatedAt = parseUnixDate(item["read_timestamp"])
+                ?? parseUnixDate(item["last_read_time"])
+                ?? parseUnixDate(item["update_time"])
+                ?? parseUnixDate(item["modify_time"])
+            let totalChapters = intValue(item["serial_count"]) ?? intValue(item["total_chapters"]) ?? 0
+
+            let prog = CloudReadingProgress(
+                bookId: numericBookId,
+                source: "番茄",
+                chapterIndex: chapterIndex,
+                chapterItemId: numericItemId,
+                chapterTitle: chapterTitle,
+                charOffset: max(0, intValue(item["char_offset"]) ?? 0),
+                totalChapters: max(0, totalChapters),
+                updatedAt: updatedAt,
+                origin: "fanqie_official"
+            )
+            if prog.hasMeaningfulProgress {
+                result[numericBookId] = chooseNewerProgress(existing: result[numericBookId], incoming: prog)
+            }
+        }
+        return result
+    }
+
+    public nonisolated static func parseOfficialReadHistoryProgress(data: Data) -> [String: CloudReadingProgress] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        let dataObj = (root["data"] as? [String: Any]) ?? root
+        let list: [[String: Any]] =
+            (dataObj["data_list"] as? [[String: Any]])
+            ?? (dataObj["list"] as? [[String: Any]])
+            ?? (dataObj["book_list"] as? [[String: Any]])
+            ?? []
+        if let firstKeys = list.first?.keys.sorted() {
+            ReadLog.debug(.sync, "番茄官方历史字段样本(\(list.count)本)", detail: firstKeys.joined(separator: ","))
+        }
+        var result: [String: CloudReadingProgress] = [:]
+        for item in list {
+            let bookObj = (item["book_info"] as? [String: Any]) ?? item
+            guard let rawBookId = stringValue(item["book_id"]) ?? stringValue(bookObj["book_id"]) else { continue }
+            let numericBookId = resolveFanqieNumericId(rawBookId)
+            guard !numericBookId.isEmpty else { continue }
+
+            let rawItemId = stringValue(item["item_id"])
+                ?? stringValue(item["read_item_id"])
+                ?? stringValue(item["last_read_item_id"])
+                ?? ""
+            let numericItemId = (rawItemId == "0") ? "" : resolveFanqieNumericId(rawItemId)
+            let chapterTitle = stringValue(item["read_chapter_title"])
+                ?? stringValue(item["chapter_title"])
+                ?? stringValue(item["item_title"])
+                ?? ""
+            let rawOrder = intValue(item["real_chapter_order"]) ?? intValue(item["order"]) ?? intValue(item["read_chapter_index"])
+            let chapterIndex: Int? = (rawOrder != nil && rawOrder! > 0) ? (rawOrder! - 1) : nil
+            let updatedAt = parseUnixDate(item["read_timestamp"])
+                ?? parseUnixDate(item["last_read_time"])
+                ?? parseUnixDate(item["read_time"])
+                ?? parseUnixDate(item["modify_time"])
+            let totalChapters = intValue(item["serial_count"]) ?? intValue(bookObj["serial_count"]) ?? 0
+
+            let prog = CloudReadingProgress(
+                bookId: numericBookId,
+                source: "番茄",
+                chapterIndex: chapterIndex,
+                chapterItemId: numericItemId,
+                chapterTitle: chapterTitle,
+                charOffset: 0,
+                totalChapters: max(0, totalChapters),
+                updatedAt: updatedAt,
+                origin: "fanqie_official"
+            )
+            if prog.hasMeaningfulProgress {
+                result[numericBookId] = chooseNewerProgress(existing: result[numericBookId], incoming: prog)
+            }
+        }
+        return result
+    }
+
+    public nonisolated static func parseOfficialMultiDetailRecords(
+        data: Data,
+        existingProgressMap: [String: CloudReadingProgress] = [:],
+        logSample: Bool = false
+    ) -> (books: [String: BookItem], enrichedProgress: [String: CloudReadingProgress]) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([:], [:])
+        }
+        let dataObj = (root["data"] as? [String: Any]) ?? root
+        let list: [[String: Any]] =
+            (dataObj["detail_list"] as? [[String: Any]])
+            ?? (dataObj["bookList"] as? [[String: Any]])
+            ?? (dataObj["book_list"] as? [[String: Any]])
+            ?? (dataObj["list"] as? [[String: Any]])
+            ?? []
+        if logSample, let firstKeys = list.first?.keys.sorted() {
+            ReadLog.debug(.sync, "番茄官方详情字段样本(\(list.count)本)", detail: firstKeys.joined(separator: ","))
+        }
+
+        var books: [String: BookItem] = [:]
+        var enriched: [String: CloudReadingProgress] = [:]
+
+        for item in list {
+            guard let rawBookId = stringValue(item["book_id"]) else { continue }
+            let numericBookId = resolveFanqieNumericId(rawBookId)
+            guard !numericBookId.isEmpty else { continue }
+
+            let name = (stringValue(item["book_name"]) ?? stringValue(item["title"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+
+            let author = stringValue(item["author"]) ?? "佚名"
+            let cover = stringValue(item["thumb_url"])
+                ?? stringValue(item["audio_thumb_uri"])
+                ?? stringValue(item["thumb_pic"])
+                ?? ""
+            let abstract = stringValue(item["abstract"]) ?? stringValue(item["sub_abstract"]) ?? ""
+            let category = stringValue(item["category"]) ?? ""
+            let score = stringValue(item["score"]) ?? ""
+            let creationStatus = stringValue(item["creation_status"]) ?? ""
+            let status: String
+            if creationStatus == "0" {
+                status = "已完结"
+            } else if creationStatus == "1" {
+                status = "连载中"
+            } else {
+                status = stringValue(item["status"]) ?? ""
+            }
+            let wordCount = stringValue(item["word_number"]) ?? ""
+            let tags = stringValue(item["tags"]) ?? ""
+            let lastChapterTitle = stringValue(item["last_chapter_title"]) ?? ""
+            let lastUpdateTime = stringValue(item["last_chapter_update_time"]) ?? ""
+            let serialCount = max(0, intValue(item["serial_count"]) ?? 0)
+
+            // 使用大灰狼兼容的 URL-safe Base64 bookId，确保书架点击直接可读目录与正文
+            let dhlBookId = encodeDahuilangFanqieBookId(numericBookId)
+            let book = BookItem(
+                bookId: dhlBookId,
+                name: name,
+                author: author,
+                coverUrl: cover,
+                abstract: abstract,
+                category: category,
+                score: score,
+                status: status,
+                wordCount: wordCount,
+                tags: tags,
+                source: "番茄",
+                tab: "小说",
+                tocUrl: "",
+                lastChapterTitle: lastChapterTitle,
+                lastUpdateTime: lastUpdateTime
+            )
+            books[numericBookId] = book
+
+            // 番茄官网 `multidetail` 计算规则：real_chapter_order != "0" ? real_chapter_order : order（1-based 章节序）
+            let realOrder = intValue(item["real_chapter_order"]) ?? 0
+            let fallbackOrder = intValue(item["order"]) ?? 0
+            let resolvedOrder = realOrder > 0 ? realOrder : fallbackOrder
+
+            let existing = existingProgressMap[numericBookId]
+            let detailItemIdRaw = stringValue(item["item_id"]) ?? ""
+            let detailItemId = (detailItemIdRaw == "0") ? "" : resolveFanqieNumericId(detailItemIdRaw)
+            let finalItemId = !(existing?.chapterItemId ?? "").isEmpty ? (existing?.chapterItemId ?? "") : detailItemId
+
+            if resolvedOrder > 0 || !finalItemId.isEmpty || (existing?.hasMeaningfulProgress == true) {
+                let chapterIndex: Int?
+                if resolvedOrder > 0 {
+                    chapterIndex = max(0, resolvedOrder - 1)
+                } else {
+                    chapterIndex = existing?.chapterIndex
+                }
+                let prog = CloudReadingProgress(
+                    bookId: dhlBookId,
+                    source: "番茄",
+                    chapterIndex: chapterIndex,
+                    chapterItemId: finalItemId,
+                    chapterTitle: existing?.chapterTitle ?? "",
+                    charOffset: existing?.charOffset ?? 0,
+                    totalChapters: max(serialCount, existing?.totalChapters ?? 0),
+                    updatedAt: existing?.updatedAt,
+                    origin: "fanqie_official"
+                )
+                if prog.hasMeaningfulProgress {
+                    enriched[numericBookId] = prog
+                }
+            }
+        }
+
+        return (books, enriched)
+    }
+
+    private nonisolated static func chooseNewerProgress(
+        existing: CloudReadingProgress?,
+        incoming: CloudReadingProgress
+    ) -> CloudReadingProgress {
+        guard let existing else { return incoming }
+        if let incDate = incoming.updatedAt, let extDate = existing.updatedAt {
+            if incDate > extDate {
+                return CloudReadingProgress(
+                    bookId: incoming.bookId,
+                    source: incoming.source,
+                    chapterIndex: incoming.chapterIndex ?? existing.chapterIndex,
+                    chapterItemId: incoming.chapterItemId.isEmpty ? existing.chapterItemId : incoming.chapterItemId,
+                    chapterTitle: incoming.chapterTitle.isEmpty ? existing.chapterTitle : incoming.chapterTitle,
+                    charOffset: incoming.charOffset > 0 ? incoming.charOffset : existing.charOffset,
+                    totalChapters: max(incoming.totalChapters, existing.totalChapters),
+                    updatedAt: incDate,
+                    origin: incoming.origin
+                )
+            }
+            if extDate > incDate {
+                return CloudReadingProgress(
+                    bookId: existing.bookId,
+                    source: existing.source,
+                    chapterIndex: existing.chapterIndex ?? incoming.chapterIndex,
+                    chapterItemId: existing.chapterItemId.isEmpty ? incoming.chapterItemId : existing.chapterItemId,
+                    chapterTitle: existing.chapterTitle.isEmpty ? incoming.chapterTitle : existing.chapterTitle,
+                    charOffset: existing.charOffset > 0 ? existing.charOffset : incoming.charOffset,
+                    totalChapters: max(existing.totalChapters, incoming.totalChapters),
+                    updatedAt: extDate,
+                    origin: existing.origin
+                )
+            }
+        }
+        // 同时间戳或缺失时间戳时，保留信息更完整的一方（有 chapterIndex / totalChapters / itemId）
+        return CloudReadingProgress(
+            bookId: existing.bookId,
+            source: existing.source,
+            chapterIndex: incoming.chapterIndex ?? existing.chapterIndex,
+            chapterItemId: incoming.chapterItemId.isEmpty ? existing.chapterItemId : incoming.chapterItemId,
+            chapterTitle: incoming.chapterTitle.isEmpty ? existing.chapterTitle : incoming.chapterTitle,
+            charOffset: max(existing.charOffset, incoming.charOffset),
+            totalChapters: max(existing.totalChapters, incoming.totalChapters),
+            updatedAt: incoming.updatedAt ?? existing.updatedAt,
+            origin: incoming.origin
+        )
+    }
+
+    private nonisolated static func effectiveShelfSortDate(
+        meta: FanqieOfficialShelfMeta,
+        progress: CloudReadingProgress?
+    ) -> Date? {
+        [progress?.updatedAt, meta.lastOperateTime, meta.modifyTime, meta.addShelfTime]
+            .compactMap { $0 }
+            .max()
+    }
+
+    private nonisolated static func stringValue(_ raw: Any?) -> String? {
+        if let s = raw as? String { return s }
+        if let n = raw as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private nonisolated static func intValue(_ raw: Any?) -> Int? {
+        if let i = raw as? Int { return i }
+        if let n = raw as? NSNumber { return n.intValue }
+        if let s = raw as? String, let i = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return i
+        }
+        return nil
+    }
+
+    private nonisolated static func boolValue(_ raw: Any?) -> Bool {
+        if let b = raw as? Bool { return b }
+        if let n = raw as? NSNumber { return n.intValue != 0 }
+        if let s = raw as? String {
+            let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return low == "true" || low == "1"
+        }
+        return false
+    }
+
+    private nonisolated static func parseUnixDate(_ raw: Any?) -> Date? {
+        let numeric: Double?
+        if let d = raw as? Double {
+            numeric = d
+        } else if let i = raw as? Int {
+            numeric = Double(i)
+        } else if let n = raw as? NSNumber {
+            numeric = n.doubleValue
+        } else if let s = raw as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            numeric = d
+        } else {
+            numeric = nil
+        }
+        guard let ts = numeric, ts > 1_000_000_000 else { return nil }
+        let seconds = ts > 10_000_000_000 ? ts / 1000.0 : ts
+        return Date(timeIntervalSince1970: seconds)
     }
 
     public nonisolated static func parseOfficialBookshelfRecords(data: Data) -> [SyncedBookRecord] {
@@ -314,24 +1021,25 @@ public actor FanqieSyncService {
             ?? []
         var records: [SyncedBookRecord] = []
         for item in list {
-            let rawBookId: String
-            if let s = item["book_id"] as? String {
-                rawBookId = s
-            } else if let n = item["book_id"] as? NSNumber {
-                rawBookId = n.stringValue
-            } else {
-                continue
-            }
+            guard let rawBookId = stringValue(item["book_id"]) else { continue }
             let numericBookId = resolveFanqieNumericId(rawBookId)
             guard !numericBookId.isEmpty else { continue }
             let name = (item["book_name"] as? String) ?? (item["title"] as? String) ?? ""
             guard !name.isEmpty else { continue }
             var normalizedDict = item
-            normalizedDict["book_id"] = numericBookId
+            normalizedDict["book_id"] = encodeDahuilangFanqieBookId(numericBookId)
             normalizedDict["book_name"] = name
             let book = DahuilangClient.parseBook(normalizedDict, defaultSource: "番茄", defaultTab: "小说")
             let progress = DahuilangClient.parseCloudProgress(item, book: book, origin: "fanqie_official")
-            records.append(SyncedBookRecord(book: book, progress: progress))
+            records.append(
+                SyncedBookRecord(
+                    book: book,
+                    progress: progress,
+                    addedAt: parseUnixDate(item["add_shelf_time"]),
+                    lastOperateAt: parseUnixDate(item["last_operate_time"]) ?? parseUnixDate(item["modify_time"]),
+                    isPinned: boolValue(item["asterisked"]) || boolValue(item["is_pin"])
+                )
+            )
         }
         return records
     }
@@ -347,19 +1055,9 @@ public actor FanqieSyncService {
             ?? (dataObj["books"] as? [[String: Any]])
             ?? (root["book_shelf_info"] as? [[String: Any]])
             ?? []
-        if let firstKeys = list.first?.keys.sorted() {
-            ReadLog.debug(.sync, "番茄官方书架字段样本(\(list.count)本)", detail: firstKeys.joined(separator: ","))
-        }
         var result: [String: CloudReadingProgress] = [:]
         for item in list {
-            let rawBookId: String
-            if let s = item["book_id"] as? String {
-                rawBookId = s
-            } else if let n = item["book_id"] as? NSNumber {
-                rawBookId = n.stringValue
-            } else {
-                continue
-            }
+            guard let rawBookId = stringValue(item["book_id"]) else { continue }
             let numericBookId = resolveFanqieNumericId(rawBookId)
             guard !numericBookId.isEmpty else { continue }
             let placeholderBook = BookItem(bookId: numericBookId, name: "", author: "", source: "番茄")
@@ -663,6 +1361,20 @@ public actor FanqieSyncService {
             }
         }
         return trimmed
+    }
+
+    /// 将纯数字番茄 book_id（如 `7656998233381555225`）编码为大灰狼服务端 `/detail` 与 `/catalog` 要求的
+    /// URL-safe Base64（无 `=` 填充，如 `NzY1Njk5ODIzMzM4MTU1NTIyNQ`）；已是 Base64 或非数字 ID 则原样返回。
+    public nonisolated static func encodeDahuilangFanqieBookId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 6, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return trimmed
+        }
+        return Data(trimmed.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     /// 将大灰狼服务端返回的 URL-safe Base64 编码 book_id/item_id（如 `NzY1Njk5ODIzMzM4MTU1NTIyNQ`）
