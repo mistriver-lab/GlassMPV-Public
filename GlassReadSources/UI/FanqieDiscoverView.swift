@@ -515,29 +515,31 @@ public struct FanqieDiscoverView: View {
                     Spacer()
                 }
             } else if let errorMessage, books.isEmpty {
-                VStack {
+                VStack(spacing: 16) {
                     Spacer()
                     GlassEmptyStateView(
                         symbol: "wifi.exclamationmark",
-                        title: "\(activeDiscoverSource)书城加载失败",
+                        title: "\(activeDiscoverSource)书城暂不可用",
                         subtitle: errorMessage,
                         actionTitle: "重新加载"
                     ) {
                         Task { await reloadChannel() }
                     }
+                    fallbackStoreQuickSwitchRow
                     Spacer()
                 }
             } else if books.isEmpty {
-                VStack {
+                VStack(spacing: 16) {
                     Spacer()
                     GlassEmptyStateView(
                         symbol: "books.vertical",
                         title: "\(activeDiscoverSource)当前分类暂无书目",
-                        subtitle: "该书源上游接口暂时返回为空，可尝试重新加载、切换上方其他分类或切换书城。",
+                        subtitle: "该书源上游接口暂时返回为空，可一键切换至可用书城或直接使用全源搜索。",
                         actionTitle: "重新加载"
                     ) {
                         Task { await reloadChannel() }
                     }
+                    fallbackStoreQuickSwitchRow
                     Spacer()
                 }
             } else {
@@ -586,6 +588,59 @@ public struct FanqieDiscoverView: View {
                 }
             }
         }
+    }
+
+    private var fallbackStoreQuickSwitchRow: some View {
+        let alternatives = GlassReadSourceCatalog.healthyFallbackDiscoverSources.filter { $0 != activeDiscoverSource }
+        return VStack(spacing: 10) {
+            if !alternatives.isEmpty {
+                Text("一键切换至稳定可用书城")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(alternatives, id: \.self) { src in
+                        let altProfile = DiscoverStoreProfile.profile(for: src)
+                        Button {
+                            GlassHaptics.selection()
+                            configStore.account.preferredSource = src
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(altProfile.accentColor)
+                                    .frame(width: 6, height: 6)
+                                Text(src)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(GlassReadPalette.cardSurface, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(GlassReadPalette.hairlineBorder, lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Button {
+                GlassHaptics.light()
+                onTapSearch()
+            } label: {
+                Label("去搜索页全源查找书籍", systemImage: "magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(storeProfile.accentColor)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(storeProfile.accentColor.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
     }
 
     private func featuredCarousel(_ featured: [BookItem]) -> some View {
@@ -780,6 +835,18 @@ public struct FanqieDiscoverView: View {
             }
             selectedCategory = sectionCats.first ?? filteredCats.first
             await loadBooks(reset: true)
+            // If the default category returned empty without an upstream error, probe up to 2 sibling categories
+            // so transient empty buckets never leave the home screen blank when other genres are populated.
+            if books.isEmpty && errorMessage == nil && sectionCats.count > 1 {
+                for fallbackCat in sectionCats.dropFirst().prefix(2) {
+                    guard !Task.isCancelled else { break }
+                    selectedCategory = fallbackCat
+                    await loadBooks(reset: true)
+                    if !books.isEmpty || errorMessage != nil {
+                        break
+                    }
+                }
+            }
         } catch {
             if !Task.isCancelled {
                 errorMessage = error.localizedDescription

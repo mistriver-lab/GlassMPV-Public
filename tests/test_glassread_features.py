@@ -604,6 +604,54 @@ def test_multi_bookstore_discover_home_adaptation():
     assert "testBookCoverScoreBadgeFormattingHandlesNumericPopularityAndRankText" in swift_tests
 
 
+def test_cross_page_continuation_indent_zoom_transitions_edge_pop_and_discover_resilience():
+    pagination_code = (GLASSREAD / "Reader" / "TextPaginationEngine.swift").read_text(encoding="utf-8")
+    assert "func normalizedPageSliceAttributedText(" in pagination_code
+    assert "adjusted.firstLineHeadIndent = 0" in pagination_code
+    assert r'\u{2060}\u{00A0}[\(countLabel)]' in pagination_code
+
+    page_vc_code = (GLASSREAD / "Reader" / "ReaderPageViewController.swift").read_text(encoding="utf-8")
+    assert "NonBlockingReaderTextView(usingTextLayoutManager: false)" in page_vc_code
+
+    host_code = (GLASSREAD / "Reader" / "PageTurnContainerView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "class LeftEdgeYieldingContainerView",
+        "shouldYieldTouchToNavigationEdgeBack(",
+        "coordinateWithNavigationEdgePop()",
+        "struct ReaderNavigationEdgePopEnabler",
+        "class ReaderNavigationEdgePopController",
+    ]:
+        assert marker in host_code, f"Missing edge-pop / left-edge yield marker: {marker}"
+
+    shelf_code = (GLASSREAD / "UI" / "BookshelfView.swift").read_text(encoding="utf-8")
+    assert ".navigationDestination(item: $readerLaunch)" in shelf_code
+    assert ".navigationTransition(.zoom(" in shelf_code
+    assert ".matchedTransitionSource(" in shelf_code
+    assert ".fullScreenCover(item: $readingBook)" not in shelf_code
+
+    detail_code = (GLASSREAD / "UI" / "BookDetailView.swift").read_text(encoding="utf-8")
+    assert ".navigationDestination(isPresented: $showReader)" in detail_code
+    assert ".navigationTransition(.zoom(" in detail_code
+    assert ".matchedTransitionSource(" in detail_code
+    assert ".fullScreenCover(isPresented: $showReader)" not in detail_code
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    assert "ReaderNavigationEdgePopEnabler(" in reader_code
+
+    dhl_code = (GLASSREAD / "Network" / "DahuilangClient.swift").read_text(encoding="utf-8")
+    assert "friendlyUpstreamErrorMessage(" in dhl_code
+    assert "isTransientUpstreamErrorMessage(" in dhl_code
+
+    discover_code = (GLASSREAD / "UI" / "FanqieDiscoverView.swift").read_text(encoding="utf-8")
+    assert "fallbackStoreQuickSwitchRow" in discover_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testPaginationClearsFirstLineIndentOnCrossPageContinuationAndBindsCommentBadges" in swift_tests
+    assert "testReaderHostYieldsLeftEdgeTouchesForInteractiveSwipeBackAndRoutesLaunchTokensUniquely" in swift_tests
+    assert "testUpstreamErrorTranslatorReplacesRawGoEOFAndPrioritizesHealthyBookstores" in swift_tests
+
+
+
 
 
 

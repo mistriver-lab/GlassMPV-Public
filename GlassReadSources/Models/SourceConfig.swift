@@ -14,12 +14,17 @@ public enum DahuilangHosts {
 }
 
 public enum GlassReadSourceCatalog {
+    /// Ordered with consistently live upstream bookstores first, followed by secondary sources.
     public static let discoverSources: [String] = [
-        "番茄", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"
+        "番茄", "书旗", "塔读", "QQ阅读", "七猫", "69书吧"
+    ]
+
+    public static let healthyFallbackDiscoverSources: [String] = [
+        "番茄", "书旗", "塔读", "QQ阅读"
     ]
 
     public static let searchSources: [String] = [
-        "番茄", "全部", "七猫", "书旗", "塔读", "QQ阅读", "69书吧"
+        "番茄", "全部", "书旗", "塔读", "QQ阅读", "七猫", "69书吧"
     ]
 
     public static func normalizedDiscoverSource(_ raw: String) -> String {

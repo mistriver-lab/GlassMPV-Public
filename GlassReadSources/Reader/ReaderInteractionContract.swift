@@ -22,6 +22,20 @@ public enum ReaderModalSheet: Equatable, Sendable {
     case comment(URL)
 }
 
+/// Identifies a specific book launch origin so iOS 26 `.navigationTransition(.zoom(...))`
+/// animates directly out of and back into the exact tapped cover without namespace collisions.
+public struct ReaderLaunchRoute: Identifiable, Hashable, Sendable {
+    public let book: BookItem
+    public let sourceID: String
+
+    public var id: String { "\(sourceID)::\(book.id)" }
+
+    public init(book: BookItem, sourceID: String) {
+        self.book = book
+        self.sourceID = sourceID
+    }
+}
+
 /// Pure deterministic state machine governing all GlassRead reader overlays,
 /// gesture locks, system chrome visibility, and sheet transitions.
 public struct ReaderInteractionState: Equatable, Sendable {
@@ -39,6 +53,11 @@ public struct ReaderInteractionState: Equatable, Sendable {
     /// Underlying page-turn, scroll, and inline comment links are ONLY active in pure immersive reading.
     public var allowsPageInteraction: Bool {
         overlay == .reading && activeSheet == nil
+    }
+
+    /// Interactive left-edge swipe back to bookshelf/detail is active whenever no modal sheet is presented.
+    public var allowsInteractiveEdgeDismiss: Bool {
+        activeSheet == nil
     }
 
     /// Hardware volume-button page turns are strictly paused whenever any menu, dock, or sheet is open.

@@ -257,10 +257,13 @@ public enum TextPaginationEngine {
                     let badgeAttrs: [NSAttributedString.Key: Any] = [
                         .font: badgeFont,
                         .foregroundColor: settings.theme.uiAccentColor,
+                        .paragraphStyle: bodyStyle,
                         .link: linkURL,
                         .baselineOffset: 1.5
                     ]
-                    result.append(NSAttributedString(string: " [\(countLabel)]", attributes: badgeAttrs))
+                    // Bind the comment badge to the preceding character/punctuation with Word Joiner + NBSP
+                    // so badges like [3] never orphan alone at the start of the next line.
+                    result.append(NSAttributedString(string: "\u{2060}\u{00A0}[\(countLabel)]", attributes: badgeAttrs))
                 }
                 if idx < effectivePayload.paragraphs.count - 1 || block.godNoteText != nil {
                     result.append(NSAttributedString(string: "\n", attributes: bodyAttrs))
@@ -335,7 +338,7 @@ public enum TextPaginationEngine {
 
         let reviewUrl = settings.showChapterReview ? payload.chapterReviewUrl : nil
         if reviewUrl != nil, let lastRange = ranges.last, lastRange.length > 0 {
-            let lastSlice = fullText.attributedSubstring(from: lastRange)
+            let lastSlice = normalizedPageSliceAttributedText(from: fullText, range: lastRange)
             let lastUsedHeight = measureUsedHeight(of: lastSlice, width: width)
             if lastUsedHeight > metrics.lastPageWithReviewTextHeight {
                 let tailRanges = splitRanges(
@@ -354,7 +357,7 @@ public enum TextPaginationEngine {
 
         let total = ranges.count
         return ranges.enumerated().map { idx, range in
-            let sliceAttr = fullText.attributedSubstring(from: range)
+            let sliceAttr = normalizedPageSliceAttributedText(from: fullText, range: range)
             return ReaderPageSlice(
                 chapterIndex: chapterIndex,
                 pageIndex: idx,
@@ -367,6 +370,64 @@ public enum TextPaginationEngine {
                 paginationRevision: revision
             )
         }
+    }
+
+    /// Slices a single page from the chapter's full `NSAttributedString` and clears `firstLineHeadIndent`
+    /// and `paragraphSpacingBefore` on the leading fragment whenever the page begins mid-paragraph
+    /// (i.e. the character immediately preceding `range.location` is not a line break).
+    public static func normalizedPageSliceAttributedText(
+        from fullText: NSAttributedString,
+        range: NSRange
+    ) -> NSAttributedString {
+        guard range.location >= 0, NSMaxRange(range) <= fullText.length, range.length > 0 else {
+            return NSAttributedString()
+        }
+        let mutable = NSMutableAttributedString(attributedString: fullText.attributedSubstring(from: range))
+        let fullNS = fullText.string as NSString
+
+        var strippedLeadingNewline = false
+        while mutable.length > 1 {
+            let firstCodeUnit = (mutable.string as NSString).character(at: 0)
+            if firstCodeUnit == 0x000A || firstCodeUnit == 0x000D {
+                mutable.deleteCharacters(in: NSRange(location: 0, length: 1))
+                strippedLeadingNewline = true
+            } else {
+                break
+            }
+        }
+
+        let startsMidParagraph: Bool
+        if strippedLeadingNewline {
+            startsMidParagraph = false
+        } else if range.location > 0 {
+            let prevCodeUnit = fullNS.character(at: range.location - 1)
+            startsMidParagraph = (prevCodeUnit != 0x000A && prevCodeUnit != 0x000D)
+        } else {
+            startsMidParagraph = false
+        }
+
+        if startsMidParagraph {
+            let sliceNS = mutable.string as NSString
+            let newlineRange = sliceNS.range(of: "\n")
+            let firstParagraphLength = newlineRange.location == NSNotFound ? mutable.length : newlineRange.location
+            if firstParagraphLength > 0 {
+                let targetRange = NSRange(location: 0, length: firstParagraphLength)
+                var updates: [(NSRange, NSParagraphStyle)] = []
+                mutable.enumerateAttribute(.paragraphStyle, in: targetRange, options: []) { value, subRange, _ in
+                    let baseStyle = (value as? NSParagraphStyle) ?? NSParagraphStyle.default
+                    guard baseStyle.firstLineHeadIndent > 0 || baseStyle.paragraphSpacingBefore > 0 else { return }
+                    let adjusted = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                    adjusted.firstLineHeadIndent = 0
+                    adjusted.paragraphSpacingBefore = 0
+                    updates.append((subRange, adjusted))
+                }
+                for (subRange, adjustedStyle) in updates {
+                    mutable.addAttribute(.paragraphStyle, value: adjustedStyle, range: subRange)
+                }
+            }
+        }
+
+        return mutable
     }
 
     public static func measureUsedHeight(of attributedText: NSAttributedString, width: CGFloat) -> CGFloat {

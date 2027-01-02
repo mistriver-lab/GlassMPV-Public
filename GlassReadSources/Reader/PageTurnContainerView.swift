@@ -80,8 +80,30 @@ public struct PageTurnContainerView: UIViewControllerRepresentable {
     }
 }
 
+/// Transparent wrapper around `UIPageViewController.view` that yields touches beginning
+/// inside the leading screen-edge back-swipe strip (`x <= leftEdgeDismissGuardWidth`)
+/// so `UINavigationController`'s interactive pop / zoom-dismiss gesture can claim them
+/// without competing against `.curl` or `.slide` page-turn gestures. Taps in that strip
+/// still fall through to `ReaderHostViewController.tapGesture`.
+@MainActor
+private final class LeftEdgeYieldingContainerView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if ReaderHostViewController.shouldYieldTouchToNavigationEdgeBack(at: point) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
 @MainActor
 public final class ReaderHostViewController: UIViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+    /// Leading screen-edge strip (pt) reserved for interactive right-swipe exit back to bookshelf/detail.
+    public static let leftEdgeDismissGuardWidth: CGFloat = 22
+
+    public static func shouldYieldTouchToNavigationEdgeBack(at point: CGPoint) -> Bool {
+        point.x <= leftEdgeDismissGuardWidth
+    }
+
     public var onPageChanged: ((Int) -> Void)?
     public var onRequestNextChapter: (() -> Void)?
     public var onRequestPrevChapter: (() -> Void)?
@@ -97,6 +119,7 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     private var activeMode: PageTurnMode?
 
     private var pageViewController: UIPageViewController?
+    private var pageViewWrapperView: LeftEdgeYieldingContainerView?
     private var coverTopVC: ReaderPageViewController?
     private var coverUnderVC: ReaderPageViewController?
     private var coverDimView: UIView?
@@ -173,12 +196,55 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if let wrapper = pageViewWrapperView {
+            wrapper.frame = view.bounds
+        }
         if let pvc = pageViewController {
-            pvc.view.frame = view.bounds
+            pvc.view.frame = pageViewWrapperView?.bounds ?? view.bounds
         }
         if coverPanDirection == 0 && !isAnimatingPageTurn, let top = coverTopVC {
             top.view.frame = view.bounds
             updateCoverShadowPath(for: top.view)
+        }
+    }
+
+    public override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent != nil {
+            coordinateWithNavigationEdgePop()
+        }
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        coordinateWithNavigationEdgePop()
+    }
+
+    private func coordinateWithNavigationEdgePop() {
+        var edgeGestures: [UIGestureRecognizer] = []
+        if let nav = navigationController {
+            if let pop = nav.interactivePopGestureRecognizer {
+                edgeGestures.append(pop)
+            }
+            for g in nav.view.gestureRecognizers ?? [] where g is UIScreenEdgePanGestureRecognizer {
+                if !edgeGestures.contains(where: { $0 === g }) {
+                    edgeGestures.append(g)
+                }
+            }
+        }
+        guard !edgeGestures.isEmpty else { return }
+        for edge in edgeGestures {
+            panGesture?.require(toFail: edge)
+            if let pvc = pageViewController {
+                for g in pvc.gestureRecognizers where !(g is UITapGestureRecognizer) {
+                    g.require(toFail: edge)
+                }
+                for subview in pvc.view.subviews {
+                    if let scrollView = subview as? UIScrollView {
+                        scrollView.panGestureRecognizer.require(toFail: edge)
+                    }
+                }
+            }
         }
     }
 
@@ -348,19 +414,27 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
             for gesture in pvc.gestureRecognizers where gesture is UITapGestureRecognizer {
                 gesture.isEnabled = false
             }
+            let wrapper = LeftEdgeYieldingContainerView(frame: view.bounds)
+            wrapper.backgroundColor = .clear
+            wrapper.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(wrapper)
+            pageViewWrapperView = wrapper
+
             addChild(pvc)
-            pvc.view.frame = view.bounds
+            pvc.view.frame = wrapper.bounds
             pvc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(pvc.view)
+            wrapper.addSubview(pvc.view)
             pvc.didMove(toParent: self)
             if let initial = makePageVC(at: currentIndex) {
                 pvc.setViewControllers([initial], direction: .forward, animated: false)
             }
             pageViewController = pvc
+            coordinateWithNavigationEdgePop()
             applyInteractionLockState()
 
         case .cover, .scroll, .none:
             mountCoverTopPage(at: currentIndex)
+            coordinateWithNavigationEdgePop()
             applyInteractionLockState()
         }
     }
@@ -373,6 +447,8 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
         }
         coverDimView?.removeFromSuperview()
         coverDimView = nil
+        pageViewWrapperView?.removeFromSuperview()
+        pageViewWrapperView = nil
         pageViewController = nil
         coverTopVC = nil
         coverUnderVC = nil
@@ -823,8 +899,15 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard !isInteractionLocked else { return false }
-        if gestureRecognizer is UIPanGestureRecognizer {
-            return settings.pageTurnMode == .cover || settings.pageTurnMode == .none
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            guard settings.pageTurnMode == .cover || settings.pageTurnMode == .none else { return false }
+            let location = pan.location(in: view)
+            let velocity = pan.velocity(in: view)
+            // Yield leading-edge rightward swipes to UINavigationController interactive pop / zoom-dismiss.
+            if Self.shouldYieldTouchToNavigationEdgeBack(at: location), velocity.x >= 0 {
+                return false
+            }
+            return true
         }
         return true
     }
@@ -832,6 +915,99 @@ public final class ReaderHostViewController: UIViewController, UIPageViewControl
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard !isInteractionLocked else { return false }
         if touch.view is UIControl { return false }
+        if gestureRecognizer === panGesture {
+            let point = touch.location(in: view)
+            if Self.shouldYieldTouchToNavigationEdgeBack(at: point) {
+                return false
+            }
+        }
         return true
+    }
+}
+
+/// Keeps `UINavigationController.interactivePopGestureRecognizer` enabled while `ReaderView`
+/// hides the navigation bar via `.toolbar(.hidden, for: .navigationBar)`, restoring the
+/// original delegate cleanly when the reader disappears.
+public struct ReaderNavigationEdgePopEnabler: UIViewControllerRepresentable {
+    public let isEnabled: Bool
+
+    public init(isEnabled: Bool) {
+        self.isEnabled = isEnabled
+    }
+
+    public func makeUIViewController(context: Context) -> ReaderNavigationEdgePopController {
+        let vc = ReaderNavigationEdgePopController()
+        vc.isEdgePopEnabled = isEnabled
+        return vc
+    }
+
+    public func updateUIViewController(_ uiViewController: ReaderNavigationEdgePopController, context: Context) {
+        uiViewController.isEdgePopEnabled = isEnabled
+        uiViewController.applyPopGestureState()
+    }
+}
+
+@MainActor
+public final class ReaderNavigationEdgePopController: UIViewController, UIGestureRecognizerDelegate {
+    public var isEdgePopEnabled: Bool = true
+    private weak var boundNavigationController: UINavigationController?
+    private weak var previousPopDelegate: UIGestureRecognizerDelegate?
+    private var didInstallDelegate = false
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        installIfNeeded()
+        applyPopGestureState()
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        restoreOriginalDelegate()
+    }
+
+    private func installIfNeeded() {
+        guard let nav = navigationController, let popGesture = nav.interactivePopGestureRecognizer else { return }
+        if boundNavigationController !== nav {
+            restoreOriginalDelegate()
+            boundNavigationController = nav
+            previousPopDelegate = popGesture.delegate
+            popGesture.delegate = self
+            didInstallDelegate = true
+        }
+    }
+
+    public func applyPopGestureState() {
+        installIfNeeded()
+        guard let nav = boundNavigationController ?? navigationController,
+              let popGesture = nav.interactivePopGestureRecognizer else {
+            return
+        }
+        popGesture.isEnabled = isEdgePopEnabled && nav.viewControllers.count > 1
+    }
+
+    private func restoreOriginalDelegate() {
+        guard didInstallDelegate else { return }
+        if let nav = boundNavigationController,
+           let popGesture = nav.interactivePopGestureRecognizer,
+           popGesture.delegate === self {
+            popGesture.delegate = previousPopDelegate
+            popGesture.isEnabled = true
+        }
+        didInstallDelegate = false
+        boundNavigationController = nil
+        previousPopDelegate = nil
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isEdgePopEnabled else { return false }
+        guard let nav = boundNavigationController ?? navigationController else { return false }
+        return nav.viewControllers.count > 1
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
     }
 }

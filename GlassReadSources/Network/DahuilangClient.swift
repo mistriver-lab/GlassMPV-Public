@@ -273,6 +273,36 @@ public actor DahuilangClient {
         return "\(encodedPath)?\(encodedPairs.joined(separator: "&"))"
     }
 
+    public nonisolated static func isTransientUpstreamErrorMessage(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        return lower.contains("eof")
+            || lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("deadline exceeded")
+            || lower.contains("connection reset")
+            || lower.contains("broken pipe")
+            || lower.contains("connection refused")
+            || lower.contains("no such host")
+    }
+
+    public nonisolated static func friendlyUpstreamErrorMessage(raw: String, source: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "\(source)书城上游接口暂不可用，请稍后重试或切换其他可用书城。"
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("eof") || lower.contains("connection reset") || lower.contains("broken pipe") {
+            return "\(source)书城上游接口连接中断（上游服务 EOF），当前暂不可拉取分类，可一键切换其他可用书城或使用全源搜索。"
+        }
+        if lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+            return "\(source)书城上游响应超时，请稍后重试或切换其他可用书城。"
+        }
+        if lower.contains("no such host") || lower.contains("connection refused") {
+            return "\(source)书城上游服务暂时不可达，可切换其他可用书城继续浏览。"
+        }
+        return trimmed
+    }
+
     public func fetchDiscoverBooks(
         categoryUrl: String,
         page: Int,
@@ -281,26 +311,64 @@ public actor DahuilangClient {
         host: String
     ) async throws -> [BookItem] {
         let path = Self.resolvedDiscoverPath(categoryUrl: categoryUrl, page: page)
-        let (dict, _) = try await requestWithFailover(
-            primaryHost: host,
-            path: path,
-            method: "GET",
-            jsonBody: nil,
-            cookie: nil
-        )
-        let books = Self.parseBookArray(
-            dict["data"] ?? dict["list"] ?? dict["books"],
-            defaultSource: source,
-            defaultTab: tab
-        )
-        if books.isEmpty,
-           let code = intValue(dict["code"]),
-           code != 0 && code != 200,
-           let msg = stringValue(dict["msg"]),
-           !msg.isEmpty {
-            throw DahuilangError.serverMessage(msg)
+        let primary = normalize(host)
+        var candidates = [primary]
+        for h in DahuilangHosts.defaults where normalize(h) != primary {
+            candidates.append(normalize(h))
         }
-        return books
+
+        var lastError: Error?
+        var sawEmptySuccess = false
+        for (attemptIdx, candidate) in candidates.prefix(3).enumerated() {
+            do {
+                let dict = try await requestJSON(
+                    urlString: "\(candidate)\(path)",
+                    method: "GET",
+                    jsonBody: nil,
+                    cookie: nil
+                )
+                let books = Self.parseBookArray(
+                    dict["data"] ?? dict["list"] ?? dict["books"],
+                    defaultSource: source,
+                    defaultTab: tab
+                )
+                if !books.isEmpty {
+                    return books
+                }
+                if let code = intValue(dict["code"]),
+                   code != 0 && code != 200,
+                   let msg = stringValue(dict["msg"]),
+                   !msg.isEmpty {
+                    let friendly = Self.friendlyUpstreamErrorMessage(raw: msg, source: source)
+                    lastError = DahuilangError.serverMessage(friendly)
+                    if Self.isTransientUpstreamErrorMessage(msg), attemptIdx < 2 {
+                        continue
+                    }
+                    throw DahuilangError.serverMessage(friendly)
+                }
+                sawEmptySuccess = true
+                // Probe one backup node when the first node returns an empty discover list.
+                if attemptIdx == 0 {
+                    continue
+                }
+                return []
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    throw error
+                }
+                lastError = error
+                if attemptIdx >= 2 {
+                    break
+                }
+            }
+        }
+        if sawEmptySuccess {
+            return []
+        }
+        if let lastError {
+            throw lastError
+        }
+        return []
     }
 
     public func fetchBookDetail(

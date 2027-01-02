@@ -1662,4 +1662,97 @@ final class GlassReadCoreTests: XCTestCase {
         XCTAssertNil(BookCoverView.formattedScoreBadge("0.0"))
         XCTAssertNil(BookCoverView.formattedScoreBadge(""))
     }
+
+    @MainActor
+    func testPaginationClearsFirstLineIndentOnCrossPageContinuationAndBindsCommentBadges() {
+        let longParagraph = String(repeating: "这种房子比瓦房简单，干透了以后也挺结实，关键是房顶还能晾晒谷物干菜，夏天天热了还可以去房顶睡，很受欢迎。", count: 8)
+        let secondParagraph = "但水泥和石灰不太好弄，得是有条件的人家才会盖这种房子。"
+        let payload = ChapterContentPayload(
+            bookId: "indent_test_01",
+            itemId: "ch_396",
+            title: "第396章 偷枪",
+            paragraphs: [
+                ParagraphBlock(
+                    id: 0,
+                    text: longParagraph,
+                    commentCount: 3,
+                    commentUrl: "https://v5.langge.uk/get_para_review?book_id=1&para=1"
+                ),
+                ParagraphBlock(id: 1, text: secondParagraph)
+            ]
+        )
+        var settings = ReaderSettings()
+        settings.fontSize = 24
+        settings.firstLineIndent = true
+        settings.showParagraphComments = true
+
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 640),
+            safeTop: 44,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+        let pages = TextPaginationEngine.paginate(
+            payload: payload,
+            chapterIndex: 0,
+            metrics: metrics,
+            settings: settings
+        )
+        XCTAssertGreaterThan(pages.count, 2, "Long paragraph at 24pt should span multiple pages")
+
+        // Page 1 starts mid-way through paragraph 0 -> its leading fragment MUST have firstLineHeadIndent == 0.
+        let continuationStyle = pages[1].attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertNotNil(continuationStyle)
+        XCTAssertEqual(continuationStyle?.firstLineHeadIndent ?? -1, 0, accuracy: 0.01)
+
+        // Meanwhile, the full chapter text uses non-breaking word-joiner + NBSP before comment badge [3]
+        // and carries bodyStyle on the badge so [3] never orphans alone onto a new line.
+        let fullText = TextPaginationEngine.buildChapterAttributedText(payload: payload, settings: settings)
+        XCTAssertTrue(fullText.string.contains("\u{2060}\u{00A0}[3]"))
+        let badgeRange = (fullText.string as NSString).range(of: "[3]")
+        XCTAssertNotEqual(badgeRange.location, NSNotFound)
+        let badgeStyle = fullText.attribute(.paragraphStyle, at: badgeRange.location, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertNotNil(badgeStyle)
+
+        // A true new paragraph on a subsequent page must preserve its 2em firstLineHeadIndent.
+        let secondParaPage = pages.first { $0.attributedText.string.contains(secondParagraph) }
+        XCTAssertNotNil(secondParaPage)
+        if let page = secondParaPage {
+            let loc = (page.attributedText.string as NSString).range(of: secondParagraph).location
+            XCTAssertNotEqual(loc, NSNotFound)
+            let newParaStyle = page.attributedText.attribute(.paragraphStyle, at: loc, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertGreaterThan(newParaStyle?.firstLineHeadIndent ?? 0, 20)
+        }
+    }
+
+    @MainActor
+    func testReaderHostYieldsLeftEdgeTouchesForInteractiveSwipeBackAndRoutesLaunchTokensUniquely() {
+        XCTAssertTrue(ReaderHostViewController.shouldYieldTouchToNavigationEdgeBack(at: CGPoint(x: 0, y: 400)))
+        XCTAssertTrue(ReaderHostViewController.shouldYieldTouchToNavigationEdgeBack(at: CGPoint(x: 22, y: 400)))
+        XCTAssertFalse(ReaderHostViewController.shouldYieldTouchToNavigationEdgeBack(at: CGPoint(x: 23, y: 400)))
+        XCTAssertFalse(ReaderHostViewController.shouldYieldTouchToNavigationEdgeBack(at: CGPoint(x: 180, y: 400)))
+
+        let book = BookItem(bookId: "b_zoom_01", name: "测试书", author: "作者", source: "番茄")
+        let heroRoute = ReaderLaunchRoute(book: book, sourceID: "hero::\(book.id)")
+        let gridRoute = ReaderLaunchRoute(book: book, sourceID: "grid::\(book.id)")
+        XCTAssertNotEqual(heroRoute.id, gridRoute.id)
+
+        var state = ReaderInteractionState()
+        XCTAssertTrue(state.allowsInteractiveEdgeDismiss)
+        state.presentSheet(.catalog)
+        XCTAssertFalse(state.allowsInteractiveEdgeDismiss)
+        state.dismissSheet()
+        XCTAssertTrue(state.allowsInteractiveEdgeDismiss)
+    }
+
+    func testUpstreamErrorTranslatorReplacesRawGoEOFAndPrioritizesHealthyBookstores() {
+        let rawEOF = #"Get "https://api-bc.wtzw.com/api/v4/category/get-list?category_id=203": EOF"#
+        XCTAssertTrue(DahuilangClient.isTransientUpstreamErrorMessage(rawEOF))
+        let friendly = DahuilangClient.friendlyUpstreamErrorMessage(raw: rawEOF, source: "七猫")
+        XCTAssertTrue(friendly.contains("七猫"))
+        XCTAssertFalse(friendly.contains("api-bc.wtzw.com"))
+
+        XCTAssertEqual(Array(GlassReadSourceCatalog.discoverSources.prefix(4)), ["番茄", "书旗", "塔读", "QQ阅读"])
+        XCTAssertEqual(GlassReadSourceCatalog.healthyFallbackDiscoverSources, ["番茄", "书旗", "塔读", "QQ阅读"])
+    }
 }

@@ -10,8 +10,10 @@ public struct BookDetailView: View {
     @State private var detailedBook: BookItem?
     @State private var showReader = false
     @State private var syncFeedback: String?
+    @Namespace private var detailBookNamespace
 
     private var activeBook: BookItem { detailedBook ?? book }
+    private var detailTransitionID: String { "detail::\(book.id)" }
 
     public var body: some View {
         ScrollView {
@@ -33,13 +35,16 @@ public struct BookDetailView: View {
         .task {
             await loadFullDetail()
         }
-        .fullScreenCover(isPresented: $showReader) {
+        .navigationDestination(isPresented: $showReader) {
             ReaderView(
                 book: activeBook,
                 bookshelfStore: bookshelfStore,
                 settingsStore: settingsStore,
                 configStore: configStore
             )
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .navigationTransition(.zoom(sourceID: detailTransitionID, in: detailBookNamespace))
         }
     }
 
@@ -52,6 +57,7 @@ public struct BookDetailView: View {
                 height: 138,
                 score: activeBook.score
             )
+            .matchedTransitionSource(id: detailTransitionID, in: detailBookNamespace)
             VStack(alignment: .leading, spacing: 8) {
                 Text(activeBook.cleanDisplayName)
                     .font(.title3.weight(.bold))

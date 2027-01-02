@@ -25,7 +25,9 @@ public final class ReaderPageViewController: UIViewController, UITextViewDelegat
     private let onOpenChapterReview: (URL) -> Void
 
     private let headerLabel = UILabel()
-    private let textView = NonBlockingReaderTextView()
+    /// Explicitly opt into TextKit 1 (`usingTextLayoutManager: false`) so on-screen line breaks
+    /// match `TextPaginationEngine`'s `NSLayoutManager` pagination geometry 1:1.
+    private let textView = NonBlockingReaderTextView(usingTextLayoutManager: false)
     private let footerLeftLabel = UILabel()
     private let footerRightLabel = UILabel()
     private let reviewButton = UIButton(type: .system)

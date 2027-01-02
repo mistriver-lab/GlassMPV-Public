@@ -353,6 +353,10 @@ public struct ReaderView: View {
         .animation(.easeInOut(duration: 0.22), value: interactionState.showsStatusBar)
         .persistentSystemOverlays(interactionState.hidesSystemHomeIndicator ? .hidden : .automatic)
         .preferredColorScheme(settingsStore.settings.theme.isDark ? .dark : .light)
+        .background(
+            ReaderNavigationEdgePopEnabler(isEnabled: interactionState.allowsInteractiveEdgeDismiss)
+                .frame(width: 0, height: 0)
+        )
         .task {
             await loadInitial()
         }

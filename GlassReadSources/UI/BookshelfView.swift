@@ -13,7 +13,8 @@ public struct BookshelfView: View {
     @State private var showShelfSearch: Bool = false
     @State private var isGridMode: Bool = true
     @State private var isSyncing: Bool = false
-    @State private var readingBook: BookItem?
+    @State private var readerLaunch: ReaderLaunchRoute?
+    @Namespace private var bookTransitionNamespace
     @State private var activeSyncTask: Task<Void, Never>?
     @State private var didInitialAutoSync: Bool = false
 
@@ -197,13 +198,16 @@ public struct BookshelfView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
-                .fullScreenCover(item: $readingBook) { book in
+                .navigationDestination(item: $readerLaunch) { route in
                     ReaderView(
-                        book: book,
+                        book: route.book,
                         bookshelfStore: bookshelfStore,
                         settingsStore: settingsStore,
                         configStore: configStore
                     )
+                    .toolbar(.hidden, for: .navigationBar)
+                    .toolbar(.hidden, for: .tabBar)
+                    .navigationTransition(.zoom(sourceID: route.sourceID, in: bookTransitionNamespace))
                 }
                 .sheet(isPresented: $showBatchGroupSheet) {
                     batchGroupPickerSheet
@@ -424,9 +428,10 @@ public struct BookshelfView: View {
     }
 
     private func continueReadingHeroCard(_ entry: BookshelfEntry) -> some View {
-        Button {
+        let transitionID = "hero::\(entry.book.id)"
+        return Button {
             GlassHaptics.light()
-            readingBook = entry.book
+            readerLaunch = ReaderLaunchRoute(book: entry.book, sourceID: transitionID)
         } label: {
             HStack(spacing: 14) {
                 BookCoverView(
@@ -437,6 +442,7 @@ public struct BookshelfView: View {
                     progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
                     cornerRadius: 9
                 )
+                .matchedTransitionSource(id: transitionID, in: bookTransitionNamespace)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -572,12 +578,13 @@ public struct BookshelfView: View {
 
     private func gridCell(_ entry: BookshelfEntry) -> some View {
         let isSelected = selectedBookIds.contains(entry.id)
+        let transitionID = "grid::\(entry.book.id)"
         return Button {
             if isSelectionMode {
                 toggleSelection(entry.id)
             } else {
                 GlassHaptics.light()
-                readingBook = entry.book
+                readerLaunch = ReaderLaunchRoute(book: entry.book, sourceID: transitionID)
             }
         } label: {
             VStack(alignment: .leading, spacing: 7) {
@@ -591,6 +598,7 @@ public struct BookshelfView: View {
                             progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
                             cornerRadius: 10
                         )
+                        .matchedTransitionSource(id: transitionID, in: bookTransitionNamespace)
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(isSelected ? GlassReadPalette.accent : Color.clear, lineWidth: 2.5)
@@ -646,12 +654,13 @@ public struct BookshelfView: View {
 
     private func listCardRow(_ entry: BookshelfEntry) -> some View {
         let isSelected = selectedBookIds.contains(entry.id)
+        let transitionID = "list::\(entry.book.id)"
         return Button {
             if isSelectionMode {
                 toggleSelection(entry.id)
             } else {
                 GlassHaptics.light()
-                readingBook = entry.book
+                readerLaunch = ReaderLaunchRoute(book: entry.book, sourceID: transitionID)
             }
         } label: {
             HStack(spacing: 12) {
@@ -666,6 +675,7 @@ public struct BookshelfView: View {
                     progress: entry.progressFraction > 0 ? entry.progressFraction : nil,
                     cornerRadius: 8
                 )
+                .matchedTransitionSource(id: transitionID, in: bookTransitionNamespace)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
                         if entry.isPinned {
