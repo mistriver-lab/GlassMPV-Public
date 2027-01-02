@@ -597,7 +597,7 @@ def test_multi_bookstore_discover_home_adaptation():
         assert marker in discover_code, f"Missing multi-bookstore discover UI marker: {marker}"
 
     cover_code = (GLASSREAD / "UI" / "BookCoverView.swift").read_text(encoding="utf-8")
-    assert "static func formattedScoreBadge(" in cover_code
+    assert "nonisolated static func formattedScoreBadge(" in cover_code
 
     swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
     assert "testDiscoverStoreProfileSectionFilteringAndURLPathEncodingAcrossAllBookstores" in swift_tests
