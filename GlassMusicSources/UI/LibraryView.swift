@@ -595,7 +595,7 @@ private struct LibraryPlaylistsSubView: View {
                     } label: {
                         Text(p.rawValue)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(sel ? Color.black : Color.primary)
+                            .foregroundStyle(sel ? Color.contrastOnAccent : Color.primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .liquidGlassCapsule(selected: sel)
@@ -706,7 +706,7 @@ private struct LibrarySongsSubView: View {
                     } label: {
                         Label("播放", systemImage: "play.fill")
                             .font(.subheadline.bold())
-                            .foregroundStyle(.black)
+                            .foregroundStyle(Color.contrastOnAccent)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

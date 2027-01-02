@@ -423,7 +423,7 @@ struct AppleMusicAlbumDetailView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
             }
         }
@@ -431,7 +431,7 @@ struct AppleMusicAlbumDetailView: View {
         .padding(.vertical, 11)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isActive ? Color.white.opacity(0.12) : Color.clear)
+                .fill(isActive ? Color.primary.opacity(palette.isDark ? 0.12 : 0.08) : Color.clear)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
         )
@@ -443,7 +443,7 @@ struct AppleMusicAlbumDetailView: View {
         }
         if index < tracks.count - 1 && !isActive && !nextIsActive {
             Divider()
-                .overlay(Color.white.opacity(0.10))
+                .overlay(Color.primary.opacity(0.10))
                 .padding(.leading, 52)
         }
     }
@@ -500,6 +500,7 @@ struct AppleMusicPlaylistDetailView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var spotify: SpotifyService
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var accounts = AccountSyncManager.shared
 
     @State private var tracks: [Track] = []
@@ -828,7 +829,7 @@ struct AppleMusicPlaylistDetailView: View {
                                         .fill(.ultraThinMaterial)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                                         )
                                 }
                             }
@@ -863,7 +864,7 @@ struct AppleMusicPlaylistDetailView: View {
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }
         .progressiveTopEdgeFade(
-            .immersive(dominantColor, isDark: true),
+            .immersive(dominantColor, isDark: colorScheme == .dark),
             extraTail: 20,
             isImmersiveHero: true
         )
@@ -1221,6 +1222,7 @@ struct SpotifyPlaylistDetailView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var spotify: SpotifyService
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var tracks: [Track] = []
     @State private var isLoading = true
@@ -1235,7 +1237,8 @@ struct SpotifyPlaylistDetailView: View {
         PlaylistTrackHelper.filterAndSort(tracks, query: searchText, sort: sortOption)
     }
 
-    private static let spotifyGreen = Color.white
+    /// Adaptive accent ink that automatically follows light/dark monochrome and user-selected themes.
+    private static var adaptiveAccent: Color { Color.nowPlayingAccent }
 
     private var heroArtworkURL: URL? {
         playlist.artworkURL ?? tracks.first?.artworkURL
@@ -1318,7 +1321,7 @@ struct SpotifyPlaylistDetailView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "waveform.circle.fill")
                                     .font(.subheadline)
-                                    .foregroundStyle(Self.spotifyGreen)
+                                    .foregroundStyle(Self.adaptiveAccent)
                                 Text("为你打造")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(.primary)
@@ -1333,7 +1336,7 @@ struct SpotifyPlaylistDetailView: View {
                             .padding(.top, 2)
                         }
 
-                        // Liquid Glass action bar
+                        // Liquid Glass action bar (adaptive light/dark contrast on both glass & accent fills)
                         HStack(spacing: 12) {
                             Button {
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1348,7 +1351,7 @@ struct SpotifyPlaylistDetailView: View {
                             } label: {
                                 Label(isSavedToLibrary ? "已保存" : "保存", systemImage: isSavedToLibrary ? "checkmark" : "plus")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isSavedToLibrary ? Color.black : Color.white)
+                                    .foregroundStyle(isSavedToLibrary ? Color.contrastOnAccent : Color.primary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 9)
                                     .liquidGlassCapsule(selected: isSavedToLibrary)
@@ -1364,7 +1367,7 @@ struct SpotifyPlaylistDetailView: View {
                             } label: {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(showSearchField ? Color.black : Color.white)
+                                    .foregroundStyle(showSearchField ? Color.contrastOnAccent : Color.primary)
                                     .frame(width: 36, height: 36)
                                     .liquidGlassCapsule(selected: showSearchField)
                             }
@@ -1381,7 +1384,7 @@ struct SpotifyPlaylistDetailView: View {
                             } label: {
                                 Image(systemName: "arrow.up.arrow.down")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(sortOption == .defaultOrder ? Color.white : Color.black)
+                                    .foregroundStyle(sortOption == .defaultOrder ? Color.primary : Color.contrastOnAccent)
                                     .frame(width: 36, height: 36)
                                     .liquidGlassCapsule(selected: sortOption != .defaultOrder)
                             }
@@ -1399,7 +1402,7 @@ struct SpotifyPlaylistDetailView: View {
                             } label: {
                                 Image(systemName: "shuffle")
                                     .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(player.shuffleEnabled ? Color.black : Color.white.opacity(0.9))
+                                    .foregroundStyle(player.shuffleEnabled ? Color.contrastOnAccent : Color.primary)
                                     .frame(width: 40, height: 40)
                                     .liquidGlassCapsule(selected: player.shuffleEnabled)
                             }
@@ -1418,10 +1421,10 @@ struct SpotifyPlaylistDetailView: View {
                             } label: {
                                 Image(systemName: isPlayingThisPlaylist ? "pause.fill" : "play.fill")
                                     .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(Color.contrastOnAccent)
                                     .frame(width: 50, height: 50)
-                                    .background(Color.white, in: Circle())
-                                    .shadow(color: .white.opacity(0.22), radius: 12, y: 2)
+                                    .background(Color.appleMusicPink, in: Circle())
+                                    .shadow(color: Color.appleMusicPink.opacity(0.24), radius: 10, y: 3)
                             }
                             .buttonStyle(ScalePressButtonStyle(scale: 0.92))
                             .disabled(tracks.isEmpty)
@@ -1432,14 +1435,14 @@ struct SpotifyPlaylistDetailView: View {
                         if showSearchField {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(.secondary)
                                 TextField("在歌单中搜索歌曲或艺人", text: $searchText)
                                     .textFieldStyle(.plain)
                                     .font(.subheadline)
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.primary)
                                 if !searchText.isEmpty {
                                     Button { searchText = "" } label: {
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.65))
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                                     }
                                 }
                             }
@@ -1515,11 +1518,11 @@ struct SpotifyPlaylistDetailView: View {
                                                 if isActive {
                                                     NowPlayingBars(isPlaying: player.isPlaying)
                                                         .font(.caption2.bold())
-                                                        .foregroundStyle(Self.spotifyGreen)
+                                                        .foregroundStyle(Self.adaptiveAccent)
                                                 }
                                                 Text(track.displayTitle)
                                                     .font(.body.weight(isActive ? .semibold : .medium))
-                                                    .foregroundStyle(isActive ? Self.spotifyGreen : .primary)
+                                                    .foregroundStyle(isActive ? Self.adaptiveAccent : .primary)
                                                     .lineLimit(1)
                                             }
                                             Text(track.displayArtist)
@@ -1533,7 +1536,7 @@ struct SpotifyPlaylistDetailView: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                // Inline Spotify green check / quick-like button
+                                // Inline adaptive accent check / quick-like button
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     library.toggleLike(track)
@@ -1541,12 +1544,12 @@ struct SpotifyPlaylistDetailView: View {
                                         icon: isLiked ? "heart.slash.fill" : "checkmark.circle.fill",
                                         title: isLiked ? "已取消喜欢" : "已添加到喜欢",
                                         subtitle: track.displayTitle,
-                                        tint: Self.spotifyGreen
+                                        tint: Self.adaptiveAccent
                                     )
                                 } label: {
                                     Image(systemName: isLiked ? "checkmark.circle.fill" : "plus.circle")
                                         .font(.system(size: 18))
-                                        .foregroundStyle(isLiked ? Self.spotifyGreen : .secondary.opacity(0.65))
+                                        .foregroundStyle(isLiked ? Self.adaptiveAccent : .secondary.opacity(0.65))
                                 }
                                 .buttonStyle(.plain)
 
@@ -1569,7 +1572,7 @@ struct SpotifyPlaylistDetailView: View {
                                         .fill(.ultraThinMaterial)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                                         )
                                 }
                             }
@@ -1592,7 +1595,7 @@ struct SpotifyPlaylistDetailView: View {
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }
         .progressiveTopEdgeFade(
-            .immersive(dominantColor, isDark: true),
+            .immersive(dominantColor, isDark: colorScheme == .dark),
             extraTail: 20,
             isImmersiveHero: true
         )

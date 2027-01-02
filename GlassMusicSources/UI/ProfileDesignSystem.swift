@@ -149,33 +149,97 @@ enum AppIconOption: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static func from(alternateIconName: String?) -> AppIconOption {
-        guard let alternateIconName, !alternateIconName.isEmpty else {
-            return .classicGlass
+    static func match(alternateIconName: String?) -> AppIconOption? {
+        guard var raw = alternateIconName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
         }
-        return allCases.first(where: { $0.alternateIconName == alternateIconName }) ?? .classicGlass
+        if raw.lowercased().hasSuffix(".appiconset") {
+            raw = String(raw.dropLast(".appiconset".count))
+        }
+        return allCases.first { option in
+            guard let key = option.alternateIconName else { return false }
+            return key.caseInsensitiveCompare(raw) == .orderedSame
+        }
+    }
+
+    static func from(alternateIconName: String?) -> AppIconOption {
+        match(alternateIconName: alternateIconName) ?? .classicGlass
+    }
+
+    /// Reconciles UIKit's `alternateIconName` with the last user-confirmed selection.
+    ///
+    /// On iOS 18/26 (and sideloaded/re-signed builds or right after `setAlternateIconName`),
+    /// `UIApplication.shared.alternateIconName` may transiently return `nil` even when an
+    /// alternate Home Screen icon is active. When UIKit reports a concrete known icon name,
+    /// system state always wins; when UIKit reports `nil`, fall back to the confirmed persisted
+    /// selection instead of falsely snapping back to `classicGlass`.
+    static func resolve(
+        systemAlternateIconName: String?,
+        persistedOption: AppIconOption?
+    ) -> AppIconOption {
+        if let matched = match(alternateIconName: systemAlternateIconName) {
+            return matched
+        }
+        return persistedOption ?? .classicGlass
     }
 }
 
 @MainActor
 final class AppIconManager: ObservableObject {
     static let shared = AppIconManager()
+    nonisolated static let persistedOptionKey = "GlassMusic.appIcon.confirmedOption"
 
     @Published private(set) var currentOption: AppIconOption
     @Published private(set) var isSwitching = false
 
+    private var didBecomeActiveObserver: NSObjectProtocol?
+
     private init() {
-        self.currentOption = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
+        let persisted = Self.loadPersistedOption()
+        let sysName = UIApplication.shared.alternateIconName
+        let resolved = AppIconOption.resolve(systemAlternateIconName: sysName, persistedOption: persisted)
+        self.currentOption = resolved
+        if let matched = AppIconOption.match(alternateIconName: sysName), matched != persisted {
+            Self.savePersistedOption(matched)
+        }
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshFromSystem()
+            }
+        }
+    }
+
+    private static func loadPersistedOption() -> AppIconOption? {
+        UserDefaults.standard.string(forKey: persistedOptionKey).flatMap(AppIconOption.init(rawValue:))
+    }
+
+    private static func savePersistedOption(_ option: AppIconOption) {
+        UserDefaults.standard.set(option.rawValue, forKey: persistedOptionKey)
     }
 
     func refreshFromSystem() {
-        currentOption = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
+        let sysName = UIApplication.shared.alternateIconName
+        let persisted = Self.loadPersistedOption()
+        let resolved = AppIconOption.resolve(systemAlternateIconName: sysName, persistedOption: persisted)
+        if let matched = AppIconOption.match(alternateIconName: sysName), matched != persisted {
+            Self.savePersistedOption(matched)
+        }
+        if currentOption != resolved {
+            currentOption = resolved
+        }
     }
 
     func select(_ option: AppIconOption) {
         guard !isSwitching else { return }
+        let systemOption = AppIconOption.from(alternateIconName: UIApplication.shared.alternateIconName)
         refreshFromSystem()
-        guard currentOption != option else {
+        // Only treat as a no-op when both UI state and UIKit agree on the requested icon,
+        // so tapping a persisted icon after an IPA reinstall can still force-reapply it.
+        guard currentOption != option || systemOption != option else {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             return
         }
@@ -199,6 +263,7 @@ final class AppIconManager: ObservableObject {
                         subtitle: error.localizedDescription
                     )
                 } else {
+                    Self.savePersistedOption(option)
                     self.currentOption = option
                     GlassToastCenter.shared.show(
                         icon: "app.badge.checkmark.fill",

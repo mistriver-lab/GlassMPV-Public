@@ -145,7 +145,31 @@ final class XiaomanAndPolishTests: XCTestCase {
         XCTAssertEqual(AppIconOption.from(alternateIconName: nil), .classicGlass)
         XCTAssertEqual(AppIconOption.from(alternateIconName: "AppIcon-Obsidian"), .obsidianGlass)
         XCTAssertEqual(AppIconOption.from(alternateIconName: "AppIcon-Xiaoman"), .xiaomanCaramel)
+        XCTAssertEqual(AppIconOption.from(alternateIconName: "appicon-xiaoman.appiconset"), .xiaomanCaramel)
         XCTAssertEqual(AppIconOption.from(alternateIconName: "Unknown"), .classicGlass)
+    }
+
+    func testAppIconOptionResolveReconcilesSystemAndPersistedState() {
+        // Fresh install: both nil -> default universal icon
+        XCTAssertEqual(
+            AppIconOption.resolve(systemAlternateIconName: nil, persistedOption: nil),
+            .classicGlass
+        )
+        // Transient iOS nil while user confirmed Xiaoman -> preserves Xiaoman instead of snapping back
+        XCTAssertEqual(
+            AppIconOption.resolve(systemAlternateIconName: nil, persistedOption: .xiaomanCaramel),
+            .xiaomanCaramel
+        )
+        // Concrete system alternate icon always wins over stale persisted record
+        XCTAssertEqual(
+            AppIconOption.resolve(systemAlternateIconName: "AppIcon-Obsidian", persistedOption: .xiaomanCaramel),
+            .obsidianGlass
+        )
+        // Explicit return to default persists classicGlass -> resolves cleanly to classicGlass
+        XCTAssertEqual(
+            AppIconOption.resolve(systemAlternateIconName: nil, persistedOption: .classicGlass),
+            .classicGlass
+        )
     }
 
     func testCompanionMilestoneCountdownCalculatesExactDaysAndOngoingState() {

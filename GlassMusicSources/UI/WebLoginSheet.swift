@@ -737,10 +737,10 @@ private struct NativeQRLoginPane: View {
                             systemImage: savedToPhotos ? "checkmark.circle.fill" : "square.and.arrow.down"
                         )
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Color.contrastOnAccent)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Color.appleMusicPink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .disabled(challenge == nil || isLoading || isExpiredOrFailed)
 

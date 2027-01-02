@@ -395,6 +395,48 @@ def test_glassmusic_ios26_appearance_no_purple_and_search_fallback_contracts():
     assert (ROOT / "Sources" / "UI" / "GlassMPVProgressiveEdge.swift").is_file()
 
 
+def test_glassmusic_light_mode_contrast_and_icon_vinyl_contracts():
+    gm = ROOT / "GlassMusicSources"
+
+    # 1. Permanent light/dark contrast guardrails (prevents white-on-white & black-on-black regressions)
+    cd_src = (gm / "UI" / "CollectionDetailViews.swift").read_text(encoding="utf-8")
+    assert "spotifyGreen = Color.white" not in cd_src
+    assert "Color.black : Color.white" not in cd_src
+    assert "Color.white : Color.black" not in cd_src
+    assert ".foregroundStyle(.white.opacity(0.65))" not in cd_src
+    assert ".immersive(dominantColor, isDark: true)" not in cd_src
+
+    skel_src = (gm / "UI" / "HomeSkeletonView.swift").read_text(encoding="utf-8")
+    assert "Color.white.opacity(" not in skel_src
+    assert "Color.black : Color.white" not in skel_src
+    assert "Color.contrastOnAccent : Color.primary" in skel_src
+
+    home_src = (gm / "UI" / "HomeView.swift").read_text(encoding="utf-8")
+    assert "ProgressView().tint(.white)" not in home_src
+
+    yt_src = (gm / "UI" / "YouTubeNativeHomeView.swift").read_text(encoding="utf-8")
+    assert ".tint(.white)" not in yt_src
+
+    lib_src = (gm / "UI" / "LibraryView.swift").read_text(encoding="utf-8")
+    assert "sel ? Color.black : Color.primary" not in lib_src
+
+    app_src = (gm / "GlassMusicApp.swift").read_text(encoding="utf-8")
+    assert "filter == category ? Color.black : Color.white" not in app_src
+
+    # 2. Desktop App Icon accuracy: persisted fallback + foreground reconcile
+    design_src = (gm / "UI" / "ProfileDesignSystem.swift").read_text(encoding="utf-8")
+    assert "persistedOptionKey" in design_src
+    assert "static func resolve(" in design_src
+    assert "UIApplication.didBecomeActiveNotification" in design_src
+
+    # 3. Xiaoman Vinyl Cover Participation: frameless audiophile vinyl, zero spindle dot over face
+    xm_src = (gm / "UI" / "XiaomanCompanion.swift").read_text(encoding="utf-8")
+    assert "fill(Color.black.opacity(0.55))" not in xm_src
+    assert "AngularGradient(" in xm_src
+    assert "originalCoverWithVinylReturnPill" in xm_src
+
+
+
 
 
 

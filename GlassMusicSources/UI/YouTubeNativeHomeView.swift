@@ -239,7 +239,7 @@ struct YouTubeNativeHomeView: View {
                             ZStack(alignment: .bottomTrailing) {
                                 FlexibleArtworkView(url: track.artworkURL, cornerRadius: 10)
                                     .aspectRatio(1, contentMode: .fit)
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
                                 Image(systemName: "play.circle.fill")
                                     .font(.title3)
                                     .foregroundStyle(.white.opacity(0.92))
@@ -281,7 +281,7 @@ struct YouTubeNativeHomeView: View {
                         Text("快速点播")
                             .font(.title3.bold())
                         if isLoadingMood {
-                            ProgressView().controlSize(.mini).tint(.white)
+                            ProgressView().controlSize(.mini).tint(.primary)
                         }
                     }
                 }
@@ -366,7 +366,7 @@ struct YouTubeNativeHomeView: View {
                             VStack(spacing: 8) {
                                 ArtworkView(url: avatar, size: 108, cornerRadius: 54)
                                     .clipShape(Circle())
-                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6))
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
                                 Text(TextDisplayConverter.display(artist))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.primary)
@@ -417,7 +417,7 @@ struct YouTubeNativeHomeView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ArtworkView(url: card.artworkURL, size: 142, cornerRadius: 12)
-                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
                                 Text(TextDisplayConverter.display(card.title))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)

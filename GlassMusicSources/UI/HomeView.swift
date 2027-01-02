@@ -518,9 +518,9 @@ struct HomeView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "puzzlepiece.extension.fill")
                         .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.appleMusicPink)
                         .frame(width: 52, height: 52)
-                        .background(Color.appleMusicPink.opacity(0.22), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Color.appleMusicPink.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("纯空壳播放器模式")
                             .font(.title3.bold())
@@ -560,7 +560,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(14)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 NavigationLink {
                     PluginsCenterView(initialTab: .extensions)
@@ -671,9 +671,9 @@ struct HomeView: View {
                 HStack(spacing: 12) {
                     Image(systemName: spotify.needsReauthentication ? "exclamationmark.triangle.fill" : "music.note.house.fill")
                         .font(.title3)
-                        .foregroundStyle(spotify.needsReauthentication ? .orange : .white)
+                        .foregroundStyle(spotify.needsReauthentication ? Color.orange : Color.primary)
                         .frame(width: 40, height: 40)
-                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(spotify.needsReauthentication ? "Spotify 授权已过期，请重新登录" : "登录 Spotify 获取专属原生首页")
                             .font(.subheadline.weight(.semibold))
@@ -686,10 +686,10 @@ struct HomeView: View {
                         showSpotifyLogin = true
                     }
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Color.contrastOnAccent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .background(Color.white, in: Capsule())
+                    .background(Color.appleMusicPink, in: Capsule())
                 }
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 16)
@@ -698,7 +698,7 @@ struct HomeView: View {
 
             if isLoading && spotifyHome.isEmpty {
                 VStack(spacing: 12) {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(.primary)
                     Text("正在直连 Spotify 原生首页…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -2023,7 +2023,7 @@ struct HomeView: View {
                                 Spacer(minLength: 4)
                             }
                             .padding(.trailing, 8)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .contextMenu { TrackMenuButtons(track: track) { addSheetTrack = track } }
@@ -2989,10 +2989,10 @@ struct RankingChartDetailView: View {
                                 } label: {
                                     Label("播放全部", systemImage: "play.fill")
                                         .font(.caption.bold())
-                                        .foregroundStyle(.black)
+                                        .foregroundStyle(Color.contrastOnAccent)
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 7)
-                                        .background(Color.white, in: Capsule())
+                                        .background(Color.appleMusicPink, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
 
@@ -3002,7 +3002,7 @@ struct RankingChartDetailView: View {
                                 } label: {
                                     Label("收藏榜单", systemImage: "plus")
                                         .font(.caption.bold())
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(.primary)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 7)
                                         .liquidGlassCapsule()

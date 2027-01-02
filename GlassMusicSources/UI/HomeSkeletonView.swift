@@ -7,13 +7,13 @@ struct HomeSkeletonView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.08))
+                .fill(Color.primary.opacity(0.08))
                 .frame(height: 44)
                 .padding(.horizontal, 20)
             ForEach(0..<rows, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 12) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.white.opacity(0.10))
+                        .fill(Color.primary.opacity(0.10))
                         .frame(width: 140, height: 20)
                         .padding(.horizontal, 20)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -21,13 +21,13 @@ struct HomeSkeletonView: View {
                             ForEach(0..<4, id: \.self) { _ in
                                 VStack(alignment: .leading, spacing: 6) {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.white.opacity(0.08))
+                                        .fill(Color.primary.opacity(0.08))
                                         .frame(width: 152, height: 152)
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color.white.opacity(0.10))
+                                        .fill(Color.primary.opacity(0.10))
                                         .frame(width: 110, height: 12)
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color.white.opacity(0.06))
+                                        .fill(Color.primary.opacity(0.06))
                                         .frame(width: 80, height: 10)
                                 }
                             }
@@ -61,7 +61,7 @@ struct HomeChipBar: View {
                     } label: {
                         Text(option)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSel ? Color.black : Color.white)
+                            .foregroundStyle(isSel ? Color.contrastOnAccent : Color.primary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .liquidGlassCapsule(selected: isSel)

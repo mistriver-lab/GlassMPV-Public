@@ -1687,6 +1687,8 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
     @State private var whisperDismissTask: Task<Void, Never>?
     @State private var stickerBouncing = false
     @State private var showOriginalTemporarily = false
+    @State private var vinylAccumulatedDegrees: Double = 0
+    @State private var vinylSpinResumeDate: Date?
 
     private var accent: Color { companion.themeAccentColor }
 
@@ -1710,10 +1712,14 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
                     }
             } else {
                 ZStack {
-                    // Front Side (either Original + Polaroid Sticker, or Vinyl Co-Listening Cover)
+                    // Front Side (either Original + Polaroid Sticker, or Frameless Luxury Vinyl Cover)
                     Group {
-                        if companion.coverStyle == .vinylCoverReplace && !showOriginalTemporarily {
-                            vinylReplaceFrontCard
+                        if companion.coverStyle == .vinylCoverReplace {
+                            if showOriginalTemporarily {
+                                originalCoverWithVinylReturnPill
+                            } else {
+                                vinylReplaceFrontCard
+                            }
                         } else {
                             stickerFrontCard
                         }
@@ -1754,6 +1760,21 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
+                .onAppear {
+                    if isPlaying && !reduceMotion {
+                        vinylSpinResumeDate = Date()
+                    }
+                }
+                .onChange(of: isPlaying) { _, playing in
+                    let now = Date()
+                    if playing && !reduceMotion {
+                        vinylSpinResumeDate = now
+                    } else if let started = vinylSpinResumeDate {
+                        vinylAccumulatedDegrees = (vinylAccumulatedDegrees + now.timeIntervalSince(started) * 14.0)
+                            .truncatingRemainder(dividingBy: 360.0)
+                        vinylSpinResumeDate = nil
+                    }
+                }
                 .onChange(of: track?.id) { _, _ in
                     isFlipped = false
                     showOriginalTemporarily = false
@@ -1761,9 +1782,45 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
                 }
                 .onDisappear {
                     whisperDismissTask?.cancel()
+                    if let started = vinylSpinResumeDate {
+                        vinylAccumulatedDegrees = (vinylAccumulatedDegrees + Date().timeIntervalSince(started) * 14.0)
+                            .truncatingRemainder(dividingBy: 360.0)
+                        vinylSpinResumeDate = nil
+                    }
                 }
             }
         }
+    }
+
+    private func currentVinylAngle(at date: Date) -> Double {
+        guard isPlaying, !reduceMotion, let started = vinylSpinResumeDate else {
+            return vinylAccumulatedDegrees
+        }
+        return (vinylAccumulatedDegrees + max(0, date.timeIntervalSince(started)) * 14.0)
+            .truncatingRemainder(dividingBy: 360.0)
+    }
+
+    private var originalCoverWithVinylReturnPill: some View {
+        originalCover()
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                        showOriginalTemporarily = false
+                    }
+                } label: {
+                    Label("黑胶", systemImage: "opticaldisc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+            }
     }
 
     private var stickerFrontCard: some View {
@@ -1802,110 +1859,195 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
             }
     }
 
+    /// Frameless floating audiophile picture-disc vinyl floating cleanly over the player's fluid backdrop:
+    /// - No boxy dark square wrapper and no center spindle dot obscuring Xiaoman's portrait
+    /// - Precision concentric vinyl micro-grooves + stationary studio specular sheen + smooth 33 RPM spin
     private var vinylReplaceFrontCard: some View {
-        ZStack {
-            // Soft blurred original album art as ambient backdrop wash
-            originalCover()
-                .blur(radius: 26)
-                .scaleEffect(1.08)
-                .overlay(Color.black.opacity(0.42))
+        let discSize = width * 0.90
+        let labelSize = discSize * 0.48
+        let spinPaused = !isPlaying || reduceMotion || isFlipped
 
-            VStack(spacing: 12) {
+        return ZStack {
+            // Soft ambient warm glow halo separating the obsidian vinyl from the fluid player backdrop
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [accent.opacity(0.24), Color.black.opacity(0.18), .clear],
+                        center: .center,
+                        startRadius: discSize * 0.28,
+                        endRadius: discSize * 0.58
+                    )
+                )
+                .frame(width: width, height: width)
+                .allowsHitTesting(false)
+
+            // Rotating pressed vinyl body + collector center medallion
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: spinPaused)) { timeline in
+                let angle = currentVinylAngle(at: timeline.date)
                 ZStack {
-                    // Spinning dark vinyl disc with subtle specular grooves
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [Color(white: 0.22), Color(white: 0.08), Color(white: 0.14), Color(white: 0.05)],
-                                center: .center,
-                                startRadius: width * 0.12,
-                                endRadius: width * 0.38
+                    // Satin obsidian vinyl substrate + concentric pressed micro-grooves
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(white: 0.14),
+                                        Color(white: 0.05),
+                                        Color(white: 0.10),
+                                        Color(white: 0.04),
+                                        Color(white: 0.08)
+                                    ],
+                                    center: .center,
+                                    startRadius: labelSize * 0.48,
+                                    endRadius: discSize * 0.50
+                                )
                             )
-                        )
-                        .frame(width: width * 0.70, height: width * 0.70)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
 
-                    // Center record label featuring Xiaoman or user's custom photo
-                    CompanionAvatarView(size: width * 0.38, cornerRadius: width * 0.19, isCircular: true)
-                        .overlay(Circle().strokeBorder(accent.opacity(0.85), lineWidth: 2.2))
-                        .overlay(
-                            Circle()
-                                .fill(Color.black.opacity(0.55))
-                                .frame(width: 10, height: 10)
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
-                        )
-                }
+                        Canvas { ctx, size in
+                            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                            let outerR = min(size.width, size.height) * 0.485
+                            let innerR = labelSize * 0.54
+                            let grooveCount = 15
+                            for i in 0..<grooveCount {
+                                let t = CGFloat(i) / CGFloat(max(1, grooveCount - 1))
+                                let r = innerR + (outerR - innerR) * t
+                                let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                                let isAccentGroove = (i == 0 || i == grooveCount - 1 || i % 4 == 0)
+                                let opacity = isAccentGroove ? 0.11 : 0.055
+                                ctx.stroke(
+                                    Path(ellipseIn: rect),
+                                    with: .color(Color.white.opacity(opacity)),
+                                    lineWidth: isAccentGroove ? 0.75 : 0.45
+                                )
+                            }
+                        }
+                    }
+                    .frame(width: discSize, height: discSize)
+                    .drawingGroup()
 
-                VStack(spacing: 2) {
-                    Text("\(companion.shortDisplayName) · 陪听黑胶")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(XiaomanPalette.creamWhite)
-                    if let title = track?.displayTitle, !title.isEmpty {
-                        Text(title)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.74))
-                            .lineLimit(1)
-                            .padding(.horizontal, 18)
+                    // Clean circular portrait medallion (zero center hole over Xiaoman's face)
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.65))
+                            .frame(width: labelSize + 8, height: labelSize + 8)
+
+                        CompanionAvatarView(size: labelSize, cornerRadius: labelSize / 2, isCircular: true)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                XiaomanPalette.creamWhite.opacity(0.85),
+                                                accent.opacity(0.92),
+                                                XiaomanPalette.wheatGold.opacity(0.65),
+                                                accent.opacity(0.80)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 2.0
+                                    )
+                            )
+                            .shadow(color: .black.opacity(0.42), radius: 8, y: 3)
                     }
                 }
+                .rotationEffect(.degrees(angle))
             }
+            .frame(width: discSize, height: discSize)
+            // Stationary dual-lobe studio light sheen across the vinyl grooves (real turntable optics)
+            .overlay {
+                Circle()
+                    .fill(
+                        AngularGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.00),
+                                .init(color: .white.opacity(0.14), location: 0.11),
+                                .init(color: .white.opacity(0.03), location: 0.19),
+                                .init(color: .clear, location: 0.28),
+                                .init(color: .clear, location: 0.50),
+                                .init(color: .white.opacity(0.12), location: 0.61),
+                                .init(color: .white.opacity(0.02), location: 0.69),
+                                .init(color: .clear, location: 0.78),
+                                .init(color: .clear, location: 1.00)
+                            ],
+                            center: .center
+                        )
+                    )
+                    .mask {
+                        ZStack {
+                            Circle()
+                            Circle()
+                                .frame(width: labelSize + 8, height: labelSize + 8)
+                                .blendMode(.destinationOut)
+                        }
+                        .compositingGroup()
+                    }
+                    .allowsHitTesting(false)
+            }
+            // Crisp beveled metallic outer rim
+            .overlay {
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.28),
+                                Color.white.opacity(0.06),
+                                Color.white.opacity(0.18),
+                                Color.white.opacity(0.04)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.50), radius: 26, y: 14)
+            .contentShape(Circle())
+            .onTapGesture {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                isFlipped = true
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("翻转查看 \(companion.shortDisplayName) 陪听纪念卡")
         }
         .frame(width: width, height: width)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(accent.opacity(0.38), lineWidth: 1)
-        )
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 6) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        showOriginalTemporarily = true
-                    }
-                } label: {
-                    Text("原封面")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.42), in: Capsule())
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    showOriginalTemporarily = true
                 }
-                .buttonStyle(.plain)
-
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    isFlipped = true
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(5)
-                        .background(Color.black.opacity(0.42), in: Circle())
-                }
-                .buttonStyle(.plain)
+            } label: {
+                Label("原封面", systemImage: "photo")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.90))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
             }
-            .padding(10)
+            .buttonStyle(.plain)
+            .padding(6)
         }
-        .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
     }
 
     private var keepsakeBackCard: some View {
         let trackCount = track.map { max(1, companion.playCount(for: $0.id)) } ?? 1
         return ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.14, green: 0.11, blue: 0.09),
-                    accent.opacity(0.32),
-                    Color(red: 0.10, green: 0.09, blue: 0.09)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            originalCover()
+                .blur(radius: 28)
+                .scaleEffect(1.12)
+                .overlay(Color.black.opacity(0.58))
+                .overlay(
+                    RadialGradient(
+                        colors: [accent.opacity(0.22), .clear],
+                        center: .topLeading,
+                        startRadius: 10,
+                        endRadius: width * 0.9
+                    )
+                )
 
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
@@ -1984,10 +2126,10 @@ struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
             .padding(18)
         }
         .frame(width: width, height: width)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(accent.opacity(0.55), lineWidth: 1.1)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.9)
         )
         .shadow(color: .black.opacity(0.42), radius: 22, y: 12)
     }

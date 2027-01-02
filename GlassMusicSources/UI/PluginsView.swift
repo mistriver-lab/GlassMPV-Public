@@ -502,7 +502,7 @@ struct PluginsCenterView: View {
                                     .font(.subheadline.weight(.semibold))
                                 Text(ext.manifest.isStandaloneAudioSource ? "纯音源·免登录" : "音源轨道")
                                     .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(Color.contrastOnAccent)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Color.appleMusicPink, in: Capsule())
@@ -814,13 +814,13 @@ struct PluginsCenterView: View {
                     if let tag = entry.tag, !tag.isEmpty {
                         Text(tag)
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(entry.isRecommended ? .black : (entry.isDeprecated ? .orange : .secondary))
+                            .foregroundStyle(entry.isRecommended ? Color.contrastOnAccent : (entry.isDeprecated ? Color.orange : Color.secondary))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(
                                 entry.isRecommended
                                     ? Color.appleMusicPink
-                                    : (entry.isDeprecated ? Color.orange.opacity(0.18) : Color.white.opacity(0.1)),
+                                    : (entry.isDeprecated ? Color.orange.opacity(0.18) : Color.primary.opacity(0.08)),
                                 in: Capsule()
                             )
                     }
@@ -980,7 +980,7 @@ struct PluginsCenterView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white.opacity(0.08))
+                .background(Color.primary.opacity(0.08))
                 .clipShape(Capsule())
             }
             .frame(height: 8)

@@ -302,7 +302,8 @@ struct ArtistDetailView: View {
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 42, height: 42)
-                                    .background(.ultraThinMaterial, in: Circle())
+                                    .background(Color.black.opacity(0.42), in: Circle())
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
                             }
                             .buttonStyle(ScalePressButtonStyle())
 
@@ -435,7 +436,7 @@ struct ArtistDetailView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 7)
-                    .background(isActive ? Color.white.opacity(0.08) : Color.clear)
+                    .background(isActive ? Color.primary.opacity(0.07) : Color.clear)
                     .id(track.id)
                     .contextMenu {
                         TrackMenuButtons(track: track) {

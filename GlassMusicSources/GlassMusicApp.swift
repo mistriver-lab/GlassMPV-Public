@@ -1128,8 +1128,8 @@ private struct LogViewerSheet: View {
         Button(title) { filter = category }
             .font(.caption.bold())
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(filter == category ? Color.white : Color.white.opacity(0.14), in: Capsule())
-            .foregroundStyle(filter == category ? Color.black : Color.white)
+            .background(filter == category ? Color.appleMusicPink : Color.primary.opacity(0.10), in: Capsule())
+            .foregroundStyle(filter == category ? Color.contrastOnAccent : Color.primary)
     }
 
     private func reload() async {
