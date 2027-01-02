@@ -182,10 +182,10 @@ enum LyricsService {
         var score: Double = result.isSynced ? 40.0 : 5.0
 
         if result.hasWordTiming {
-            score += 22.0
+            score += 24.0
         }
         if result.hasTranslation {
-            score += prefersTranslation ? 22.0 : 12.0
+            score += prefersTranslation ? 18.0 : 10.0
         }
         if result.lines.count >= 8 {
             score += 6.0
@@ -1215,9 +1215,19 @@ enum LyricsService {
             var copy = line
             if line.time >= 0,
                let match = translations.min(by: { abs($0.time - line.time) < abs($1.time - line.time) }),
-               abs(match.time - line.time) <= 0.8,
-               match.text != line.text {
-                copy.translation = match.text
+               abs(match.time - line.time) <= 0.8 {
+                let candidateText: String?
+                if let explicitTrans = match.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !explicitTrans.isEmpty {
+                    candidateText = explicitTrans
+                } else if match.text != line.text {
+                    candidateText = match.text
+                } else {
+                    candidateText = nil
+                }
+                if let candidateText, !candidateText.isEmpty, candidateText != line.text {
+                    copy.translation = candidateText
+                }
             }
             return copy
         }
