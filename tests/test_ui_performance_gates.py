@@ -382,6 +382,18 @@ def test_glassmusic_ios26_appearance_no_purple_and_search_fallback_contracts():
     assert "func reportBadCandidateAndSwitch()" in player_src
     assert "lyricsOffsetStorageKey(for track: Track, candidateID: String?)" in player_src
 
+    # 7. Progressive top edge fade, landscape player non-clipping, dark chrome & lyrics auto-rematch contracts
+    fp_src = (gm / "UI" / "FullPlayerView.swift").read_text(encoding="utf-8")
+    assert (gm / "UI" / "ProgressiveEdgeSystem.swift").is_file()
+    assert not (gm / "UI" / "BrowseView.swift").exists(), "Dead BrowseView.swift should stay removed"
+    assert ".preferredColorScheme(.dark)" in fp_src
+    assert "landscapeLayoutMetrics(" in fp_src
+    assert "selectBestAndEnrich(" in lyrics_svc_src
+    assert "scheduleRealDurationLyricsAutoRematch(" in player_src
+    assert "CompanionCoverParticipationLayer" in (gm / "UI" / "XiaomanCompanion.swift").read_text(encoding="utf-8")
+    assert "glassReadProgressiveTopEdgeFade(" in (ROOT / "GlassReadSources" / "UI" / "GlassReadDesignSystem.swift").read_text(encoding="utf-8")
+    assert (ROOT / "Sources" / "UI" / "GlassMPVProgressiveEdge.swift").is_file()
+
 
 
 

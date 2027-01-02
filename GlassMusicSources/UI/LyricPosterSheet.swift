@@ -7,10 +7,12 @@ struct LyricPosterSheet: View {
     let track: Track
     let lines: [LyricLine]
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var companion = XiaomanCompanionStore.shared
 
     @State private var selectedIndices: Set<Int> = []
     @State private var coverImage: UIImage?
     @State private var renderedPoster: UIImage?
+    @State private var includeCompanionStamp: Bool = XiaomanCompanionStore.shared.companionModeEnabled
 
     private var selectedLines: [LyricLine] {
         lines.filter { selectedIndices.contains($0.index) }.sorted { $0.index < $1.index }
@@ -24,6 +26,18 @@ struct LyricPosterSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .shadow(color: .black.opacity(0.28), radius: 18, y: 10)
                     .padding(.top, 8)
+
+                if companion.companionModeEnabled {
+                    Toggle(isOn: $includeCompanionStamp) {
+                        HStack(spacing: 8) {
+                            CompanionAvatarView(size: 22, cornerRadius: 11, isCircular: true)
+                            Text("附带 \(companion.shortDisplayName) 陪听印章")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .toggleStyle(MonochromeSwitchToggleStyle(activeTint: companion.themeAccentColor))
+                    .padding(.horizontal, 20)
+                }
 
                 if lines.isEmpty {
                     Text("当前歌曲暂无歌词，可生成封面卡片分享")
@@ -87,6 +101,9 @@ struct LyricPosterSheet: View {
                 renderPosterImage()
             }
             .onChange(of: selectedIndices) { _, _ in
+                renderPosterImage()
+            }
+            .onChange(of: includeCompanionStamp) { _, _ in
                 renderPosterImage()
             }
         }
@@ -175,6 +192,18 @@ struct LyricPosterSheet: View {
                     Text("GlassMusic")
                         .font(.caption.weight(.semibold))
                     Spacer()
+                    if includeCompanionStamp && companion.companionModeEnabled {
+                        HStack(spacing: 5) {
+                            CompanionAvatarView(size: 18, cornerRadius: 9, isCircular: true)
+                                .overlay(Circle().strokeBorder(companion.themeAccentColor, lineWidth: 1))
+                            Text("\(companion.shortDisplayName) 陪听")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.86))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(companion.themeAccentColor.opacity(0.22), in: Capsule())
+                    }
                 }
                 .foregroundStyle(.white.opacity(0.55))
             }

@@ -13,31 +13,13 @@ import UIKit
 // • Soft top & bottom gradient fade mask melting lyrics into the backdrop
 // • Clean Apple Music bottom transport bar + active Lyrics / AirPlay / Queue bar
 
-struct LyricsView: View {
-    @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var library: LibraryStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        AppleMusicLyricsContent(
-            onCloseLyrics: { dismiss() },
-            onShowQueue: {},
-            showsQueueButton: false
-        )
-        .background {
-            AmbientArtworkBackground(
-                url: player.currentTrack?.artworkURL,
-                isPlaying: player.isPlaying
-            )
-        }
-    }
-}
-
 struct AppleMusicLyricsContent: View {
     let onCloseLyrics: () -> Void
     let onShowQueue: () -> Void
     var showsQueueButton: Bool = true
     var showsBottomModeBar: Bool = true
+    var isLandscapeSplit: Bool = false
+    var isCompactLandscape: Bool = false
     var onBottomControlsVisibilityChanged: ((Bool) -> Void)? = nil
     var onCollapsePlayer: (() -> Void)? = nil
     var onHeaderDragChanged: ((CGFloat) -> Void)? = nil
@@ -70,62 +52,30 @@ struct AppleMusicLyricsContent: View {
     @State private var transportAutoHideTask: Task<Void, Never>?
 
     private var showsBottomControls: Bool {
-        !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
+        !isLandscapeSplit && !isImmersiveFullscreen && (!isTransportAutoHidden || isDraggingProgress || voiceOverEnabled)
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
-                if !isImmersiveFullscreen {
+                if !isImmersiveFullscreen && !isLandscapeSplit {
                     VStack(spacing: 0) {
                         headerBar
                             .padding(.top, 10)
                         if player.lyricsSyncReport.isSuspicious,
                            let reason = player.lyricsSyncReport.reason,
                            dismissedSyncTrackID != player.currentTrack?.id {
-                            HStack(spacing: 6) {
-                                Button {
-                                    showSearchSheet = true
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "waveform.badge.exclamationmark")
-                                            .font(.caption2.bold())
-                                        Text(reason)
-                                            .font(.caption2.weight(.medium))
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        Text("切换")
-                                            .font(.caption2.bold())
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                        dismissedSyncTrackID = player.currentTrack?.id
-                                    }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .padding(4)
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("忽略歌词同步提示")
-                            }
-                            .foregroundStyle(Color.orange)
-                            .padding(.leading, 12)
-                            .padding(.trailing, 8)
-                            .padding(.vertical, 6)
-                            .background(Color.orange.opacity(0.14), in: Capsule())
-                            .padding(.horizontal, 22)
-                            .padding(.bottom, 8)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            lyricsSyncWarningBanner(reason: reason)
                         }
                     }
                     .contentShape(Rectangle())
                     .transition(.move(edge: .top).combined(with: .opacity))
+                } else if isLandscapeSplit,
+                          player.lyricsSyncReport.isSuspicious,
+                          let reason = player.lyricsSyncReport.reason,
+                          dismissedSyncTrackID != player.currentTrack?.id {
+                    lyricsSyncWarningBanner(reason: reason)
+                        .padding(.top, 4)
                 }
                 if player.lyricLines.isEmpty {
                     emptyState
@@ -164,6 +114,16 @@ struct AppleMusicLyricsContent: View {
                     bottomTransportSection
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+            }
+
+            if isLandscapeSplit && !isImmersiveFullscreen {
+                HStack {
+                    Spacer()
+                    lyricsOptionsMenuButton
+                }
+                .padding(.top, 4)
+                .padding(.trailing, 4)
+                .zIndex(5)
             }
 
             if isImmersiveFullscreen {
@@ -350,103 +310,187 @@ struct AppleMusicLyricsContent: View {
             }
             Spacer(minLength: 8)
 
-            if let track = player.currentTrack {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    let wasLiked = library.isLiked(track)
-                    library.toggleLike(track)
-                    GlassToastCenter.shared.show(
-                        icon: wasLiked ? "heart.slash.fill" : "heart.fill",
-                        title: wasLiked ? "已取消喜欢" : "已添加到喜欢",
-                        subtitle: track.displayTitle
-                    )
-                } label: {
-                    Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.92))
-                        .frame(width: 34, height: 34)
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-            }
+            // Streamlined Apple Music iOS 26 2-button glass pair: Favorite (♡) + More (···).
+            // Fullscreen immersive lyrics lives inside the More menu + double-tap / pinch gestures.
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if let track = player.currentTrack {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            let wasLiked = library.isLiked(track)
+                            library.toggleLike(track)
+                            GlassToastCenter.shared.show(
+                                icon: wasLiked ? "heart.slash.fill" : "heart.fill",
+                                title: wasLiked ? "已取消喜欢" : "已添加到喜欢",
+                                subtitle: track.displayTitle
+                            )
+                        } label: {
+                            Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.92))
+                                .frame(width: 32, height: 32)
+                                .symbolEffect(.bounce, value: library.isLiked(track))
+                        }
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel(library.isLiked(track) ? "取消喜欢" : "喜欢歌曲")
+                    }
 
+                    lyricsOptionsMenuButton
+                }
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 12)
+    }
+
+    private var lyricsOptionsMenuButton: some View {
+        Menu {
+            if player.lyricsHasTranslation {
+                Button {
+                    showTranslation.toggle()
+                } label: {
+                    Label(showTranslation ? "隐藏翻译歌词" : "显示翻译歌词", systemImage: "translate")
+                }
+            }
+            Menu("时间轴微调（当前 \(String(format: "%+.1fs", player.lyricsOffset))）") {
+                if let recommended = player.lyricsSyncReport.recommendedAutoOffset {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        player.applyRecommendedLyricsOffset(recommended)
+                    } label: {
+                        Label(
+                            String(format: "智能对齐推荐偏移 (%+.1fs)", recommended),
+                            systemImage: "wand.and.stars"
+                        )
+                    }
+                    Divider()
+                }
+                Button("提前 1.0 秒 (−1.0s)") { player.adjustLyricsOffset(by: -1.0) }
+                Button("提前 0.5 秒 (−0.5s)") { player.adjustLyricsOffset(by: -0.5) }
+                Button("提前 0.2 秒 (−0.2s)") { player.adjustLyricsOffset(by: -0.2) }
+                Button("延后 0.2 秒 (+0.2s)") { player.adjustLyricsOffset(by: 0.2) }
+                Button("延后 0.5 秒 (+0.5s)") { player.adjustLyricsOffset(by: 0.5) }
+                Button("延后 1.0 秒 (+1.0s)") { player.adjustLyricsOffset(by: 1.0) }
+                if player.lyricsOffset != 0 {
+                    Divider()
+                    Button("重置为 0.0s") { player.adjustLyricsOffset(by: -player.lyricsOffset) }
+                }
+            }
             Button {
-                setImmersiveFullscreen(!isImmersiveFullscreen)
+                showSearchSheet = true
             } label: {
-                Image(systemName: isImmersiveFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .frame(width: 34, height: 34)
+                Label("搜索替换歌词", systemImage: "magnifyingglass")
             }
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("全屏沉浸歌词")
-
-            Menu {
-                if player.lyricsHasTranslation {
-                    Button {
-                        showTranslation.toggle()
-                    } label: {
-                        Label(showTranslation ? "隐藏翻译歌词" : "显示翻译歌词", systemImage: "translate")
-                    }
-                }
+            Divider()
+            if !isLandscapeSplit {
                 Button {
-                    enableWordGlow.toggle()
+                    setImmersiveFullscreen(!isImmersiveFullscreen)
                 } label: {
-                    Label(enableWordGlow ? "关闭逐字流光" : "开启逐字流光", systemImage: "sparkles")
+                    Label(
+                        isImmersiveFullscreen ? "退出全屏歌词" : "全屏沉浸歌词",
+                        systemImage: isImmersiveFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    )
                 }
+            }
+            Button {
+                enableWordGlow.toggle()
+            } label: {
+                Label(enableWordGlow ? "关闭逐字流光" : "开启逐字流光", systemImage: "sparkles")
+            }
+            Button {
+                useLargeFont.toggle()
+            } label: {
+                Label(useLargeFont ? "切换标准字号" : "切换大号歌词", systemImage: "textformat.size")
+            }
+            if !player.lyricLines.isEmpty {
                 Button {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                        isImmersiveFullscreen.toggle()
-                    }
+                    let text = player.lyricLines.map { line in
+                        if showTranslation, let trans = line.translation, !trans.isEmpty {
+                            return "\(line.text)\n\(trans)"
+                        }
+                        return line.text
+                    }.joined(separator: "\n")
+                    UIPasteboard.general.string = text
                 } label: {
-                    Label(isImmersiveFullscreen ? "退出全屏歌词" : "全屏沉浸歌词", systemImage: isImmersiveFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    Label("复制全部歌词", systemImage: "doc.on.doc")
                 }
-                Button {
-                    useLargeFont.toggle()
-                } label: {
-                    Label(useLargeFont ? "切换标准字号" : "切换大号歌词", systemImage: "textformat.size")
-                }
-                if !player.lyricLines.isEmpty {
-                    Button {
-                        let text = player.lyricLines.map { line in
-                            if showTranslation, let trans = line.translation, !trans.isEmpty {
-                                return "\(line.text)\n\(trans)"
-                            }
-                            return line.text
-                        }.joined(separator: "\n")
-                        UIPasteboard.general.string = text
-                    } label: {
-                        Label("复制全部歌词", systemImage: "doc.on.doc")
-                    }
-                }
-                Button {
-                    showSearchSheet = true
-                } label: {
-                    Label("搜索替换歌词", systemImage: "magnifyingglass")
-                }
-                Menu("时间轴微调（当前 \(String(format: "%+.1fs", player.lyricsOffset))）") {
-                    Button("提前 0.5 秒 (−0.5s)") { player.adjustLyricsOffset(by: -0.5) }
-                    Button("延后 0.5 秒 (+0.5s)") { player.adjustLyricsOffset(by: 0.5) }
-                    if player.lyricsOffset != 0 {
-                        Button("重置为 0.0s") { player.adjustLyricsOffset(by: -player.lyricsOffset) }
-                    }
-                }
-                if !player.lyricsSourceName.isEmpty {
-                    Label("来源：\(player.lyricsSourceName)", systemImage: "info.circle")
-                }
+            }
+            if !player.lyricsSourceName.isEmpty {
+                Label("来源：\(player.lyricsSourceName)", systemImage: "info.circle")
+            }
+            if !isLandscapeSplit {
                 Divider()
                 Button(action: onCloseLyrics) {
                     Label("返回专辑封面", systemImage: "photo")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 34, height: 34)
             }
-            .glassEffect(.regular.interactive(), in: .circle)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.92))
+                .frame(width: 32, height: 32)
         }
-        .padding(.horizontal, 22)
-        .padding(.bottom, 12)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("更多歌词选项")
+    }
+
+    private func lyricsSyncWarningBanner(reason: String) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                showSearchSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.badge.exclamationmark")
+                        .font(.caption2.bold())
+                    Text(reason)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("切换")
+                        .font(.caption2.bold())
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let recommended = player.lyricsSyncReport.recommendedAutoOffset {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.applyRecommendedLyricsOffset(recommended)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        dismissedSyncTrackID = player.currentTrack?.id
+                    }
+                } label: {
+                    Text(String(format: "对齐 %+.1fs", recommended))
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.24), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    dismissedSyncTrackID = player.currentTrack?.id
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(4)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("忽略歌词同步提示")
+        }
+        .foregroundStyle(Color.orange)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.14), in: Capsule())
+        .padding(.horizontal, isLandscapeSplit ? 10 : 22)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: - Empty state
@@ -511,7 +555,8 @@ struct AppleMusicLyricsContent: View {
                             isUserScrolling: isUserScrolling,
                             showTranslation: showTranslation,
                             enableWordGlow: enableWordGlow,
-                            useLargeFont: useLargeFont || isImmersiveFullscreen
+                            useLargeFont: useLargeFont || isImmersiveFullscreen,
+                            compactLandscape: isCompactLandscape
                         )
                         .equatable()
                         .id(line.index)
@@ -595,17 +640,9 @@ struct AppleMusicLyricsContent: View {
             // never intercept taps on the bottom transport bar (Coda AppleMusicLyricsColumn parity).
             .contentShape(Rectangle())
             .clipped()
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.10),
-                        .init(color: .black, location: 0.82),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+            .progressiveVerticalScrollMask(
+                topFraction: isLandscapeSplit ? 0.14 : 0.11,
+                bottomFraction: isLandscapeSplit ? 0.18 : 0.18
             )
             .onChange(of: activeLineIndex) { _, newValue in
                 guard !isUserScrolling, let newValue else { return }
@@ -785,6 +822,7 @@ struct AppleMusicLyricRow: View, Equatable {
     let showTranslation: Bool
     let enableWordGlow: Bool
     let useLargeFont: Bool
+    var compactLandscape: Bool = false
 
     nonisolated static func == (lhs: AppleMusicLyricRow, rhs: AppleMusicLyricRow) -> Bool {
         lhs.line.id == rhs.line.id
@@ -803,14 +841,21 @@ struct AppleMusicLyricRow: View, Equatable {
             && lhs.showTranslation == rhs.showTranslation
             && lhs.enableWordGlow == rhs.enableWordGlow
             && lhs.useLargeFont == rhs.useLargeFont
+            && lhs.compactLandscape == rhs.compactLandscape
     }
 
     private var mainFontSize: CGFloat {
-        useLargeFont ? 35 : 30
+        if compactLandscape {
+            return useLargeFont ? 27 : 23
+        }
+        return useLargeFont ? 35 : 30
     }
 
     private var translationFontSize: CGFloat {
-        useLargeFont ? 21 : 18
+        if compactLandscape {
+            return useLargeFont ? 16 : 14
+        }
+        return useLargeFont ? 21 : 18
     }
 
     /// Only engages syllable-by-syllable karaoke wiping when true per-word timestamps (AMLL-TTML / YRC / QRC)

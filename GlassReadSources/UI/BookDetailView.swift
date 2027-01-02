@@ -24,6 +24,7 @@ public struct BookDetailView: View {
             .padding(18)
         }
         .background(GlassReadPalette.pageBackground)
+        .glassReadProgressiveTopEdgeFade()
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {

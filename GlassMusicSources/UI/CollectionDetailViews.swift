@@ -140,7 +140,11 @@ struct AppleMusicAlbumDetailView: View {
             }
         }
         .environment(\.colorScheme, palette.isDark ? .dark : .light)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .progressiveTopEdgeFade(
+            .immersive(palette.backgroundColor, isDark: palette.isDark),
+            extraTail: 20,
+            isImmersiveHero: true
+        )
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -858,7 +862,11 @@ struct AppleMusicPlaylistDetailView: View {
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .progressiveTopEdgeFade(
+            .immersive(dominantColor, isDark: true),
+            extraTail: 20,
+            isImmersiveHero: true
+        )
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -1092,7 +1100,11 @@ struct AppleMusicGenreDetailView: View {
         }
         .navigationTitle(category.title)
         .ignoresSafeArea(edges: .top)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .progressiveTopEdgeFade(
+            .immersive(category.colors.first ?? .black, isDark: true),
+            extraTail: 20,
+            isImmersiveHero: true
+        )
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
@@ -1579,7 +1591,11 @@ struct SpotifyPlaylistDetailView: View {
         .ignoresSafeArea(edges: .top)
         .overlay(alignment: .bottomTrailing) { LocateNowPlayingButton(tracks: visibleTracks, proxy: scrollProxy) }
         }
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .progressiveTopEdgeFade(
+            .immersive(dominantColor, isDark: true),
+            extraTail: 20,
+            isImmersiveHero: true
+        )
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await Task { @MainActor in

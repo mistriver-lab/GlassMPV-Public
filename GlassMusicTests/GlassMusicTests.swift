@@ -1882,6 +1882,34 @@ final class GlassMusicTests: XCTestCase {
             FullPlayerView.resolvedCanvasSize(geometrySize: full, fallbackBounds: fallback),
             full
         )
+
+        // Compact iPhone landscape (height 393 < 440) must NOT be forced back to 844pt tall!
+        let phoneLandscape = CGSize(width: 852, height: 393)
+        XCTAssertEqual(
+            FullPlayerView.resolvedCanvasSize(geometrySize: phoneLandscape, fallbackBounds: phoneLandscape),
+            phoneLandscape
+        )
+
+        let compactMetrics = FullPlayerView.landscapeLayoutMetrics(
+            for: phoneLandscape,
+            safeTop: 0,
+            safeBottom: 21,
+            safeLeading: 59,
+            safeTrailing: 59
+        )
+        XCTAssertTrue(compactMetrics.isCompactHeight)
+        XCTAssertLessThanOrEqual(compactMetrics.artworkSize, 120)
+
+        let ipadLandscape = CGSize(width: 1194, height: 834)
+        let ipadMetrics = FullPlayerView.landscapeLayoutMetrics(
+            for: ipadLandscape,
+            safeTop: 24,
+            safeBottom: 20,
+            safeLeading: 0,
+            safeTrailing: 0
+        )
+        XCTAssertFalse(ipadMetrics.isCompactHeight)
+        XCTAssertGreaterThanOrEqual(ipadMetrics.artworkSize, 160)
     }
 
     func testLyricsDepthOfFieldBlurRadiusMatchesAppleMusicCurve() {

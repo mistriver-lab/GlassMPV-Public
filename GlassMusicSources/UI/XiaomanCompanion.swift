@@ -64,6 +64,68 @@ enum XiaomanCelebration: Equatable, Identifiable, Sendable {
     }
 }
 
+enum CompanionCoverStyle: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case stickerAndFlip
+    case vinylCoverReplace
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return String(localized: "仅顶栏徽章")
+        case .stickerAndFlip: return String(localized: "贴纸角标 + 翻转纪念卡")
+        case .vinylCoverReplace: return String(localized: "黑胶合拍替换封面")
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .off: return String(localized: "仅徽章")
+        case .stickerAndFlip: return String(localized: "贴纸+翻卡")
+        case .vinylCoverReplace: return String(localized: "黑胶封面")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .off: return String(localized: "保持纯原版专辑封面，仅在播放页顶部显示节拍头像")
+        case .stickerAndFlip: return String(localized: "封面右下角出现拍立得贴纸，轻点互动、翻面查看陪听纪念卡")
+        case .vinylCoverReplace: return String(localized: "用小满或你的自定义照片化身黑胶圆标封面，原封面化作背景流光")
+        }
+    }
+}
+
+enum CompanionAccentTheme: String, CaseIterable, Identifiable, Sendable {
+    case caramel
+    case sakura
+    case mint
+    case sky
+    case violet
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .caramel: return String(localized: "焦糖奶油")
+        case .sakura: return String(localized: "樱花浅粉")
+        case .mint: return String(localized: "海盐薄荷")
+        case .sky: return String(localized: "晴空蔚蓝")
+        case .violet: return String(localized: "星夜紫韵")
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .caramel: return XiaomanPalette.caramelEar
+        case .sakura: return Color(red: 0.94, green: 0.45, blue: 0.62)
+        case .mint: return Color(red: 0.24, green: 0.74, blue: 0.64)
+        case .sky: return Color(red: 0.29, green: 0.63, blue: 0.95)
+        case .violet: return Color(red: 0.62, green: 0.48, blue: 0.92)
+        }
+    }
+}
+
 struct XiaomanMilestoneCountdown: Equatable, Sendable {
     let label: String
     let valueText: String
@@ -78,10 +140,16 @@ final class XiaomanCompanionStore: ObservableObject {
     nonisolated static let companionModeEnabledKey = "Xiaoman.companionModeEnabled"
     nonisolated static let badgeEnabledKey = "Xiaoman.companionBadgeEnabled"
     nonisolated static let easterEggsEnabledKey = "Xiaoman.easterEggsEnabled"
+    nonisolated static let coverStyleKey = "Xiaoman.coverStyle"
+    nonisolated static let accentThemeKey = "Xiaoman.accentTheme"
     nonisolated static let anniversaryDayKey = "Xiaoman.marchAnniversaryDay"
     nonisolated static let customNameKey = "Xiaoman.customName"
     nonisolated static let customNoteKey = "Xiaoman.customNote"
     nonisolated static let dismissedCelebrationKey = "Xiaoman.lastDismissedCelebrationKey"
+    nonisolated static let totalTracksKey = "Xiaoman.coListenTotalTracks"
+    nonisolated static let trackCountsKey = "Xiaoman.coListenTrackCounts"
+    nonisolated static let streakDaysKey = "Xiaoman.coListenStreakDays"
+    nonisolated static let lastListenDayKey = "Xiaoman.coListenLastDay"
 
     /// Master switch: defaults to `false` so other users get a clean universal music player out of the box.
     @Published var companionModeEnabled: Bool {
@@ -94,6 +162,14 @@ final class XiaomanCompanionStore: ObservableObject {
 
     @Published var easterEggsEnabled: Bool {
         didSet { UserDefaults.standard.set(easterEggsEnabled, forKey: Self.easterEggsEnabledKey) }
+    }
+
+    @Published var coverStyle: CompanionCoverStyle {
+        didSet { UserDefaults.standard.set(coverStyle.rawValue, forKey: Self.coverStyleKey) }
+    }
+
+    @Published var accentTheme: CompanionAccentTheme {
+        didSet { UserDefaults.standard.set(accentTheme.rawValue, forKey: Self.accentThemeKey) }
     }
 
     /// 0 = whole March birthday month; 1...31 = user-chosen March celebration day.
@@ -111,6 +187,9 @@ final class XiaomanCompanionStore: ObservableObject {
 
     @Published private(set) var customAvatarImage: UIImage?
     @Published var activeCelebrationSheet: XiaomanCelebration?
+    @Published private(set) var totalTracksListenedTogether: Int
+    @Published private(set) var streakDays: Int
+    @Published private(set) var trackPlayCounts: [String: Int]
 
     private init() {
         let defaults = UserDefaults.standard
@@ -129,14 +208,124 @@ final class XiaomanCompanionStore: ObservableObject {
         } else {
             self.easterEggsEnabled = defaults.bool(forKey: Self.easterEggsEnabledKey)
         }
+        let savedCover = defaults.string(forKey: Self.coverStyleKey).flatMap(CompanionCoverStyle.init(rawValue:))
+        self.coverStyle = savedCover ?? .stickerAndFlip
+        let savedTheme = defaults.string(forKey: Self.accentThemeKey).flatMap(CompanionAccentTheme.init(rawValue:))
+        self.accentTheme = savedTheme ?? .caramel
         self.marchAnniversaryDay = defaults.integer(forKey: Self.anniversaryDayKey)
         self.customName = defaults.string(forKey: Self.customNameKey) ?? ""
         self.customNote = defaults.string(forKey: Self.customNoteKey) ?? ""
         self.customAvatarImage = Self.loadStoredAvatarImage()
+        self.totalTracksListenedTogether = defaults.integer(forKey: Self.totalTracksKey)
+        self.streakDays = defaults.integer(forKey: Self.streakDaysKey)
+        self.trackPlayCounts = (defaults.dictionary(forKey: Self.trackCountsKey) as? [String: Int]) ?? [:]
     }
 
     var isPlayerBadgeActive: Bool {
         companionModeEnabled && companionBadgeEnabled
+    }
+
+    var isCoverParticipationActive: Bool {
+        companionModeEnabled && coverStyle != .off
+    }
+
+    var themeAccentColor: Color {
+        accentTheme.color
+    }
+
+    func playCount(for trackID: String) -> Int {
+        trackPlayCounts[trackID] ?? 0
+    }
+
+    /// Pure milestone & whisper generator for co-listening participation.
+    nonisolated static func milestoneMessage(
+        shortName: String,
+        trackTitle: String,
+        totalCount: Int,
+        trackCount: Int,
+        hour: Int
+    ) -> String? {
+        if totalCount == 1 {
+            return "\(shortName) 开始陪你听第一首歌啦 ♪"
+        }
+        if [10, 50, 100, 200, 500].contains(totalCount) {
+            return "已和 \(shortName) 一起听完第 \(totalCount) 首歌"
+        }
+        if trackCount == 3 || trackCount == 10 {
+            return "「\(trackTitle)」已和 \(shortName) 共听第 \(trackCount) 遍啦"
+        }
+        if (0...4).contains(hour) && totalCount % 5 == 0 {
+            return "夜深啦，\(shortName) 陪你听完这首早点休息呀"
+        }
+        return nil
+    }
+
+    @discardableResult
+    func recordTrackStarted(_ track: Track, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard companionModeEnabled else { return nil }
+        let defaults = UserDefaults.standard
+        totalTracksListenedTogether += 1
+        defaults.set(totalTracksListenedTogether, forKey: Self.totalTracksKey)
+
+        let nextTrackCount = (trackPlayCounts[track.id] ?? 0) + 1
+        trackPlayCounts[track.id] = nextTrackCount
+        if trackPlayCounts.count > 320 {
+            trackPlayCounts = Dictionary(uniqueKeysWithValues: Array(trackPlayCounts.suffix(240)))
+        }
+        defaults.set(trackPlayCounts, forKey: Self.trackCountsKey)
+
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.dateFormat = "yyyy-MM-dd"
+        let todayKey = formatter.string(from: now)
+        let lastDay = defaults.string(forKey: Self.lastListenDayKey)
+        if lastDay != todayKey {
+            if let lastDay,
+               let prevDate = formatter.date(from: lastDay),
+               let days = calendar.dateComponents([.day], from: prevDate, to: calendar.startOfDay(for: now)).day,
+               days == 1 {
+                streakDays = max(1, streakDays + 1)
+            } else {
+                streakDays = max(1, streakDays == 0 ? 1 : 1)
+            }
+            defaults.set(streakDays, forKey: Self.streakDaysKey)
+            defaults.set(todayKey, forKey: Self.lastListenDayKey)
+        }
+
+        let hour = calendar.component(.hour, from: now)
+        return Self.milestoneMessage(
+            shortName: shortDisplayName,
+            trackTitle: track.displayTitle,
+            totalCount: totalTracksListenedTogether,
+            trackCount: nextTrackCount,
+            hour: hour
+        )
+    }
+
+    func interactiveWhisper(for track: Track?, hour: Int = Calendar.current.component(.hour, from: Date())) -> String {
+        let name = shortDisplayName
+        if let track {
+            let count = playCount(for: track.id)
+            if count >= 2 {
+                return "「\(track.displayTitle)」我们已一起听第 \(count) 遍啦 ♪"
+            }
+        }
+        if (0...4).contains(hour) {
+            return "深夜陪你听歌，\(name) 提醒你早点休息 🌙"
+        }
+        if !hasCustomProfile {
+            return "\(name) 摇着焦糖小耳朵陪你听这首歌 🐾"
+        }
+        return "\(name) 正在专心陪你听歌 · 点击可翻面看纪念卡"
+    }
+
+    func activateCustomCompanionIfNeeded() {
+        if !companionModeEnabled {
+            companionModeEnabled = true
+        }
+        if coverStyle == .off {
+            coverStyle = .stickerAndFlip
+        }
     }
 
     var isEasterEggActive: Bool {
@@ -191,6 +380,7 @@ final class XiaomanCompanionStore: ObservableObject {
             )
             try jpeg.write(to: url, options: .atomic)
             customAvatarImage = square
+            activateCustomCompanionIfNeeded()
             return true
         } catch {
             return false
@@ -595,6 +785,7 @@ struct XiaomanProfileCardSheet: View {
                 }
                 .scrollIndicators(.visible)
             }
+            .progressiveTopEdgeFade(.groupedBackground)
             .navigationTitle(companion.hasCustomProfile ? companion.shortDisplayName : String(localized: "陪听名片"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -903,6 +1094,110 @@ struct XiaomanProfileCardSheet: View {
             if companion.companionModeEnabled {
                 ProfileRowDivider()
 
+                // Cover Participation Style Picker (Sticker+Flip / Vinyl Cover Replace / Badge Only)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("专辑封面参与模式")
+                            .font(.body)
+                        Spacer()
+                        Text(companion.coverStyle.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(companion.themeAccentColor)
+                    }
+                    Picker("专辑封面参与模式", selection: $companion.coverStyle) {
+                        ForEach(CompanionCoverStyle.allCases) { style in
+                            Text(style.shortLabel).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(companion.coverStyle.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                ProfileRowDivider()
+
+                // Universal third-party custom photo & theme quick entry
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("换成我的照片 / 宠物 / 搭子")
+                                .font(.body)
+                            Text("上传任意照片，贴纸、黑胶封面、红心彩蛋与海报印章将全部同步替换")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            Label(companion.customAvatarImage == nil ? "上传照片" : "更换照片", systemImage: "photo.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(companion.themeAccentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(companion.themeAccentColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("专属氛围色")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        ForEach(CompanionAccentTheme.allCases) { theme in
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    companion.accentTheme = theme
+                                }
+                            } label: {
+                                Circle()
+                                    .fill(theme.color)
+                                    .frame(width: 22, height: 22)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                companion.accentTheme == theme ? Color.primary : Color.clear,
+                                                lineWidth: 2
+                                            )
+                                            .padding(-3)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(theme.title)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                ProfileRowDivider()
+
+                // Co-listening milestone stats bar
+                HStack(spacing: 10) {
+                    ProfileMetricChip(
+                        label: "一起听过",
+                        value: "\(companion.totalTracksListenedTogether) 首",
+                        tint: companion.themeAccentColor
+                    )
+                    ProfileMetricChip(
+                        label: "连续陪伴",
+                        value: "\(max(companion.streakDays, companion.totalTracksListenedTogether > 0 ? 1 : 0)) 天",
+                        tint: companion.themeAccentColor
+                    )
+                    ProfileMetricChip(
+                        label: "封面玩法",
+                        value: companion.coverStyle.shortLabel,
+                        tint: companion.themeAccentColor
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+
+                ProfileRowDivider()
+
                 Toggle(isOn: $companion.companionBadgeEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("播放页节拍陪听徽章")
@@ -912,7 +1207,7 @@ struct XiaomanProfileCardSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .toggleStyle(MonochromeSwitchToggleStyle(activeTint: XiaomanPalette.caramelEar))
+                .toggleStyle(MonochromeSwitchToggleStyle(activeTint: companion.themeAccentColor))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
 
@@ -920,14 +1215,14 @@ struct XiaomanProfileCardSheet: View {
 
                 Toggle(isOn: $companion.easterEggsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("节日祝福与晚安彩蛋")
+                        Text("节日祝福、红心彩蛋与共听里程碑")
                             .font(.body)
-                        Text("三月生日月、5 月 21 日小满节气及睡眠定时晚安提示")
+                        Text("三月生日月、5 月 21 日小满节气、点赞微粒子及深夜陪伴轻提示")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .toggleStyle(MonochromeSwitchToggleStyle(activeTint: XiaomanPalette.caramelEar))
+                .toggleStyle(MonochromeSwitchToggleStyle(activeTint: companion.themeAccentColor))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
@@ -1372,3 +1667,415 @@ struct XiaomanCelebrationSheet: View {
             .background(Color.black)
     }
 }
+
+// MARK: - Interactive Cover Participation (Polaroid Corner Sticker + 3D Flip Keepsake + Vinyl Cover Replace)
+
+struct CompanionCoverParticipationLayer<OriginalCover: View>: View {
+    let track: Track?
+    let width: CGFloat
+    let isPlaying: Bool
+    let activeLyricText: String?
+    let isCompactLayout: Bool
+    let onOpenCompanionSheet: () -> Void
+    @ViewBuilder let originalCover: () -> OriginalCover
+
+    @ObservedObject private var companion = XiaomanCompanionStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var isFlipped = false
+    @State private var whisperText: String?
+    @State private var whisperDismissTask: Task<Void, Never>?
+    @State private var stickerBouncing = false
+    @State private var showOriginalTemporarily = false
+
+    private var accent: Color { companion.themeAccentColor }
+
+    var body: some View {
+        Group {
+            if !companion.isCoverParticipationActive || isCompactLayout {
+                originalCover()
+                    .overlay(alignment: .bottomTrailing) {
+                        if companion.isCoverParticipationActive && isCompactLayout {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpenCompanionSheet()
+                            } label: {
+                                CompanionAvatarView(size: 26, cornerRadius: 13, isCircular: true)
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.88), lineWidth: 1.6))
+                                    .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(6)
+                        }
+                    }
+            } else {
+                ZStack {
+                    // Front Side (either Original + Polaroid Sticker, or Vinyl Co-Listening Cover)
+                    Group {
+                        if companion.coverStyle == .vinylCoverReplace && !showOriginalTemporarily {
+                            vinylReplaceFrontCard
+                        } else {
+                            stickerFrontCard
+                        }
+                    }
+                    .opacity(isFlipped ? 0 : 1)
+                    .allowsHitTesting(!isFlipped)
+
+                    // Back Side: 3D Flip Co-Listening Keepsake Card
+                    keepsakeBackCard
+                        .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
+                        .opacity(isFlipped ? 1 : 0)
+                        .allowsHitTesting(isFlipped)
+                }
+                .rotation3DEffect(
+                    .degrees(isFlipped ? 180 : 0),
+                    axis: (x: 0, y: 1, z: 0),
+                    perspective: 0.65
+                )
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.56, dampingFraction: 0.80), value: isFlipped)
+                .overlay(alignment: .top) {
+                    if let whisperText, !isFlipped {
+                        HStack(spacing: 6) {
+                            Image(systemName: "pawprint.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(accent)
+                            Text(whisperText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(accent.opacity(0.45), lineWidth: 0.8))
+                        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .onChange(of: track?.id) { _, _ in
+                    isFlipped = false
+                    showOriginalTemporarily = false
+                    whisperText = nil
+                }
+                .onDisappear {
+                    whisperDismissTask?.cancel()
+                }
+            }
+        }
+    }
+
+    private var stickerFrontCard: some View {
+        originalCover()
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    handleStickerTap()
+                } label: {
+                    let stickerSide = min(max(width * 0.19, 44), 60)
+                    VStack(spacing: 2) {
+                        CompanionAvatarView(size: stickerSide, cornerRadius: 8, isCircular: false)
+                        Text(companion.shortDisplayName)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Color.black.opacity(0.74))
+                            .lineLimit(1)
+                            .frame(maxWidth: stickerSide)
+                    }
+                    .padding(4)
+                    .padding(.bottom, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(XiaomanPalette.creamWhite.opacity(0.96))
+                            .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(accent.opacity(0.50), lineWidth: 1)
+                    )
+                    .rotationEffect(.degrees(stickerBouncing ? -10 : -5))
+                    .scaleEffect(stickerBouncing ? 1.09 : (isPlaying ? 1.02 : 0.98))
+                    .animation(.spring(response: 0.30, dampingFraction: 0.58), value: stickerBouncing)
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+                .accessibilityLabel("与 \(companion.shortDisplayName) 互动或翻转纪念卡")
+            }
+    }
+
+    private var vinylReplaceFrontCard: some View {
+        ZStack {
+            // Soft blurred original album art as ambient backdrop wash
+            originalCover()
+                .blur(radius: 26)
+                .scaleEffect(1.08)
+                .overlay(Color.black.opacity(0.42))
+
+            VStack(spacing: 12) {
+                ZStack {
+                    // Spinning dark vinyl disc with subtle specular grooves
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [Color(white: 0.22), Color(white: 0.08), Color(white: 0.14), Color(white: 0.05)],
+                                center: .center,
+                                startRadius: width * 0.12,
+                                endRadius: width * 0.38
+                            )
+                        )
+                        .frame(width: width * 0.70, height: width * 0.70)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+
+                    // Center record label featuring Xiaoman or user's custom photo
+                    CompanionAvatarView(size: width * 0.38, cornerRadius: width * 0.19, isCircular: true)
+                        .overlay(Circle().strokeBorder(accent.opacity(0.85), lineWidth: 2.2))
+                        .overlay(
+                            Circle()
+                                .fill(Color.black.opacity(0.55))
+                                .frame(width: 10, height: 10)
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 0.8))
+                        )
+                }
+
+                VStack(spacing: 2) {
+                    Text("\(companion.shortDisplayName) · 陪听黑胶")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(XiaomanPalette.creamWhite)
+                    if let title = track?.displayTitle, !title.isEmpty {
+                        Text(title)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.74))
+                            .lineLimit(1)
+                            .padding(.horizontal, 18)
+                    }
+                }
+            }
+        }
+        .frame(width: width, height: width)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(accent.opacity(0.38), lineWidth: 1)
+        )
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 6) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showOriginalTemporarily = true
+                    }
+                } label: {
+                    Text("原封面")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.42), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    isFlipped = true
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(5)
+                        .background(Color.black.opacity(0.42), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+        }
+        .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
+    }
+
+    private var keepsakeBackCard: some View {
+        let trackCount = track.map { max(1, companion.playCount(for: $0.id)) } ?? 1
+        return ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.14, green: 0.11, blue: 0.09),
+                    accent.opacity(0.32),
+                    Color(red: 0.10, green: 0.09, blue: 0.09)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    CompanionAvatarView(size: 46, cornerRadius: 23, isCircular: true)
+                        .overlay(Circle().strokeBorder(accent, lineWidth: 1.8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(companion.displayName)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text("共听 \(companion.totalTracksListenedTogether) 首 · 连续 \(max(1, companion.streakDays)) 天")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.74))
+                    }
+                    Spacer()
+                    Text("第 \(trackCount) 遍")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(accent.opacity(0.18), in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(spacing: 5) {
+                    if let activeLyricText, !activeLyricText.isEmpty {
+                        Text("“\(activeLyricText)”")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(XiaomanPalette.creamWhite)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                    } else if let track {
+                        Text("正在和 \(companion.shortDisplayName) 一起听")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.68))
+                        Text("《\(track.displayTitle)》")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(.horizontal, 10)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 8) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        isFlipped = false
+                    } label: {
+                        Label("翻回封面", systemImage: "arrow.uturn.backward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.16), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenCompanionSheet()
+                    } label: {
+                        Label("换我的照片", systemImage: "photo.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.black.opacity(0.88))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(18)
+        }
+        .frame(width: width, height: width)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(accent.opacity(0.55), lineWidth: 1.1)
+        )
+        .shadow(color: .black.opacity(0.42), radius: 22, y: 12)
+    }
+
+    private func handleStickerTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if whisperText != nil {
+            // Second tap while whisper bubble is visible flips directly to the keepsake back card!
+            whisperDismissTask?.cancel()
+            whisperText = nil
+            isFlipped = true
+            return
+        }
+        stickerBouncing = true
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+            whisperText = companion.interactiveWhisper(for: track)
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            await MainActor.run { stickerBouncing = false }
+        }
+        whisperDismissTask?.cancel()
+        whisperDismissTask = Task {
+            try? await Task.sleep(for: .seconds(3.2))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.28)) {
+                    whisperText = nil
+                }
+            }
+        }
+    }
+}
+
+/// Subtle 3-particle floating burst beside the Favorite heart when companion mode is enabled.
+struct CompanionHeartBurstOverlay: View {
+    let trigger: Int
+    let tint: Color
+
+    @State private var animating = false
+
+    var body: some View {
+        ZStack {
+            if animating {
+                Image(systemName: "pawprint.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(tint)
+                    .offset(x: -12, y: animating ? -26 : -2)
+                    .opacity(animating ? 0 : 1)
+                Image(systemName: "music.note")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(XiaomanPalette.wheatGold)
+                    .offset(x: 11, y: animating ? -30 : -2)
+                    .opacity(animating ? 0 : 1)
+                Image(systemName: "sparkle")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .offset(x: 0, y: animating ? -34 : -4)
+                    .opacity(animating ? 0 : 1)
+            }
+        }
+        .allowsHitTesting(false)
+        .onChange(of: trigger) { _, newVal in
+            guard newVal > 0 else { return }
+            animating = false
+            withAnimation(.easeOut(duration: 0.58)) {
+                animating = true
+            }
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                await MainActor.run { animating = false }
+            }
+        }
+    }
+}
+
+/// Ultra-subtle 14pt circular companion avatar pinned to MiniPlayer artwork when companion mode is enabled.
+struct MiniPlayerCompanionMicroBadge: View {
+    @ObservedObject private var companion = XiaomanCompanionStore.shared
+
+    var body: some View {
+        if companion.companionModeEnabled {
+            CompanionAvatarView(size: 15, cornerRadius: 7.5, isCircular: true)
+                .overlay(Circle().strokeBorder(companion.themeAccentColor, lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+                .offset(x: 3, y: 3)
+                .allowsHitTesting(false)
+        }
+    }
+}
+

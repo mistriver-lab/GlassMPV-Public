@@ -96,6 +96,101 @@ public extension View {
     func glassCard(cornerRadius: CGFloat = 16, padding: CGFloat = 14) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, padding: padding))
     }
+
+    /// Unified iOS 26 progressive top blur + cubic-eased background gradient veil (matching GlassMusic).
+    func glassReadProgressiveTopEdgeFade(
+        baseColor: Color = GlassReadPalette.pageBackground,
+        extraTail: CGFloat = 20
+    ) -> some View {
+        modifier(GlassReadProgressiveTopEdgeFadeModifier(baseColor: baseColor, extraTail: extraTail))
+    }
+}
+
+public struct GlassReadHeaderSeamFade: View {
+    public var color: Color = GlassReadPalette.pageBackground
+    public var height: CGFloat = 18
+
+    public init(color: Color = GlassReadPalette.pageBackground, height: CGFloat = 18) {
+        self.color = color
+        self.height = height
+    }
+
+    public var body: some View {
+        LinearGradient(
+            stops: [
+                .init(color: color.opacity(0.92), location: 0.00),
+                .init(color: color.opacity(0.56), location: 0.38),
+                .init(color: color.opacity(0.18), location: 0.72),
+                .init(color: color.opacity(0.00), location: 1.00),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct GlassReadProgressiveTopEdgeFadeModifier: ViewModifier {
+    let baseColor: Color
+    let extraTail: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static var hardwareStatusBarTop: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        return window?.safeAreaInsets.top ?? 54
+    }
+
+    func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        content
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .overlay(alignment: .top) {
+                GeometryReader { geo in
+                    let veilHeight = max(76, max(geo.safeAreaInsets.top, Self.hardwareStatusBarTop + 44) + extraTail)
+                    ZStack {
+                        Rectangle()
+                            .fill(.ultraThinMaterial)
+                            .mask {
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .black.opacity(1.00), location: 0.00),
+                                        .init(color: .black.opacity(0.92), location: 0.36),
+                                        .init(color: .black.opacity(0.58), location: 0.60),
+                                        .init(color: .black.opacity(0.20), location: 0.80),
+                                        .init(color: .black.opacity(0.04), location: 0.93),
+                                        .init(color: .black.opacity(0.00), location: 1.00),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            }
+                        LinearGradient(
+                            stops: [
+                                .init(color: baseColor.opacity(isDark ? 0.96 : 0.94), location: 0.00),
+                                .init(color: baseColor.opacity(isDark ? 0.88 : 0.84), location: 0.34),
+                                .init(color: baseColor.opacity(isDark ? 0.68 : 0.60), location: 0.56),
+                                .init(color: baseColor.opacity(isDark ? 0.34 : 0.28), location: 0.74),
+                                .init(color: baseColor.opacity(isDark ? 0.10 : 0.08), location: 0.89),
+                                .init(color: baseColor.opacity(0.00), location: 1.00),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .frame(width: geo.size.width, height: veilHeight)
+                    .ignoresSafeArea(edges: .top)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+    }
 }
 
 public struct GlassIconBadge: View {

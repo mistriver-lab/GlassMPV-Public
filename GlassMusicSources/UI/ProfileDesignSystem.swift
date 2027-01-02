@@ -495,6 +495,7 @@ struct AppearanceSettingsView: View {
             .padding(.bottom, 110)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .progressiveTopEdgeFade(.groupedBackground)
         .navigationTitle("外观与图标")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCompanionSheet) {

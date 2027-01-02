@@ -80,6 +80,7 @@ struct PluginsCenterView: View {
                 cloudTabSections
             }
         }
+        .progressiveTopEdgeFade(.groupedBackground)
         .navigationTitle(selectedTab.navigationTitle)
         .navigationDestination(isPresented: $navigateToExtensions) {
             PluginsCenterView(initialTab: .extensions)

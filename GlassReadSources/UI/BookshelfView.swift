@@ -68,6 +68,7 @@ public struct BookshelfView: View {
         NavigationStack {
             shelfScrollRoot
                 .background(GlassReadPalette.pageBackground.ignoresSafeArea())
+                .glassReadProgressiveTopEdgeFade()
                 .navigationTitle(isSelectionMode ? "已选 \(selectedBookIds.count) 本" : "书架")
                 .navigationBarTitleDisplayMode(isSelectionMode ? .inline : .large)
                 .toolbar {

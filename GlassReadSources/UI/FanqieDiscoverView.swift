@@ -53,6 +53,9 @@ public struct FanqieDiscoverView: View {
                     filterBar
                 }
                 feedContent
+                    .overlay(alignment: .top) {
+                        GlassReadHeaderSeamFade()
+                    }
             }
             .background(GlassReadPalette.pageBackground.ignoresSafeArea())
             .navigationDestination(for: BookItem.self) { book in

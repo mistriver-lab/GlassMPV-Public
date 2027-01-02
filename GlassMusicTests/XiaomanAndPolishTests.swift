@@ -268,4 +268,84 @@ final class XiaomanAndPolishTests: XCTestCase {
         XCTAssertTrue(dark.isDark)
         XCTAssertLessThan(dark.red, 0.2)
     }
+
+    func testProgressiveEdgeCurveIsMonotonicallyDecreasingAndZeroAtBottom() {
+        for isDark in [true, false] {
+            let stops = ProgressiveEdgeCurve.scrimStops(isDark: isDark)
+            XCTAssertGreaterThanOrEqual(stops.count, 5)
+            XCTAssertEqual(stops.first?.location, 0.0)
+            XCTAssertEqual(stops.last?.location, 1.0)
+            XCTAssertEqual(stops.last?.opacity, 0.0)
+            for idx in 1..<stops.count {
+                XCTAssertGreaterThan(stops[idx].location, stops[idx - 1].location)
+                XCTAssertLessThan(stops[idx].opacity, stops[idx - 1].opacity)
+            }
+        }
+        let veilH = ProgressiveEdgeCurve.resolvedTopVeilHeight(
+            safeAreaTop: 103,
+            hardwareStatusBarTop: 59,
+            extraTail: 22,
+            includesNavBarInSafeArea: true
+        )
+        XCTAssertEqual(veilH, 125, accuracy: 0.1)
+    }
+
+    func testLyricsQualityScoreAndCrossSourceTranslationEnrichment() {
+        let wordTimedNoTrans = LyricsService.Result(
+            lines: (0..<10).map { i in
+                LyricLine(
+                    index: i,
+                    time: Double(i * 15 + 10),
+                    text: "Line \(i)",
+                    words: [LyricWord(startTime: Double(i * 15 + 10), duration: 2.0, text: "Line \(i)")]
+                )
+            },
+            isSynced: true,
+            sourceName: "AMLL-TTML",
+            hasTranslation: false,
+            sourceDuration: 210
+        )
+        let plainTransDonor = LyricsService.Result(
+            lines: (0..<10).map { i in
+                LyricLine(index: i, time: Double(i * 15 + 10), text: "Line \(i)", translation: "译文 \(i)")
+            },
+            isSynced: true,
+            sourceName: "网易云",
+            hasTranslation: true,
+            sourceDuration: 211
+        )
+        let badDuration = LyricsService.Result(
+            lines: (0..<10).map { i in
+                LyricLine(index: i, time: Double(i * 25 + 10), text: "Line \(i)")
+            },
+            isSynced: true,
+            sourceName: "QQ音乐",
+            hasTranslation: false,
+            sourceDuration: 260
+        )
+
+        let winner = LyricsService.selectBestAndEnrich(
+            candidates: [badDuration, plainTransDonor, wordTimedNoTrans],
+            expectedDuration: 210,
+            prefersTranslation: true
+        )
+        XCTAssertNotNil(winner)
+        XCTAssertTrue(winner?.hasWordTiming == true)
+        XCTAssertTrue(winner?.hasTranslation == true)
+        XCTAssertTrue(winner?.sourceName.contains("翻译") == true)
+    }
+
+    func testCompanionMilestoneAndCoverParticipationDefaults() {
+        XCTAssertEqual(
+            XiaomanCompanionStore.milestoneMessage(shortName: "小满", trackTitle: "爱你", totalCount: 1, trackCount: 1, hour: 14),
+            "小满 开始陪你听第一首歌啦 ♪"
+        )
+        XCTAssertEqual(
+            XiaomanCompanionStore.milestoneMessage(shortName: "小满", trackTitle: "爱你", totalCount: 12, trackCount: 3, hour: 14),
+            "「爱你」已和 小满 共听第 3 遍啦"
+        )
+        XCTAssertNotNil(
+            XiaomanCompanionStore.milestoneMessage(shortName: "Mochi", trackTitle: "Night", totalCount: 15, trackCount: 1, hour: 1)
+        )
+    }
 }

@@ -113,6 +113,8 @@ jobs:
           mkdir -p Payload
           cp -R build/Release-iphoneos/GlassMusic.app Payload/
           rm -rf Payload/GlassMusic.app/Frameworks
+          xcrun strip -rSTx Payload/GlassMusic.app/GlassMusic || true
+          ls -lh Payload/GlassMusic.app/GlassMusic Payload/GlassMusic.app/Assets.car
           test -f Payload/GlassMusic.app/Assets.car
           plutil -p Payload/GlassMusic.app/Info.plist | grep -q UILaunchScreen
           plutil -p Payload/GlassMusic.app/Info.plist | grep -q CFBundleIcons

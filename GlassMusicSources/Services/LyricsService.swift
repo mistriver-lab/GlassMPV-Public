@@ -19,8 +19,9 @@ struct LyricSyncReport: Equatable, Sendable {
     let isSuspicious: Bool
     let driftSeconds: TimeInterval?
     let reason: String?
+    var recommendedAutoOffset: TimeInterval? = nil
 
-    static let ok = LyricSyncReport(isSuspicious: false, driftSeconds: nil, reason: nil)
+    static let ok = LyricSyncReport(isSuspicious: false, driftSeconds: nil, reason: nil, recommendedAutoOffset: nil)
 }
 
 enum LyricSyncDetector {
@@ -31,11 +32,14 @@ enum LyricSyncDetector {
         if let audioDur = audioDuration, audioDur >= 30,
            let lastTime = lines.map(\.time).filter({ $0 >= 0 }).max(),
            lastTime > audioDur + 5.0 {
-            let over = Int((lastTime - audioDur).rounded())
+            let over = lastTime - audioDur
+            let overInt = Int(over.rounded())
+            let suggested = min(max((over * 2).rounded() / 2.0, 1.0), 12.0)
             return LyricSyncReport(
                 isSuspicious: true,
-                driftSeconds: -(lastTime - audioDur),
-                reason: "歌词末尾超出音频 \(over)s，可能匹配到其他版本"
+                driftSeconds: -over,
+                reason: "歌词末尾超出音频 \(overInt)s，可能匹配到其他版本",
+                recommendedAutoOffset: suggested
             )
         }
         if let audioDur = audioDuration, audioDur >= 30,
@@ -43,10 +47,14 @@ enum LyricSyncDetector {
             let diff = audioDur - sourceDur
             if diff > 20.0 {
                 let absSec = Int(abs(diff).rounded())
+                let suggested: TimeInterval? = diff <= 28.0
+                    ? -min(max((diff * 2).rounded() / 2.0, 1.0), 12.0)
+                    : nil
                 return LyricSyncReport(
                     isSuspicious: true,
                     driftSeconds: diff,
-                    reason: "当前音源比歌词版本长约 \(absSec)s（可能含 MV 前奏/片尾）"
+                    reason: "当前音源比歌词版本长约 \(absSec)s（可能含 MV 前奏/片尾）",
+                    recommendedAutoOffset: suggested
                 )
             }
             if diff < -30.0 {
@@ -54,7 +62,8 @@ enum LyricSyncDetector {
                 return LyricSyncReport(
                     isSuspicious: true,
                     driftSeconds: diff,
-                    reason: "当前音源比歌词版本短约 \(absSec)s（可能是剪辑/电台版）"
+                    reason: "当前音源比歌词版本短约 \(absSec)s（可能是剪辑/电台版）",
+                    recommendedAutoOffset: nil
                 )
             }
         }
@@ -109,6 +118,44 @@ enum LyricSyncDetector {
     }
 }
 
+/// Remembers the user's manually chosen lyric source per track (capped LRU in UserDefaults)
+/// so subsequent plays auto-prefer their verified version without repeating manual searches.
+enum PreferredLyricsStore {
+    struct Entry: Codable, Equatable, Sendable {
+        let sourceName: String
+        let duration: TimeInterval?
+    }
+
+    private static let storageKey = "GlassMusic.preferredLyricsSourceByTrack"
+
+    nonisolated static func preferredSource(for trackID: String) -> Entry? {
+        guard !trackID.isEmpty,
+              let data = UserDefaults.standard.data(forKey: storageKey),
+              let map = try? JSONDecoder().decode([String: Entry].self, from: data) else {
+            return nil
+        }
+        return map[trackID]
+    }
+
+    nonisolated static func remember(sourceName: String, duration: TimeInterval?, for trackID: String) {
+        guard !trackID.isEmpty, !sourceName.isEmpty else { return }
+        var map: [String: Entry] = {
+            guard let data = UserDefaults.standard.data(forKey: storageKey),
+                  let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
+                return [:]
+            }
+            return decoded
+        }()
+        map[trackID] = Entry(sourceName: sourceName, duration: duration)
+        if map.count > 240 {
+            map = Dictionary(uniqueKeysWithValues: Array(map.suffix(180)))
+        }
+        if let encoded = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(encoded, forKey: storageKey)
+        }
+    }
+}
+
 enum LyricsService {
     struct Result: Sendable {
         var lines: [LyricLine]
@@ -116,11 +163,115 @@ enum LyricsService {
         var sourceName: String = "LRCLIB"
         var hasTranslation: Bool = false
         var sourceDuration: TimeInterval? = nil
+
+        var hasWordTiming: Bool {
+            lines.contains { !$0.words.isEmpty }
+        }
+    }
+
+    /// Unified multi-source lyric quality scorer inspired by BetterLyrics / AMLL / LDDC / SPlayer:
+    /// ranks candidates by sync validity, word-by-word karaoke timing, duration alignment,
+    /// translation richness, line density, and user manual preference memory.
+    nonisolated static func qualityScore(
+        for result: Result,
+        expectedDuration: TimeInterval?,
+        prefersTranslation: Bool,
+        preferredSource: PreferredLyricsStore.Entry? = nil
+    ) -> Double {
+        guard !result.lines.isEmpty else { return -1_000 }
+        var score: Double = result.isSynced ? 40.0 : 5.0
+
+        if result.hasWordTiming {
+            score += 22.0
+        }
+        if result.hasTranslation {
+            score += prefersTranslation ? 22.0 : 12.0
+        }
+        if result.lines.count >= 8 {
+            score += 6.0
+        } else if result.lines.count < 4 {
+            score -= 12.0
+        }
+
+        // Duration alignment & overflow penalty
+        if let expected = expectedDuration, expected >= 30 {
+            if let lastTime = result.lines.map(\.time).filter({ $0 >= 0 }).max(),
+               lastTime > expected + 5.0 {
+                score -= 32.0
+            }
+            if let srcDur = result.sourceDuration, srcDur >= 30 {
+                let diff = abs(srcDur - expected)
+                if diff <= 2.5 {
+                    score += 26.0
+                } else if diff <= 6.0 {
+                    score += 18.0
+                } else if diff <= 12.0 {
+                    score += 8.0
+                } else if diff > 20.0 {
+                    score -= 24.0
+                }
+            }
+        }
+
+        // Prefer user's remembered source choice if previously hand-picked for this track
+        if let pref = preferredSource {
+            let srcLower = result.sourceName.lowercased()
+            let prefLower = pref.sourceName.lowercased()
+            if srcLower == prefLower || srcLower.contains(prefLower) || prefLower.contains(srcLower) {
+                score += 34.0
+            }
+            if let prefDur = pref.duration, let srcDur = result.sourceDuration, abs(prefDur - srcDur) <= 3.0 {
+                score += 8.0
+            }
+        }
+
+        return score
+    }
+
+    /// Selects the highest-scoring lyric candidate and cross-enriches translations when a word-timed
+    /// winner lacks translation while another aligned synced candidate carries bilingual lines.
+    nonisolated static func selectBestAndEnrich(
+        candidates: [Result],
+        expectedDuration: TimeInterval?,
+        prefersTranslation: Bool,
+        preferredSource: PreferredLyricsStore.Entry? = nil
+    ) -> Result? {
+        let valid = candidates.filter { !$0.lines.isEmpty }
+        guard !valid.isEmpty else { return nil }
+
+        let ranked = valid.sorted { lhs, rhs in
+            qualityScore(for: lhs, expectedDuration: expectedDuration, prefersTranslation: prefersTranslation, preferredSource: preferredSource)
+                > qualityScore(for: rhs, expectedDuration: expectedDuration, prefersTranslation: prefersTranslation, preferredSource: preferredSource)
+        }
+        var best = ranked[0]
+
+        if best.isSynced, !best.hasTranslation {
+            if let donor = ranked.dropFirst().first(where: { cand in
+                guard cand.isSynced, cand.hasTranslation else { return false }
+                if let bDur = best.sourceDuration, let dDur = cand.sourceDuration, abs(bDur - dDur) > 10.0 {
+                    return false
+                }
+                return true
+            }) {
+                let merged = mergeTranslations(into: best.lines, from: donor.lines)
+                let injectedCount = merged.filter { ($0.translation ?? "").isEmpty == false }.count
+                if injectedCount >= max(2, best.lines.count / 6) {
+                    best.lines = merged
+                    best.hasTranslation = true
+                    if !best.sourceName.contains("翻译") {
+                        best.sourceName = "\(best.sourceName) + \(donor.sourceName)翻译"
+                    }
+                }
+            }
+        }
+        return best
     }
 
     static func fetch(for track: Track) async -> Result {
+        let preferredSource = PreferredLyricsStore.preferredSource(for: track.id)
+
         // 0. Coda-style plugin lyrics@1 priority: query enabled catalog extensions first.
-        var fallbackPluginResult: Result?
+        var collectedCandidates: [Result] = []
         if let extLyric = await GlassExtensionCatalogRegistry.shared.fetchLyrics(track: track) {
             var lines = LyricParser.parse(extLyric.lrc)
             var isSynced = !lines.isEmpty && LyricSyncDetector.isValidSyncedLines(lines, expectedDuration: track.duration)
@@ -138,104 +289,82 @@ enum LyricsService {
                     }
                 }
                 let srcLabel = "插件 · \(extLyric.sourceID)"
-                let result = convertForDisplay(Result(
+                let result = Result(
                     lines: lines,
                     isSynced: isSynced,
                     sourceName: srcLabel,
                     hasTranslation: hasTranslation
-                ))
-                let hasWordTiming = lines.contains { !$0.words.isEmpty }
-                if hasWordTiming {
+                )
+                if result.hasWordTiming && (hasTranslation || preferredSource == nil) {
                     await AppLogger.shared.log(.lyrics, "Extension word-timed lyric hit [\(srcLabel)] for '\(track.title)' (trans=\(hasTranslation))")
-                    return result
+                    return convertForDisplay(result)
                 }
-                fallbackPluginResult = result
+                collectedCandidates.append(result)
             }
-        }
-
-        // 0.5. AMLL-TTML-DB (CC0 curated word-by-word TTML lyrics by platform track ID).
-        if let amll = await fetchFromAMLL(track: track) {
-            await AppLogger.shared.log(.lyrics, "AMLL-TTML hit for '\(track.title)' (\(amll.lines.count) lines, trans=\(amll.hasTranslation))")
-            return convertForDisplay(amll)
-        }
-
-        if let pluginHit = fallbackPluginResult {
-            await AppLogger.shared.log(.lyrics, "Extension lyric hit [\(pluginHit.sourceName)] for '\(track.title)' (synced=\(pluginHit.isSynced), trans=\(pluginHit.hasTranslation))")
-            return pluginHit
         }
 
         let cleanTitle = ArtistNormalizer.toSimplifiedChinese(ArtistNormalizer.cleanTitleForSearch(track.title))
         let primaryArtist = ArtistNormalizer.primaryArtist(from: track.artist)
         let isCJK = containsCJK(cleanTitle) || containsCJK(primaryArtist)
+        let prefersTranslation = !isCJK
         let allowOverseas = NetworkRegionDetector.canUseOverseas
 
-        if isCJK || !allowOverseas {
-            // Chinese / domestic-only mode: NetEase FIRST, then QQ Music, then LRCLIB
-            if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
-               !netease.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
-                return convertForDisplay(netease)
-            }
-            if let qq = await fetchBestFromQQMusic(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
-               !qq.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "QQMusic hit for '\(cleanTitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
-                return convertForDisplay(qq)
-            }
-            if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
-               !lrc.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "LRCLIB fallback hit for '\(cleanTitle)' (\(lrc.lines.count) lines)")
-                return convertForDisplay(lrc)
-            }
-        } else {
-            // Overseas non-CJK: LRCLIB first for clean synced LRC, enrich with NetEase bilingual translation
-            if let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist), lrc.isSynced {
-                await AppLogger.shared.log(.lyrics, "LRCLIB synced hit for '\(cleanTitle)' (\(lrc.lines.count) lines)")
-                if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
-                   netease.hasTranslation {
-                    let merged = mergeTranslations(into: lrc.lines, from: netease.lines)
-                    return convertForDisplay(Result(
-                        lines: merged,
-                        isSynced: true,
-                        sourceName: "LRCLIB + 网易云翻译",
-                        hasTranslation: true,
-                        sourceDuration: lrc.sourceDuration
-                    ))
-                }
-                return convertForDisplay(lrc)
-            }
-            if let netease = await fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
-               !netease.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "NetEase hit for '\(cleanTitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
-                return convertForDisplay(netease)
-            }
-            if let qq = await fetchBestFromQQMusic(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration),
-               !qq.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "QQMusic hit for '\(cleanTitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
-                return convertForDisplay(qq)
-            }
-            if let lrc = await fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist),
-               !lrc.lines.isEmpty {
-                return convertForDisplay(lrc)
-            }
+        // 1. Concurrent multi-source race & unified quality ranking (AMLL-TTML + NetEase + QQMusic + LRCLIB)
+        async let amllTask = fetchFromAMLL(track: track)
+        async let neteaseTask = fetchBestFromNetEase(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration)
+        async let qqTask = fetchBestFromQQMusic(title: cleanTitle, artist: primaryArtist, expectedDuration: track.duration)
+        async let lrcTask: Result? = allowOverseas
+            ? fetchFromLRCLIB(track: track, cleanTitle: cleanTitle, cleanArtist: primaryArtist)
+            : nil
+
+        if let amll = await amllTask, !amll.lines.isEmpty {
+            collectedCandidates.append(amll)
+        }
+        if let netease = await neteaseTask, !netease.lines.isEmpty {
+            collectedCandidates.append(netease)
+        }
+        if let qq = await qqTask, !qq.lines.isEmpty {
+            collectedCandidates.append(qq)
+        }
+        if let lrc = await lrcTask, !lrc.lines.isEmpty {
+            collectedCandidates.append(lrc)
         }
 
-        // Fallback: if title contains subtitle suffix like "来生戏 - 游戏《无间梦境》主题曲", strip suffix and retry once.
+        if let winner = selectBestAndEnrich(
+            candidates: collectedCandidates,
+            expectedDuration: track.duration,
+            prefersTranslation: prefersTranslation,
+            preferredSource: preferredSource
+        ) {
+            await AppLogger.shared.log(
+                .lyrics,
+                "Multi-source winner [\(winner.sourceName)] for '\(cleanTitle)' (candidates=\(collectedCandidates.count), word=\(winner.hasWordTiming), trans=\(winner.hasTranslation))"
+            )
+            return convertForDisplay(winner)
+        }
+
+        // 2. Fallback: if title contains subtitle suffix like "来生戏 - 游戏《无间梦境》主题曲", strip suffix and retry concurrently.
         let strippedSubtitle = stripSubtitleSuffix(cleanTitle)
         if !strippedSubtitle.isEmpty, strippedSubtitle.lowercased() != cleanTitle.lowercased() {
-            if let netease = await fetchBestFromNetEase(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration),
-               !netease.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "NetEase hit (stripped) for '\(strippedSubtitle)' (synced=\(netease.isSynced), trans=\(netease.hasTranslation))")
-                return convertForDisplay(netease)
-            }
-            if let qq = await fetchBestFromQQMusic(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration),
-               !qq.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "QQMusic hit (stripped) for '\(strippedSubtitle)' (synced=\(qq.isSynced), trans=\(qq.hasTranslation))")
-                return convertForDisplay(qq)
-            }
-            if allowOverseas, let lrc = await fetchFromLRCLIB(track: track, cleanTitle: strippedSubtitle, cleanArtist: primaryArtist),
-               !lrc.lines.isEmpty {
-                await AppLogger.shared.log(.lyrics, "LRCLIB fallback hit (stripped) for '\(strippedSubtitle)' (\(lrc.lines.count) lines)")
-                return convertForDisplay(lrc)
+            async let strippedNetease = fetchBestFromNetEase(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration)
+            async let strippedQQ = fetchBestFromQQMusic(title: strippedSubtitle, artist: primaryArtist, expectedDuration: track.duration)
+            async let strippedLrc: Result? = allowOverseas
+                ? fetchFromLRCLIB(track: track, cleanTitle: strippedSubtitle, cleanArtist: primaryArtist)
+                : nil
+
+            var strippedCandidates: [Result] = []
+            if let n = await strippedNetease, !n.lines.isEmpty { strippedCandidates.append(n) }
+            if let q = await strippedQQ, !q.lines.isEmpty { strippedCandidates.append(q) }
+            if let l = await strippedLrc, !l.lines.isEmpty { strippedCandidates.append(l) }
+
+            if let winner = selectBestAndEnrich(
+                candidates: strippedCandidates,
+                expectedDuration: track.duration,
+                prefersTranslation: prefersTranslation,
+                preferredSource: preferredSource
+            ) {
+                await AppLogger.shared.log(.lyrics, "Stripped-title winner [\(winner.sourceName)] for '\(strippedSubtitle)' (word=\(winner.hasWordTiming), trans=\(winner.hasTranslation))")
+                return convertForDisplay(winner)
             }
         }
 

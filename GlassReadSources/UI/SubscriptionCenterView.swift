@@ -52,6 +52,7 @@ public struct SubscriptionCenterView: View {
                 rssArticlesView
             }
         }
+        .glassReadProgressiveTopEdgeFade(baseColor: Color(.systemBackground))
         .navigationTitle("订阅中心")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -131,6 +131,7 @@ public struct SearchView: View {
                 }
             }
             .background(GlassReadPalette.pageBackground.ignoresSafeArea())
+            .glassReadProgressiveTopEdgeFade()
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

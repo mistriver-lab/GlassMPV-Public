@@ -189,9 +189,16 @@ struct ContentView: View {
             .matchedTransitionSource(id: "miniPlayerZoom", in: playerNamespace)
         }
         .task {
-            // 播放回调：开始播一首歌就记进「最近播放」；自动切歌跳过黑名单；提供红心与最近记录供 Spotify 智能随机使用。
+            // 播放回调：开始播一首歌就记进「最近播放」与陪听里程碑；自动切歌跳过黑名单；提供红心与最近记录供 Spotify 智能随机使用。
             player.onTrackStarted = { track in
                 library.addRecent(track)
+                if let milestone = xiaomanCompanion.recordTrackStarted(track),
+                   xiaomanCompanion.isEasterEggActive {
+                    GlassToastCenter.shared.show(
+                        icon: "pawprint.fill",
+                        title: milestone
+                    )
+                }
             }
             player.isTrackBlocked = { track in
                 library.isBlacklisted(track)
@@ -551,6 +558,7 @@ struct SettingsView: View {
             .padding(.bottom, 110)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .progressiveTopEdgeFade(.groupedBackground)
         .navigationTitle("个人中心")
         .appGlobalNavigationDestinations(tabIndex: 3)
         .task {

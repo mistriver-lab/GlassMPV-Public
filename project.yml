@@ -89,6 +89,11 @@ targets:
           - AppIcon-Xiaoman
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: "YES"
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+          DEAD_CODE_STRIPPING: "YES"
+          ASSETCATALOG_COMPILER_OPTIMIZATION: space
     scheme:
       testTargets:
         - GlassMusicTests

@@ -175,6 +175,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
             }
             .scrollBounceBehavior(.always)
             .refreshable { await Task { @MainActor in await reloadOfflineFilesAsync() }.value }
+            .glassMPVProgressiveTopEdgeFade()
             .navigationTitle("首页")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -488,6 +489,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .glassMPVProgressiveTopEdgeFade(baseColor: Color(.systemGroupedBackground))
             .navigationTitle("片源")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -613,6 +615,7 @@ struct InfuseHomeShellView<PhotosTile: View>: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .glassMPVProgressiveTopEdgeFade(baseColor: Color(.systemGroupedBackground))
             .navigationTitle("设置")
         }
     }

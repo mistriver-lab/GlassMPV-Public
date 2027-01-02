@@ -599,23 +599,25 @@ struct LiquidGlassPlayerView: View {
     }
 
     private var playerHUDOverlay: some View {
-        ZStack {
+        let topStops = GlassMPVProgressiveEdgeCurve.hudEdgeStops(peakOpacity: 0.78)
+        let bottomStops = GlassMPVProgressiveEdgeCurve.hudEdgeStops(peakOpacity: 0.82)
+        return ZStack {
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.74), Color.black.opacity(0.28), Color.clear],
+                    stops: topStops.map { .init(color: Color.black.opacity($0.opacity), location: $0.location) },
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 132)
+                .frame(height: 152)
 
                 Spacer()
 
                 LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.32), Color.black.opacity(0.78)],
-                    startPoint: .top,
-                    endPoint: .bottom
+                    stops: bottomStops.map { .init(color: Color.black.opacity($0.opacity), location: $0.location) },
+                    startPoint: .bottom,
+                    endPoint: .top
                 )
-                .frame(height: 178)
+                .frame(height: 196)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)

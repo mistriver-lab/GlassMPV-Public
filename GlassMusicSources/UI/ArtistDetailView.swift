@@ -2,11 +2,6 @@ import SwiftUI
 
 // MARK: - 1:1 Apple Music Artist Detail Page
 
-struct ArtistNavTarget: Identifiable, Hashable {
-    var id: String { name }
-    let name: String
-}
-
 struct ArtistDetailView: View {
     let artistName: String
 
@@ -96,7 +91,11 @@ struct ArtistDetailView: View {
             LocateNowPlayingButton(tracks: profile?.topTracks ?? [], proxy: scrollProxy)
         }
         }
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .progressiveTopEdgeFade(
+            .immersive(.black, isDark: true),
+            extraTail: 22,
+            isImmersiveHero: true
+        )
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

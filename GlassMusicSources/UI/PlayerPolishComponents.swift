@@ -204,23 +204,3 @@ extension View {
         modifier(CoverRippleTransitionModifier(triggerID: triggerID, cornerRadius: cornerRadius))
     }
 }
-
-/// Compact Apple Music–style circular download progress ring.
-struct DownloadProgressRing: View {
-    let progress: Double
-    var size: CGFloat = 18
-    var lineWidth: CGFloat = 2.2
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.secondary.opacity(0.25), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: min(max(progress, 0.04), 1.0))
-                .stroke(Color.appleMusicPink, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.18), value: progress)
-        }
-        .frame(width: size, height: size)
-    }
-}

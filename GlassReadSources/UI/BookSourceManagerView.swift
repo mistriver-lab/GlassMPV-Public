@@ -90,6 +90,7 @@ public struct BookSourceManagerView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
+        .glassReadProgressiveTopEdgeFade(baseColor: Color(.systemBackground))
         .navigationTitle("书源管理 (\(bookSourceStore.enabledSources.count)/\(bookSourceStore.sources.count))")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "搜索书源名称、分组或域名")

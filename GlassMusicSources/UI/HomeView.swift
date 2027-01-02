@@ -217,6 +217,7 @@ struct HomeView: View {
                 .padding(.top, 8)
                 .padding(.bottom, player.currentTrack == nil ? 36 : 116)
             }
+            .progressiveTopEdgeFade(.systemBackground)
             .navigationTitle(visibleHomeSources.isEmpty ? "GlassMusic" : activeSource.shortLabel)
             .appGlobalNavigationDestinations(tabIndex: 0)
             .toolbar {
@@ -3082,6 +3083,7 @@ struct RankingChartDetailView: View {
         }
         .navigationTitle(chart.title)
         .navigationBarTitleDisplayMode(.inline)
+        .progressiveTopEdgeFade(.systemBackground)
         .sheet(item: $addSheetTrack) { track in
             AddToPlaylistSheet(track: track)
         }

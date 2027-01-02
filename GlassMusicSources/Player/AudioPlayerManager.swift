@@ -80,6 +80,8 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var lyricsHasTranslation = false
     @Published private(set) var lyricsSyncReport: LyricSyncReport = .ok
     private var lyricsSourceDuration: TimeInterval?
+    private var hasManuallySelectedLyrics = false
+    private var hasAutoRematchedLyricsForCurrentTrack = false
     @Published var shuffleEnabled = false {
         didSet {
             if shuffleEnabled {
@@ -1032,6 +1034,17 @@ final class AudioPlayerManager: ObservableObject {
                             audioDuration: assetSeconds,
                             lyricSourceDuration: self.lyricsSourceDuration
                         )
+                        if self.lyricsSyncReport.isSuspicious,
+                           !self.hasManuallySelectedLyrics,
+                           !self.hasAutoRematchedLyricsForCurrentTrack,
+                           let track = self.currentTrack {
+                            self.hasAutoRematchedLyricsForCurrentTrack = true
+                            self.scheduleRealDurationLyricsAutoRematch(
+                                track: track,
+                                realDuration: assetSeconds,
+                                generation: generation
+                            )
+                        }
                     }
                     self.updateNowPlaying()
                     // Reject 30s/45s VIP preview clips disguised as full songs (when track metadata expects >= 75s).
@@ -1430,10 +1443,83 @@ final class AudioPlayerManager: ObservableObject {
 
     func adjustLyricsOffset(by delta: Double) {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 1)
-        if lyricsOffset > 8 { lyricsOffset = 8 }
-        if lyricsOffset < -8 { lyricsOffset = -8 }
+        if lyricsOffset > 12 { lyricsOffset = 12 }
+        if lyricsOffset < -12 { lyricsOffset = -12 }
         if let track = currentTrack {
             saveLyricsOffset(lyricsOffset, for: track, candidateID: currentSourceCandidateID, manual: true)
+        }
+    }
+
+    func applyRecommendedLyricsOffset(_ offset: TimeInterval) {
+        let clamped = min(max(offset, -12), 12).rounded(toPlaces: 1)
+        lyricsOffset = clamped
+        if let track = currentTrack {
+            saveLyricsOffset(clamped, for: track, candidateID: currentSourceCandidateID, manual: true)
+        }
+        GlassToastCenter.shared.show(
+            icon: "wand.and.stars",
+            title: String(format: "歌词时间轴已对齐 (%+.1fs)", clamped)
+        )
+    }
+
+    /// When AVAsset reveals a real audio duration that conflicts with the initially matched lyrics,
+    /// silently re-query multi-source providers with the real duration and hot-swap only if strictly better.
+    private func scheduleRealDurationLyricsAutoRematch(
+        track: Track,
+        realDuration: TimeInterval,
+        generation: Int
+    ) {
+        let currentSnapshot = LyricsService.Result(
+            lines: lyricLines,
+            isSynced: lyricsSynced,
+            sourceName: lyricsSourceName,
+            hasTranslation: lyricsHasTranslation,
+            sourceDuration: lyricsSourceDuration
+        )
+        let currentScore = LyricsService.qualityScore(
+            for: currentSnapshot,
+            expectedDuration: realDuration,
+            prefersTranslation: !ArtistNormalizer.containsChinese(track.title)
+        )
+        let refinedTrack = Track(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: realDuration,
+            artworkURL: track.artworkURL
+        )
+        Task { [weak self] in
+            let rematched = await LyricsService.fetch(for: refinedTrack)
+            guard !Task.isCancelled, !rematched.lines.isEmpty else { return }
+            let newReport = LyricSyncDetector.analyze(
+                lines: rematched.lines,
+                audioDuration: realDuration,
+                lyricSourceDuration: rematched.sourceDuration
+            )
+            let newScore = LyricsService.qualityScore(
+                for: rematched,
+                expectedDuration: realDuration,
+                prefersTranslation: !ArtistNormalizer.containsChinese(track.title)
+            )
+            let resolvesSuspicion = !newReport.isSuspicious
+            guard resolvesSuspicion || newScore >= currentScore + 8.0 else { return }
+            await MainActor.run {
+                guard let self,
+                      self.loadGeneration == generation,
+                      self.currentTrack?.id == track.id,
+                      !self.hasManuallySelectedLyrics else { return }
+                self.lyricLines = rematched.lines
+                self.lyricsSynced = rematched.isSynced
+                self.lyricsSourceName = rematched.sourceName
+                self.lyricsHasTranslation = rematched.hasTranslation
+                self.lyricsSourceDuration = rematched.sourceDuration
+                self.lyricsSyncReport = newReport
+            }
+            await AppLogger.shared.log(
+                .lyrics,
+                "Auto-adjusted lyrics for '\(track.title)' to [\(rematched.sourceName)] using real duration \(Int(realDuration))s (score \(Int(currentScore)) -> \(Int(newScore)))"
+            )
         }
     }
 
@@ -1505,11 +1591,15 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func applyLyrics(_ option: LyricsSearchOption) {
+        hasManuallySelectedLyrics = true
         lyricLines = option.lines
         lyricsSynced = option.isSynced
         lyricsSourceName = option.sourceName
         lyricsHasTranslation = option.hasTranslation
         lyricsSourceDuration = option.duration
+        if let track = currentTrack {
+            PreferredLyricsStore.remember(sourceName: option.sourceName, duration: option.duration, for: track.id)
+        }
         lyricsSyncReport = LyricSyncDetector.analyze(
             lines: option.lines,
             audioDuration: duration > 0 ? duration : currentTrack?.duration,
@@ -1541,6 +1631,8 @@ final class AudioPlayerManager: ObservableObject {
             lyricsHasTranslation = false
             lyricsSourceDuration = nil
             lyricsSyncReport = .ok
+            hasManuallySelectedLyrics = false
+            hasAutoRematchedLyricsForCurrentTrack = false
             lyricsOffset = storedLyricsOffset(for: track) ?? 0
             onTrackStarted?(track)
             if autoPlayEnabled && repeatMode != .one && remainingUpcomingCount == 0 {

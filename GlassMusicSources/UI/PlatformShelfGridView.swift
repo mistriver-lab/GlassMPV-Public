@@ -44,6 +44,7 @@ struct PlatformShelfGridView: View {
             .padding(.top, 8)
             .padding(.bottom, 110)
         }
+        .progressiveTopEdgeFade(.systemBackground)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -33,6 +33,7 @@ struct LibraryView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 110)
             }
+            .progressiveTopEdgeFade(.systemBackground)
             .navigationTitle("资料库")
             .appGlobalNavigationDestinations(tabIndex: 1)
             .toolbar {

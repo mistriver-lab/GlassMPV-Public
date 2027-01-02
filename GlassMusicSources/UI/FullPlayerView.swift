@@ -125,6 +125,11 @@ struct MiniPlayerView: View {
                             size: isInline ? 30 : 38,
                             cornerRadius: isInline ? 6 : 8
                         )
+                        .overlay(alignment: .bottomTrailing) {
+                            if !isInline {
+                                MiniPlayerCompanionMicroBadge()
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             MarqueeText(
                                 text: track.displayTitle,
@@ -235,22 +240,76 @@ struct FullPlayerView: View {
     /// `GeometryReader` can transiently report the mini-player's shrunken bounds, crushing the
     /// full player into a tiny clump at the bottom center if used directly. Fall back to the
     /// active window/screen bounds whenever `geometrySize` is collapsed.
+    /// Orientation-agnostic so compact iPhone landscape (e.g. 852×393, 932×430) is NEVER misclassified
+    /// as collapsed and stretched to 844pt tall.
     nonisolated static func resolvedCanvasSize(
         geometrySize: CGSize,
         fallbackBounds: CGSize
     ) -> CGSize {
-        let minValidWidth: CGFloat = 280
-        let minValidHeight: CGFloat = 440
-        if geometrySize.width >= minValidWidth && geometrySize.height >= minValidHeight {
+        let minShortEdge: CGFloat = 280
+        let minLongEdge: CGFloat = 440
+        func isValid(_ size: CGSize) -> Bool {
+            min(size.width, size.height) >= minShortEdge && max(size.width, size.height) >= minLongEdge
+        }
+        if isValid(geometrySize) {
             return geometrySize
         }
-        if fallbackBounds.width >= minValidWidth && fallbackBounds.height >= minValidHeight {
+        if isValid(fallbackBounds) {
             return fallbackBounds
         }
-        return CGSize(
-            width: max(geometrySize.width, fallbackBounds.width, 390),
-            height: max(geometrySize.height, fallbackBounds.height, 844)
-        )
+        let w = max(geometrySize.width, fallbackBounds.width)
+        let h = max(geometrySize.height, fallbackBounds.height)
+        if w > h {
+            return CGSize(width: max(w, 844), height: max(h, 390))
+        }
+        return CGSize(width: max(w, 390), height: max(h, 844))
+    }
+
+    struct LandscapeLayoutMetrics: Equatable, Sendable {
+        let isCompactHeight: Bool
+        let leftColumnWidth: CGFloat
+        let artworkSize: CGFloat
+        let columnSpacing: CGFloat
+        let verticalSpacing: CGFloat
+        let showsVolumeRow: Bool
+    }
+
+    /// Deterministic landscape layout budget preventing vertical clipping on compact iPhones (height 375–430pt)
+    /// while preserving spacious stacked album presentation on iPad (height >= 540pt).
+    nonisolated static func landscapeLayoutMetrics(
+        for screenSize: CGSize,
+        safeTop: CGFloat,
+        safeBottom: CGFloat,
+        safeLeading: CGFloat,
+        safeTrailing: CGFloat
+    ) -> LandscapeLayoutMetrics {
+        let usableWidth = max(320, screenSize.width - max(safeLeading, 20) - max(safeTrailing, 18))
+        let usableHeight = max(280, screenSize.height - max(safeTop, 8) - max(safeBottom, 10))
+        let isCompact = screenSize.height < 540
+        if isCompact {
+            let leftWidth = min(max(usableWidth * 0.44, 290), 390)
+            let artSize = min(max(usableHeight * 0.29, 86), 116)
+            return LandscapeLayoutMetrics(
+                isCompactHeight: true,
+                leftColumnWidth: leftWidth,
+                artworkSize: artSize,
+                columnSpacing: 20,
+                verticalSpacing: usableHeight < 365 ? 7 : 10,
+                showsVolumeRow: usableHeight >= 335
+            )
+        } else {
+            let leftWidth = min(usableWidth * 0.42, 420)
+            let maxArtFromHeight = max(160, usableHeight - 316)
+            let artSize = min(leftWidth - 16, min(screenSize.height * 0.44, maxArtFromHeight))
+            return LandscapeLayoutMetrics(
+                isCompactHeight: false,
+                leftColumnWidth: leftWidth,
+                artworkSize: max(156, artSize),
+                columnSpacing: 28,
+                verticalSpacing: 12,
+                showsVolumeRow: true
+            )
+        }
     }
 
     private static var activeWindowBoundsSize: CGSize {
@@ -292,6 +351,7 @@ struct FullPlayerView: View {
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .persistentSystemOverlays(.hidden)
+        .preferredColorScheme(.dark)
         .onAppear {
             isDismissing = false
         }
@@ -337,6 +397,7 @@ private struct FullPlayerContentView: View {
     @State private var showLyricPosterSheet = false
     @State private var showXiaomanSheet = false
     @State private var lyricsBottomControlsVisible = true
+    @State private var heartBurstTrigger = 0
 
     private func setShowLyrics(_ next: Bool) {
         guard showLyrics != next else { return }
@@ -372,56 +433,128 @@ private struct FullPlayerContentView: View {
             .ignoresSafeArea()
 
             if isLandscapeSplit {
-                // Coda-aligned Landscape / iPad Split Layout: Artwork & Controls on the left, Live Lyrics on the right.
-                HStack(spacing: 28) {
-                    VStack(spacing: 12) {
-                        ZStack {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onCollapseSmoothly()
-                            } label: {
-                                dragHandle
-                                    .padding(.horizontal, 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                let metrics = FullPlayerView.landscapeLayoutMetrics(
+                    for: screenSize,
+                    safeTop: safeTop,
+                    safeBottom: safeBottom,
+                    safeLeading: safeAreaInsets.leading,
+                    safeTrailing: safeAreaInsets.trailing
+                )
+                HStack(spacing: metrics.columnSpacing) {
+                    if metrics.isCompactHeight {
+                        // Compact iPhone landscape: horizontal cover+title header card keeps 100% of artwork,
+                        // scrubber, transport controls, volume & queue inside 375–430pt height with zero clipping.
+                        VStack(spacing: metrics.verticalSpacing) {
+                            HStack {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onCollapseSmoothly()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 12, weight: .bold))
+                                        Text("收起")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .foregroundStyle(Color.white.opacity(0.84))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.white.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("收起播放页")
 
-                            if xiaomanCompanion.isPlayerBadgeActive {
-                                HStack {
-                                    Spacer()
+                                Spacer()
+
+                                if xiaomanCompanion.isPlayerBadgeActive {
                                     XiaomanBeatBadge(isPlaying: player.isPlaying, size: 22) {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         showXiaomanSheet = true
                                     }
                                 }
                             }
+
+                            HStack(alignment: .center, spacing: 14) {
+                                artwork(width: metrics.artworkSize, isCompactLandscape: true)
+                                compactLandscapeMetaColumn
+                            }
+
+                            PlayerProgressTimelineSection(
+                                qualityBadgeText: qualityBadgeText,
+                                isPaused: false,
+                                onBadgeTap: { showSourcesSheet = true }
+                            )
+
+                            if player.isResolving || player.resolveError != nil || downloads.downloadError != nil || downloads.downloadNotice != nil {
+                                statusSection
+                            }
+
+                            compactLandscapeControlsRow
+
+                            if metrics.showsVolumeRow {
+                                volumeRow
+                            }
+
+                            landscapeBottomRow
+                                .padding(.horizontal, 10)
                         }
-                        Spacer(minLength: 2)
-                        let artWidth = min(screenSize.width * 0.36, screenSize.height * 0.46)
-                        artwork(width: max(160, artWidth))
-                        Spacer(minLength: 2)
-                        titleRow
-                        PlayerProgressTimelineSection(
-                            qualityBadgeText: qualityBadgeText,
-                            isPaused: false,
-                            onBadgeTap: { showSourcesSheet = true }
-                        )
-                        statusSection
-                        controlsRow
-                        volumeRow
-                        bottomRow
-                            .padding(.horizontal, 12)
+                        .frame(width: metrics.leftColumnWidth)
+                        .frame(maxHeight: .infinity, alignment: .center)
+                        .padding(.leading, max(safeAreaInsets.leading, 20))
+                        .padding(.top, max(safeTop, 8))
+                        .padding(.bottom, max(safeBottom, 10))
+                    } else {
+                        // Spacious iPad / regular landscape split layout
+                        VStack(spacing: metrics.verticalSpacing) {
+                            ZStack {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onCollapseSmoothly()
+                                } label: {
+                                    dragHandle
+                                        .padding(.horizontal, 36)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if xiaomanCompanion.isPlayerBadgeActive {
+                                    HStack {
+                                        Spacer()
+                                        XiaomanBeatBadge(isPlaying: player.isPlaying, size: 22) {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            showXiaomanSheet = true
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 2)
+                            artwork(width: metrics.artworkSize)
+                            Spacer(minLength: 2)
+                            titleRow
+                            PlayerProgressTimelineSection(
+                                qualityBadgeText: qualityBadgeText,
+                                isPaused: false,
+                                onBadgeTap: { showSourcesSheet = true }
+                            )
+                            statusSection
+                            controlsRow
+                            volumeRow
+                            landscapeBottomRow
+                                .padding(.horizontal, 12)
+                        }
+                        .frame(width: metrics.leftColumnWidth)
+                        .padding(.leading, max(safeAreaInsets.leading, 24))
+                        .padding(.top, max(safeTop, 12))
+                        .padding(.bottom, max(safeBottom, 14))
                     }
-                    .frame(width: min(screenSize.width * 0.42, 420))
-                    .padding(.leading, max(safeAreaInsets.leading, 24))
-                    .padding(.top, max(safeTop, 12))
-                    .padding(.bottom, max(safeBottom, 14))
 
                     AppleMusicLyricsContent(
                         onCloseLyrics: {},
                         onShowQueue: { showQueue = true },
                         showsQueueButton: false,
                         showsBottomModeBar: false,
+                        isLandscapeSplit: true,
+                        isCompactLandscape: metrics.isCompactHeight,
                         onCollapsePlayer: { onCollapseSmoothly() },
                         onTapArtist: { artistName in
                             onCollapseAndNavigate {
@@ -430,9 +563,9 @@ private struct FullPlayerContentView: View {
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.trailing, max(safeAreaInsets.trailing, 20))
-                    .padding(.top, max(safeTop, 10))
-                    .padding(.bottom, max(safeBottom, 12))
+                    .padding(.trailing, max(safeAreaInsets.trailing, 18))
+                    .padding(.top, max(safeTop, 8))
+                    .padding(.bottom, max(safeBottom, 10))
                 }
                 .frame(width: screenSize.width, height: screenSize.height)
             } else {
@@ -637,29 +770,43 @@ private struct FullPlayerContentView: View {
 
     // MARK: Artwork — 宽 = 屏幕宽 − 48，圆角 16，独立手势卡片隔离避免 120Hz 滑动触发整页重绘掉帧
 
-    private func artwork(width: CGFloat) -> some View {
-        SwipeableArtworkCard(
-            trackID: player.currentTrack?.id ?? "",
-            artworkURL: player.currentTrack?.artworkURL,
+    private func artwork(width: CGFloat, isCompactLandscape: Bool = false) -> some View {
+        let activeLyric: String? = {
+            guard let idx = player.currentLineIndex(lookahead: 0.08),
+                  player.lyricLines.indices.contains(idx) else { return nil }
+            return player.lyricLines[idx].text
+        }()
+        return CompanionCoverParticipationLayer(
+            track: player.currentTrack,
             width: width,
             isPlaying: player.isPlaying,
-            isDismissDragging: false,
-            onNext: { player.next() },
-            onPrevious: { player.previous() }
-        )
-        .overlay {
-            if let track = player.currentTrack {
-                MotionCoverOverlayView(
-                    trackID: track.id,
-                    title: track.displayTitle,
-                    artist: track.displayArtist,
-                    album: track.album,
-                    isPlaying: player.isPlaying,
-                    cornerRadius: 16
-                )
+            activeLyricText: activeLyric,
+            isCompactLayout: isCompactLandscape,
+            onOpenCompanionSheet: { showXiaomanSheet = true }
+        ) {
+            SwipeableArtworkCard(
+                trackID: player.currentTrack?.id ?? "",
+                artworkURL: player.currentTrack?.artworkURL,
+                width: width,
+                isPlaying: player.isPlaying,
+                isDismissDragging: false,
+                onNext: { player.next() },
+                onPrevious: { player.previous() }
+            )
+            .overlay {
+                if let track = player.currentTrack {
+                    MotionCoverOverlayView(
+                        trackID: track.id,
+                        title: track.displayTitle,
+                        artist: track.displayArtist,
+                        album: track.album,
+                        isPlaying: player.isPlaying,
+                        cornerRadius: 16
+                    )
+                }
             }
+            .coverRippleTransition(triggerID: player.currentTrack?.id ?? "", cornerRadius: 16)
         }
-        .coverRippleTransition(triggerID: player.currentTrack?.id ?? "", cornerRadius: 16)
     }
 
     // MARK: Title / artist — 左对齐，右侧喜欢 + "…" 菜单
@@ -698,12 +845,22 @@ private struct FullPlayerContentView: View {
             if let track = player.currentTrack {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let willLike = !library.isLiked(track)
                     library.toggleLike(track)
+                    if willLike && xiaomanCompanion.isEasterEggActive {
+                        heartBurstTrigger &+= 1
+                    }
                 } label: {
                     Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
                         .font(.title3)
                         .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white)
                         .symbolEffect(.bounce, value: library.isLiked(track))
+                        .overlay {
+                            CompanionHeartBurstOverlay(
+                                trigger: heartBurstTrigger,
+                                tint: xiaomanCompanion.themeAccentColor
+                            )
+                        }
                 }
                 Menu {
                     Button {
@@ -733,6 +890,14 @@ private struct FullPlayerContentView: View {
                         showLyricPosterSheet = true
                     } label: {
                         Label("生成歌词海报", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Button {
+                        showXiaomanSheet = true
+                    } label: {
+                        Label(
+                            xiaomanCompanion.companionModeEnabled ? "陪听封面与搭子设置" : "自定义陪听搭子 / 换我的封面",
+                            systemImage: "pawprint.fill"
+                        )
                     }
                     TrackMenuButtons(track: track) {
                         showAddSheet = true
@@ -1004,6 +1169,184 @@ private struct FullPlayerContentView: View {
         }
         .frame(height: 28)
     }
+
+    /// Compact landscape metadata column beside square artwork (title + artist + like & more pills).
+    private var compactLandscapeMetaColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            MarqueeText(
+                text: player.currentTrack?.displayTitle ?? "",
+                font: .system(size: 17, weight: .bold),
+                color: Color.white,
+                speed: 30,
+                spacing: 36,
+                startDelay: 1.4,
+                fadeWidth: 12
+            )
+            if let track = player.currentTrack {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showCreditsSheet = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(track.displayArtist)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.76))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.42))
+                    }
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 12) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        library.toggleLike(track)
+                    } label: {
+                        Image(systemName: library.isLiked(track) ? "heart.fill" : "heart")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(library.isLiked(track) ? Color.appleMusicPink : Color.white.opacity(0.92))
+                            .frame(width: 32, height: 32)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                            .symbolEffect(.bounce, value: library.isLiked(track))
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button {
+                            showSourcesSheet = true
+                        } label: {
+                            Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        if player.currentSourceCandidateID != nil {
+                            Button(role: .destructive) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                Task { await player.reportBadCandidateAndSwitch() }
+                            } label: {
+                                Label("魔改/错歌 · 屏蔽并换源", systemImage: "hand.raised.slash")
+                            }
+                        }
+                        Button {
+                            showCommentsSheet = true
+                        } label: {
+                            Label("查看歌曲热评", systemImage: "text.bubble")
+                        }
+                        Button {
+                            showLyricPosterSheet = true
+                        } label: {
+                            Label("生成歌词海报", systemImage: "photo.on.rectangle.angled")
+                        }
+                        Button {
+                            showXiaomanSheet = true
+                        } label: {
+                            Label("陪听搭子 / 自定义封面", systemImage: "pawprint.fill")
+                        }
+                        TrackMenuButtons(track: track) {
+                            showAddSheet = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .frame(width: 32, height: 32)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Ergonomic transport controls sized for compact iPhone landscape heights (375–430pt).
+    private var compactLandscapeControlsRow: some View {
+        HStack(spacing: 0) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.shuffleEnabled.toggle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(player.shuffleEnabled ? Color.appleMusicPink : Color.white.opacity(0.84))
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(AppleMusicControlButtonStyle())
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color.white)
+            }
+            .buttonStyle(AppleMusicControlButtonStyle())
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                player.playPause()
+            } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Color.white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 48, height: 44)
+            }
+            .buttonStyle(AppleMusicControlButtonStyle())
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color.white)
+            }
+            .buttonStyle(AppleMusicControlButtonStyle())
+            Spacer()
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                player.cycleRepeat()
+            } label: {
+                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.84) : Color.appleMusicPink)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(AppleMusicControlButtonStyle())
+        }
+        .padding(.horizontal, 6)
+    }
+
+    /// Landscape bottom bar omits the redundant lyrics toggle (lyrics are always live on the right pane).
+    private var landscapeBottomRow: some View {
+        HStack {
+            AirPlayButtonView()
+                .frame(width: 28, height: 28)
+
+            Spacer()
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showQueue = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("播放队列")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Color.white.opacity(0.88))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("播放队列")
+        }
+        .frame(height: 28)
+    }
 }
 
 // MARK: - Isolated Progress Timeline (prevents 4Hz full-player redraw during drag gestures)
@@ -1270,29 +1613,23 @@ private struct QueueSheet: View {
                 } else {
                     upcomingQueueListView
                         .environment(\.editMode, .constant(.active))
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: 0.025),
-                                    .init(color: .black, location: 0.88),
-                                    .init(color: .clear, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                        .progressiveVerticalScrollMask(topFraction: 0.045, bottomFraction: 0.14)
                 }
             }
 
-            // 4. Translucent Floating Liquid Glass Bottom Control Dock (no heavy opaque black slab)
+            // 4. Translucent Floating Liquid Glass Bottom Control Dock (multi-stop eased fade, no hard seam)
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.24)],
+                    stops: [
+                        .init(color: Color.black.opacity(0.00), location: 0.00),
+                        .init(color: Color.black.opacity(0.06), location: 0.35),
+                        .init(color: Color.black.opacity(0.16), location: 0.72),
+                        .init(color: Color.black.opacity(0.26), location: 1.00),
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 20)
+                .frame(height: 28)
                 .allowsHitTesting(false)
 
                 bottomGlassControlBar

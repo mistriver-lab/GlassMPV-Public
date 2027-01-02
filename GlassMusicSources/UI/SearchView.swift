@@ -92,7 +92,11 @@ struct SearchView: View {
                         searchResultsBody
                     }
                 }
+                .overlay(alignment: .top) {
+                    ProgressiveHeaderSeamFade()
+                }
             }
+            .progressiveTopEdgeFade(.systemBackground, extraTail: 16)
             .navigationTitle("搜索")
             .appGlobalNavigationDestinations(tabIndex: 2)
             .onChange(of: query) { _, newValue in
