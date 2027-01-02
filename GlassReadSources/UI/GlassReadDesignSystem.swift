@@ -73,6 +73,50 @@ public enum GlassHaptics {
     }
 }
 
+public struct GlassReadPressButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+public struct GlassReadEdgeScrim: View {
+    public enum Edge {
+        case top
+        case bottom
+    }
+
+    public let color: Color
+    public let edge: Edge
+    public let height: CGFloat
+
+    public init(color: Color, edge: Edge, height: CGFloat) {
+        self.color = color
+        self.edge = edge
+        self.height = height
+    }
+
+    public var body: some View {
+        LinearGradient(
+            stops: [
+                .init(color: color.opacity(0.76), location: 0.00),
+                .init(color: color.opacity(0.42), location: 0.48),
+                .init(color: color.opacity(0.12), location: 0.78),
+                .init(color: color.opacity(0.00), location: 1.00),
+            ],
+            startPoint: edge == .top ? .top : .bottom,
+            endPoint: edge == .top ? .bottom : .top
+        )
+        .frame(height: height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 public struct GlassCardModifier: ViewModifier {
     public var cornerRadius: CGFloat = 16
     public var padding: CGFloat = 14
@@ -95,6 +139,26 @@ public struct GlassCardModifier: ViewModifier {
 public extension View {
     func glassCard(cornerRadius: CGFloat = 16, padding: CGFloat = 14) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, padding: padding))
+    }
+
+    /// iOS 26 native Liquid Glass surface helper for GlassRead floating HUD & overlays.
+    @ViewBuilder
+    func glassReadLiquidSurface<S: Shape>(
+        in shape: S,
+        interactive: Bool = false,
+        tint: Color? = nil
+    ) -> some View {
+        if let tint {
+            self.glassEffect(
+                interactive ? .regular.tint(tint).interactive() : .regular.tint(tint),
+                in: shape
+            )
+        } else {
+            self.glassEffect(
+                interactive ? .regular.interactive() : .regular,
+                in: shape
+            )
+        }
     }
 
     /// Unified iOS 26 progressive top blur + cubic-eased background gradient veil (matching GlassMusic).

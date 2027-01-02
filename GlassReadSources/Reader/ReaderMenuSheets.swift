@@ -224,19 +224,47 @@ public struct ReaderAppearanceDock: View {
                     .padding(.vertical, 3)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
                 Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showMoreOptions.toggle()
-                    }
-                } label: {
-                    Label(showMoreOptions ? "收起" : "更多", systemImage: showMoreOptions ? "chevron.down" : "slider.horizontal.3")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            GlassHaptics.light()
+                            withAnimation(.smooth(duration: 0.22)) {
+                                showMoreOptions.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: showMoreOptions ? "chevron.down" : "slider.horizontal.3")
+                                    .font(.caption2.weight(.semibold))
+                                Text(showMoreOptions ? "收起" : "更多")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
 
-                Button("完成", action: onClose)
-                    .font(.subheadline.weight(.semibold))
+                        Button {
+                            GlassHaptics.light()
+                            onClose()
+                        } label: {
+                            Text("完成")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(GlassReadPalette.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .contentShape(Capsule())
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
+                    }
+                }
             }
 
             // Brightness & OLED Anti-Flicker (DC-like white-point reduction) control
@@ -284,8 +312,10 @@ public struct ReaderAppearanceDock: View {
                                 .font(.caption2)
                             Text(settingsStore.settings.oledAntiFlickerEnabled ? "OLED护眼开" : "OLED护眼")
                                 .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(
                             settingsStore.settings.oledAntiFlickerEnabled ? Color.green.opacity(0.20) : Color.secondary.opacity(0.12),
@@ -314,15 +344,17 @@ public struct ReaderAppearanceDock: View {
             // Live font size stepper + slider (non-blocking WeRead / Fanqie style)
             HStack(spacing: 10) {
                 Button {
+                    GlassHaptics.light()
                     settingsStore.settings.stepFontSize(by: -1)
                 } label: {
                     Text("A-")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                         .frame(width: 48, height: 34)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassReadPressButtonStyle())
                 .disabled(settingsStore.settings.fontSize <= ReaderSettings.minFontSize)
 
                 Slider(
@@ -330,17 +362,20 @@ public struct ReaderAppearanceDock: View {
                     in: ReaderSettings.minFontSize...ReaderSettings.maxFontSize,
                     step: 1
                 )
+                .tint(GlassReadPalette.accent)
 
                 Button {
+                    GlassHaptics.light()
                     settingsStore.settings.stepFontSize(by: 1)
                 } label: {
                     Text("A+")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                         .frame(width: 48, height: 34)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassReadPressButtonStyle())
                 .disabled(settingsStore.settings.fontSize >= ReaderSettings.maxFontSize)
             }
 
@@ -620,18 +655,11 @@ public struct ReaderAppearanceDock: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
+        .padding(.bottom, 16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .frame(maxWidth: 640)
+        .padding(.horizontal, 10)
         .padding(.bottom, max(18, bottomSafeArea + 10))
-        .background(
-            .ultraThinMaterial,
-            in: UnevenRoundedRectangle(
-                topLeadingRadius: 22,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 22,
-                style: .continuous
-            )
-        )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: -4)
     }
 }
 

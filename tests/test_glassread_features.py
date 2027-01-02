@@ -477,6 +477,46 @@ def test_swift6_nonisolated_coretext_and_objc_callbacks():
     assert "testDynamicFontDownloaderCoreTextCallbackDoesNotCrashMainActorIsolation" in swift_tests
 
 
+def test_reader_hud_liquid_glass_layout_and_non_wrapping_pills():
+    ds_code = (GLASSREAD / "UI" / "GlassReadDesignSystem.swift").read_text(encoding="utf-8")
+    for marker in [
+        "struct GlassReadPressButtonStyle",
+        "struct GlassReadEdgeScrim",
+        "func glassReadLiquidSurface<",
+    ]:
+        assert marker in ds_code, f"Missing Liquid Glass design primitive: {marker}"
+
+    reader_code = (GLASSREAD / "Reader" / "ReaderView.swift").read_text(encoding="utf-8")
+    for marker in [
+        "enum ReaderHUDMetrics",
+        "hudTopGlassCluster",
+        "hudBottomGlassCluster",
+        "GlassEffectContainer(",
+        ".glassEffect(.regular.interactive(), in: .circle)",
+        ".glassEffect(.regular.interactive(), in: .capsule)",
+        ".glassEffect(.regular, in: .capsule)",
+        ".glassEffect(.regular, in: .rect(cornerRadius: 24))",
+        "GlassReadEdgeScrim(",
+        "scrubbingChapterIndex",
+        "onEditingChanged:",
+        ".fixedSize(horizontal: true, vertical: false)",
+    ]:
+        assert marker in reader_code, f"Missing ReaderView Liquid Glass HUD marker: {marker}"
+
+    # Must never regress to flat edge-to-edge ultraThinMaterial slabs in ReaderView
+    assert ".background(.ultraThinMaterial" not in reader_code, (
+        "ReaderView HUD and TTS bar must use iOS 26 Liquid Glass (.glassEffect) instead of flat ultraThinMaterial slabs"
+    )
+
+    sheets_code = (GLASSREAD / "Reader" / "ReaderMenuSheets.swift").read_text(encoding="utf-8")
+    assert ".glassEffect(.regular, in: .rect(cornerRadius: 28))" in sheets_code
+    assert ".background(\n            .ultraThinMaterial," not in sheets_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testReaderHUDMetricsClampingProgressAndSubtitleFormatting" in swift_tests
+
+
+
 
 
 

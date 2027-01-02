@@ -1,6 +1,32 @@
 import SwiftUI
 import UIKit
 
+public enum ReaderHUDMetrics {
+    public static func clampedChapterIndex(_ raw: Double, totalChapters: Int) -> Int {
+        guard totalChapters > 0 else { return 0 }
+        return min(max(0, Int(raw.rounded())), totalChapters - 1)
+    }
+
+    public static func progressPercent(chapterIndex: Int, totalChapters: Int) -> Int {
+        guard totalChapters > 0 else { return 0 }
+        let clamped = min(max(0, chapterIndex), totalChapters - 1)
+        return Int(round(Double(clamped + 1) / Double(totalChapters) * 100.0))
+    }
+
+    public static func compactSubtitle(source: String, chapterTitle: String?, syncHint: String) -> String {
+        var parts: [String] = []
+        if let title = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            parts.append(title)
+        }
+        if !syncHint.isEmpty {
+            parts.append(syncHint)
+        } else if !source.isEmpty {
+            parts.append(source)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 public struct ReaderView: View {
     public let book: BookItem
     @ObservedObject public var bookshelfStore: BookshelfStore
@@ -47,6 +73,7 @@ public struct ReaderView: View {
     @State private var showEyeRestBanner = false
     @State private var volumeTurner = VolumeButtonPageTurner()
     @State private var lastCloudSyncHint: String = ""
+    @State private var scrubbingChapterIndex: Double?
 
     public init(
         book: BookItem,
@@ -158,10 +185,10 @@ public struct ReaderView: View {
                     VStack {
                         HStack(spacing: 10) {
                             Image(systemName: "eye.circle.fill")
-                                .foregroundStyle(.green)
+                                .foregroundStyle(GlassReadPalette.emerald)
                             Text("已连续阅读 \(settingsStore.settings.eyeRestReminderMinutes) 分钟，远眺 20 秒护眼")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Button("切听书") {
@@ -170,17 +197,20 @@ public struct ReaderView: View {
                                 restartEyeRestTimer()
                             }
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .fixedSize(horizontal: true, vertical: false)
                             Button("知道了") {
                                 withAnimation { showEyeRestBanner = false }
                                 restartEyeRestTimer()
                             }
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(.black.opacity(0.82), in: Capsule())
+                        .padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                        .frame(maxWidth: 640)
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                         Spacer()
@@ -192,7 +222,7 @@ public struct ReaderView: View {
                 if showHUD && !showAppearance {
                     hudOverlay
                         .zIndex(15)
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
                 }
 
                 if showAppearance {
@@ -200,7 +230,7 @@ public struct ReaderView: View {
                         Color.clear
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                withAnimation(.easeInOut(duration: 0.2)) {
+                                withAnimation(.smooth(duration: 0.22)) {
                                     showAppearance = false
                                 }
                             }
@@ -208,7 +238,7 @@ public struct ReaderView: View {
                             settingsStore: settingsStore,
                             bottomSafeArea: geo.safeAreaInsets.bottom
                         ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                            withAnimation(.smooth(duration: 0.22)) {
                                 showAppearance = false
                             }
                         }
@@ -228,23 +258,25 @@ public struct ReaderView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.mini)
-                                .tint(.white)
+                                .tint(GlassReadPalette.emerald)
                             Text(prog.statusText)
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Button("取消") {
                                 downloadManager.cancelDownload(for: activeBook)
                             }
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(GlassReadPalette.accent)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(.top, showHUD ? 76 : 12)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.top, showHUD ? 104 : 12)
                         Spacer()
                     }
+                    .zIndex(18)
                 }
 
                 if let syncToast {
@@ -252,13 +284,15 @@ public struct ReaderView: View {
                         Spacer()
                         Text(syncToast)
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.78), in: Capsule())
-                            .padding(.bottom, 96)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .glassEffect(.regular, in: .capsule)
+                            .padding(.bottom, showHUD ? 156 : 88)
                     }
-                    .transition(.opacity)
+                    .zIndex(22)
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
             .onAppear {
@@ -274,6 +308,11 @@ public struct ReaderView: View {
             }
             .onChange(of: ttsService.isActive) { _, _ in
                 configureVolumeButtonPageTurner()
+            }
+            .onChange(of: showHUD) { _, visible in
+                if !visible {
+                    scrubbingChapterIndex = nil
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: ReaderDynamicFontDownloader.didFinishDownloadingNotification)) { _ in
                 repaginatePreservingOffset()
@@ -572,162 +611,332 @@ public struct ReaderView: View {
     }
 
     private var hudOverlay: some View {
-        VStack(spacing: 0) {
-            // Top bar (WeRead translucent style)
-            HStack(spacing: 14) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.title3.weight(.semibold))
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(activeBook.cleanDisplayName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    if chapters.indices.contains(currentChapterIndex) {
-                        Text("\(activeBook.source) · \(chapters[currentChapterIndex].title)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if !lastCloudSyncHint.isEmpty {
-                        Text(lastCloudSyncHint)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+        ZStack {
+            // Soft progressive paper scrim so status bar and floating glass never hard-clip text lines
+            VStack(spacing: 0) {
+                GlassReadEdgeScrim(
+                    color: settingsStore.settings.theme.backgroundColor,
+                    edge: .top,
+                    height: max(116, safeAreaInsets.top + 100)
+                )
                 Spacer()
-                Button {
-                    showCacheMenu = true
-                } label: {
-                    Label(downloadManager.isDownloading(activeBook) ? "缓存中" : "缓存", systemImage: "arrow.down.circle")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(Color.green.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.green)
-                }
-                Button {
-                    showSourceSwitch = true
-                } label: {
-                    Label("换源", systemImage: "arrow.left.arrow.right")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                }
-                if activeBook.source == "番茄" {
+                GlassReadEdgeScrim(
+                    color: settingsStore.settings.theme.backgroundColor,
+                    edge: .bottom,
+                    height: max(172, safeAreaInsets.bottom + 150)
+                )
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                hudTopGlassCluster
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+
+                Spacer()
+
+                hudBottomGlassCluster
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            }
+        }
+    }
+
+    private var hudTopGlassCluster: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Floating Liquid Glass Navigation Island (Back + Wide Title Capsule + Bookmark)
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
                     Button {
-                        jumpBackToFanqie()
+                        GlassHaptics.light()
+                        dismiss()
                     } label: {
-                        Label("番茄", systemImage: "arrow.up.forward.app")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(Color.orange.opacity(0.15), in: Capsule())
-                            .foregroundStyle(.orange)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                            .glassEffect(.regular.interactive(), in: .circle)
                     }
-                }
-                Button {
-                    toggleCurrentPageBookmark()
-                } label: {
-                    Image(systemName: isCurrentPageBookmarked ? "bookmark.circle.fill" : "bookmark.circle")
-                        .font(.title3)
-                        .foregroundStyle(isCurrentPageBookmarked ? .orange : .primary)
-                }
-                Button {
-                    if bookshelfStore.isInShelf(activeBook) {
-                        showToast("已在书架中")
-                    } else {
-                        bookshelfStore.addOrUpdateBook(activeBook)
-                        let acc = configStore.account
-                        if acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && activeBook.source == "番茄" {
-                            let bookId = activeBook.bookId
-                            let sid = acc.fanqieSessionId
-                            let fullCookie = acc.effectiveFanqieCookie
-                            Task {
-                                let res = await FanqieSyncService.shared.addToBookshelf(
-                                    bookId: bookId,
-                                    sessionId: sid,
-                                    fullCookie: fullCookie
-                                )
-                                showToast(res.succeeded ? "已加入本地与番茄书架" : "已加入本地书架（\(res.statusSummary)）")
+                    .buttonStyle(GlassReadPressButtonStyle())
+                    .accessibilityLabel("返回")
+
+                    Button {
+                        GlassHaptics.light()
+                        showCatalog = true
+                    } label: {
+                        let chapterTitle = chapters.indices.contains(currentChapterIndex) ? chapters[currentChapterIndex].title : nil
+                        let subtitle = ReaderHUDMetrics.compactSubtitle(
+                            source: activeBook.source,
+                            chapterTitle: chapterTitle,
+                            syncHint: lastCloudSyncHint
+                        )
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(activeBook.cleanDisplayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                        } else {
-                            showToast("已加入书架")
                         }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 15)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: .capsule)
                     }
-                } label: {
-                    Image(systemName: bookshelfStore.isInShelf(activeBook) ? "bookmark.fill" : "bookmark")
-                        .font(.body)
+                    .buttonStyle(GlassReadPressButtonStyle())
+
+                    Button {
+                        GlassHaptics.light()
+                        toggleCurrentPageBookmark()
+                    } label: {
+                        Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isCurrentPageBookmarked ? GlassReadPalette.accent : .primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .buttonStyle(GlassReadPressButtonStyle())
+                    .accessibilityLabel(isCurrentPageBookmarked ? "移除书签" : "添加书签")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(.ultraThinMaterial)
 
-            Spacer()
-
-            // Bottom bar
-            VStack(spacing: 14) {
-                if !chapters.isEmpty {
-                    HStack(spacing: 12) {
-                        Button("上一章") {
-                            Task { await switchChapter(to: currentChapterIndex - 1, startAtLastPage: false) }
+            // Row 2: Single-line non-wrapping Liquid Glass Quick Action Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            GlassHaptics.light()
+                            showCacheMenu = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                if downloadManager.isDownloading(activeBook) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(GlassReadPalette.emerald)
+                                } else {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(GlassReadPalette.emerald)
+                                }
+                                Text(downloadManager.isDownloading(activeBook) ? "缓存中" : "缓存")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                        .font(.caption.weight(.medium))
+                        .buttonStyle(GlassReadPressButtonStyle())
+
+                        Button {
+                            GlassHaptics.light()
+                            showSourceSwitch = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(settingsStore.settings.theme.accentColor)
+                                Text("换源")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
+
+                        if activeBook.source == "番茄" {
+                            Button {
+                                GlassHaptics.light()
+                                jumpBackToFanqie()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.up.forward.app")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                    Text("番茄")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .contentShape(Capsule())
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                            }
+                            .buttonStyle(GlassReadPressButtonStyle())
+                        }
+
+                        let inShelf = bookshelfStore.isInShelf(activeBook)
+                        Button {
+                            GlassHaptics.light()
+                            handleAddToBookshelfAction()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: inShelf ? "checkmark.circle.fill" : "plus.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(inShelf ? GlassReadPalette.accent : .primary)
+                                Text(inShelf ? "已在书架" : "加书架")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var hudBottomGlassCluster: some View {
+        let previewIndex = scrubbingChapterIndex.map {
+            ReaderHUDMetrics.clampedChapterIndex($0, totalChapters: chapters.count)
+        } ?? currentChapterIndex
+
+        return GlassEffectContainer(spacing: 10) {
+            VStack(spacing: 10) {
+                if scrubbingChapterIndex != nil, chapters.indices.contains(previewIndex) {
+                    HStack(spacing: 8) {
+                        Text(chapters[previewIndex].title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text("第 \(previewIndex + 1)/\(chapters.count) 章 · \(ReaderHUDMetrics.progressPercent(chapterIndex: previewIndex, totalChapters: chapters.count))%")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                }
+
+                if !chapters.isEmpty {
+                    HStack(spacing: 10) {
+                        Button {
+                            GlassHaptics.light()
+                            Task { await switchChapter(to: currentChapterIndex - 1, startAtLastPage: false) }
+                        } label: {
+                            HStack(spacing: 2) {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption2.weight(.semibold))
+                                Text("上一章")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(currentChapterIndex <= 0 ? Color.secondary.opacity(0.45) : Color.primary)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(GlassReadPressButtonStyle())
                         .disabled(currentChapterIndex <= 0)
 
                         Slider(
                             value: Binding(
-                                get: { Double(currentChapterIndex) },
+                                get: { scrubbingChapterIndex ?? Double(currentChapterIndex) },
                                 set: { newVal in
-                                    let idx = Int(newVal.rounded())
-                                    if idx != currentChapterIndex {
-                                        Task { await switchChapter(to: idx, startAtLastPage: false) }
-                                    }
+                                    scrubbingChapterIndex = newVal
                                 }
                             ),
                             in: 0...Double(max(1, chapters.count - 1)),
-                            step: 1
+                            step: 1,
+                            onEditingChanged: { isEditing in
+                                if !isEditing {
+                                    let target = ReaderHUDMetrics.clampedChapterIndex(
+                                        scrubbingChapterIndex ?? Double(currentChapterIndex),
+                                        totalChapters: chapters.count
+                                    )
+                                    scrubbingChapterIndex = nil
+                                    if target != currentChapterIndex {
+                                        Task { await switchChapter(to: target, startAtLastPage: false) }
+                                    }
+                                }
+                            }
                         )
+                        .tint(GlassReadPalette.accent)
+                        .disabled(chapters.count <= 1)
 
-                        Button("下一章") {
+                        Button {
+                            GlassHaptics.light()
                             Task { await switchChapter(to: currentChapterIndex + 1, startAtLastPage: false) }
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text("下一章")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(currentChapterIndex + 1 >= chapters.count ? Color.secondary.opacity(0.45) : Color.primary)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
-                        .font(.caption.weight(.medium))
+                        .buttonStyle(GlassReadPressButtonStyle())
                         .disabled(currentChapterIndex + 1 >= chapters.count)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
                 }
 
-                HStack {
+                // 5-action floating Liquid Glass dock capsule
+                HStack(spacing: 0) {
                     hudBottomButton(icon: "list.bullet", label: "目录") {
                         showCatalog = true
                     }
-                    Spacer()
                     hudBottomButton(
                         icon: ttsService.isActive ? "headphones.circle.fill" : "headphones",
-                        label: ttsService.isActive ? "听书中" : "听书"
+                        label: ttsService.isActive ? "听书中" : "听书",
+                        isActive: ttsService.isActive
                     ) {
                         toggleTTSReading()
                     }
-                    Spacer()
                     hudBottomButton(
-                        icon: settingsStore.settings.theme.isDark ? "sun.max" : "moon",
+                        icon: settingsStore.settings.theme.isDark ? "sun.max.fill" : "moon.fill",
                         label: settingsStore.settings.theme.isDark ? "日间" : "夜间"
                     ) {
                         settingsStore.toggleNightMode()
                     }
-                    Spacer()
                     hudBottomButton(icon: "textformat.size", label: "排版") {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(.smooth(duration: 0.22)) {
                             showHUD = false
                             showAppearance = true
                         }
                     }
-                    Spacer()
-                    hudBottomButton(icon: "bubble.left.and.bubble.right", label: "本章说") {
+                    hudBottomButton(
+                        icon: "bubble.left.and.bubble.right",
+                        label: "本章说",
+                        isDimmed: currentPayload?.chapterReviewUrl == nil
+                    ) {
                         if let str = currentPayload?.chapterReviewUrl, let url = URL(string: str) {
                             activeCommentURL = url
                         } else {
@@ -736,11 +945,34 @@ public struct ReaderView: View {
                     }
                 }
                 .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .glassEffect(.regular, in: .capsule)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 18)
-            .background(.ultraThinMaterial)
+        }
+        .animation(.smooth(duration: 0.18), value: scrubbingChapterIndex != nil)
+    }
+
+    private func handleAddToBookshelfAction() {
+        if bookshelfStore.isInShelf(activeBook) {
+            showToast("已在书架中")
+        } else {
+            bookshelfStore.addOrUpdateBook(activeBook)
+            let acc = configStore.account
+            if acc.experimentalFanqieWriteBack && acc.isFanqieLoggedIn && activeBook.source == "番茄" {
+                let bookId = activeBook.bookId
+                let sid = acc.fanqieSessionId
+                let fullCookie = acc.effectiveFanqieCookie
+                Task {
+                    let res = await FanqieSyncService.shared.addToBookshelf(
+                        bookId: bookId,
+                        sessionId: sid,
+                        fullCookie: fullCookie
+                    )
+                    showToast(res.succeeded ? "已加入本地与番茄书架" : "已加入本地书架（\(res.statusSummary)）")
+                }
+            } else {
+                showToast("已加入书架")
+            }
         }
     }
 
@@ -751,7 +983,7 @@ public struct ReaderView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .font(.caption)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(GlassReadPalette.accent)
                     Text(ttsService.currentSnippet.isEmpty ? "听书准备中..." : ttsService.currentSnippet)
                         .font(.caption)
                         .lineLimit(1)
@@ -771,54 +1003,71 @@ public struct ReaderView: View {
 
                 HStack(spacing: 16) {
                     Button {
+                        GlassHaptics.light()
                         ttsService.previousSegment()
                     } label: {
                         Image(systemName: "backward.fill")
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
                     }
 
                     Button {
+                        GlassHaptics.light()
                         ttsService.togglePlayPause()
                     } label: {
                         Image(systemName: ttsService.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                             .font(.title2)
+                            .foregroundStyle(GlassReadPalette.accent)
                     }
 
                     Button {
+                        GlassHaptics.light()
                         ttsService.nextSegment()
                     } label: {
                         Image(systemName: "forward.fill")
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
                     }
 
                     Spacer()
 
                     Button {
+                        GlassHaptics.light()
                         showTTSSettings = true
                     } label: {
                         Label(ttsService.formattedRemainingTimer, systemImage: "timer")
                             .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
 
                     Button {
+                        GlassHaptics.light()
                         showTTSSettings = true
                     } label: {
                         Image(systemName: "slider.horizontal.3")
+                            .frame(width: 30, height: 30)
+                            .contentShape(Circle())
                     }
 
                     Button {
+                        GlassHaptics.light()
                         ttsService.stop()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Circle())
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassReadPressButtonStyle())
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+            .frame(maxWidth: 640)
             .padding(.horizontal, 14)
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
         }
     }
 
@@ -895,18 +1144,30 @@ public struct ReaderView: View {
         await loadChapter(at: idx, targetCharOffset: 0, startAtLastPage: false, forceRefresh: true)
     }
 
-    private func hudBottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func hudBottomButton(
+        icon: String,
+        label: String,
+        isActive: Bool = false,
+        isDimmed: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            GlassHaptics.light()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.title3)
+                    .font(.system(size: 18, weight: .medium))
                 Text(label)
-                    .font(.caption2)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(.primary)
-            .frame(minWidth: 58)
+            .foregroundStyle(isActive ? GlassReadPalette.accent : (isDimmed ? .secondary : .primary))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassReadPressButtonStyle())
     }
 
     // MARK: - Loading & Sync

@@ -1470,4 +1470,29 @@ final class GlassReadCoreTests: XCTestCase {
             XCTAssertNotNil(host.activePageViewControllerForTesting)
         }
     }
+
+    func testReaderHUDMetricsClampingProgressAndSubtitleFormatting() {
+        XCTAssertEqual(ReaderHUDMetrics.clampedChapterIndex(-5, totalChapters: 10), 0)
+        XCTAssertEqual(ReaderHUDMetrics.clampedChapterIndex(4.6, totalChapters: 10), 5)
+        XCTAssertEqual(ReaderHUDMetrics.clampedChapterIndex(99, totalChapters: 10), 9)
+        XCTAssertEqual(ReaderHUDMetrics.clampedChapterIndex(3, totalChapters: 0), 0)
+
+        XCTAssertEqual(ReaderHUDMetrics.progressPercent(chapterIndex: 0, totalChapters: 100), 1)
+        XCTAssertEqual(ReaderHUDMetrics.progressPercent(chapterIndex: 49, totalChapters: 100), 50)
+        XCTAssertEqual(ReaderHUDMetrics.progressPercent(chapterIndex: 99, totalChapters: 100), 100)
+        XCTAssertEqual(ReaderHUDMetrics.progressPercent(chapterIndex: 0, totalChapters: 0), 0)
+
+        XCTAssertEqual(
+            ReaderHUDMetrics.compactSubtitle(source: "番茄", chapterTitle: "第3章 回屋", syncHint: "云端已同步"),
+            "第3章 回屋 · 云端已同步"
+        )
+        XCTAssertEqual(
+            ReaderHUDMetrics.compactSubtitle(source: "番茄", chapterTitle: "第3章 回屋", syncHint: ""),
+            "第3章 回屋 · 番茄"
+        )
+        XCTAssertEqual(
+            ReaderHUDMetrics.compactSubtitle(source: "番茄", chapterTitle: nil, syncHint: ""),
+            "番茄"
+        )
+    }
 }
