@@ -109,6 +109,18 @@ public final class ReaderBookmarkStore: ObservableObject {
     }
 }
 
+/// Registers AVAudioSession outputVolume KVO outside `@MainActor` so Swift 6 never injects
+/// a main-queue isolation assertion if CoreAudio delivers KVO changes on an audio thread.
+private func observeAudioSessionOutputVolume(
+    _ session: AVAudioSession,
+    onChange: @escaping @Sendable (Float) -> Void
+) -> NSKeyValueObservation {
+    session.observe(\.outputVolume, options: [.new, .old]) { _, change in
+        guard let newVal = change.newValue else { return }
+        onChange(newVal)
+    }
+}
+
 /// Hardware volume-button page turner (WeRead / Kindle style).
 /// Uses a hidden MPVolumeView + AVAudioSession outputVolume KVO to intercept volume up/down presses
 /// and restore the volume slider back to baseline without changing audible media volume.
@@ -147,8 +159,7 @@ public final class VolumeButtonPageTurner {
             setSystemVolumeSilently(baselineVolume)
         }
 
-        observation = session.observe(\.outputVolume, options: [.new, .old]) { [weak self] _, change in
-            guard let newVal = change.newValue else { return }
+        observation = observeAudioSessionOutputVolume(session) { [weak self] newVal in
             Task { @MainActor [weak self] in
                 self?.handleVolumeChanged(newVal)
             }

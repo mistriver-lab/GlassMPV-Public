@@ -96,6 +96,61 @@ public enum ReaderFontStyle: String, CaseIterable, Codable, Identifiable, Sendab
     }
 }
 
+private final class CoreTextFontMatchGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didFail = false
+    private var didComplete = false
+
+    func markFailed() {
+        lock.lock()
+        didFail = true
+        lock.unlock()
+    }
+
+    func finishOnce() -> (shouldDeliver: Bool, failed: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !didComplete else { return (false, didFail) }
+        didComplete = true
+        return (true, didFail)
+    }
+}
+
+/// Runs CoreText on-demand font matching strictly outside `@MainActor`.
+/// Under Swift 6 (`SWIFT_VERSION = 6.0`), passing an inline closure to the non-`@Sendable`
+/// `CTFontDescriptorProgressHandler` from a `@MainActor` method implicitly injects a main-queue
+/// runtime isolation check that traps (`_dispatch_assert_queue_fail` / `SIGTRAP`) as soon as
+/// CoreText invokes the progress callback on its internal background queue.
+private func matchCoreTextFontOffMainActor(
+    postScriptName: String,
+    onCompleted: @escaping @Sendable (_ didFail: Bool) -> Void
+) {
+    let attrs: [CFString: Any] = [kCTFontNameAttribute: postScriptName as CFString]
+    let descriptor = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
+    let descriptors = [descriptor] as CFArray
+    let stateGuard = CoreTextFontMatchGuard()
+
+    CTFontDescriptorMatchFontDescriptorsWithProgressHandler(descriptors, nil) { state, _ in
+        switch state {
+        case .didFailWithError:
+            stateGuard.markFailed()
+            let outcome = stateGuard.finishOnce()
+            if outcome.shouldDeliver {
+                onCompleted(true)
+            }
+            return false
+        case .didFinish:
+            let outcome = stateGuard.finishOnce()
+            if outcome.shouldDeliver {
+                onCompleted(outcome.failed)
+            }
+        default:
+            break
+        }
+        return true
+    }
+}
+
 /// Manages Apple official on-demand iOS system font downloads (e.g., STSongti-SC / STKaitiSC)
 /// via CoreText so Chinese serif/kaiti fonts work natively without bundling huge TTF files.
 @MainActor
@@ -105,42 +160,39 @@ public final class ReaderDynamicFontDownloader: ObservableObject {
 
     @Published public private(set) var downloadingStyles: Set<ReaderFontStyle> = []
     @Published public private(set) var statusHint: String = ""
+    private var failedStyles: Set<ReaderFontStyle> = []
 
     private init() {}
 
-    public func ensureFontAvailableIfNeeded(for style: ReaderFontStyle) {
+    public func ensureFontAvailableIfNeeded(for style: ReaderFontStyle, forceRetry: Bool = false) {
         guard let psName = style.downloadablePostScriptName else { return }
-        if UIFont(name: psName, size: 16) != nil { return }
+        if UIFont(name: psName, size: 16) != nil {
+            failedStyles.remove(style)
+            return
+        }
         guard !downloadingStyles.contains(style) else { return }
+        if !forceRetry && failedStyles.contains(style) { return }
 
+        failedStyles.remove(style)
         downloadingStyles.insert(style)
         statusHint = "正在下载系统「\(style.displayName)」..."
 
-        let attrs: [CFString: Any] = [kCTFontNameAttribute: psName as CFString]
-        let descriptor = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
-        let descriptors = [descriptor] as CFArray
-
-        CTFontDescriptorMatchFontDescriptorsWithProgressHandler(descriptors, nil) { state, _ in
-            switch state {
-            case .didFinish:
-                Task { @MainActor in
-                    self.downloadingStyles.remove(style)
-                    if UIFont(name: psName, size: 16) != nil {
-                        self.statusHint = "「\(style.displayName)」已就绪"
-                        NotificationCenter.default.post(name: Self.didFinishDownloadingNotification, object: style)
-                    } else {
-                        self.statusHint = "已使用内置明朝体渲染「\(style.displayName)」"
-                    }
-                }
-            case .didFailWithError:
-                Task { @MainActor in
-                    self.downloadingStyles.remove(style)
+        matchCoreTextFontOffMainActor(postScriptName: psName) { [weak self] didFail in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.downloadingStyles.remove(style)
+                if !didFail && UIFont(name: psName, size: 16) != nil {
+                    self.failedStyles.remove(style)
+                    self.statusHint = "「\(style.displayName)」已就绪"
+                    NotificationCenter.default.post(name: Self.didFinishDownloadingNotification, object: style)
+                } else if didFail {
+                    self.failedStyles.insert(style)
                     self.statusHint = "系统字体暂未下载，已使用内置衬线体替代"
+                } else {
+                    self.failedStyles.insert(style)
+                    self.statusHint = "已使用内置明朝体渲染「\(style.displayName)」"
                 }
-            default:
-                break
             }
-            return true
         }
     }
 }

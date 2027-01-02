@@ -1419,4 +1419,55 @@ final class GlassReadCoreTests: XCTestCase {
         let testIds = Set(store.entries.filter { $0.book.name.hasPrefix("顺序第") }.map(\.id))
         store.removeBooks(ids: testIds)
     }
+
+    @MainActor
+    func testDynamicFontDownloaderCoreTextCallbackDoesNotCrashMainActorIsolation() async {
+        let downloader = ReaderDynamicFontDownloader.shared
+        downloader.ensureFontAvailableIfNeeded(for: .songti, forceRetry: true)
+        downloader.ensureFontAvailableIfNeeded(for: .kaiti, forceRetry: true)
+
+        // Allow CoreText's background queue to invoke the progress handler and settle back to @MainActor.
+        let deadline = Date().addingTimeInterval(5.0)
+        while !downloader.downloadingStyles.isEmpty && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+
+        // Verify all font styles still paginate and render cleanly after switching fonts.
+        let metrics = ReaderLayoutMetrics(
+            containerSize: CGSize(width: 393, height: 852),
+            safeTop: 59,
+            safeBottom: 34,
+            horizontalMargin: 22
+        )
+        let payload = ChapterContentPayload(
+            bookId: "font_switch_01",
+            itemId: "ch_01",
+            title: "第1章 字体切换稳定性测试",
+            paragraphs: [
+                ParagraphBlock(id: 0, text: "夜色如水，孤灯映卷。切换雅致宋体、书卷楷体、冬青黑体与纤细苹方均不得触发闪退。")
+            ]
+        )
+        let host = ReaderHostViewController(settings: ReaderSettings())
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.loadViewIfNeeded()
+
+        for style in ReaderFontStyle.allCases {
+            var settings = ReaderSettings()
+            settings.fontStyle = style
+            let pages = TextPaginationEngine.paginate(
+                payload: payload,
+                chapterIndex: 0,
+                metrics: metrics,
+                settings: settings
+            )
+            XCTAssertFalse(pages.isEmpty, "Pagination must succeed for font style \(style.rawValue)")
+            host.update(
+                pages: pages,
+                currentIndex: 0,
+                paginationRevision: pages[0].paginationRevision,
+                settings: settings
+            )
+            XCTAssertNotNil(host.activePageViewControllerForTesting)
+        }
+    }
 }

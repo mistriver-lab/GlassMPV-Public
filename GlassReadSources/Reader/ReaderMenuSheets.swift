@@ -412,7 +412,7 @@ public struct ReaderAppearanceDock: View {
                             let isDownloading = fontDownloader.downloadingStyles.contains(style)
                             Button {
                                 settingsStore.settings.fontStyle = style
-                                fontDownloader.ensureFontAvailableIfNeeded(for: style)
+                                fontDownloader.ensureFontAvailableIfNeeded(for: style, forceRetry: true)
                             } label: {
                                 HStack(spacing: 4) {
                                     if isDownloading {
@@ -703,7 +703,7 @@ public struct ReaderAppearanceSheet: View {
                     let selected = settingsStore.settings.fontStyle == style
                     Button {
                         settingsStore.settings.fontStyle = style
-                        ReaderDynamicFontDownloader.shared.ensureFontAvailableIfNeeded(for: style)
+                        ReaderDynamicFontDownloader.shared.ensureFontAvailableIfNeeded(for: style, forceRetry: true)
                     } label: {
                         Text(style.displayName)
                             .font(Font(style.uiFont(size: 14, weight: selected ? .semibold : .regular)))

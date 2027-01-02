@@ -452,6 +452,32 @@ def test_fanqie_official_full_shelf_protocol_order_and_pruning():
     assert "testBookshelfPreservesCloudOrderCalibratesStaleTimestampsAndPrunesGhostHistory" in swift_tests
 
 
+def test_swift6_nonisolated_coretext_and_objc_callbacks():
+    settings_code = (GLASSREAD / "Models" / "ReaderSettings.swift").read_text(encoding="utf-8")
+    assert "private func matchCoreTextFontOffMainActor(" in settings_code
+    assert "CTFontDescriptorMatchFontDescriptorsWithProgressHandler(" in settings_code
+
+    # Ensure CTFontDescriptorMatchFontDescriptorsWithProgressHandler is NEVER called inline inside @MainActor ReaderDynamicFontDownloader
+    downloader_idx = settings_code.index("public final class ReaderDynamicFontDownloader")
+    downloader_body = settings_code[downloader_idx:]
+    assert "CTFontDescriptorMatchFontDescriptorsWithProgressHandler" not in downloader_body, (
+        "CoreText progress handler must be invoked outside @MainActor to avoid Swift 6 _dispatch_assert_queue_fail crash"
+    )
+    assert "matchCoreTextFontOffMainActor(" in downloader_body
+
+    volume_code = (GLASSREAD / "Services" / "ReaderBookmarkAndVolumeService.swift").read_text(encoding="utf-8")
+    assert "private func observeAudioSessionOutputVolume(" in volume_code
+    volume_cls_idx = volume_code.index("public final class VolumeButtonPageTurner")
+    assert "session.observe(" not in volume_code[volume_cls_idx:]
+
+    tts_code = (GLASSREAD / "Services" / "TTSService.swift").read_text(encoding="utf-8")
+    assert "private func registerRemoteCommandHandler(" in tts_code
+
+    swift_tests = (ROOT / "GlassReadTests" / "GlassReadCoreTests.swift").read_text(encoding="utf-8")
+    assert "testDynamicFontDownloaderCoreTextCallbackDoesNotCrashMainActorIsolation" in swift_tests
+
+
+
 
 
 

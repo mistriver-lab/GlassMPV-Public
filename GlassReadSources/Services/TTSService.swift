@@ -534,34 +534,20 @@ public final class TTSPlayerService: NSObject, ObservableObject {
         remoteCommandsRegistered = true
         let center = MPRemoteCommandCenter.shared()
 
-        center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
-            return .success
+        registerRemoteCommandHandler(center.playCommand) { [weak self] in
+            Task { @MainActor [weak self] in self?.resume() }
         }
-
-        center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
-            return .success
+        registerRemoteCommandHandler(center.pauseCommand) { [weak self] in
+            Task { @MainActor [weak self] in self?.pause() }
         }
-
-        center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
-            return .success
+        registerRemoteCommandHandler(center.togglePlayPauseCommand) { [weak self] in
+            Task { @MainActor [weak self] in self?.togglePlayPause() }
         }
-
-        center.nextTrackCommand.isEnabled = true
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.nextSegment() }
-            return .success
+        registerRemoteCommandHandler(center.nextTrackCommand) { [weak self] in
+            Task { @MainActor [weak self] in self?.nextSegment() }
         }
-
-        center.previousTrackCommand.isEnabled = true
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previousSegment() }
-            return .success
+        registerRemoteCommandHandler(center.previousTrackCommand) { [weak self] in
+            Task { @MainActor [weak self] in self?.previousSegment() }
         }
     }
 
@@ -643,5 +629,18 @@ extension TTSPlayerService: AVAudioPlayerDelegate {
         Task { @MainActor [weak self] in
             self?.handleSegmentFinished()
         }
+    }
+}
+
+/// Registers an `MPRemoteCommand` handler outside `@MainActor` so Swift 6 never injects
+/// a main-queue isolation assertion if MediaRemote delivers callbacks off the main thread.
+private func registerRemoteCommandHandler(
+    _ command: MPRemoteCommand,
+    action: @escaping @Sendable () -> Void
+) {
+    command.isEnabled = true
+    command.addTarget { _ in
+        action()
+        return .success
     }
 }
